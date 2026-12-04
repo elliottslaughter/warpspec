@@ -972,9 +972,12 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
         Some(PrunedEnd::Init(j)) => shown.push((Shown::Init(*j), None)),
         None => {}
     }
+    let n = shown.len();
+    // TLC reports an initial state's error evaluating an invariant as one computing the
+    // initial states
+    let head = if matches!(inv, Some(InvFailure::EvalError(_))) && n == 1 { head + crate::generated::INIT_SUFFIX } else { head };
     let mut text = head;
     let mut steps = Vec::new();
-    let n = shown.len();
     for (i, (s, slot)) in shown.iter().enumerate() {
         let state = s.text::<P>()?;
         if lone_initial && n == 1 {

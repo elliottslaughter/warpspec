@@ -1,0 +1,31 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 32 and seed 3745330883768467266 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 332041] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/StatelessSpecValue.tla
+Parsing file /tmp/tlc-17313747142849128778/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-17313747142849128778/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-17313747142849128778/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-17313747142849128778/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-17313747142849128778/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-17313747142849128778/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-17313747142849128778/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module StatelessSpecValue
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module StatelessSpecValue
+Starting... (2026-12-04 02:43:31)
+Computing initial states...
+Finished computing initial states: 0 distinct states generated at 2026-12-04 02:43:31.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.
+Finished in 00s at (2026-12-04 02:43:31)

@@ -204,7 +204,9 @@ impl Report {
             Verdict::Error(e) => {
                 let (kind, invariant) = match e {
                     EvalError::Assumption(_) => ("assumption", None),
-                    EvalError::Invariant(n) => ("evaluation", Some(n.clone())),
+                    EvalError::Invariant(n) | EvalError::InitInvariant(n) => {
+                        ("evaluation", Some(n.clone()))
+                    }
                     EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => {
                         ("encoding_overflow", Some(n.clone()))
                     }
@@ -223,8 +225,9 @@ impl Report {
                             OverflowAt::Init | OverflowAt::Next { .. } => None,
                         },
                     ),
+                    EvalError::Init(_) => ("init_evaluation", None),
                 };
-                let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) });
+                let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e, &self.draft.notes) });
                 match e {
                     EvalError::EncodingOverflow(OverflowSite::Next { action })
                     | EvalError::Int {
@@ -429,7 +432,7 @@ impl Report {
                     Some(t) => println!("{t}"),
                     None => println!("{}", describe(&self.verdict)),
                 }
-                if let Some(h) = eval_hint(e) {
+                if let Some(h) = eval_hint(e, &self.draft.notes) {
                     println!("hint: {h}");
                 }
             }
@@ -742,9 +745,11 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::PostconditionFailed { message, .. } => format!("Error: {message}"),
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
+        Verdict::Error(EvalError::InitInvariant(n)) => format!("Error: Evaluating invariant {n} failed on an initial state."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action or the cfg's VIEW failed.".to_string(),
         Verdict::Error(EvalError::InitView) => "Error: Evaluating the cfg's VIEW on an initial state failed.".to_string(),
+        Verdict::Error(EvalError::Init(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
         Verdict::Error(EvalError::Int { at: OverflowAt::Invariant { name, initial: false }, error }) => format!("Error: Evaluating invariant {name} failed.\n{}", error.message()),
         Verdict::Error(EvalError::Int { error, .. }) => format!("Error: {}", error.message()),
@@ -754,19 +759,55 @@ pub fn describe(v: &Verdict) -> String {
     }
 }
 
-pub fn eval_hint(e: &EvalError) -> Option<&'static str> {
+/// What to try after an evaluation error. For an encoding overflow it names only the bounds
+/// the generator's `notes` say it chose itself, so `--int-bits` is offered only when an
+/// integer was encoded with room it gives, and never for a tuple, record or set that
+/// outgrew what Init or a type showed
+pub fn eval_hint(e: &EvalError, notes: &[String]) -> Option<String> {
     match e {
-        EvalError::EncodingOverflow(_) => Some(
-            "if TLC accepts the spec, an integer outgrew its inferred range, a variable changed tuple/record shape from Init without a TypeOK, or a set over a large universe outgrew its member capacity: declare the full domain in TypeOK, add an invariant such as Cardinality(s) <= k, or rerun with a larger --int-bits",
-        ),
-        EvalError::Invariant(_) => Some(
-            "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain",
+        EvalError::EncodingOverflow(_) => Some(overflow_hint(notes)),
+        EvalError::Invariant(_) | EvalError::InitInvariant(_) => Some(
+            "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain".to_string(),
         ),
         EvalError::InitView => Some(
-            "TLC stops with this error too, such as a function the view applies outside its domain",
+            "TLC stops with this error too, such as a function the view applies outside its domain".to_string(),
+        ),
+        EvalError::Init(_) => Some(
+            "TLC stops computing the initial states with this error too; fix the expression Init evaluates".to_string(),
         ),
         EvalError::Assumption(_) | EvalError::Int { .. } | EvalError::NumberTooBig { .. } => None,
     }
+}
+
+/// The fixes for an encoding overflow that the generator's notes leave open
+fn overflow_hint(notes: &[String]) -> String {
+    let any = |keys: &[&str]| notes.iter().any(|n| keys.iter().any(|k| n.contains(k)));
+    let mut fixes = vec!["declare each variable's full domain in TypeOK (`v \\in S`)"];
+    if any(&["type inferred from Init"]) {
+        fixes[0] = "give each variable typed from Init (see the notes) its full domain in TypeOK (`v \\in S`)";
+    }
+    if any(&["no length bound;"]) {
+        fixes.push("bound each sequence with an invariant such as Len(s) <= k");
+    }
+    if any(&["no Cardinality bound;"]) {
+        fixes.push("bound each large set with an invariant such as Cardinality(s) <= k");
+    }
+    if any(&[
+        "no upper bound;",
+        "no lower bound;",
+        "unbounded; encoded as",
+        "Init's values reach",
+    ]) {
+        fixes.push("rerun with a larger --int-bits for the integers the notes say it encoded");
+    }
+    let last = fixes.pop().expect("one fix at least");
+    let fixes = match fixes.len() {
+        0 => last.to_string(),
+        _ => format!("{}, or {last}", fixes.join(", ")),
+    };
+    format!(
+        "if TLC accepts the spec, a value outgrew the state encoding the generator chose: {fixes}"
+    )
 }
 
 fn secs(s: f64) -> String {

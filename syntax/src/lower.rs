@@ -23,8 +23,9 @@
 //!   action then the subscript, and `\AA` and `\EE` with one [`Ast::Lambda`] binding their
 //!   names; `[A]_v` is [`Ast::BoxAction`]
 //! - a qualified name `I!J!Op` is one name with its parts joined by `!`, and the arguments of
-//!   every part are passed in order, so `P(a)!Op(b)` is `Apply("P!Op", [a, b])`; `Thm!:` and
-//!   `D!2` keep their selectors
+//!   every part are passed in order, so `P(a)!Op(b)` is `Apply("P!Op", [a, b])`; a
+//!   subexpression selector such as `Q!(2)`, `Lbl!lab` or `D!2` is the same with `!(args)`
+//!   spelled `@`, an application of the selection's definition (see [`lower_selecting`])
 //! - an operator symbol passed as an argument, as in `F(+, S)`, is a [`Ast::Lambda`] over the
 //!   parameters `$l` and `$r` (or `$l` alone for a prefix or postfix operator)
 //! - a function definition `f[x \in S] == e` is the pair of definitions `f!app($arg)` and
@@ -47,7 +48,7 @@ use std::rc::Rc;
 use crate::ast;
 use crate::diag::{Diagnostic, Range};
 
-pub use from_ast::spelling;
+pub use from_ast::{Selections, Step, selection_name, spelling};
 pub use instance::{Expanded, constant_arity, expand, operator_substitute};
 pub use symbols::{resolve_def_symbols, resolve_symbols};
 
@@ -271,11 +272,33 @@ pub struct Module {
 /// when `e` mentions `f`, every application `f[a, b]` is `f!app(<<a, b>>)` and every other `f`
 /// is the function itself; and `f == [x \in S, y \in T |-> f!app(<<x, y>>)]`
 ///
+/// A subexpression selector is a definition of the selection, as [`lower_selecting`]
+/// describes, defined for the selectors `module` itself writes
+///
 /// Fails only on a number too large for an `i64`, on an `INSTANCE ... WITH` or a
 /// parameterized INSTANCE inside a LET, which module level, where the instance is brought,
 /// cannot evaluate, and on two LET instances of one name that instantiate different modules
 pub fn lower(module: &ast::Module) -> Result<Module, Diagnostic> {
-    from_ast::module(module)
+    from_ast::module(module, &Selections::of(module)?)
+}
+
+/// Lowers a parsed module as [`lower`] does, defining the subexpression selections of
+/// `selections` (those of every module lowered together, [`Selections::of`] each)
+///
+/// A selector such as `Lbl!lab(1)`, `Q!(2)` or `Ar!<<` is SANY's application of a LAMBDA over
+/// the parameters the selection instantiates to the selector's arguments. Here that LAMBDA is
+/// the definition [`selection_name`] names (`Lbl!lab`, `Q!@`, `Ar!<<`), whose parameters are
+/// the selected-from definition's, then each bound name `!@` or `!(args)` instantiates, each
+/// label's and the parameters of a LET definition the selection ends at, and whose body is
+/// the selected subexpression inside the LETs it is in. The module or LET that defines the
+/// selected-from definition defines it right after that definition, so the selector lowers
+/// to an ordinary [`Ast::Apply`] or [`Ast::Ident`] of that name, an INSTANCE brings it as
+/// `I!Lbl!lab` with its substitutions, and an operator argument `F(Q!@)` passes it
+pub fn lower_selecting(
+    module: &ast::Module,
+    selections: &Selections,
+) -> Result<Module, Diagnostic> {
+    from_ast::module(module, selections)
 }
 
 /// The numeral a lowering error rejects for not fitting in an `i64`

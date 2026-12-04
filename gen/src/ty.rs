@@ -649,6 +649,18 @@ impl Ty {
             all.dedup();
             Ty::Enum(Rc::new(Univ::tagged(all, t.to_string())))
         };
+        // a tuple of another length or a record with other fields that Next stores types the
+        // path as Init's values would if Init gave it too: a sequence or an enum of records
+        let shaped: Vec<CV>;
+        let vals = match more(&crate::stage::shape_tag(path)) {
+            stored if stored.is_empty() => vals,
+            stored => {
+                let mut all = vals.to_vec();
+                all.extend(stored.into_iter().filter(|s| !vals.contains(s)));
+                shaped = all;
+                &shaped
+            }
+        };
         let Some(first) = vals.first() else {
             return Err(format!("{path}: Init gives it no value"));
         };

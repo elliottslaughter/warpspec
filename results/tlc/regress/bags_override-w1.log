@@ -1,0 +1,513 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 32 and seed -1290399676289117357 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 2460219] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/BagsOverride.tla
+Parsing file /tmp/tlc-10517004097296133492/Bags.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-10517004097296133492/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-10517004097296133492/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-10517004097296133492/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-10517004097296133492/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-10517004097296133492/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-10517004097296133492/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-10517004097296133492/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Bags
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module BagsOverride
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module BagsOverride
+line 17, col 7 to line 17, col 7 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 17, col 16 to line 17, col 16 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 17, col 25 to line 17, col 25 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 134, col 19 to line 134, col 19 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 134, col 28 to line 134, col 28 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 134, col 37 to line 134, col 37 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 135, col 9 to line 135, col 9 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 135, col 18 to line 135, col 18 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 135, col 27 to line 135, col 27 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 135, col 45 to line 135, col 45 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 135, col 54 to line 135, col 54 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 135, col 63 to line 135, col 63 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 135, col 72 to line 135, col 72 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 135, col 81 to line 135, col 81 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 148, col 9 to line 148, col 9 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 148, col 18 to line 148, col 18 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 148, col 27 to line 148, col 27 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 148, col 45 to line 148, col 45 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 148, col 54 to line 148, col 54 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 148, col 63 to line 148, col 63 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 161, col 23 to line 161, col 23 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 161, col 32 to line 161, col 32 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 161, col 41 to line 161, col 41 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 161, col 61 to line 161, col 61 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 161, col 70 to line 161, col 70 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 161, col 79 to line 161, col 79 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 164, col 19 to line 164, col 19 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 164, col 28 to line 164, col 28 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 164, col 37 to line 164, col 37 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 164, col 47 to line 164, col 47 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 164, col 56 to line 164, col 56 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 164, col 65 to line 164, col 65 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 164, col 79 to line 164, col 79 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 164, col 88 to line 164, col 88 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 164, col 97 to line 164, col 97 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 164, col 106 to line 164, col 106 of module BagsOverride
+
+The field name "d" in the record constructor is identical to the existing definition or declaration
+named d, located at line 13, col 1 to line 13, col 14 of module BagsOverride.
+The field in the record will not take the value of the d definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [d |-> ...] = {"d"} holds true.
+
+
+
+line 164, col 115 to line 164, col 115 of module BagsOverride
+
+The field name "e" in the record constructor is identical to the existing definition or declaration
+named e, located at line 14, col 1 to line 14, col 11 of module BagsOverride.
+The field in the record will not take the value of the e definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [e |-> ...] = {"e"} holds true.
+
+
+
+line 176, col 24 to line 176, col 24 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 178, col 10 to line 178, col 10 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 180, col 10 to line 180, col 10 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 180, col 19 to line 180, col 19 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 181, col 10 to line 181, col 10 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 181, col 19 to line 181, col 19 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 190, col 66 to line 190, col 66 of module BagsOverride
+
+The field name "a" in the record constructor is identical to the existing definition or declaration
+named a, located at line 10, col 1 to line 10, col 9 of module BagsOverride.
+The field in the record will not take the value of the a definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [a |-> ...] = {"a"} holds true.
+
+
+
+line 190, col 75 to line 190, col 75 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 190, col 84 to line 190, col 84 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+line 190, col 97 to line 190, col 97 of module BagsOverride
+
+The field name "b" in the record constructor is identical to the existing definition or declaration
+named b, located at line 11, col 1 to line 11, col 14 of module BagsOverride.
+The field in the record will not take the value of the b definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [b |-> ...] = {"b"} holds true.
+
+
+
+line 190, col 106 to line 190, col 106 of module BagsOverride
+
+The field name "c" in the record constructor is identical to the existing definition or declaration
+named c, located at line 12, col 1 to line 12, col 14 of module BagsOverride.
+The field in the record will not take the value of the c definition or declaration.
+In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+Therefore, DOMAIN [c |-> ...] = {"c"} holds true.
+
+
+
+Starting... (2026-12-04 01:05:23)
+Computing initial states...
+Finished computing initial states: 0 distinct states generated at 2026-12-04 01:05:23.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.
+Finished in 00s at (2026-12-04 01:05:23)

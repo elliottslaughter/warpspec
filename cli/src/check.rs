@@ -14,7 +14,7 @@ use crate::download;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, AfterCheck, GenFlags, Generated, Ints, Lowering};
 use crate::nvrtc_install;
-use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{Diagnostics, EvalError, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
@@ -237,6 +237,27 @@ impl Inputs {
     }
 }
 
+/// An invariant whose evaluation fails on an initial state is TLC's error computing the
+/// initial states (exit 75). The CPU and CUDA runners say so themselves; for a runner that
+/// does not, such as Metal's, a one-state trace to the failure shows it
+fn initial_invariant_error(draft: &mut Draft, verdict: &mut Verdict) {
+    let Verdict::Error(EvalError::Invariant(n)) = &*verdict else {
+        return;
+    };
+    if draft
+        .trace
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|steps| steps.len() == 1)
+    {
+        *verdict = Verdict::Error(EvalError::InitInvariant(n.clone()));
+        if let Some(t) = &mut draft.trace_text {
+            let rest = t.split_once('\n').map(|(_, r)| r).unwrap_or_default();
+            *t = format!("{}\n{rest}", crate::report::describe(verdict));
+        }
+    }
+}
+
 /// Runs a whole check; every failure ends up as the report's verdict
 pub fn run(mut opts: CheckOptions) -> Report {
     let start = Instant::now();
@@ -286,6 +307,7 @@ pub fn run(mut opts: CheckOptions) -> Report {
             crate::postcondition::apply(&check, &settings, &mut draft, &mut verdict);
         }
     }
+    initial_invariant_error(&mut draft, &mut verdict);
     if hide_trace {
         draft.trace = None;
         draft.lasso_trace = None;

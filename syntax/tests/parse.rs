@@ -249,6 +249,55 @@ const SANY_CASES: &[(&str, &str, Option<SanyError>)] = &[
         "X == WF_[TRUE](TRUE)",
         Some((Phase::Parse, 2, 6)),
     ),
+    // `UNION` and `SUBSET` rank with `\cup` and `\cap` and associate with nothing, so SANY
+    // 2026.12.01 rejects an operand of theirs followed by one of those (older SANYs took it
+    // as `(UNION A) \cup B`); parenthesized, or with nothing after, it parses
+    (
+        "UnionCup",
+        "X == UNION {{3}} \\cup {4}",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    (
+        "UnionCupChain",
+        "X == {1} \\cup UNION {{3}} \\cup {4}",
+        Some((Phase::Parse, 2, 15)),
+    ),
+    (
+        "SubsetCup",
+        "X == SUBSET {1} \\cup {{2}}",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    (
+        "UnionCap",
+        "X == UNION {{3}} \\cap {3}",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    ("CupUnion", "X == {1} \\cup UNION {{3}}", None),
+    ("UnionParen", "X == (UNION {{3}}) \\cup {4}", None),
+    // the same holds against `\`, so `SUBSET S \ T` needs parentheses either way, while
+    // DOMAIN ranks above the set operators and `\X`, `\o` and `..` rank above SUBSET; the
+    // whole grid of SUBSET, UNION and DOMAIN against each infix set operator matches SANY
+    // 2026.12.01 in verdict and tree
+    (
+        "SubsetSetminus",
+        "X == SUBSET {1} \\ {{1}}",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    (
+        "UnionSetminus",
+        "X == UNION {{1}} \\ {1}",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    ("SetminusSubset", "X == {{1}} \\ SUBSET {1}", None),
+    ("SubsetSetminusParen", "X == SUBSET ({1} \\ {2})", None),
+    (
+        "DomainRange",
+        "X == DOMAIN <<1>> .. 2",
+        Some((Phase::Parse, 2, 6)),
+    ),
+    ("DomainSetminus", "X == DOMAIN <<1>> \\ {2}", None),
+    ("SubsetTimes", "X == SUBSET {1} \\X {2}", None),
+    ("SubsetIn", "X == SUBSET {1} \\in {{}}", None),
 ];
 
 /// Modules that end inside a string: at the end of the text, JavaCC reports one column

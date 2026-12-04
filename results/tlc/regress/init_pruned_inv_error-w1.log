@@ -1,0 +1,46 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 41 and seed -3963593513491037913 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 333020] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/InitPrunedInvError.tla
+Parsing file /tmp/tlc-4870249801133598628/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4870249801133598628/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4870249801133598628/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4870249801133598628/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4870249801133598628/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-4870249801133598628/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4870249801133598628/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module InitPrunedInvError
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module InitPrunedInvError
+Starting... (2026-12-04 02:43:36)
+Computing initial states...
+Error: Attempted to access index 0 of tuple
+<<>>
+which is out of bounds.
+While working on the initial state:
+x = 0
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 4, column 9 to line 4, column 18 in InitPrunedInvError
+1. Line 7, column 8 to line 7, column 25 in InitPrunedInvError
+2. Line 7, column 8 to line 7, column 21 in InitPrunedInvError
+3. Line 7, column 12 to line 7, column 20 in InitPrunedInvError
+4. Line 7, column 13 to line 7, column 16 in InitPrunedInvError
+
+
+Reason:
+Attempted to access index 0 of tuple
+<<>>
+which is out of bounds.
+2 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-04 02:43:36)

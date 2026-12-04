@@ -602,7 +602,11 @@ fn search(
         parsed.verdict,
         Verdict::Violated { .. }
             | Verdict::Deadlock
-            | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(_))
+            | Verdict::Error(
+                EvalError::Invariant(_)
+                    | EvalError::InitInvariant(_)
+                    | EvalError::EncodingOverflow(_)
+            )
     );
     if !violation || opts.no_trace {
         return Ok(Ok(Stage::Done(parsed.verdict)));

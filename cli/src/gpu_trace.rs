@@ -88,7 +88,9 @@ pub fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &KernelStop) -> Option
     match verdict {
         Verdict::Violated { .. }
         | Verdict::Error(
-            EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+            EvalError::Invariant(_)
+            | EvalError::InitInvariant(_)
+            | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
         ) => invariant(meta, stop.inv),
         Verdict::Deadlock => Some(Failure::Deadlock),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) => {

@@ -437,13 +437,18 @@ fn behavior_to<P: Spec>(g: &Graph, from: u32, to: P::St, mem: &Mem) -> Result<Op
     Ok(Some(states))
 }
 
-pub(crate) fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
+/// Stops the run where evaluating the liveness atom `code` names failed, `initial` where an
+/// initial state raised it. TLC reports that in a PROPERTY's initial predicate while computing
+/// the initial states (exit 75), and in any other atom with an exception of its own
+pub(crate) fn atom_error<P: Spec>(base: usize, code: u32, initial: bool) -> Result<()> {
     if code != 0 {
         let name = P::meta().live.atom_names
             .get(base + code as usize - 1)
             .copied()
             .unwrap_or("?");
-        bail!("checker error: error evaluating liveness atom {name}");
+        let init_pred = P::meta().live.init.iter().any(|&(_, a)| base == 0 && u64::from(a) + 1 == u64::from(code));
+        let on = if initial && init_pred { crate::generated::INIT_SUFFIX } else { "" };
+        bail!("checker error: error evaluating liveness atom {name}{on}");
     }
 
     Ok(())
@@ -496,7 +501,7 @@ pub(crate) fn check_behavior<P: Spec>(path: &[P::St], spill: &LiveSpill) -> Resu
     let mut words = vec![0u64; sw.max(ew)];
     for s in &states {
         words.fill(0);
-        atom_error::<P>(0, P::live_state(s, false, &mut words[..sw]))?;
+        atom_error::<P>(0, P::live_state(s, false, &mut words[..sw]), false)?;
         sb.extend(bytes(&words, sbw));
     }
     let (mut off, mut dst, mut eb) = (vec![0u64], Vec::new(), Vec::new());
@@ -505,7 +510,7 @@ pub(crate) fn check_behavior<P: Spec>(path: &[P::St], spill: &LiveSpill) -> Resu
             words.fill(0);
             // the walk checked the `[][A]_v` conjuncts on each step as it generated it
             let e = P::live_step(&states[i], &states[t as usize], false, &mut words[..ew]);
-            atom_error::<P>(live.state_atoms, e)?;
+            atom_error::<P>(live.state_atoms, e, false)?;
             eb.extend(bytes(&words, ebw));
             dst.push(t);
         }
@@ -653,7 +658,7 @@ fn explore<P: Spec>(
         check::<P>(err, first_failure(inv, pruned))?;
     }
     init_error::<P>()?;
-    atom_error::<P>(0, aerr)?;
+    atom_error::<P>(0, aerr, true)?;
     tot.distinct = g.states() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
     // explores any
@@ -866,12 +871,12 @@ fn explore<P: Spec>(
                 return Ok(out);
             }
             Some((ActionFail::Error(k), ..)) => {
-                atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1)?;
+                atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1, false)?;
             }
             None => {}
         }
-        atom_error::<P>(P::meta().live.state_atoms, atom_err)?;
-        atom_error::<P>(0, iaerr)?;
+        atom_error::<P>(P::meta().live.state_atoms, atom_err, false)?;
+        atom_error::<P>(0, iaerr, false)?;
 
         lo = hi;
     }

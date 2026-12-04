@@ -993,6 +993,10 @@ impl<'a> Live<'a> {
             cx.check_floor = first;
             let lowered = match at.kind {
                 AtomKind::Pred => g.ev(&mut cx, &at.env, at.ast).and_then(|v| {
+                    // a value that is no Boolean is TLC's error evaluating the predicate
+                    if !crate::stage::may_be_bool(&v) {
+                        return Ok(("true".to_string(), vec!["(false)".to_string()]));
+                    }
                     let oks = cx.checks[first..]
                         .iter()
                         .filter(|(_, k)| *k != Kind::Constrained)
@@ -1008,6 +1012,7 @@ impl<'a> Live<'a> {
                     // an instance substitutes into the action before the ENABLED its code
                     // states sees it, primes excepted, as for `ENABLED` itself
                     base.fresh = g.inst_scope.get(&(at.ast as *const Ast as usize)).cloned();
+                    base.enabled_at = crate::stage::frames_made();
                     for st in &cx.stmts {
                         seen.insert(st.clone());
                     }

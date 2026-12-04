@@ -311,14 +311,14 @@
       }
     },
     "eval_error": {
-      "description": "An error evaluating an ASSUME, an invariant, a successor or the VIEW",
+      "description": "An error evaluating an ASSUME, the initial states, an invariant, a successor or the VIEW",
       "type": "object",
       "required": ["kind", "invariant", "message", "hint"],
       "properties": {
         "kind": {
           "enum": [
             "assumption", "evaluation", "encoding_overflow", "view_evaluation",
-            "int_overflow", "int_error", "number_too_big"
+            "init_evaluation", "int_overflow", "int_error", "number_too_big"
           ]
         },
         "invariant": { "type": ["string", "null"] },

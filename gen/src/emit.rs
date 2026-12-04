@@ -781,8 +781,12 @@ const OVERFLOW: u32 = 3;
         .init_pruned
         .iter()
         .map(|(f, _)| match f {
-            InitFail::Invariant(i) => (i + 1).to_string(),
-            InitFail::Property(k) => format!("PRUNED_PROPERTY | {}", k + 1),
+            InitFail::Invariant { at, error: false } => (at + 1).to_string(),
+            InitFail::Invariant { at, error: true } => format!("INV_EVAL_ERROR | {}", at + 1),
+            InitFail::Property { at, error: false } => format!("PRUNED_PROPERTY | {}", at + 1),
+            InitFail::Property { at, error: true } => {
+                format!("PRUNED_PROPERTY | INV_EVAL_ERROR | {}", at + 1)
+            }
         })
         .collect();
     writeln!(o, "/// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one\n/// code each: an `invariants_hold` code, or `PRUNED_PROPERTY` | 1 + an index into `live::INIT`\npub const INIT_PRUNED: &[u32] = &[{}];\n", init_pruned.join(", ")).unwrap();

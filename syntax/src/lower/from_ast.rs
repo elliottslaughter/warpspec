@@ -1,11 +1,13 @@
 //! Lowering a parsed module, one syntax node at a time (see [`super`] for the rules)
 
+mod select;
+
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
     self, AssumeProveOrExpr, DefKind, ExceptComponent, ExprKind, GeneralId, LetItem, OpOrExpr,
-    PathKind, Quant, QuantBound, Unit,
+    Quant, QuantBound, Unit,
 };
 use crate::diag::{Diagnostic, Phase, Range};
 use crate::ops;
@@ -14,6 +16,9 @@ use super::{
     Assume, Ast, Bound, DECIMAL, Decl, Def, FUNCTION_APP, FUNCTION_ARG, Instance, Module, PathEl,
     THEOREM_STATEMENT, UNBOUNDED, children, map_children, resolve_def_symbols, resolve_symbols,
 };
+
+use select::Target;
+pub use select::{Selections, Step, selection_name};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -71,9 +76,22 @@ fn bound_names(a: &Ast, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Lowers `module` and its inner modules
-pub fn module(module: &ast::Module) -> R<Module> {
-    lower_in(module, HashSet::new())
+/// Lowers `module` and its inner modules, defining each of `selections` that selects from
+/// one of their definitions
+pub fn module(module: &ast::Module, selections: &Selections) -> R<Module> {
+    lower_in(
+        module,
+        HashSet::new(),
+        selections,
+        &mut Selections::default(),
+    )
+}
+
+/// The selections `module` and its inner modules write
+fn wanted(module: &ast::Module) -> R<Selections> {
+    let mut wanted = Selections::default();
+    lower_in(module, HashSet::new(), &Selections::default(), &mut wanted)?;
+    Ok(wanted)
 }
 
 /// The names a module declares or defines, which its operator symbols' applications call
@@ -82,12 +100,20 @@ fn scope(outer: &HashSet<String>, m: &Module) -> HashSet<String> {
     outer.iter().chain(own).cloned().collect()
 }
 
-/// Lowers `module`, nested in modules that declare or define `outer`
-fn lower_in(module: &ast::Module, outer: HashSet<String>) -> R<Module> {
+/// Lowers `module`, nested in modules that declare or define `outer`, adding the selectors
+/// it writes to `wanted`
+fn lower_in(
+    module: &ast::Module,
+    outer: HashSet<String>,
+    selections: &Selections,
+    wanted: &mut Selections,
+) -> R<Module> {
     let mut lowerer = Lowerer {
         module: module.name.name.to_string(),
         hoisted: Vec::new(),
         outer,
+        selections,
+        wanted: Selections::default(),
     };
     let mut out = Module {
         name: module.name.name.to_string(),
@@ -149,19 +175,24 @@ fn lower_in(module: &ast::Module, outer: HashSet<String>) -> R<Module> {
     for (_, e) in out.instances.iter_mut().flat_map(|i| &mut i.subs) {
         *e = resolve_symbols(e, &user);
     }
+    wanted.extend(lowerer.wanted);
     Ok(out)
 }
 
-struct Lowerer {
+struct Lowerer<'s> {
     /// The module's name, for errors
     module: String,
     /// The instances of LET expressions, brought to module level, with where each is
     hoisted: Vec<(Instance, Range)>,
     /// The names the modules enclosing it declare or define
     outer: HashSet<String>,
+    /// The selections to define, of whichever definitions are here
+    selections: &'s Selections,
+    /// The selectors the module writes
+    wanted: Selections,
 }
 
-impl Lowerer {
+impl Lowerer<'_> {
     fn error(&self, range: Range, message: String) -> Diagnostic {
         Diagnostic::new(Phase::Lower, self.module.clone(), Some(range), message)
     }
@@ -213,6 +244,9 @@ impl Lowerer {
                     let last = defs.last().expect("a definition lowers to at least one");
                     out.decls.push(sym(last.name.clone(), def.local, false));
                     out.defs.extend(defs);
+                    if let Some(target) = Target::def(def) {
+                        self.add_selections(&target, def.local, out)?;
+                    }
                 }
             },
             Unit::Instance { local, instance } => {
@@ -234,6 +268,7 @@ impl Lowerer {
                         op_arity: vec![],
                         body: e.clone(),
                     }));
+                    self.add_selections(&Target::statement(n, expr), false, out)?;
                 }
                 out.assumes.push(Assume {
                     expr: e,
@@ -251,11 +286,34 @@ impl Lowerer {
                         op_arity: vec![],
                         body,
                     }));
+                    self.add_selections(&Target::statement(n, e), false, out)?;
                 }
             }
             // a nested module sees what the enclosing one declares and defines before it
-            Unit::Module(inner) => out.inner.push(lower_in(inner, scope(&self.outer, out))?),
+            Unit::Module(inner) => out.inner.push(lower_in(
+                inner,
+                scope(&self.outer, out),
+                self.selections,
+                &mut self.wanted,
+            )?),
             Unit::UseOrHide(_) | Unit::Separator => {}
+        }
+        Ok(())
+    }
+
+    /// Defines the selections of `target`, a module-level definition, after it; a name
+    /// already defined, `T!:` of a theorem, is kept
+    fn add_selections(&mut self, target: &Target<'_>, local: bool, out: &mut Module) -> R<()> {
+        for d in self.selections(target)? {
+            if out.defs.iter().any(|x| x.name == d.name) {
+                continue;
+            }
+            out.decls.push(Decl::Sym {
+                name: d.name.clone(),
+                local,
+                var: false,
+            });
+            out.defs.push(d);
         }
         Ok(())
     }
@@ -435,15 +493,13 @@ impl Lowerer {
                 n => Ast::Ident(n.to_owned()),
             });
         }
-        let mut parts = Vec::new();
+        // a qualified name or a selector: the definition `selection_name` names, which the
+        // module defining the selected definition defines
+        let steps = select::path_steps(id);
+        self.wanted.want(&steps);
         let mut args = Vec::new();
         let mut applied = false;
         for el in &id.path {
-            match &el.kind {
-                PathKind::Name(n) => parts.push(name(&n.name)),
-                PathKind::Struct(s) => parts.push(s.to_string()),
-                PathKind::Args => {}
-            }
             if let Some(a) = &el.args {
                 applied = true;
                 for item in &a.items {
@@ -451,7 +507,7 @@ impl Lowerer {
                 }
             }
         }
-        let joined = parts.join("!");
+        let joined = select::path_name(&steps);
         Ok(if applied {
             Ast::Apply(joined, args)
         } else {
@@ -598,21 +654,7 @@ impl Lowerer {
                 };
                 Ast::Case(lowered, other)
             }
-            ExprKind::Let(items, body) => {
-                let mut defs = Vec::new();
-                for item in items {
-                    match item {
-                        LetItem::Recursive(_) => {}
-                        LetItem::Def(def) => match &def.kind {
-                            DefKind::Instance { params, instance } => {
-                                self.let_instance(def, params, instance)?
-                            }
-                            _ => defs.extend(self.def(def)?),
-                        },
-                    }
-                }
-                Ast::Let(defs, self.boxed(body)?)
-            }
+            ExprKind::Let(items, body) => Ast::Let(self.let_defs(items)?, self.boxed(body)?),
             ExprKind::Choose {
                 names,
                 tuple,
@@ -634,6 +676,28 @@ impl Lowerer {
             ExprKind::Disj(v) => Ast::Or(self.all(v)?),
             ExprKind::Label { body, .. } => self.expr(body)?,
         })
+    }
+
+    /// A LET's definitions, each followed by its selections
+    fn let_defs(&mut self, items: &[LetItem]) -> R<Vec<Rc<Def>>> {
+        let mut defs = Vec::new();
+        for item in items {
+            match item {
+                LetItem::Recursive(_) => {}
+                LetItem::Def(def) => match &def.kind {
+                    DefKind::Instance { params, instance } => {
+                        self.let_instance(def, params, instance)?
+                    }
+                    _ => {
+                        defs.extend(self.def(def)?);
+                        if let Some(target) = Target::def(def) {
+                            defs.extend(self.selections(&target)?);
+                        }
+                    }
+                },
+            }
+        }
+        Ok(defs)
     }
 
     fn fields(&mut self, fields: &[(ast::Ident, ast::Expr)]) -> R<Vec<(String, Ast)>> {

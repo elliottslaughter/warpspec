@@ -1,11 +1,12 @@
 ---- MODULE Encoding ----
-\* With no TypeOK, v's shape comes from Init alone, so the longer tuple Next builds is
-\* outside warpspec's encoding: TLC passes with 2 distinct states, warpspec stops with
-\* encoding_overflow, which must never count as TLC's verdict
-EXTENDS Naturals, Sequences
-VARIABLE v
-Init == v = <<1>>
-Next == v = <<1>> /\ v' = <<1, 2>>
+\* With no TypeOK, x's range comes from Init and Next, and warpspec encodes it from 0 up, so
+\* the negative values Next counts down to are outside warpspec's encoding: TLC passes with
+\* 4 distinct states, warpspec stops with encoding_overflow, which must never count as TLC's
+\* verdict
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = IF x > -3 THEN x - 1 ELSE x
 Inv == TRUE
-Spec == Init /\ [][Next]_v
+Spec == Init /\ [][Next]_x
 ====

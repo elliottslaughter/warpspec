@@ -323,13 +323,18 @@ impl Lasso {
     }
 }
 
-fn atom_error<P: Spec>(base: usize, code: u64) -> Result<()> {
+/// Stops the run where evaluating the liveness atom `code` names failed, `initial` where an
+/// initial state raised it. TLC reports that in a PROPERTY's initial predicate while computing
+/// the initial states (exit 75), and in any other atom with an exception of its own
+fn atom_error<P: Spec>(base: usize, code: u64, initial: bool) -> Result<()> {
     if code != ctl::NONE && code != 0 {
         let name = P::meta().live.atom_names
             .get(base + code as usize - 1)
             .copied()
             .unwrap_or("?");
-        bail!("checker error: error evaluating liveness atom {name}");
+        let init_pred = P::meta().live.init.iter().any(|&(_, a)| base == 0 && u64::from(a) + 1 == u64::from(code));
+        let on = if initial && init_pred { crate::generated::INIT_SUFFIX } else { "" };
+        bail!("checker error: error evaluating liveness atom {name}{on}");
     }
 
     Ok(())
@@ -525,7 +530,7 @@ pub fn run<P: Spec, D: Dev>(
     let err = if pruned != 0 { c[ctl::ERR] | crate::fairstep::ERR_INVARIANT } else { c[ctl::ERR] };
     check::<P>(mask_deadlock(err, deadlock), first_failure(inv_code(c[ctl::INV]), pruned))?;
     if c[ctl::STATE_ERR] != ctl::NONE {
-        atom_error::<P>(0, firsts::<P>(0, checks).state)?;
+        atom_error::<P>(0, firsts::<P>(0, checks).state, true)?;
     }
     tot.distinct = c[ctl::STATES];
     let report = |tot: &Totals, status: Value, edges: u64, live: Option<(f64, f64, u64, Value)>| {
@@ -599,12 +604,12 @@ pub fn run<P: Spec, D: Dev>(
                     ));
                 }
                 Some((k, false)) => {
-                    atom_error::<P>(P::meta().live.state_atoms, u64::from(P::meta().live.action[k].1) + 1)?;
+                    atom_error::<P>(P::meta().live.state_atoms, u64::from(P::meta().live.action[k].1) + 1, false)?;
                 }
                 None => {}
             }
-            atom_error::<P>(P::meta().live.state_atoms, f.step)?;
-            atom_error::<P>(0, f.state)?;
+            atom_error::<P>(P::meta().live.state_atoms, f.step, false)?;
+            atom_error::<P>(0, f.state, false)?;
             bail!(
                 "checker error: the liveness sweeps found a failure at depth {} that the ordered search did not",
                 tot.depth

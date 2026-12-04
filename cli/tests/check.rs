@@ -363,6 +363,71 @@ fn a_level_that_already_failed_writes_no_spill_file() {
     assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
 }
 
+/// A guard of 1500 conjuncts nests the model's IR 1500 deep, which lowering, compiling,
+/// cloning and dropping it recurse through; none of that may run on a main thread, whose
+/// stack here is 1 MiB, Windows' default, in the CLI or in the runner, nor may the trace's
+/// compile. A main thread doing any of it overflows there, while the CLI's argument parsing,
+/// which a debug build gives larger frames, still fits
+#[cfg(unix)]
+#[test]
+fn a_deeply_nested_model_checks_and_traces_on_a_small_main_stack() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    // `% (k + 7) # k + 5` keeps each conjunct runtime-valued, so the generator folds none
+    let guard: String = (1..=1500)
+        .map(|k| format!("        /\\ (x * {k} + y) % {} # {}\n", k + 7, k + 5))
+        .collect();
+    let spec = dir.path().join("DeepGuard.tla");
+    std::fs::write(
+        &spec,
+        format!(
+            "---- MODULE DeepGuard ----\nEXTENDS Naturals\nVARIABLES x, y\n\
+             Init == x = 0 /\\ y = 0\nNext ==\n{guard}        \
+             /\\ x' = (x + 1) % 3\n        /\\ y' = (y + x) % 5\n\
+             Small == x + y < 3\n====\n"
+        ),
+    )
+    .expect("write the spec");
+    std::fs::write(
+        dir.path().join("DeepGuard.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Small\n",
+    )
+    .expect("write the cfg");
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.arg("check")
+        .arg(&spec)
+        .args(["--cpu", "--cpu-backend", "jit", "--threads", "1", "--json"])
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .env("WARPSPEC_GEN", generator())
+        .current_dir(repo());
+    // SAFETY: setrlimit is a plain system call, safe between fork and exec
+    unsafe {
+        cmd.pre_exec(|| {
+            // the main thread's stack is RLIMIT_STACK at exec, and the CLI's children
+            // inherit it
+            let small = libc::rlimit {
+                rlim_cur: 1 << 20,
+                rlim_max: 1 << 20,
+            };
+            libc::setrlimit(libc::RLIMIT_STACK, &small);
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(v["result"], "violation", "{v}");
+    assert_eq!(v["violation"]["property"], "Small", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(3), "{v}");
+    assert_eq!(
+        v["trace"][2]["vars"],
+        serde_json::json!({"x": 2, "y": 1}),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_level_waiting_on_a_full_table_ends_promptly() {
     // most of the level waits for room in the table, and the states that wait are checked
@@ -863,10 +928,213 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
     ]);
     assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
     assert!(
-        stdout(&out).contains("Error: Evaluating invariant Inv failed."),
+        stdout(&out).contains("Error: Evaluating invariant Inv failed on an initial state."),
         "{}",
         stdout(&out)
     );
+}
+
+/// Generator gaps found against TLC, each now checked as TLC checks it: IF over a singleton
+/// literal set, unions of runtime records, Init values of differing shapes, Init's evaluation
+/// errors, `[j \in 1..n |-> e]` past a word, `<-` with a built-in constant, a PROPERTY or
+/// INVARIANT that is a constant, EXCEPT and SelectSeq over empty or enum-typed functions,
+/// `:>` and `@@` with runtime keys, set operations mixing model values with integers, Bags'
+/// IsABag as TLC's Java computes it, on records and functions over runtime sets too, ENABLED
+/// of an operator argument or a LET in an instance, sequences of tuples checked by index, a
+/// SPECIFICATION over no variables, without Init or that is a constant, a function over a
+/// domain Next has not widened yet applied to a runtime value, a cfg `<-` of a defined
+/// INVARIANT or PROPERTY, an invariant that is no Boolean or fails on an initial state, even one
+/// a CONSTRAINT prunes, and `\o` of sequences whose joined elements need a wider word. The
+/// verdict and a pass's counts are TLC's, read from specs/regress/manifest.json, whose TLC
+/// logs are under results/tlc/regress
+#[test]
+fn generator_parity_fixtures_match_tlc() {
+    const MODULES: &[&str] = &[
+        "IfRecordSingleton",
+        "IfIntSingleton",
+        "GrowFixpoint",
+        "SetMapImages",
+        "UnionOverflow",
+        "ShapeTupLonger",
+        "ShapeTupShorter",
+        "ShapeTupBool",
+        "ShapeTupEmpty",
+        "ShapeRecFields",
+        "ShapeTupAppend",
+        "InitTailEmpty",
+        "InitAssertFails",
+        "HeadTailUnreached",
+        "FuncLitWide",
+        "FuncLitRuntimeN",
+        "FuncLitRuntimeTyped",
+        "SubstFalse",
+        "SubstFalseUnused",
+        "SubstBuiltin",
+        "PropConst",
+        "PropConstFalse",
+        "InvConstFalse",
+        "EmptyExcept",
+        "EmptySelect",
+        "SelectSeqTuple",
+        "EmptyEnumOps",
+        "EnumSelect",
+        "FunMerge",
+        "FunMergeOver",
+        "SetMinusModel",
+        "ConcatEnum",
+        "BagsOverride",
+        "EnabledInstanceArg",
+        "EnabledInstanceTlc",
+        "SeqTupleInv",
+        "StatelessInit",
+        "StatelessSpec",
+        "SpecWithoutInit",
+        "EmptyDomainApply",
+        "EnabledLetScope",
+        "CfgConstOverride",
+        "CfgInvUndefined",
+        "ConcatWidenWord",
+        "SelectorFn",
+        "SelectorLambda",
+        "SelectorChain",
+        "SelectorBadChain",
+        "StatelessProperty",
+        "BagNonFunction",
+        "BagValue",
+        "InvNotBoolean",
+        "ConstPropError",
+        "InitInvariantError",
+        "CfgOverrideDefined",
+        "StatelessSpecValue",
+        "StatelessSpecError",
+        "StatelessSpecDiv",
+        "ConcatCutCap",
+        "ConcatTwoPacked",
+        "BagRuntime",
+        "BagSparse",
+        "BagVarRecord",
+        "VarRecordDomain",
+        "InvRuntimeNotBoolean",
+        "InitPrunedInvError",
+    ];
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo().join("specs/regress/manifest.json")).expect("manifest"),
+    )
+    .expect("manifest json");
+    let mut models = Vec::new();
+    for m in MODULES {
+        let path = format!("specs/regress/{m}.tla");
+        let entry = manifest["modules"]
+            .as_array()
+            .expect("modules")
+            .iter()
+            .find(|e| e["path"] == path.as_str())
+            .unwrap_or_else(|| panic!("{path} is in the manifest"));
+        for model in entry["models"].as_array().expect("models") {
+            models.push((path.clone(), model.clone()));
+        }
+    }
+    // each check spends most of its time starting up, so they run side by side
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = models
+            .iter()
+            .map(|(spec, model)| {
+                scope.spawn(move || {
+                    let cfg = model["path"].as_str().expect("cfg");
+                    let out = run(&["check", spec, cfg, "--cpu", "--json"]);
+                    let v = json(&out);
+                    let result = model["result"].as_str().expect("result");
+                    let code = out.status.code();
+                    let fine = match result {
+                        "success" => {
+                            let want = (
+                                model["distinctStates"].as_u64().expect("distinct"),
+                                model["totalStates"].as_u64().expect("total"),
+                                model["stateDepth"].as_u64().expect("depth"),
+                            );
+                            code == Some(0) && counts(&v) == want
+                        }
+                        "evaluation error" => code == Some(75) && v["result"] == "error",
+                        "config error" => code == Some(151),
+                        "initial property failure" => code == Some(13),
+                        r => {
+                            let inv = r.strip_prefix("safety failure: ").expect("a verdict");
+                            code == Some(12) && v["violation"]["property"] == inv
+                        }
+                    };
+                    (!fine).then(|| format!("{cfg}: TLC {result}, warpspec {code:?} {v}"))
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .filter_map(|r| r.join().expect("a check"))
+            .collect()
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// An invariant whose evaluation fails on an initial state is TLC's error computing the
+/// initial states, exit 75, which the runner tells without a trace: under --no-trace, and
+/// under a --trace-limit too small to hold the initial states
+#[test]
+fn an_initial_states_invariant_error_needs_no_trace() {
+    for extra in [
+        &[][..],
+        &["--no-trace"],
+        &["--trace-limit", "1"],
+        &["--dfid", "5"],
+    ] {
+        let mut args = vec![
+            "check",
+            "specs/regress/InitInvariantError.tla",
+            "specs/regress/InitInvariantError.cfg",
+            "--cpu",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{extra:?}: {v}");
+        assert_eq!(v["error"]["invariant"], "Inv", "{extra:?}: {v}");
+        assert_eq!(
+            v["error"]["message"], "Error: Evaluating invariant Inv failed on an initial state.",
+            "{extra:?}: {v}"
+        );
+    }
+}
+
+/// Subexpression selectors evaluate as TLC evaluates them: Selectors holds with TLC's counts,
+/// and SelectorsViolated breaks `Q!(3)` on TLC's trace, x = 0, 2, 4
+#[test]
+fn subexpression_selectors_match_tlc() {
+    let out = run(&[
+        "check",
+        "specs/regress/Selectors.tla",
+        "specs/regress/Selectors.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+    assert_eq!(counts(&v), (5, 11, 3), "{v}");
+    let out = run(&[
+        "check",
+        "specs/regress/SelectorsViolated.tla",
+        "specs/regress/SelectorsViolated.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    let xs: Vec<&str> = v["trace"]
+        .as_array()
+        .expect("a trace")
+        .iter()
+        .map(|s| s["tla"]["x"].as_str().expect("x"))
+        .collect();
+    assert_eq!(xs, ["0", "2", "4"], "{v}");
 }
 
 /// The VIEW fails on Init's second state (ViewEvalErrorInit), or on its first, so that no
@@ -2124,7 +2392,7 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
     assert!(Path::new(msl).exists() && m["layout"].is_null(), "{m}");
     assert_eq!(
         m["layout_error"],
-        "variable x: a sequence of up to 65537 elements, past the 65536 a state can hold",
+        "variable x: a sequence of up to 65538 elements, past the 65536 a state can hold",
         "{m}"
     );
 
@@ -6094,7 +6362,8 @@ fn simulate_follows_tlcs_simulator_at_its_edges() {
         "{text}"
     );
 
-    // an error evaluating an invariant prints the behavior that leads to it
+    // an error evaluating an invariant prints the behavior that leads to it; on an initial
+    // state it is TLC's error computing initial states, 75 (TLC's simulator exits 255)
     let eval = run(&[
         "check",
         "specs/regress/SearchOrder.tla",
@@ -6105,7 +6374,7 @@ fn simulate_follows_tlcs_simulator_at_its_edges() {
         "--cpu",
     ]);
     let text = stdout(&eval);
-    assert_eq!(eval.status.code(), Some(76), "{text}");
+    assert_eq!(eval.status.code(), Some(75), "{text}");
     assert_eq!(
         text.matches("Evaluating invariant InvEmptyBound failed")
             .count(),
@@ -7471,8 +7740,9 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
     };
     let cases = [
         case("FloorDiv", "FloorDiv", "ok", 0, None, Some((90, 180, 1))),
-        // TLC's % stops on a divisor that is not positive
-        case("FloorDiv", "FloorDivModErr", "error", 76, None, None),
+        // TLC's % stops on a divisor that is not positive, here while computing the initial
+        // states
+        case("FloorDiv", "FloorDivModErr", "error", 75, None, None),
         case(
             "NegLiteral",
             "NegLiteral",

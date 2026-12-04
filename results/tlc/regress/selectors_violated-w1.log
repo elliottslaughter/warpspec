@@ -1,0 +1,45 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 11 and seed 1110741928593388217 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1998222] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/SelectorsViolated.tla
+Parsing file <repo>/specs/regress/SelectorsBase.tla
+Parsing file /tmp/tlc-482162010052898494/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-482162010052898494/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-482162010052898494/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <repo>/specs/regress/SelectorsM.tla
+Parsing file /tmp/tlc-482162010052898494/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-482162010052898494/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-482162010052898494/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-482162010052898494/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module SelectorsBase
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module SelectorsM
+Semantic processing of module SelectorsViolated
+Linting of module SelectorsBase
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module SelectorsM
+Linting of module SelectorsViolated
+Starting... (2026-12-04 00:31:39)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 00:31:40.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 8, col 27 to line 8, col 42 of module SelectorsViolated>
+x = 2
+
+State 3: <Next line 8, col 27 to line 8, col 42 of module SelectorsViolated>
+x = 4
+
+7 states generated, 5 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 01s at (2026-12-04 00:31:40)
+Trace exploration spec path: <repo>/specs/regress/SelectorsViolated_TTrace_1796365899.tla

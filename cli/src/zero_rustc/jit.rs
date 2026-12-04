@@ -106,8 +106,9 @@ fn module(src: &str, description: &Path) -> Result<Module> {
     warpspec_lir::rust::lower_checking_pruned(src).map_err(|b| eyre!("lower the model: {b}"))
 }
 
-/// The stack lowering and compiling run on: they recurse as deeply as the model's expressions
-/// nest, which a large model takes past a main thread's stack (1 MiB on Windows)
+/// The stack lowering, compiling, cloning and dropping a model's IR run on: they recurse as
+/// deeply as the model's expressions nest, which a large model takes past a main thread's stack
+/// (8 MiB on Linux by default, 1 MiB on Windows)
 const COMPILE_STACK: usize = 256 << 20;
 
 /// Runs `f` on a thread with `COMPILE_STACK` bytes of stack
@@ -131,19 +132,17 @@ struct Built {
     hosts: Hosts,
 }
 
-/// Lowers and compiles the generated model `src`, on a thread with room for a large model
+/// Lowers and compiles the generated model `src`; callers run it under `on_big_stack`
 fn build(src: &str, description: &Path, desc: &Description) -> Result<Built> {
-    on_big_stack(|| {
-        let module = module(src, description)?;
-        let hosts = Hosts::new(&module, module.meta.runtime.then(runtime));
-        let compiled = CompiledModel::compile_in(&module, &hosts).map_err(|e| eyre!("{e}"))?;
-        let live = compile_live(&module, desc.meta.liveness.as_ref(), &hosts)?;
-        Ok(Built {
-            module,
-            compiled,
-            live,
-            hosts,
-        })
+    let module = module(src, description)?;
+    let hosts = Hosts::new(&module, module.meta.runtime.then(runtime));
+    let compiled = CompiledModel::compile_in(&module, &hosts).map_err(|e| eyre!("{e}"))?;
+    let live = compile_live(&module, desc.meta.liveness.as_ref(), &hosts)?;
+    Ok(Built {
+        module,
+        compiled,
+        live,
+        hosts,
     })
 }
 
@@ -273,12 +272,21 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let src = std::fs::read_to_string(model_rs)
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
-    let Built {
-        module,
-        compiled,
-        live,
-        hosts,
-    } = build(&src, description, &desc).wrap_err("compile the model with Cranelift")?;
+    // the decoders clone the module's functions, which recurses as deeply as compiling them
+    let (
+        Built {
+            module,
+            compiled,
+            live,
+            hosts,
+        },
+        pruned_trace,
+    ) = on_big_stack(|| {
+        let built = build(&src, description, &desc)?;
+        let pruned_trace = Decoder::new(&built.module);
+        Ok((built, pruned_trace))
+    })
+    .wrap_err("compile the model with Cranelift")?;
     check_codes(&module)?;
     let meta = &desc.meta;
     let (live, liveness): (Option<LiveModel>, *const LivenessTables) = match live {
@@ -313,7 +321,6 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     }));
     let pruned_checks = module.meta.pruned_checks;
     let init_codes = leak_u32s(&module.meta.init_pruned);
-    let pruned_trace = Decoder::new(&module);
     let jit: &'static JitModel = Box::leak(Box::new(JitModel {
         words: meta.words,
         entry: compiled.entry_points(),
@@ -638,6 +645,20 @@ fn emit_overflows(emit: EmitSuccessor, user: *mut c_void, n: u64) {
     }
 }
 
+/// The model's slot functions, compiled on the first call, or `None` when the model has none
+fn traced(m: &JitModel) -> Option<&TracedModel> {
+    m.traced
+        .get_or_init(|| {
+            // the first trace asks from a search or trace thread, whose stack a large model
+            // overflows as it would the main thread's
+            on_big_stack(|| {
+                TracedModel::compile_with(&m.module, &m.hosts).map_err(|e| eyre!("{e}"))
+            })
+            .ok()
+        })
+        .as_ref()
+}
+
 unsafe extern "C" fn traced_successors(
     ctx: *mut c_void,
     s: *const u64,
@@ -646,11 +667,7 @@ unsafe extern "C" fn traced_successors(
 ) -> u32 {
     let m = model(ctx);
     // a model without the slot functions, which no generator writes, fails the trace
-    let Some(traced) = m
-        .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
-        .as_ref()
-    else {
+    let Some(traced) = traced(m) else {
         return 1;
     };
     // SAFETY: the ABI passes one state
@@ -665,11 +682,7 @@ unsafe extern "C" fn traced_successors(
 unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     let m = model(ctx);
     // without the slot functions the overflow goes unnamed, as the ABI allows
-    let Some(traced) = m
-        .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
-        .as_ref()
-    else {
+    let Some(traced) = traced(m) else {
         return 0;
     };
     // SAFETY: the ABI passes one state
@@ -695,11 +708,7 @@ unsafe extern "C" fn traced_pruned(
     user: *mut c_void,
 ) -> u32 {
     let m = model(ctx);
-    let Some(traced) = m
-        .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
-        .as_ref()
-    else {
+    let Some(traced) = traced(m) else {
         return 1;
     };
     // SAFETY: the ABI passes one state
@@ -959,8 +968,11 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
     let src = std::fs::read_to_string(&files.rust)
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
     let desc = Description::read(&files.description)?;
-    let built = build(&src, &files.description, &desc)?;
-    check_codes(&built.module)?;
+    on_big_stack(|| {
+        let built = build(&src, &files.description, &desc)?;
+        check_codes(&built.module)
+        // `built` drops here, where dropping its module recurses as deeply as building it did
+    })?;
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing
         let _ = std::fs::write(&marker, stamp);

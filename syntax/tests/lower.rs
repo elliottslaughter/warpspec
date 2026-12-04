@@ -443,6 +443,181 @@ Qualified == I!Op /\ I!J!Op(1) /\ P(1)!Op(2) /\ D!2 /\ T!:
     );
 }
 
+/// A selector is an application of the selection's definition, defined after the
+/// definition it selects from: its parameters are the definition's, then the bound names
+/// `!@` or `!(args)` instantiates and each label's, and its body is the selected
+/// subexpression, through parentheses and labels
+#[test]
+fn selectors_define_their_selections() {
+    let m = lower_src(
+        r#"---- MODULE Sel ----
+VARIABLE x
+Q == \A k \in 0..4 : k + x >= 2
+Lbl == /\ x >= 0
+       /\ \A y \in 0..2 : mid(y) :: y + x >= y
+Ar == (x + 3) * 2
+Step(d) == x' = x + d
+Use(F(_), v) == F(v)
+A == Q!(2)
+B == Use(Q!@, 3)
+C == Lbl!mid(7)
+D == Ar!<<!>> + Ar!:
+E == Step(1)!>>!<<
+===="#,
+    );
+    assert_eq!(
+        names(&m),
+        [
+            "Q",
+            "Q!@",
+            "Lbl",
+            "Lbl!mid",
+            "Ar",
+            "Ar!<<!>>",
+            "Ar!:",
+            "Step",
+            "Step!>>!<<",
+            "Use",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E"
+        ]
+    );
+    let sel = |n: &str, params: &[&str], body: Ast| {
+        let d = def(&m, n);
+        assert_eq!(d.params, params, "{n}");
+        assert_eq!(d.op_arity, vec![0; params.len()], "{n}");
+        assert_eq!(d.body, body, "{n}");
+    };
+    sel("Q!@", &["k"], bin(">=", bin("+", id("k"), id("x")), num(2)));
+    sel(
+        "Lbl!mid",
+        &["y"],
+        bin(">=", bin("+", id("y"), id("x")), id("y")),
+    );
+    sel("Ar!<<!>>", &[], num(3));
+    sel("Ar!:", &[], bin("*", bin("+", id("x"), num(3)), num(2)));
+    sel("Step!>>!<<", &["d"], id("x"));
+    assert_eq!(*body(&m, "A"), apply("Q!@", vec![num(2)]));
+    // as an operator argument the selection is passed by name, as a LAMBDA would be
+    assert_eq!(*body(&m, "B"), apply("Use", vec![id("Q!@"), num(3)]));
+    assert_eq!(*body(&m, "C"), apply("Lbl!mid", vec![num(7)]));
+    assert_eq!(*body(&m, "D"), bin("+", id("Ar!<<!>>"), id("Ar!:")));
+    assert_eq!(*body(&m, "E"), apply("Step!>>!<<", vec![num(1)]));
+}
+
+/// A selection inside a LET keeps the LET's definitions around it, a selection ending at a
+/// LET definition applies it to its parameters, and a LET definition's own selections are
+/// LET definitions after it
+#[test]
+fn selections_in_and_of_let_definitions() {
+    let m = lower_src(
+        r#"---- MODULE SelLet ----
+VARIABLE x
+L == LET t == x * 2
+         G(b) == b + t
+     IN  lab :: t + G(1)
+C == CASE x = 0 -> 10 [] OTHER -> 30
+Use == L!:!G(5) + L!lab + C!2!2
+Inner == LET H == /\ x > 0
+                  /\ x < 9
+         IN  H!2
+===="#,
+    );
+    let lets = || {
+        vec![
+            plain("t", bin("*", id("x"), num(2))),
+            Rc::new(Def {
+                name: "G".to_owned(),
+                params: vec!["b".to_owned()],
+                op_arity: vec![0],
+                body: bin("+", id("b"), id("t")),
+            }),
+        ]
+    };
+    let g = def(&m, "L!:!G");
+    assert_eq!(g.params, ["b"]);
+    assert_eq!(
+        g.body,
+        Ast::Let(lets(), Box::new(apply("G", vec![id("b")])))
+    );
+    let lab = def(&m, "L!lab");
+    assert!(lab.params.is_empty());
+    assert_eq!(
+        lab.body,
+        Ast::Let(
+            lets(),
+            Box::new(bin("+", id("t"), apply("G", vec![num(1)])))
+        )
+    );
+    assert_eq!(*body(&m, "C!2!2"), num(30));
+    assert_eq!(
+        *body(&m, "Use"),
+        bin(
+            "+",
+            bin("+", apply("L!:!G", vec![num(5)]), id("L!lab")),
+            id("C!2!2")
+        )
+    );
+    assert_eq!(
+        *body(&m, "Inner"),
+        Ast::Let(
+            vec![
+                plain(
+                    "H",
+                    Ast::And(vec![bin(">", id("x"), num(0)), bin("<", id("x"), num(9))])
+                ),
+                plain("H!2", bin("<", id("x"), num(9))),
+            ],
+            Box::new(id("H!2"))
+        )
+    );
+}
+
+/// `I!P(3)!lab` reads the selection the instantiated module defines, for the selectors of
+/// the modules lowered together, which the INSTANCE renames and substitutes as any other
+#[test]
+fn selections_through_an_instance_are_substituted() {
+    let outer = warpspec_syntax::parse(
+        "Outer",
+        r#"---- MODULE Outer ----
+VARIABLE c
+I == INSTANCE Inner WITH y <- c + 1
+Use == I!P(3)!lab
+===="#,
+    )
+    .unwrap();
+    let inner = warpspec_syntax::parse(
+        "Inner",
+        r#"---- MODULE Inner ----
+VARIABLE y
+P(a) == /\ a > 0
+        /\ lab :: y + a > 2
+===="#,
+    )
+    .unwrap();
+    let selections = lower::Selections::of(&outer).unwrap();
+    let lowered_outer = lower::lower_selecting(&outer, &selections).unwrap();
+    assert_eq!(*body(&lowered_outer, "Use"), apply("I!P!lab", vec![num(3)]));
+    // lowered alone, the instantiated module defines no selection
+    assert_eq!(names(&lower::lower(&inner).unwrap()), ["P"]);
+    let lowered_inner = lower::lower_selecting(&inner, &selections).unwrap();
+    assert_eq!(names(&lowered_inner), ["P", "P!lab"]);
+    let x = lower::expand(
+        &lowered_outer.instances[0],
+        std::slice::from_ref(&lowered_inner),
+    )
+    .unwrap();
+    assert_eq!(names_of(&x), ["I!__sub_y", "I!P", "I!P!lab"]);
+    assert_eq!(x.defs[2].params, ["a"]);
+    assert_eq!(
+        x.defs[2].body,
+        bin(">", bin("+", id("I!__sub_y"), id("a")), num(2))
+    );
+}
+
 /// `a + b` and `-a` are TLA+'s and the standard modules' operators; applying a symbol the
 /// module binds (a definition or constant, here or in an enclosing module, an operator
 /// parameter or a LET definition) calls it

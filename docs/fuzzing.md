@@ -55,8 +55,9 @@ The adapter replaces any `CHECK_DEADLOCK` line with `CHECK_DEADLOCK FALSE`, beca
 | deadlock | 11 | `counterexample` |
 | invariant or `[]P` property violated | 12 | `counterexample` |
 | temporal, initial-state or action property violated | 13 | `counterexample` |
-| an invariant whose evaluation failed | 76 | `fail` (spec_eval) |
+| an invariant whose evaluation failed | 76, or 75 on an initial state | `fail` (spec_eval) |
 | `view_evaluation`: the cfg's VIEW failed to evaluate on an initial state | 75 | `fail` |
+| `init_evaluation`: computing the initial states, or a constant-level INVARIANT or PROPERTY, raised an error TLC raises too | 75 | `fail` |
 | a spec SANY rejects, or a cfg TLC rejects (`error.kind` `spec` or `config`) | 150 or 151 | `fail` |
 | `encoding_overflow`: a successor value outside the state encoding, or an action whose evaluation failed; or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
 | refused: generation error, full table | 1 | `crash`: never compared |

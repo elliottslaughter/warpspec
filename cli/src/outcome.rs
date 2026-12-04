@@ -124,11 +124,18 @@ pub enum EvalError {
     Assumption(String),
     /// Evaluating the named invariant raised an error, such as a failed Assert
     Invariant(String),
+    /// Evaluating the named invariant raised an error on an initial state, which TLC raises
+    /// while it still computes the initial states (TLC's exit 75), as the one-state trace
+    /// to it shows
+    InitInvariant(String),
     /// A value fell outside the state encoding, or an action's evaluation failed before its
     /// guards were checked
     EncodingOverflow(OverflowSite),
     /// Evaluating the cfg's VIEW on an initial state failed (TLC's exit 75)
     InitView,
+    /// Computing the initial states raised an error TLC raises there too, such as
+    /// `Tail(<<>>)`, before any initial state (TLC's exit 75)
+    Init(String),
     /// `--tlc-ints`: an error of TLC's 32-bit integer arithmetic, such as an overflow
     Int { at: OverflowAt, error: IntError },
     /// `--tlc-ints`: a numeral outside TLC's 32-bit integers, which TLC fails on before it
@@ -403,7 +410,10 @@ impl Verdict {
             ) => 76,
             // TLC's exit for an error raised while computing a successor or its fingerprint
             Self::Error(
-                EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView,
+                EvalError::EncodingOverflow(OverflowSite::Next { .. })
+                | EvalError::InitView
+                | EvalError::Init(_)
+                | EvalError::InitInvariant(_),
             ) => 75,
             Self::Error(EvalError::Int { at, .. }) => match at {
                 OverflowAt::Init | OverflowAt::Invariant { initial: true, .. } => 75,
@@ -583,6 +593,10 @@ pub fn parse_generator_failure(stderr: &str, status: Option<i32>) -> Verdict {
     // `ASSUME at <where>: why` when TLC requires every ASSUME to evaluate
     if msg.starts_with("Assumption ") || msg.starts_with("ASSUME ") {
         return Verdict::Error(EvalError::Assumption(msg));
+    }
+    // compile_staged in gen/src/main.rs (`INIT_EVAL_ERROR`)
+    if msg.starts_with("Evaluating the initial states failed") {
+        return Verdict::Error(EvalError::Init(msg));
     }
 
     let hint = if msg.contains("not found") && msg.contains("module") {
@@ -851,7 +865,7 @@ fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
     let violation = raw.and_then(|v| v.get("violation"));
     let field = |k: &str| violation.and_then(|v| v.get(k)).and_then(Value::as_str);
     match e {
-        EvalError::Invariant(n) => {
+        EvalError::Invariant(n) | EvalError::InitInvariant(n) => {
             field("kind") == Some("invariant evaluation error") && field("name") == Some(n.as_str())
         }
         EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => {
@@ -863,6 +877,7 @@ fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
         }
         EvalError::Assumption(_)
         | EvalError::InitView
+        | EvalError::Init(_)
         | EvalError::Int { .. }
         | EvalError::NumberTooBig { .. } => false,
     }
@@ -1075,6 +1090,8 @@ const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --
 enum CheckerError {
     Violated(String),
     EvalError(String),
+    /// An invariant's evaluation error an initial state raised
+    InitEvalError(String),
     Overflow(OverflowSite),
     InitView,
     Deadlock,
@@ -1090,9 +1107,15 @@ fn parse_errors(errs: &str) -> Vec<CheckerError> {
         let e = if let Some(n) = part.strip_prefix("invariant violated: ") {
             CheckerError::Violated(n.to_string())
         } else if let Some(n) = part.strip_prefix("error evaluating invariant ") {
-            CheckerError::EvalError(n.to_string())
+            match n.strip_suffix(tla_gpu_host::generated::INIT_SUFFIX) {
+                Some(n) => CheckerError::InitEvalError(n.to_string()),
+                None => CheckerError::EvalError(n.to_string()),
+            }
         } else if let Some(n) = part.strip_prefix("error evaluating liveness atom ") {
-            CheckerError::EvalError(n.to_string())
+            match n.strip_suffix(tla_gpu_host::generated::INIT_SUFFIX) {
+                Some(n) => CheckerError::InitEvalError(n.to_string()),
+                None => CheckerError::EvalError(n.to_string()),
+            }
         } else if let Some(n) = part.strip_prefix("encoding overflow in invariant ") {
             CheckerError::Overflow(OverflowSite::Invariant(n.to_string()))
         } else if part == tla_gpu_host::generated::INIT_VIEW_ERROR {
@@ -1137,6 +1160,11 @@ fn checker_errors(errs: &str) -> Verdict {
     if let Some(CheckerError::EvalError(n)) = find(|e| matches!(e, CheckerError::EvalError(_))) {
         return Verdict::Error(EvalError::Invariant(n.clone()));
     }
+    if let Some(CheckerError::InitEvalError(n)) =
+        find(|e| matches!(e, CheckerError::InitEvalError(_)))
+    {
+        return Verdict::Error(EvalError::InitInvariant(n.clone()));
+    }
     // the initial states hold no deeper error, and the run stops once they are checked
     if find(|e| matches!(e, CheckerError::InitView)).is_some() {
         return Verdict::Error(EvalError::InitView);
@@ -1173,6 +1201,7 @@ pub fn level_failures(stderr: &str) -> Vec<Verdict> {
         .filter_map(|e| match e {
             CheckerError::Violated(property) => Some(Verdict::Violated { property }),
             CheckerError::EvalError(n) => Some(Verdict::Error(EvalError::Invariant(n))),
+            CheckerError::InitEvalError(n) => Some(Verdict::Error(EvalError::InitInvariant(n))),
             CheckerError::Overflow(n) => Some(Verdict::Error(EvalError::EncodingOverflow(n))),
             CheckerError::InitView => Some(Verdict::Error(EvalError::InitView)),
             CheckerError::Deadlock => Some(Verdict::Deadlock),

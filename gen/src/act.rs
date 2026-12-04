@@ -11,7 +11,7 @@
 use crate::cv::{CV, EVAL_ERROR, R};
 use crate::stage::{
     Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Fresh, Gen, Kind, Level, SetX, V, bind,
-    is_fresh, lookup,
+    bound_before_enabled, is_fresh, lookup,
 };
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -787,7 +787,20 @@ impl<'a> Gen<'a> {
     fn enumerate_ident(&self, e: &'a Ast, n: &'a str, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         if let Some(Bind::Lazy(a, e2)) = lookup(env, n) {
             let e2 = e2.clone();
-            return self.enumerate_in(a, &e2, br);
+            if !bound_before_enabled(env, n, &br) {
+                return self.enumerate(a, &e2, br);
+            }
+            // TLC substitutes into a LET or argument written outside the ENABLED before the
+            // ENABLED sees it, primes included, so `LET d == A IN ENABLED d` and `B(A)` with
+            // `B(d) == ENABLED d` in an instance prime the substitutes, while `ENABLED A`
+            // stated there, or a LET written inside it, primes the instance's own variables
+            let mut br = br;
+            let was = br.fresh.take();
+            let mut out = self.enumerate(a, &e2, br)?;
+            for b in &mut out {
+                b.fresh = was.clone();
+            }
+            return Ok(out);
         }
         if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) {
             let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
@@ -1277,9 +1290,21 @@ impl<'a> Gen<'a> {
         self.defs.get(n).copied().filter(|d| d.params.is_empty())
     }
 
+    /// The definition an INVARIANT, PROPERTY or constraint of the cfg names: the one a `<-`
+    /// puts in place of that name, constant or definition, which TLC checks under the name,
+    /// else the definition of that name
+    pub fn cfg_def(&self, n: &str) -> Option<&'a Def> {
+        self.subst
+            .get(n)
+            .and_then(|r| self.defs.get(r.as_str()))
+            .or_else(|| self.defs.get(n))
+            .copied()
+    }
+
     /// Init and Next from the cfg's SPECIFICATION `Init /\ [][Next]_v /\ ...`, and its
-    /// fairness conjuncts; several state predicates are conjoined into one Init
-    pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast, Vec<&'a Ast>)> {
+    /// fairness conjuncts; several state predicates are conjoined into one Init, and none
+    /// leaves Init out, which TLC refuses only when the spec has variables
+    pub fn spec_parts(&self, spec: &str) -> R<(Option<&'a Ast>, &'a Ast, Vec<&'a Ast>)> {
         let d = self
             .spec_def(spec)
             .ok_or_else(|| format!("no definition {spec} without parameters"))?;
@@ -1349,11 +1374,13 @@ impl<'a> Gen<'a> {
             }
         }
         walk(self, &d.body, &mut inits, &mut next, &mut fair)?;
-        let init: &'a Ast = match inits.len() {
-            0 => return Err("SPECIFICATION has no Init".into()),
-            1 => inits[0],
+        let init: Option<&'a Ast> = match inits.len() {
+            0 => None,
+            1 => Some(inits[0]),
             // the generator runs once per model, so leaking the joined Init is free
-            _ => Box::leak(Box::new(Ast::And(inits.into_iter().cloned().collect()))),
+            _ => Some(Box::leak(Box::new(Ast::And(
+                inits.into_iter().cloned().collect(),
+            )))),
         };
         Ok((
             init,

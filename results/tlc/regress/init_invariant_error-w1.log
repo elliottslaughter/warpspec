@@ -1,0 +1,46 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 97 and seed 5824587342512409032 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 3795075] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/InitInvariantError.tla
+Parsing file /tmp/tlc-252530009067770437/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-252530009067770437/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-252530009067770437/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-252530009067770437/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-252530009067770437/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-252530009067770437/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-252530009067770437/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module InitInvariantError
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module InitInvariantError
+Starting... (2026-12-04 02:09:05)
+Computing initial states...
+Error: Attempted to access index 0 of tuple
+<<>>
+which is out of bounds.
+While working on the initial state:
+x = 0
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 4, column 9 to line 4, column 18 in InitInvariantError
+1. Line 6, column 8 to line 6, column 25 in InitInvariantError
+2. Line 6, column 8 to line 6, column 21 in InitInvariantError
+3. Line 6, column 12 to line 6, column 20 in InitInvariantError
+4. Line 6, column 13 to line 6, column 16 in InitInvariantError
+
+
+Reason:
+Attempted to access index 0 of tuple
+<<>>
+which is out of bounds.
+2 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-04 02:09:06)

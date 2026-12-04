@@ -236,6 +236,31 @@ fn every_kind_of_report_matches_the_schema() {
         "error",
     );
     assert_eq!(assume["error"]["kind"], "assumption");
+    // an error computing the initial states, and one evaluating an invariant on an initial
+    // state, which TLC raises while it still computes them
+    let init = check(
+        &v,
+        &[
+            "specs/regress/InitTailEmpty.tla",
+            "specs/regress/InitTailEmpty.cfg",
+            "--cpu",
+        ],
+        75,
+        "error",
+    );
+    assert_eq!(init["error"]["kind"], "init_evaluation");
+    let init_inv = check(
+        &v,
+        &[
+            "specs/regress/InitInvariantError.tla",
+            "specs/regress/InitInvariantError.cfg",
+            "--cpu",
+        ],
+        75,
+        "error",
+    );
+    assert_eq!(init_inv["error"]["kind"], "evaluation");
+    assert_eq!(init_inv["error"]["invariant"], "Inv");
 
     // TLC's integer errors under --tlc-ints carry fields of their own
     let ints = "cli/tests/specs/tlc_ints";

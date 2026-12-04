@@ -173,8 +173,12 @@ fn pruned_checks(skips: &str, b: Blocker, model: &Model, src: Option<&Source>) -
         .init_pruned
         .iter()
         .filter_map(|(fail, _)| match *fail {
-            crate::InitFail::Invariant(i) => model.invariants.each.get(i).map(|v| v.name.as_str()),
-            crate::InitFail::Property(k) => model.live.inits.get(k).map(|(n, _)| n.as_str()),
+            crate::InitFail::Invariant { at, .. } => {
+                model.invariants.each.get(at).map(|v| v.name.as_str())
+            }
+            crate::InitFail::Property { at, .. } => {
+                model.live.inits.get(at).map(|(n, _)| n.as_str())
+            }
         });
     let mut checks: Vec<&str> = Vec::new();
     for n in on_successors.chain(on_init) {

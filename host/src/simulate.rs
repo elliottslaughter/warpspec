@@ -260,7 +260,7 @@ fn action_fault<P: Spec>(cur: &P::St, ex: &Expansion<P::St>, bits: &mut Vec<u64>
         return None;
     }
 
-    let error = |k: usize| Fault::Atom(liveness::atom_error::<P>(live.state_atoms, live.action[k].1 + 1).expect_err("a nonzero atom code is an error"));
+    let error = |k: usize| Fault::Atom(liveness::atom_error::<P>(live.state_atoms, live.action[k].1 + 1, false).expect_err("a nonzero atom code is an error"));
     for (j, t) in ex.kept.iter().enumerate() {
         bits.clear();
         bits.resize(live.step_atoms.div_ceil(64).max(1), 0);
@@ -550,7 +550,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         let mut bad = None;
         for s in P::init() {
             bits.fill(0);
-            liveness::atom_error::<P>(0, P::live_state(s, true, &mut bits))?;
+            liveness::atom_error::<P>(0, P::live_state(s, true, &mut bits), false)?;
             if let Some(k) = live.init.iter().position(|&(_, a)| !bit(&bits, a)) {
                 bad = Some((k, vec![*s], End::Kept));
                 break;
@@ -673,7 +673,8 @@ fn stopped<P: Spec>(err: u64, code: u32, states: Vec<P::St>, end: End, traced: b
         None => None,
     };
 
-    Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace, summary: Some(summary) })
+    // TLC's simulator stops on an initial state's error with a code of its own, 255
+    Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace, summary: Some(summary), initial: false })
 }
 
 // the tests run compiled-in generated models, which a sweep build leaves out

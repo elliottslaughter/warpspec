@@ -1315,7 +1315,13 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
         }
         Verdict::Violations { found, .. } => {
             for f in found.all() {
-                failure(out, &f.failure.verdict(), f.trace_text.as_deref(), dfid);
+                failure(
+                    out,
+                    &f.failure.verdict(),
+                    f.trace_text.as_deref(),
+                    dfid,
+                    &draft.notes,
+                );
                 if let Some(e) = &f.trace_error {
                     out.push(Msg::new(
                         CODE_GENERAL,
@@ -1345,7 +1351,7 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             Class::Info,
             report::describe(verdict),
         )),
-        v => failure(out, v, draft.trace_text.as_deref(), dfid),
+        v => failure(out, v, draft.trace_text.as_deref(), dfid, &draft.notes),
     }
     // TLC prints its own PrintT line for each counterexample file it wrote
     for w in &draft.trace_dumps {
@@ -1594,7 +1600,7 @@ fn finish(out: &mut Lines, clock: &Clock) {
 
 /// TLC's messages for one failure: what failed, then the counterexample in `trace_text`, the
 /// runner's TLC-format trace, when there is one
-fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
+fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool, notes: &[String]) {
     let steps = trace_text.map(steps).unwrap_or_default();
     // the state a runner prints inside its message when an initial state fails
     let initial = trace_text
@@ -1714,13 +1720,16 @@ fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
                     ),
                 ),
                 // TLC raises both while it computes a state, as a general error
-                EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView => {
+                EvalError::EncodingOverflow(OverflowSite::Next { .. })
+                | EvalError::InitView
+                | EvalError::Init(_)
+                | EvalError::InitInvariant(_) => {
                     let text = report::describe(v);
                     let text = text.strip_prefix("Error: ").unwrap_or(&text).to_string();
                     error(CODE_GENERAL, text)
                 }
             };
-            if let Some(h) = report::eval_hint(e) {
+            if let Some(h) = report::eval_hint(e, notes) {
                 msg.text.push_str(&format!("\nhint: {h}"));
             }
             out.push(msg);

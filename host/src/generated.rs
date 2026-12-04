@@ -356,11 +356,15 @@ pub struct Stopped {
     /// and counts, or the states a depth-first search counted, which TLC reports for it; a
     /// breadth-first search has no use for these once it stops
     pub summary: Option<Value>,
+    /// Whether an initial state raised the invariant's evaluation error, which TLC reports as
+    /// an error computing the initial states (exit 75) rather than evaluating the invariant
+    pub initial: bool,
 }
 
 impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inv = match self.cause {
+            Cause::Invariant { failure: failure @ InvFailure::EvalError(_), .. } if self.initial => format!("{failure}{INIT_SUFFIX}"),
             Cause::Invariant { failure, .. } => failure.to_string(),
             _ => String::new(),
         };
@@ -370,6 +374,26 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// What a checker error naming an invariant's evaluation error ends with when an initial
+/// state raised it
+pub const INIT_SUFFIX: &str = " on an initial state";
+
+/// Whether an initial state, kept or pruned, fails the invariant with code `code`. The
+/// initial states are checked before any other, so a run that stopped on an invariant one of
+/// them fails stopped on them
+pub(crate) fn fails_initially<P: Spec>(threads: usize, code: u32) -> bool {
+    exploring_again::<P, _>(threads, |_| {
+        crate::rt::set_thread_level(None);
+        crate::rt::set_level(0);
+        P::meta().init_pruned.contains(&code)
+            || P::init().iter().any(|s| {
+                let mut hit = false;
+                P::invariant_failures(s, &mut |c| hit |= c == code);
+                hit
+            })
+    })
+}
+
 /// The spec's errors a level can raise
 pub(crate) const SPEC_ERRORS: u64 = ERR_DEADLOCK | ERR_INVARIANT | ERR_ENCODING;
 
@@ -378,7 +402,7 @@ pub(crate) const SPEC_ERRORS: u64 = ERR_DEADLOCK | ERR_INVARIANT | ERR_ENCODING;
 /// and drops the spec's other errors, and a spec error stops the run as `Stopped`
 pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
     match Cause::of::<P>(err, inv)? {
-        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, summary: None })),
+        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, summary: None, initial: false })),
         None => check_err(err),
     }
 }
@@ -481,10 +505,16 @@ pub(crate) fn traced<P: Spec>(
     threads: usize,
 ) -> Result<Value> {
     let e = match res {
-        Err(e) if !t.no_trace => e,
+        Err(e) if e.is::<Stopped>() => e,
         other => return other,
     };
     let mut stop = e.downcast::<Stopped>()?;
+    if let Cause::Invariant { code, failure: InvFailure::EvalError(_) } = stop.cause {
+        stop.initial = fails_initially::<P>(threads, code);
+    }
+    if t.no_trace {
+        return Err(Report::new(stop));
+    }
     let inv = match stop.cause {
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,

@@ -1,0 +1,29 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 103 and seed -1284841309673784863 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 332003] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/CfgOverrideDefined.tla
+Parsing file /tmp/tlc-5576797116192177357/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-5576797116192177357/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-5576797116192177357/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-5576797116192177357/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-5576797116192177357/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-5576797116192177357/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-5576797116192177357/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module CfgOverrideDefined
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module CfgOverrideDefined
+Starting... (2026-12-04 02:43:31)
+Warning: The formula A is a state-level formula, but it was used as a PROPERTY (or PROPERTIES), where a temporal formula is typically expected. State-level formulas used as PROPERTY or PROPERTIES are only checked in the initial state. To verify that the formula A holds in all states of every behavior, use INVARIANT A instead. Alternatively, applying the "always" temporal operator ([]) to the state-level formula A changes it into a temporal formula, asserting that A holds in all states of every behavior. See https://explain.tlapl.us/invariants-and-properties for additional details.
+(Use the -nowarning option to disable this warning.)
+Computing initial states...
+Error: Property A is violated by the initial state:
+x = 0
+
+Finished in 00s at (2026-12-04 02:43:31)

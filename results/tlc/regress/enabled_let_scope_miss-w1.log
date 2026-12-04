@@ -1,0 +1,30 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 123 and seed 6462552119563528017 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 3789516] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/EnabledLetScope.tla
+Parsing file /tmp/tlc-13308250892285422118/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-13308250892285422118/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file <repo>/specs/regress/EnabledLetScopeInner.tla
+Parsing file /tmp/tlc-13308250892285422118/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-13308250892285422118/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-13308250892285422118/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-13308250892285422118/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-13308250892285422118/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module EnabledLetScopeInner
+Semantic processing of module EnabledLetScope
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module EnabledLetScopeInner
+Linting of module EnabledLetScope
+Starting... (2026-12-04 02:08:51)
+Computing initial states...
+Error: Invariant InvMiss is violated by the initial state:
+x = 1
+
+Finished in 00s at (2026-12-04 02:08:52)

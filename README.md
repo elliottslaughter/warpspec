@@ -156,13 +156,13 @@ Every `warpspec` process that uses the cache, such as a running check or `instal
 | 11 | Deadlock |
 | 12 | An invariant, or a `[]P` `PROPERTY`, violated |
 | 13 | A temporal `PROPERTY` violated, or a `PROPERTY` that fails in an initial state or on a step (`[][A]_v`, printed with a counterexample trace unless the failing step leads into a state a `CONSTRAINT` prunes) |
-| 75 | An error evaluating an action or computing a successor, including a value outside its inferred type |
-| 76 | An error evaluating an invariant |
+| 75 | An error evaluating Init or an action or computing a successor, including a value outside its inferred type, or an invariant on an initial state |
+| 76 | An error evaluating an invariant on a later state |
 | 150 | A spec SANY rejects, or a missing spec file |
 | 151 | A cfg TLC rejects: malformed, missing, or naming what the spec does not define |
 | 1 | Anything else that stopped the check: a usage error, an unsupported construct, a full table, a build failure |
 
-Four differences from TLC remain: a failed `Assert` in an action exits 75 where TLC exits 14, an error evaluating Init exits 1 where TLC exits 75, an error evaluating a `[][A]_v` property exits 76 where TLC exits 14, and `--continue` exits with its highest-ranked failure's code where TLC exits 0. See [Exit codes and TLC's command line](docs/architecture.md#exit-codes-and-tlcs-command-line).
+Three differences from TLC remain: a failed `Assert` in an action exits 75 where TLC exits 14, an error evaluating a `[][A]_v` property exits 76 where TLC exits 14, and `--continue` exits with its highest-ranked failure's code where TLC exits 0. See [Exit codes and TLC's command line](docs/architecture.md#exit-codes-and-tlcs-command-line).
 
 ## Benchmarks
 

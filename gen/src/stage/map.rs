@@ -5,7 +5,7 @@
 //! so every operation reads a value only under its bit, and packing writes zero bits there,
 //! which keeps equal maps equal as words
 
-use super::{Bind, Cx, Env, Gen, Kind, V, bind, bv, graph, mask};
+use super::{Bind, Cx, Env, Gen, Kind, V, bind, bv, graph, mask, possible};
 use crate::cv::{CV, R, Sym, Univ, eval_error, model_type};
 use crate::ty::{Lay, Ty};
 use std::collections::BTreeMap;
@@ -1194,6 +1194,54 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `k :> v` for a runtime key: a map over every key `k` may be, holding `v` at the one
+    /// it is. None when what `k` may be is unknown or too many to list
+    pub(super) fn map_single(&self, cx: &mut Cx, k: &V, v: V) -> R<Option<V>> {
+        let Some(ps) = possible(self, k) else {
+            return Ok(None);
+        };
+        let keys = union(ps, vec![]);
+        let dom = self.to_mask(cx, &V::Elems(vec![k.clone()]), &keys)?;
+        let vals = vec![v; keys.len()];
+        Ok(Some(V::Map { keys, dom, vals }))
+    }
+
+    /// `f @@ g` for function-like values, one of them held at runtime: the union of their
+    /// domains, holding f's value where f has the key and g's elsewhere. None when either is
+    /// no function
+    pub(super) fn map_merge(&self, cx: &mut Cx, f: &V, g: &V) -> R<Option<V>> {
+        let Some(keys) = self.map_keys(f, g) else {
+            return Ok(None);
+        };
+        let (Some((df, vf)), Some((dg, vg))) =
+            (self.as_map(cx, f, &keys)?, self.as_map(cx, g, &keys)?)
+        else {
+            return Ok(None);
+        };
+        let mut dom = Vec::new();
+        for ((p, m), (q, n)) in df.iter().zip(&dg) {
+            dom.push(match (p.as_str(), q.as_str()) {
+                _ if m | n == 0 => ("0x0u64".to_string(), 0),
+                (_, "0x0u64") => (p.clone(), *m),
+                ("0x0u64", _) => (q.clone(), *n),
+                _ => (self.t(cx, "u64", format!("{p} | {q}")), m | n),
+            });
+        }
+        let mut vals = Vec::new();
+        for (i, (x, y)) in vf.into_iter().zip(vg).enumerate() {
+            vals.push(match (may(&df, i), may(&dg, i)) {
+                (true, true) => {
+                    let has = self.dom_bit(cx, &df, i);
+                    self.select(cx, &has, x, y)?
+                }
+                (true, false) => x,
+                (false, true) => y,
+                (false, false) => absent(),
+            });
+        }
+        Ok(Some(V::Map { keys, dom, vals }))
+    }
+
     /// IF c THEN a ELSE b for function-like values, one of them a map
     pub(super) fn map_select(&self, cx: &mut Cx, c: &V, a: V, b: V) -> R<V> {
         let cs = bv(c)?;
@@ -1423,8 +1471,10 @@ impl<'a> Gen<'a> {
             };
             ok = self.and(cx, ok, fine)?;
         }
+        // a domain that may be no 1..n, such as one `k :> v` or `@@` builds with an integer
+        // key, keeps every key the map may hold, so the next round types a map over them
         if !matches!(ok, V::C(CV::Bool(true))) {
-            self.widen_to_map(elem, cap, &graph);
+            self.widen_to_map(elem, 0, &graph);
             self.check(cx, bv(&ok)?, Kind::Overflow);
         }
         let long = self.and(cx, ok, long)?;

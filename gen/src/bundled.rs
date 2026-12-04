@@ -131,6 +131,7 @@ const NATIVE: &[(&str, &str, Binding)] = &[
     ("Bitwise", "Not", Binding::Operator),
     ("SequencesExt", "LongestCommonPrefix", Binding::Operator),
     ("DyadicRationals", "Reduce", Binding::Operator),
+    ("Bags", "IsABag", Binding::Operator),
 ];
 
 /// Whether `src`, the source of module `name`, is the built-in text. Line endings are not

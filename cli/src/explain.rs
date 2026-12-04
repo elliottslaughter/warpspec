@@ -29,7 +29,9 @@ pub fn apply(run: &AfterCheck, draft: &mut Draft, verdict: &mut Verdict) {
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) => Site::Next {
             action: action.clone(),
         },
-        Verdict::Error(EvalError::Invariant(n)) => Site::Invariant(n.clone()),
+        Verdict::Error(EvalError::Invariant(n) | EvalError::InitInvariant(n)) => {
+            Site::Invariant(n.clone())
+        }
         _ => return,
     };
     let Some(steps) = draft.trace.as_ref().and_then(Value::as_array) else {

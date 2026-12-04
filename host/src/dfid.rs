@@ -422,7 +422,8 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
         _ => None,
     };
 
-    let mut stop = Stopped { cause, other: 0, trace: None, summary: Some(counted) };
+    let initial = matches!(cause, Cause::Invariant { code, failure: InvFailure::EvalError(_) } if crate::generated::fails_initially::<P>(1, code));
+    let mut stop = Stopped { cause, other: 0, trace: None, summary: Some(counted), initial };
     if trace {
         let path = match end {
             End::Kept => trace::path_through::<P>(target, states, None),

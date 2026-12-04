@@ -260,6 +260,35 @@ pub fn install_table(modules: &mut [Module], t: &Table) -> Result<String> {
     Ok(format!("{name}()"))
 }
 
+/// The definition `x <- y` names when y is one of TLA+'s built-in constant operators, which
+/// TLC takes on the right of a substitution as it takes a definition: `[cfg]y == y`, beside
+/// the declaration or definition of x, and its name. None when y is no such operator, or
+/// x is neither declared nor defined, which the substitution checks refuse
+pub fn install_builtin_subst(modules: &mut [Module], x: &str, y: &str) -> Option<String> {
+    let body = match y {
+        "TRUE" => Ast::Bool(true),
+        "FALSE" => Ast::Bool(false),
+        "BOOLEAN" | "STRING" => Ast::Ident(y.to_string()),
+        _ => return None,
+    };
+    if modules.iter().any(|m| m.defs.iter().any(|d| d.name == y)) {
+        return None;
+    }
+    let md = modules
+        .iter_mut()
+        .find(|m| m.constants.iter().any(|c| c == x) || m.defs.iter().any(|d| d.name == x))?;
+    let name = table_name(y);
+    if !md.defs.iter().any(|d| d.name == name) {
+        md.defs.push(Rc::new(Def {
+            name: name.clone(),
+            op_arity: vec![],
+            params: vec![],
+            body,
+        }));
+    }
+    Some(name)
+}
+
 /// Replaces the body of module `s.module`'s definition `s.name`, in every module that
 /// extends or instantiates it, by a read of the constant `value_name(..)`. M must define the
 /// name without parameters, as TLC requires; `instance_params` gives, by (module, definition),

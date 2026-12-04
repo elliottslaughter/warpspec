@@ -245,6 +245,10 @@ pub struct Cx {
     /// since substitution does not reach primes under `ENABLED`. Those of an instance M itself
     /// makes, or of the caller's, stay substituted
     pub fresh: Fresh,
+    /// The frames made before the innermost `ENABLED` began (see `frames_made`): a LET or
+    /// argument bound by one of them was written outside it, where the instance's
+    /// substitution reached its primes, so its fresh variables do not apply to it
+    pub enabled_at: u64,
     /// Staging a liveness atom, which unrolls each runtime domain into at most `LIVE_UNROLL`
     /// branches
     pub live: bool,
@@ -415,6 +419,17 @@ fn op_scope_id(body: &Ast, env: &Env<'_>) -> u64 {
 
 pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
     lookup_frame(env, name).map(|f| &f.b)
+}
+
+/// How many frames the run has made, which orders a frame against an `ENABLED`
+pub fn frames_made() -> u64 {
+    FRAMES.with(Cell::get)
+}
+
+/// Whether the frame binding `name` was made before the innermost `ENABLED` began, so
+/// what it binds was written outside it
+pub fn bound_before_enabled(env: &Env<'_>, name: &str, cx: &Cx) -> bool {
+    cx.fresh.is_some() && lookup_frame(env, name).is_some_and(|f| f.id <= cx.enabled_at)
 }
 
 fn lookup_frame<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Frame<'a>> {
@@ -960,6 +975,59 @@ fn set_key(ws: &[(String, u64)]) -> String {
         .map(|(c, m)| format!("{c}&{m:#x}"))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// The tag under which a stored value whose shape an inferred type at `path` lacks is filed
+/// (`WIDEN`), so `Ty::infer` types that path from Init's values and those shapes together
+pub fn shape_tag(path: &str) -> String {
+    format!("{path}#shape")
+}
+
+impl Gen<'_> {
+    /// Files the shape of each part of `v`, stored into the type `t` that `Ty::infer` gave the
+    /// variable `path`, whose domain differs from the type's: a tuple of another length or a
+    /// record with other fields, which Init's values did not show
+    pub fn want_shape(&self, path: &str, t: &Ty, v: &V) {
+        let (keys, sub): (Vec<CV>, Vec<(String, &Ty)>) = match t {
+            Ty::Rec(fs) => (
+                fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                fs.iter()
+                    .map(|(n, ft)| (format!("{path}.{n}"), ft))
+                    .collect(),
+            ),
+            Ty::Fun(kv) => (
+                kv.iter().map(|(k, _)| k.clone()).collect(),
+                kv.iter()
+                    .map(|(_, ft)| (format!("{path}[_]"), ft))
+                    .collect(),
+            ),
+            Ty::Seq { elem, .. } => {
+                if let Some(g) = graph(v) {
+                    for (_, x) in &g {
+                        self.want_shape(&format!("{path}[_]"), elem, x);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        // a sequence held at runtime stored where Init gave a tuple of one length: the empty
+        // tuple stands for the lengths it may take, so the next round types a sequence
+        if matches!(t, Ty::Fun(_)) && matches!(v, V::Seq(..)) {
+            WIDEN.with(|w| w.borrow_mut().push((shape_tag(path), CV::Tup(vec![]))));
+            return;
+        }
+        let Some(g) = graph(v) else { return };
+        if !g.iter().map(|(k, _)| k).eq(keys.iter()) {
+            if let Some(c) = shape(self, v) {
+                WIDEN.with(|w| w.borrow_mut().push((shape_tag(path), c)));
+            }
+            return;
+        }
+        for ((_, x), (p, ft)) in g.iter().zip(sub) {
+            self.want_shape(&p, ft, x);
+        }
+    }
 }
 
 /// One constant of the same shape as a runtime value, to infer its type from: the least
@@ -3635,31 +3703,7 @@ impl<'a> Gen<'a> {
             }
             (RtFun(..), _) | (_, RtFun(..)) => self.rtfun_select(cx, c, &a, &b)?,
             (X(sx), _) | (_, X(sx)) if matches!(**sx, SetX::Guarded(_)) => {
-                // either side's members, each under its arm
-                let mut out = Vec::new();
-                for (side, want) in [(&a, true), (&b, false)] {
-                    let arm = if want {
-                        c.clone()
-                    } else {
-                        self.not(cx, c.clone())?
-                    };
-                    let ms: Vec<(V, V)> = match side {
-                        X(sx) if let SetX::Guarded(ms) = &**sx => ms.clone(),
-                        C(CV::Set(xs)) => xs
-                            .iter()
-                            .map(|x| (C(x.clone()), C(CV::Bool(true))))
-                            .collect(),
-                        Elems(xs) => xs.iter().map(|x| (x.clone(), C(CV::Bool(true)))).collect(),
-                        _ => return Err(format!("cannot select between {a:?} and {b:?}")),
-                    };
-                    for (m, g) in ms {
-                        let g = self.and(cx, arm.clone(), g)?;
-                        if !matches!(g, C(CV::Bool(false))) {
-                            out.push((m, g));
-                        }
-                    }
-                }
-                X(Box::new(SetX::Guarded(out)))
+                self.guarded_select(cx, c, &a, &b)?
             }
             (E(..), _) | (_, E(..)) => {
                 // the two sides can come from different universes: select in their union
@@ -3756,12 +3800,14 @@ impl<'a> Gen<'a> {
                     .ok_or("IF whose arms are a runtime set and a value with no shared universe")?;
                 self.select_set(cx, &cs, &a, &b, u)?
             }
-            // a set literal with runtime elements against a set: a bitset over the values
-            // either may hold
-            (Elems(_), C(CV::Set(_)) | Elems(_)) | (C(CV::Set(_)), Elems(_))
-                if let Some(u) = self.elems_univ(&[&a, &b]) =>
-            {
-                self.select_set(cx, &cs, &a, &b, u)?
+            (Elems(_), Elems(_) | C(CV::Set(_))) | (C(CV::Set(_)), Elems(_)) => {
+                // a set literal with runtime elements against another literal, as in
+                // `IF c THEN {e} ELSE {}`: a bitset over what either may hold, or each arm's
+                // members under its guard when their values have no known range
+                match self.elems_univ(&[&a, &b]) {
+                    Some(u) => self.select_set(cx, &cs, &a, &b, u)?,
+                    None => self.guarded_select(cx, c, &a, &b)?,
+                }
             }
             (C(CV::Set(x)), C(CV::Set(y))) => {
                 let u = Rc::new(Univ::new(
@@ -3811,6 +3857,36 @@ impl<'a> Gen<'a> {
                 regraph(&like, out)
             }
         })
+    }
+
+    /// `IF c THEN a ELSE b` over sets as a guarded set: either side's members, each under
+    /// its arm, for sets whose members have no universe to place them in
+    fn guarded_select(&self, cx: &mut Cx, c: &V, a: &V, b: &V) -> R<V> {
+        use V::*;
+        let mut out = Vec::new();
+        for (side, want) in [(a, true), (b, false)] {
+            let arm = if want {
+                c.clone()
+            } else {
+                self.not(cx, c.clone())?
+            };
+            let ms: Vec<(V, V)> = match side {
+                X(sx) if let SetX::Guarded(ms) = &**sx => ms.clone(),
+                C(CV::Set(xs)) => xs
+                    .iter()
+                    .map(|x| (C(x.clone()), C(CV::Bool(true))))
+                    .collect(),
+                Elems(xs) => xs.iter().map(|x| (x.clone(), C(CV::Bool(true)))).collect(),
+                _ => return Err(format!("cannot select between {a:?} and {b:?}")),
+            };
+            for (m, g) in ms {
+                let g = self.and(cx, arm.clone(), g)?;
+                if !matches!(g, C(CV::Bool(false))) {
+                    out.push((m, g));
+                }
+            }
+        }
+        Ok(X(Box::new(SetX::Guarded(out))))
     }
 
     /// Evaluates `x` as TLC does only once `c` is `want`: its checks are guarded by that, and
@@ -3966,6 +4042,12 @@ impl<'a> Gen<'a> {
             return Ok(self.h_int(cx, h));
         }
         let V::E(u, c) = &v else { return Ok(v) };
+        // an inferred universe nothing is stored into yet, as a sequence's elements are while
+        // Init gives only <<>> and an invariant is staged before Next stores any: no state
+        // holds one of its values, so any integer stands for it until a later round widens it
+        if u.list.is_empty() && u.tag.is_some() {
+            return Ok(V::C(CV::Int(0)));
+        }
         let ints: Vec<(usize, i64)> = u
             .list
             .iter()
@@ -4289,10 +4371,23 @@ impl<'a> Gen<'a> {
         for v in [a, b] {
             match v {
                 V::C(c) => extra.extend(c.elems().ok()?),
-                V::Elems(xs) => extra.extend(xs.iter().filter_map(|x| match x {
-                    V::C(c) => Some(c.clone()),
-                    _ => None,
-                })),
+                V::Elems(xs) => {
+                    for x in xs {
+                        match x {
+                            V::C(c) => extra.push(c.clone()),
+                            // a runtime element outside the bitset's universe, such as a
+                            // record of another kind than the bitset's, would otherwise have
+                            // no place in the result and fail every state
+                            _ => {
+                                if let Some(ps) = possible(self, x)
+                                    && extra.len() + ps.len() <= MAX_POSSIBLE
+                                {
+                                    extra.extend(ps.into_iter().filter(|p| !u.idx.contains_key(p)));
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -4439,9 +4534,10 @@ impl<'a> Gen<'a> {
                 _ => x.into_iter().filter(|e| !y.contains(e)).collect(),
             })));
         }
+        // a universe holding the constant elements of either side, so `Nodes \ DOMAIN f`
+        // keeps model values the runtime side's universe of integers lacks
         let u = match self.set_univ(&a, &b) {
-            Some(_) if op == "\\cup" => self.join_univ(&a, &b),
-            Some(u) => Some(u),
+            Some(_) => self.join_univ(&a, &b),
             None if op != "\\cup" => self.elems_univ(&[&a, &b]),
             None => None,
         };
@@ -4668,6 +4764,11 @@ impl<'a> Gen<'a> {
                 if let E(w, c) = x
                     && w == u
                 {
+                    // a set over an empty universe, such as one typed from Init's `{}` before
+                    // Next stores anything, holds nothing
+                    if ws.is_empty() {
+                        return Ok(C(CV::Bool(false)));
+                    }
                     let word = if ws.len() == 1 {
                         format!("({} & {:#x}u64)", ws[0].0, ws[0].1)
                     } else {
@@ -5213,6 +5314,20 @@ impl<'a> Gen<'a> {
                 "membership of a record whose fields vary in {sym:?}"
             ));
         }
+        // one of several constants, such as tuples Next stored into an inferred enum, is in
+        // the set when the member it is lies in it
+        if let E(u, _) = x {
+            let s = CV::Sym(Box::new(sym.clone()));
+            let inside: Option<Vec<CV>> = u
+                .list
+                .iter()
+                .map(|v| v.member(&s).ok().map(|m| m.then(|| v.clone())))
+                .collect::<Option<Vec<_>>>()
+                .map(|vs| vs.into_iter().flatten().collect());
+            if let Some(sub) = inside {
+                return self.mem(cx, x, &C(CV::set(sub)));
+            }
+        }
         Ok(match sym {
             Sym::Int | Sym::Nat | Sym::Str => match x {
                 I(c) if *sym == Sym::Nat => B(self.t(cx, "bool", format!("{c} >= 0"))),
@@ -5527,6 +5642,39 @@ impl<'a> Gen<'a> {
         self.decode(cx, elem, &raw)
     }
 
+    /// A packed sequence as a function on the fixed domain `ks`, for storing where the type
+    /// fixes the domain, as `[1..n -> S]` does; a length other than `n` cannot be encoded there,
+    /// which is checked. None when the domain is no `1..n` or the sequence never that long
+    fn seq_fixed(&self, cx: &mut Cx, ks: &[CV], v: &V) -> R<Option<V>> {
+        let V::Seq(t, c) = v else { unreachable!() };
+        let n = ks.len();
+        let (_, _, cap) = Self::seq_parts(t);
+        if n > cap
+            || !ks
+                .iter()
+                .enumerate()
+                .all(|(i, k)| *k == CV::Int(i as i64 + 1))
+        {
+            self.check(cx, "false".into(), Kind::Overflow);
+            return Ok(None);
+        }
+        let len = self.seq_len(cx, t, c);
+        let same = self.eq(cx, &len, &V::C(CV::Int(n as i64)))?;
+        match same {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => {
+                self.check(cx, "false".into(), Kind::Overflow);
+                return Ok(None);
+            }
+            b => self.check(cx, bv(&b)?, Kind::Overflow),
+        }
+        let mut kv = Vec::new();
+        for k in ks {
+            kv.push((k.clone(), self.seq_at(cx, t, c, &V::C(k.clone()))?));
+        }
+        Ok(Some(norm(V::Fun(kv))))
+    }
+
     /// s[i] as TLA+ reads it: an index outside 1..Len(s) is TLC's error
     fn seq_get(&self, cx: &mut Cx, t: &Ty, c: &str, i: &V) -> R<V> {
         let len = self.seq_len(cx, t, c);
@@ -5666,6 +5814,14 @@ impl<'a> Gen<'a> {
                 cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
             }
             cx.err_at.push((code, pos.0, pos.1, pos.2, kind));
+        }
+    }
+
+    /// A packed sequence type's element type
+    fn seq_parts_elem(t: &Ty) -> Ty {
+        match t {
+            Ty::Seq { elem, .. } => (**elem).clone(),
+            _ => unreachable!(),
         }
     }
 
@@ -6292,13 +6448,8 @@ impl<'a> Gen<'a> {
         if nhi < 1 {
             return Ok(Some(V::C(CV::Tup(vec![]))));
         }
-        // past 64 elements no packed sequence fits a word; refused before any is staged
-        if nhi > 64 {
-            return Err(format!(
-                "[j \\in 1..n |-> e] with n up to {nhi} does not fit a word"
-            ));
-        }
-        let cap = nhi as usize;
+        // past 128 elements no packed sequence fits two words, so none past them is staged
+        let cap = (nhi as usize).min(crate::ty::WIDE_BITS as usize);
         let mut elems = Vec::new();
         let mut elem_ty: Option<Ty> = None;
         for k in 1..=cap {
@@ -6323,26 +6474,43 @@ impl<'a> Gen<'a> {
             });
             elems.push((inside, Some(x)));
         }
+        // n's range is often wider than the values it reaches, as for a counter typed from
+        // Init and bounded only by a guard: the sequence holds as many elements as fit two
+        // words, and a run where n reaches past them stops as an overflow
+        let elem = elem_ty.unwrap_or(Ty::Bool);
+        let fits = |c: usize| {
+            let t = Ty::Seq {
+                elem: Box::new(elem.clone()),
+                cap: Some(c),
+                cap_c: false,
+            };
+            elem_fits_word(&t) && t.width().is_ok_and(|w| w <= crate::ty::WIDE_BITS)
+        };
+        let Some(cap) = (1..=cap).rev().find(|&c| fits(c)) else {
+            return Err("[j \\in 1..n |-> e] whose element does not fit a word".into());
+        };
+        if (cap as i64) < nhi {
+            let ni = iv(&n)?;
+            self.check(cx, format!("{ni} <= {cap}"), Kind::Overflow);
+            elems.truncate(cap);
+        }
         let t = Ty::Seq {
-            elem: Box::new(elem_ty.unwrap_or(Ty::Bool)),
+            elem: Box::new(elem),
             cap: Some(cap),
             cap_c: false,
         };
-        if t.width()? > 64 {
-            return Err(format!(
-                "[j \\in 1..n |-> e] of up to {cap} elements does not fit a word"
-            ));
-        }
         let (lw, ew, _) = Self::seq_parts(&t);
         let Ty::Seq { elem, .. } = &t else {
             unreachable!()
         };
+        let w = Word::of(&t);
         let ni = iv(&n)?;
-        let mut parts = vec![self.t(
+        let len = self.t(
             cx,
             "u64",
             format!("if {ni} < 0 {{ 0 }} else {{ {ni} as u64 }}"),
-        )];
+        );
+        let mut parts = vec![w.up(&len)];
         for (k, (inside, x)) in elems.iter().enumerate() {
             let Some(x) = x else {
                 continue;
@@ -6354,16 +6522,14 @@ impl<'a> Gen<'a> {
             if ew == 0 {
                 continue;
             }
-            let at = format!("(({raw}) << {})", lw + ew * k as u32);
+            let at = format!("({} << {})", w.up(&raw), lw + ew * k as u32);
             parts.push(match inside {
-                V::B(g) => format!("(if {g} {{ {at} }} else {{ 0 }})"),
+                V::B(g) => format!("(if {g} {{ {at} }} else {{ {} }})", w.zero()),
                 _ => at,
             });
         }
-        Ok(Some(V::Seq(
-            Rc::new(t),
-            self.t(cx, "u64", parts.join(" | ")),
-        )))
+        let c = self.t(cx, w.ty(), parts.join(" | "));
+        Ok(Some(V::Seq(Rc::new(t), c)))
     }
 
     /// A value read from `raw`, a u64 holding exactly `t.width()` bits
@@ -6443,8 +6609,6 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// The `t.width()` bits that encode `v`, recording range checks: a u64, or a u128 for a
-    /// sequence wider than a word
     /// Requests that a sequence inferred from an Init that gives only <<>>, such as an empty
     /// bag, widen into a map, for a function `g` stored into it that is no sequence: the keys
     /// no sequence of `cap` elements holds, and the values. A key in 1..cap widens the map
@@ -6467,6 +6631,8 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The `t.width()` bits that encode `v`, recording range checks: a u64, or a u128 for a
+    /// sequence wider than a word
     pub fn encode(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
         if let Ty::Dyn = t {
             return Ok(format!("(({}) as u64)", self.lift(cx, v)?));
@@ -6546,7 +6712,8 @@ impl<'a> Gen<'a> {
                         if *x > hi {
                             self.check(cx, "false".into(), kind(hi_e));
                         }
-                        format!("{}u64", (x - lo).clamp(0, hi - lo))
+                        // a range a CONSTRAINT emptied holds no value, and the checks above fail
+                        format!("{}u64", (x - lo).clamp(0, (hi - lo).max(0)))
                     }
                     V::I(c) => {
                         self.check(cx, format!("{c} >= {lo}"), kind(lo_e));
@@ -6568,6 +6735,9 @@ impl<'a> Gen<'a> {
                         self.check(cx, "false".into(), Kind::Overflow);
                         "0u64".into()
                     }
+                    // an inferred universe Next has not widened yet holds no value, as for
+                    // the aggregates above
+                    V::E(u, _) if u.list.is_empty() => "0u64".into(),
                     _ => return Err(format!("expected an integer for {t:?}, got {v:?}")),
                 }
             }
@@ -6604,6 +6774,18 @@ impl<'a> Gen<'a> {
             Ty::Fun(kv) if matches!(v, V::Map { .. }) => {
                 let ks: Vec<CV> = kv.iter().map(|(k, _)| k.clone()).collect();
                 let Some(fixed) = self.map_fixed(cx, &ks, false, v)? else {
+                    return Ok("0u64".into());
+                };
+                return self.encode(cx, t, &fixed);
+            }
+            // a packed sequence stored where the type fixes the domain, as `[1..n -> S]`
+            Ty::Rec(_) | Ty::Fun(_) if matches!(v, V::Seq(..)) => {
+                let ks: Vec<CV> = match t {
+                    Ty::Rec(fs) => fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                    Ty::Fun(kv) => kv.iter().map(|(k, _)| k.clone()).collect(),
+                    _ => unreachable!(),
+                };
+                let Some(fixed) = self.seq_fixed(cx, &ks, v)? else {
                     return Ok("0u64".into());
                 };
                 return self.encode(cx, t, &fixed);
@@ -7051,6 +7233,16 @@ impl<'a> Gen<'a> {
                     self.write_lay(cx, lay, &fixed, out)?;
                 }
             }
+            Lay::Rec(_) | Lay::Fun(_) if matches!(v, V::Seq(..)) => {
+                let ks: Vec<CV> = match lay {
+                    Lay::Rec(fs) => fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                    Lay::Fun(kv) => kv.iter().map(|(k, _)| k.clone()).collect(),
+                    _ => unreachable!(),
+                };
+                if let Some(fixed) = self.seq_fixed(cx, &ks, v)? {
+                    self.write_lay(cx, lay, &fixed, out)?;
+                }
+            }
             Lay::Sparse(..) => {
                 let v = self.materialize(cx, v)?;
                 self.write_sparse(cx, lay, &v, out)?
@@ -7379,6 +7571,14 @@ impl<'a> Gen<'a> {
         if let Some(f) = lookup_frame(env, n) {
             return match f.b.clone() {
                 Bind::Val(v) => Ok(v),
+                Bind::Lazy(a, e) if cx.fresh.is_some() && f.id <= cx.enabled_at => {
+                    // written outside the ENABLED, where substitution reached its primes
+                    let key = format!("L{:x}.{}.s", a as *const Ast as usize, frame_id(&e));
+                    let was = cx.fresh.take();
+                    let v = self.memo_ev(cx, key, |cx| self.ev(cx, &e, a));
+                    cx.fresh = was;
+                    v
+                }
                 Bind::Lazy(a, e) => {
                     let key = format!("L{:x}.{}", a as *const Ast as usize, frame_id(&e));
                     self.scoped(cx, a, |cx| self.memo_ev(cx, key, |cx| self.ev(cx, &e, a)))
@@ -7459,9 +7659,6 @@ impl<'a> Gen<'a> {
             }
             return Ok(v);
         }
-        if let Some(sub) = self.positional(n) {
-            return self.ev(cx, &None, sub);
-        }
         self.standard_ident(n)
     }
 
@@ -7478,25 +7675,6 @@ impl<'a> Gen<'a> {
                 None => return Err(format!("unknown name {n}")),
             },
         }))
-    }
-
-    /// The subformula a positional name such as `Inv!2` or `Inv!2!1` picks: the k-th item
-    /// of the definition's top-level conjunction or disjunction list
-    pub fn positional(&self, n: &str) -> Option<&'a Ast> {
-        let mut parts = n.split('!');
-        let base = parts.next()?;
-        let d = self.defs.get(base).filter(|d| d.params.is_empty())?;
-        let mut a: &'a Ast = &d.body;
-        let mut any = false;
-        for p in parts {
-            let k: usize = p.parse().ok()?;
-            a = match a {
-                Ast::And(xs) | Ast::Or(xs) if (1..=xs.len()).contains(&k) => &xs[k - 1],
-                _ => return None,
-            };
-            any = true;
-        }
-        any.then_some(a)
     }
 
     /// The operator an argument names, for an operator parameter
@@ -8599,6 +8777,7 @@ impl<'a> Gen<'a> {
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
             ("Reduce", [r]) => self.dyadic_reduce(cx, r),
+            ("IsABag", [b]) if self.natives.contains("IsABag") => self.is_a_bag(cx, b),
             ("shiftR", [n, k]) if self.natives.contains("shiftR") => self.shift_r(cx, n, k),
             ("Not", [n]) if self.natives.contains("Not") => self.bit_not(cx, n),
             // an interned value is finite, and Cardinality raises TLC's error on a non-set
@@ -9245,7 +9424,9 @@ impl<'a> Gen<'a> {
                 }
             });
         }
-        acc.ok_or("application of an empty function".into())
+        // the domain check above fails for every value of the argument, so the result is
+        // never read; a domain Next has not widened yet is empty like an inferred universe
+        Ok(acc.unwrap_or_else(|| V::E(Rc::new(Univ::new(vec![])), "0u64".into())))
     }
 
     /// `{E \in SUBSET Y : \A e \in E : P}`, where P does not name E, as `SUBSET {e \in Y : P}`:
@@ -9482,6 +9663,11 @@ impl<'a> Gen<'a> {
         let Ty::Seq { elem, .. } = &**t else {
             unreachable!()
         };
+        // a constant key that is no integer is outside every sequence's domain, which TLC's
+        // EXCEPT leaves as it is
+        if matches!(key, V::C(k) if !matches!(k, CV::Int(_))) {
+            return Ok(V::Seq(t.clone(), c.to_string()));
+        }
         let len = self.seq_len(cx, t, c);
         let lo = self.arith(cx, "<=", V::C(CV::Int(1)), key.clone())?;
         let hi = self.arith(cx, "<=", key.clone(), len)?;
@@ -9550,16 +9736,91 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A packed sequence of type `t` as one whose elements are `elem`, in the word `t` takes,
+    /// with the cap cut where the wider elements need it (see `seq_recast_to`)
+    fn seq_retype(&self, cx: &mut Cx, t: Rc<Ty>, c: String, elem: &Ty) -> R<(Rc<Ty>, String)> {
+        let Ty::Seq { elem: e, .. } = &*t else {
+            unreachable!()
+        };
+        if **e == *elem {
+            return Ok((t, c));
+        }
+        let Some(to) = Self::seq_recast_to(&t, elem) else {
+            return Ok((t, c));
+        };
+        let c = self.seq_recast(cx, &t, &c, &to)?;
+        Ok((Rc::new(to), c))
+    }
+
+    /// The packed sequence type `t` with elements of type `elem`, in the word `t` is held in.
+    /// Where `t`'s cap of the wider elements does not fit it, the cap is cut to what does, and
+    /// recasting a value longer than that fails an overflow check, as a sequence's capacity
+    /// is cut elsewhere; None when not even one element fits
+    fn seq_recast_to(t: &Ty, elem: &Ty) -> Option<Ty> {
+        let Ty::Seq { cap, cap_c, .. } = t else {
+            return None;
+        };
+        let room = Word::of(t).room();
+        let at = |cap: Option<usize>, cap_c: bool| Ty::Seq {
+            elem: Box::new(elem.clone()),
+            cap,
+            cap_c,
+        };
+        let fits = |to: &Ty| to.width().is_ok_and(|w| w <= room) && elem_fits_word(to);
+        let to = at(*cap, *cap_c);
+        if fits(&to) {
+            return Some(to);
+        }
+        let mut cut = (*cap)?;
+        while cut > 1 && !fits(&at(Some(cut), false)) {
+            cut -= 1;
+        }
+        Some(at(Some(cut), false)).filter(fits)
+    }
+
     /// a \o b with a packed operand; the result has room for both while that fits a word,
     /// and past that a longer result fails the run
     fn seq_concat(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
-        let elem = match (a, b) {
-            (V::Seq(t, _), _) | (_, V::Seq(t, _)) => match &**t {
-                Ty::Seq { elem, .. } => (**elem).clone(),
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        };
+        // one element type for both: the packed sides' joined, widened by a literal side's
+        // elements, as an enum of symbols and a constant symbol outside it need. Where a
+        // literal element has no common type with a packed side's enum, such as a runtime
+        // integer beside an enum of the integers stored so far, the enum stays, and encoding
+        // the element widens its universe
+        let mut elem: Option<Ty> = None;
+        let (packed, literal): (Vec<&V>, Vec<&V>) =
+            [a, b].into_iter().partition(|v| matches!(v, V::Seq(..)));
+        for v in packed.into_iter().chain(literal) {
+            let more: Vec<Ty> = match v {
+                V::Seq(t, _) => match &**t {
+                    Ty::Seq { elem, .. } => vec![(**elem).clone()],
+                    _ => unreachable!(),
+                },
+                _ => seq_graph(v)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|(_, x)| self.ty_of(x))
+                    .collect(),
+            };
+            for t in more {
+                elem = Some(match elem {
+                    None => t,
+                    Some(e) => Self::ty_join(&e, &t).unwrap_or(e),
+                });
+            }
+        }
+        let mut elem = elem.expect("a packed operand");
+        // a packed side the joined type would take past its word keeps its own element type,
+        // into which a literal other side is encoded, widening its universe for the next
+        // round; two packed sides that cannot share a type are refused below
+        let both_packed = matches!((a, b), (V::Seq(..), V::Seq(..)));
+        if !both_packed
+            && let Some(V::Seq(t, _)) = [a, b].into_iter().find(|v| {
+                matches!(v, V::Seq(t, _) if Self::seq_parts_elem(t) != elem
+                && Self::seq_recast_to(t, &elem).is_none())
+            })
+        {
+            elem = Self::seq_parts_elem(t);
+        }
         for v in [a, b] {
             if let Some(g) = seq_graph(v)
                 && g.is_empty()
@@ -9573,6 +9834,9 @@ impl<'a> Gen<'a> {
         }
         let (ta, ca) = self.as_packed(cx, a, &elem)?;
         let (tb, cb) = self.as_packed(cx, b, &elem)?;
+        // a packed side whose elements the joined type widens is recast to it first
+        let (ta, ca) = self.seq_retype(cx, ta, ca, &elem)?;
+        let (tb, cb) = self.seq_retype(cx, tb, cb, &elem)?;
         if !Self::seq_kin(&ta, &tb) {
             return Err("\\o of sequences with different element types".into());
         }
@@ -9671,6 +9935,120 @@ impl<'a> Gen<'a> {
             let hit = self.eq(cx, n, &V::C(x.clone()))?;
             let hit = self.and(cx, hit, r)?;
             acc = self.or(cx, acc, hit)?;
+        }
+        Ok(acc)
+    }
+
+    /// IsABag(b) as TLC's Java computes it: whether b is a function every value of which is
+    /// a positive integer. Anything else, a value that is no function included, is not a bag,
+    /// where the module's definition would stop on comparing a string with Nat
+    fn is_a_bag(&self, cx: &mut Cx, b: &V) -> R<V> {
+        let positive = |g: &Self, cx: &mut Cx, v: &V| -> R<V> {
+            match v {
+                V::C(CV::Int(n)) => Ok(V::C(CV::Bool(*n > 0))),
+                V::I(_) => g.arith(cx, ">", v.clone(), V::C(CV::Int(0))),
+                V::E(u, _) => {
+                    let sub = u
+                        .list
+                        .iter()
+                        .filter(|x| matches!(x, CV::Int(n) if *n > 0))
+                        .cloned()
+                        .collect();
+                    g.mem(cx, v, &V::C(CV::set(sub)))
+                }
+                // a Boolean, a set, a record, a function or a tuple is no positive integer
+                _ => Ok(V::C(CV::Bool(false))),
+            }
+        };
+        let mut acc = V::C(CV::Bool(true));
+        match b {
+            V::C(c) => {
+                let Some(g) = c.graph() else {
+                    return Ok(V::C(CV::Bool(false)));
+                };
+                return Ok(V::C(CV::Bool(
+                    g.iter().all(|(_, v)| matches!(v, CV::Int(n) if *n > 0)),
+                )));
+            }
+            V::Map { dom, vals, .. } => {
+                for (i, v) in vals.iter().enumerate() {
+                    let has = self.dom_bit(cx, dom, i);
+                    if matches!(has, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let ok = positive(self, cx, v)?;
+                    let out = self.not(cx, has)?;
+                    let ok = self.or(cx, out, ok)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+            }
+            V::Seq(t, c) => {
+                let Ty::Seq { cap, .. } = &**t else {
+                    unreachable!()
+                };
+                let len = self.seq_len(cx, t, c);
+                for k in 1..=cap.unwrap_or(0) as i64 {
+                    let past = self.arith(cx, ">", V::C(CV::Int(k)), len.clone())?;
+                    let v = self.seq_at(cx, t, c, &V::C(CV::Int(k)))?;
+                    let ok = positive(self, cx, &v)?;
+                    let ok = self.or(cx, past, ok)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+            }
+            // a record is a function of its fields, those of its field set
+            V::Var(u, c, fields) => {
+                let shape = V::E(u.clone(), c.clone());
+                for (f, v) in fields {
+                    let has = self.has_field(cx, &shape, f)?;
+                    if matches!(has, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let ok = positive(self, cx, v)?;
+                    let out = self.not(cx, has)?;
+                    let ok = self.or(cx, out, ok)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+            }
+            // a function over a runtime set: the values at the members it holds
+            V::RtFun(_, members) => {
+                for (_, has, v) in members {
+                    if matches!(has, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let ok = positive(self, cx, v)?;
+                    let out = self.not(cx, has.clone())?;
+                    let ok = self.or(cx, out, ok)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+            }
+            // one of several constants: those that are bags
+            V::E(u, _) => {
+                let bags = u
+                    .list
+                    .iter()
+                    .filter(|x| {
+                        matches!(
+                            self.is_a_bag(cx, &V::C((*x).clone())),
+                            Ok(V::C(CV::Bool(true)))
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                return self.mem(cx, b, &V::C(CV::set(bags)));
+            }
+            // an integer, a Boolean or a set is no function
+            V::I(_) | V::B(_) | V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => {
+                return Ok(V::C(CV::Bool(false)));
+            }
+            _ => {
+                let Some(g) = graph(b) else {
+                    return Err(format!("IsABag of {b:?}"));
+                };
+                for (_, v) in &g {
+                    let ok = positive(self, cx, v)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+            }
         }
         Ok(acc)
     }
@@ -10101,6 +10479,8 @@ impl<'a> Gen<'a> {
             ("DOMAIN", v) => match &v {
                 V::Map { keys, dom, .. } => V::Set(keys.clone(), dom.clone()),
                 V::RtFun(dom, _) => (**dom).clone(),
+                // a variant record's field set, one of its universe's
+                V::Var(u, c, _) => V::E(u.clone(), c.clone()),
                 V::Seq(t, c) => {
                     let len = self.seq_len(cx, t, c);
                     self.runtime_range(cx, &C(CV::Int(1)), &len)?
@@ -10951,6 +11331,7 @@ impl<'a> Gen<'a> {
             witness: true,
             // substitution does not reach the primes of an ENABLED that M states
             fresh: self.inst_scope.get(&(a as *const Ast as usize)).cloned(),
+            enabled_at: frames_made(),
             ..Default::default()
         };
         let brs = self.enumerate(a, env, base)?;
@@ -11539,11 +11920,15 @@ impl<'a> Gen<'a> {
             "\\o" => self.concat(cx, x, y),
             ":>" => match x {
                 C(k) => Ok(norm(V::Fun(vec![(k, y)]))),
-                _ => Err(":> with a runtime key".into()),
+                k => self
+                    .map_single(cx, &k, y)?
+                    .ok_or_else(|| ":> with a runtime key of too many values".into()),
             },
             "@@" => {
                 let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
-                    return Err("@@ of non-functions".into());
+                    return self
+                        .map_merge(cx, &x, &y)?
+                        .ok_or_else(|| "@@ of non-functions".into());
                 };
                 let mut kv = g;
                 for (k, v) in h {
@@ -11749,6 +12134,19 @@ impl<'a> Gen<'a> {
 
 /// The variables an `ENABLED` primes as its own (`Cx::fresh`), if any
 pub type Fresh = Option<Rc<HashSet<String>>>;
+
+/// Whether a staged value may be a Boolean: one that cannot, such as an integer, a set or a
+/// record, is TLC's error where it expects one
+pub fn may_be_bool(v: &V) -> bool {
+    match v {
+        V::C(c) => matches!(c, CV::Bool(_)),
+        V::B(_) => true,
+        V::E(u, _) => u.list.iter().any(|x| matches!(x, CV::Bool(_))),
+        // an arena handle holds any value
+        V::H(_) => true,
+        _ => false,
+    }
+}
 
 /// Whether `n` is one of the fresh variables `f`
 pub fn is_fresh(f: &Fresh, n: &str) -> bool {
