@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-An explicit-state model checker for TLA+. `warpspec` compiles a spec and its TLC config into a native model and searches every reachable state on all CPU cores, on an Apple silicon GPU through Metal, or on an NVIDIA GPU. It reports TLC's distinct states, generated states and search depth, and exits with TLC's exit codes. It is in early alpha (v0.2.0), so the CLI, the generated code and the supported TLA+ subset are still changing.
+An explicit-state model checker for TLA+. `warpspec` compiles a spec and its TLC config into a native model and searches every reachable state on all CPU cores, on an Apple silicon GPU through Metal, or on an NVIDIA GPU. It reports TLC's distinct states, generated states and search depth, and exits with TLC's exit codes. It is in early alpha (v0.2.1), so the CLI, the generated code and the supported TLA+ subset are still changing.
 
 ## Install
 
@@ -27,7 +27,7 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 ```
 
 ```bash
-# npm (Linux and macOS, Node 18 or newer; Windows users should use install.ps1 above for now)
+# npm (Node 18 or newer)
 npm i -g warpspec
 npx warpspec check Spec.tla        # or run it without installing
 
@@ -55,7 +55,7 @@ warpspec check skills/warpspec/examples/Lock.tla
 ```
 
 ```
-warpspec 0.2.0: checking Lock.tla with Lock.cfg on the CPU (24 threads) with the Cranelift JIT
+warpspec 0.2.1: checking Lock.tla with Lock.cfg on the CPU (24 threads) with the Cranelift JIT
 Model checking completed. No error has been found.
 49 states generated, 20 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 5.

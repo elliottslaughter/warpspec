@@ -23,6 +23,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PACKAGES = path.join(ROOT, "npm/packages");
 const MAIN = "warpspec";
+// the platform packages live under a scope, since npm's spam check refuses some unscoped names
+const SCOPE = "@warpspec";
 const REPO = "praveenperera/warpspec";
 const BINARIES = ["warpspec", "tla-gpu-gen"];
 const LICENSES = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
@@ -114,6 +116,9 @@ function manifestPath(dir) {
 
 const platformDirs = () => Object.values(TARGETS).map((t) => t.dir);
 
+/** The npm name of the platform package in `npm/packages/<dir>` */
+const platformPackage = (/** @type {string} */ dir) => `${SCOPE}/${dir}`;
+
 /** `vX.Y.Z` or `X.Y.Z` as `X.Y.Z` */
 function parseVersion(/** @type {string | undefined} */ v) {
   const version = (v || "").replace(/^v/, "");
@@ -149,13 +154,13 @@ function versionProblems(/** @type {string} */ want) {
   }
   for (const dir of platformDirs()) {
     const pkg = readJson(manifestPath(dir));
-    if (pkg.name !== `${MAIN}-${dir}`) problems.push(`${dir}/package.json is named ${pkg.name}`);
+    if (pkg.name !== platformPackage(dir)) problems.push(`${dir}/package.json is named ${pkg.name}`);
     if (pkg.version !== want) problems.push(`${pkg.name} is ${pkg.version}`);
   }
   const main = readJson(manifestPath(MAIN));
   if (main.version !== want) problems.push(`${MAIN} is ${main.version}`);
   const deps = main.optionalDependencies || {};
-  const expected = platformDirs().map((d) => `${MAIN}-${d}`);
+  const expected = platformDirs().map(platformPackage);
   for (const name of expected) {
     if (deps[name] !== want) problems.push(`${MAIN} depends on ${name}@${deps[name] ?? "nothing"}`);
   }
@@ -515,7 +520,7 @@ function smoke(args) {
       env,
       encoding: "utf8",
     });
-    if (missing.status !== 1 || !missing.stderr.includes(`the warpspec-${platformDir} package is not installed`)) {
+    if (missing.status !== 1 || !missing.stderr.includes(`the ${platformPackage(platformDir)} package is not installed`)) {
       die(`a missing platform package gave exit ${missing.status}: ${missing.stderr}`);
     }
     console.log("a missing platform package exits 1 with an install hint");

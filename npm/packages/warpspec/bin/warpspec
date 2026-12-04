@@ -61,8 +61,8 @@ function unsupported(/** @type {string} */ why) {
 function packageName() {
   const { platform, arch } = process;
   if (platform === "darwin") {
-    if (arch === "arm64") return "warpspec-darwin-arm64";
-    if (arch === "x64") return "warpspec-darwin-x64";
+    if (arch === "arm64") return "@warpspec/darwin-arm64";
+    if (arch === "x64") return "@warpspec/darwin-x64";
   }
   if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
     const glibc = glibcVersion();
@@ -72,9 +72,9 @@ function packageName() {
     if (!versionAtLeast(glibc, "2.28")) {
       unsupported(`glibc ${glibc} is older than 2.28, the oldest the binaries run on.`);
     }
-    return `warpspec-linux-${arch}-gnu`;
+    return `@warpspec/linux-${arch}-gnu`;
   }
-  if (platform === "win32" && arch === "x64") return "warpspec-win32-x64-msvc";
+  if (platform === "win32" && arch === "x64") return "@warpspec/win32-x64-msvc";
   return unsupported(`no binary for ${platform} ${arch}.`);
 }
 

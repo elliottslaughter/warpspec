@@ -1,6 +1,6 @@
 {
-  "name": "warpspec-darwin-arm64",
-  "version": "0.2.0",
+  "name": "@warpspec/darwin-arm64",
+  "version": "0.2.1",
   "description": "The macOS on Apple silicon binaries for warpspec: warpspec and its generator, tla-gpu-gen",
   "os": [
     "darwin"
@@ -15,6 +15,9 @@
     "THIRD_PARTY_LICENSES.md"
   ],
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "preferUnplugged": true,
   "repository": {
     "type": "git",
