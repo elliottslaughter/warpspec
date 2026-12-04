@@ -1000,6 +1000,13 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         check_codes(&built.module)
         // `built` drops here, where dropping its module recurses as deeply as building it did
     })?;
+    // everything the compile built is dropped, but glibc keeps the heap it grew to, which for a
+    // large model is tens of GB this process would hold while the runner it waits on checks
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free memory to the system
+    unsafe {
+        libc::malloc_trim(0);
+    }
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing
         let _ = std::fs::write(&marker, stamp);
