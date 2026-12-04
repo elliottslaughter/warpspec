@@ -519,6 +519,75 @@ impl Gen<'_> {
         Ok(out)
     }
 
+    /// A family slot's loop level over the members of sparse set `s`, and the member its
+    /// cursor is at: the slots in TLC's order, as `\E x \in s` takes them unrolled
+    /// (`sp_members_tlc`), each read by its index with a `match` over the slots, whose bound is
+    /// constant. Where the packed order is not TLC's, the slots are first sorted by their
+    /// TLC-order keys. None for a set of a known count, which unrolls, or one whose members'
+    /// TLC order cannot be keyed
+    pub(crate) fn sp_level(&self, cx: &mut Cx, s: &V, site: usize) -> R<Option<(V, Level)>> {
+        let V::Sparse(t, n, ks) = s else {
+            unreachable!()
+        };
+        if lit(n).is_some() {
+            return Ok(None);
+        }
+        let (n, ks, perm) = if packs_in_tlc_order(t, &self.order) {
+            (n.clone(), ks.clone(), None)
+        } else {
+            let Some(perm) = self.tlc_key_perm(t) else {
+                return Ok(None);
+            };
+            let mut items = Vec::new();
+            for (i, k) in ks.iter().enumerate() {
+                let g = self.slot_used(cx, n, i);
+                if matches!(g, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let e = Self::code_expr(t, k)?;
+                let code = if e == *k || lit(&e).is_some() {
+                    e
+                } else {
+                    self.t(cx, "u64", e)
+                };
+                items.push((self.tlc_key_expr(cx, &perm, &code), g));
+            }
+            let V::Sparse(_, sn, sks) = self.sp_build(cx, t, items, ks.len(), sp_overflow())?
+            else {
+                unreachable!()
+            };
+            (sn, sks, Some(perm))
+        };
+        let j = cx.family.len();
+        // a witness search's loop steps a cursor of its own (`Gen::witness_loop`)
+        let it = cx.cursor.clone().unwrap_or_else(|| "it".into());
+        let at = self.t(
+            cx,
+            "u64",
+            format!("if {it}[{j}] == 0 {{ 0 }} else {{ {it}[{j}] - 1 }}"),
+        );
+        let arms: String = ks
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("{i} => {k}, "))
+            .collect();
+        let key = self.t(cx, "u64", format!("match {at} {{ {arms}_ => 0 }}"));
+        let level = self.loop_level(
+            site,
+            key.clone(),
+            format!("{n} > 0"),
+            format!("if {at} + 1 < {n} {{ {at} + 2 }} else {{ 0 }}"),
+        );
+        let code = match &perm {
+            None => {
+                let e = Self::code_expr(t, &key)?;
+                if e == key { e } else { self.t(cx, "u64", e) }
+            }
+            Some(p) => self.tlc_code_expr(cx, p, &key),
+        };
+        Ok(Some((self.decode(cx, t, &code)?, level)))
+    }
+
     /// Whether slot `i` of a set of `n` members holds one
     pub(super) fn slot_used(&self, cx: &mut Cx, n: &str, i: usize) -> V {
         match lit(n) {

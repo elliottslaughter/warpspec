@@ -8332,69 +8332,96 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
     }
 
     /// Sparse sets lower to MSL for Metal and to CUDA C++ for NVRTC: their helpers are spelled
-    /// out per size, and a set member's order key reverses its bits
+    /// out per size, a set member's order key reverses its bits, and a family slot over a
+    /// sparse set's members reads the slot its cursor is at through a `match`. Lowering runs
+    /// on the generator's stack, as the CLI's does, since SparseFamily's merged range checks
+    /// nest deeper than a test thread's stack holds unoptimized
     #[test]
     fn sparse_sets_lower_to_every_dialect() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
-        for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
-            let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
-            let args = Args::parse_from([
-                "tla-gpu-gen",
-                &format!("{dir}/{name}.tla"),
-                &format!("{dir}/{name}.cfg"),
-                out.to_str().unwrap(),
-            ]);
-            let (model, report) = generate(&args).expect(name);
-            let src = crate::emit::file(&model, &report);
-            assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
-            for (d, call) in [
-                (crate::Dialect::Msl, "ws_reverse_bits("),
-                (crate::Dialect::Cuda, "ws_reverse_bits("),
-            ] {
-                let low = warpspec_lir::lower_model(&src, name, d)
-                    .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
-                assert!(low.code.contains("sp_build_"), "{name} {d:?}");
-                assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
-            }
-        }
-        // a sparse set whose strings TLC interns out of text order reorders via a reversible
-        // TLC-order key and lowers to both GPU dialects
-        let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseMemberOrderNoView.rs");
-        let args = Args::parse_from([
-            "tla-gpu-gen",
-            &format!("{dir}/SparseMemberOrder.tla"),
-            &format!("{dir}/SparseMemberOrderNoView.cfg"),
-            out.to_str().unwrap(),
-        ]);
-        let (model, report) = generate(&args).expect("SparseMemberOrderNoView");
-        let src = crate::emit::file(&model, &report);
-        assert!(src.contains("fn sp_build_"), "no sparse helper");
-        for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
-            let low = warpspec_lir::lower_model(&src, "SparseMemberOrderNoView", d)
-                .unwrap_or_else(|e| panic!("SparseMemberOrderNoView {d:?}: {}", e.reason));
-            assert!(
-                low.code.contains("sp_build_"),
-                "SparseMemberOrderNoView {d:?}"
-            );
-        }
-        // a sparse set whose element type holds nested sets cannot be keyed in TLC order and
-        // is refused cleanly when enumerated in successor order
-        let unkeyable_set = "\
-EXTENDS Naturals, FiniteSets
-VARIABLES x, s
-Init == x = <<{\"zz\"}, 0>> /\\ s = {<<{\"zz\"}, 0>>, <<{\"aa\"}, 0>>}
-Next == x' \\in s /\\ UNCHANGED s
-TypeOK == x \\in ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ s \\subseteq ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ Cardinality(s) <= 4
-";
-        let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
-        let err = match compile_model("sparse-unkeyable-set", &[("Main", unkeyable_set)], cfg) {
-            Ok(_) => panic!("sparse set of nested sets must refuse ordered enumeration"),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(
-            err.contains("sparse set") && err.contains("TLC order"),
-            "{err}"
-        );
+        std::thread::Builder::new()
+            .stack_size(crate::GEN_STACK)
+            .spawn(|| {
+                let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+                for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
+                    let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
+                    let args = Args::parse_from([
+                        "tla-gpu-gen",
+                        &format!("{dir}/{name}.tla"),
+                        &format!("{dir}/{name}.cfg"),
+                        out.to_str().unwrap(),
+                    ]);
+                    let (model, report) = generate(&args).expect(name);
+                    let src = crate::emit::file(&model, &report);
+                    assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
+                    for (d, call) in [
+                        (crate::Dialect::Msl, "ws_reverse_bits("),
+                        (crate::Dialect::Cuda, "ws_reverse_bits("),
+                    ] {
+                        let low = warpspec_lir::lower_model(&src, name, d)
+                            .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
+                        assert!(low.code.contains("sp_build_"), "{name} {d:?}");
+                        assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
+                    }
+                }
+                // a sparse set whose strings TLC interns out of text order reorders via a reversible
+                // TLC-order key and lowers to both GPU dialects
+                let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseMemberOrderNoView.rs");
+                let args = Args::parse_from([
+                    "tla-gpu-gen",
+                    &format!("{dir}/SparseMemberOrder.tla"),
+                    &format!("{dir}/SparseMemberOrderNoView.cfg"),
+                    out.to_str().unwrap(),
+                ]);
+                let (model, report) = generate(&args).expect("SparseMemberOrderNoView");
+                let src = crate::emit::file(&model, &report);
+                assert!(src.contains("fn sp_build_"), "no sparse helper");
+                for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+                    let low = warpspec_lir::lower_model(&src, "SparseMemberOrderNoView", d)
+                        .unwrap_or_else(|e| panic!("SparseMemberOrderNoView {d:?}: {}", e.reason));
+                    assert!(
+                        low.code.contains("sp_build_"),
+                        "SparseMemberOrderNoView {d:?}"
+                    );
+                }
+                // a sparse set whose element type holds nested sets cannot be keyed in TLC order and
+                // is refused cleanly when enumerated in successor order
+                let unkeyable_set = "\
+        EXTENDS Naturals, FiniteSets
+        VARIABLES x, s
+        Init == x = <<{\"zz\"}, 0>> /\\ s = {<<{\"zz\"}, 0>>, <<{\"aa\"}, 0>>}
+        Next == x' \\in s /\\ UNCHANGED s
+        TypeOK == x \\in ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ s \\subseteq ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ Cardinality(s) <= 4
+        ";
+                let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+                let err = match compile_model("sparse-unkeyable-set", &[("Main", unkeyable_set)], cfg) {
+                    Ok(_) => panic!("sparse set of nested sets must refuse ordered enumeration"),
+                    Err(e) => format!("{e:#}"),
+                };
+                assert!(
+                    err.contains("sparse set") && err.contains("TLC order"),
+                    "{err}"
+                );
+                // a family slot over a sparse set's members reads the slot its cursor is at
+                // through a match, which lowers to both GPU dialects
+                let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseFamily.rs");
+                let args = Args::parse_from([
+                    "tla-gpu-gen",
+                    &format!("{dir}/SparseFamily.tla"),
+                    &format!("{dir}/SparseFamily.cfg"),
+                    out.to_str().unwrap(),
+                ]);
+                let (model, report) = generate(&args).expect("SparseFamily");
+                let src = crate::emit::file(&model, &report);
+                assert!(src.contains(" { 0 => "), "SparseFamily: no family slot");
+                for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+                    let low = warpspec_lir::lower_model(&src, "SparseFamily", d)
+                        .unwrap_or_else(|e| panic!("SparseFamily {d:?}: {}", e.reason));
+                    assert!(low.code.contains("sp_build_"), "SparseFamily {d:?}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
