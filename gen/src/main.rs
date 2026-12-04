@@ -7791,31 +7791,47 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
     }
 
     /// Sparse sets lower to MSL for Metal and to CUDA C++ for NVRTC: their helpers are spelled
-    /// out per size, and a set member's order key reverses its bits
+    /// out per size, a set member's order key reverses its bits, and a family slot over a
+    /// sparse set's members reads the slot its cursor is at through a `match`. Lowering runs
+    /// on the generator's stack, as the CLI's does, since SparseFamily's merged range checks
+    /// nest deeper than a test thread's stack holds unoptimized
     #[test]
     fn sparse_sets_lower_to_every_dialect() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
-        for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
-            let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
-            let args = Args::parse_from([
-                "tla-gpu-gen",
-                &format!("{dir}/{name}.tla"),
-                &format!("{dir}/{name}.cfg"),
-                out.to_str().unwrap(),
-            ]);
-            let (model, report) = generate(&args).expect(name);
-            let src = crate::emit::file(&model, &report);
-            assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
-            for (d, call) in [
-                (crate::Dialect::Msl, "ws_reverse_bits("),
-                (crate::Dialect::Cuda, "ws_reverse_bits("),
-            ] {
-                let low = warpspec_lir::lower_model(&src, name, d)
-                    .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
-                assert!(low.code.contains("sp_build_"), "{name} {d:?}");
-                assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
-            }
-        }
+        std::thread::Builder::new()
+            .stack_size(crate::GEN_STACK)
+            .spawn(|| {
+                let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+                for (name, reverses, walks) in [
+                    ("SparseSet", false, false),
+                    ("SparseNested", true, false),
+                    ("SparseFamily", false, true),
+                ] {
+                    let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
+                    let args = Args::parse_from([
+                        "tla-gpu-gen",
+                        &format!("{dir}/{name}.tla"),
+                        &format!("{dir}/{name}.cfg"),
+                        out.to_str().unwrap(),
+                    ]);
+                    let (model, report) = generate(&args).expect(name);
+                    let src = crate::emit::file(&model, &report);
+                    assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
+                    // the match a family level reads its slot through, on one line
+                    assert_eq!(src.contains(" { 0 => "), walks, "{name}: family slot");
+                    for (d, call) in [
+                        (crate::Dialect::Msl, "ws_reverse_bits("),
+                        (crate::Dialect::Cuda, "ws_reverse_bits("),
+                    ] {
+                        let low = warpspec_lir::lower_model(&src, name, d)
+                            .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
+                        assert!(low.code.contains("sp_build_"), "{name} {d:?}");
+                        assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
