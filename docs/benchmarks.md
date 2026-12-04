@@ -39,6 +39,8 @@ On an Apple M4 Pro Mac mini, the Metal backend searches the same generated model
 
 Metal runs 1.5 to 4.6 times faster than the 14-thread CPU build on the same Mac. PaxosCommit RM = 3 takes 13.86 s (13.43 s of it GPU time), 5.4 times faster than the 24-core CPU build above and 3.8 times the RTX 5090's 3.65 s. Without `--slots`, EWD998 N = 4 finishes in 1.96 s in all, with the table grown from `2^22` to `2^29` slots in place.
 
+EWD998 and LamportMutex use a CONSTRAINT whose pruned states TLC still checks, so in v0.2.0 `warpspec check` runs them on the CPU and `--gpu` refuses them until the GPU backends make those checks; their GPU and Metal rows above predate that refusal.
+
 With `--compact` and `--spill`, the two largest models also match TLC exactly when the hot tier holds only half to two thirds of their states. The runs use a chunk of `2^21` states, `2^24` candidates and a level table of `2^26` slots. Each run is timed once.
 
 | Model | Hot tier | `--spill-ram` | Search | Spilled to files | Max RSS |

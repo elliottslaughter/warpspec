@@ -4453,10 +4453,13 @@ impl<'a> Gen<'a> {
     /// x \in a described runtime set
     fn mem_x(&self, cx: &mut Cx, x: &V, sx: &SetX) -> R<V> {
         use V::*;
+        // TLC tests the parts in order and stops at the first outside, so an error testing
+        // a later part is raised only where the earlier ones are inside
         let all = |g: &Self, cx: &mut Cx, pairs: Vec<(V, &V)>| -> R<V> {
             let mut acc = C(CV::Bool(true));
             for (v, s) in pairs {
-                let inside = g.mem(cx, &v, s)?;
+                let reached = acc.clone();
+                let inside = g.test_reached(cx, &reached, |cx| g.mem(cx, &v, s))?;
                 acc = g.and(cx, acc, inside)?;
                 if matches!(acc, C(CV::Bool(false))) {
                     break;
@@ -4475,7 +4478,18 @@ impl<'a> Gen<'a> {
         if let E(u, _) = x {
             let mut acc = C(CV::Bool(false));
             for m in u.list.clone() {
-                let inside = self.mem_x(cx, &C(m.clone()), sx)?;
+                let inside = match self.mem_x(cx, &C(m.clone()), sx) {
+                    Ok(v) => v,
+                    // a member TLC cannot test, such as a non-function against a function
+                    // set, is its error where x holds it
+                    Err(e) if e.starts_with(crate::cv::EVAL_ERROR) => {
+                        let hit = self.eq(cx, x, &C(m))?;
+                        let ok = self.not(cx, hit)?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if matches!(inside, C(CV::Bool(false))) {
                     continue;
                 }
@@ -4513,6 +4527,12 @@ impl<'a> Gen<'a> {
                 let Some(g) = graph(x) else {
                     return match x {
                         Seq(..) => Err("membership of a packed sequence in a function set".into()),
+                        // TLC's error whatever the domain, as for a constant domain
+                        C(c) => c.outside_fn_set().map(|b| C(CV::Bool(b))),
+                        I(_) | B(_) | Set(..) | Sparse(..) | Elems(_) | X(_) => {
+                            self.check(cx, "false".into(), Kind::Error);
+                            Ok(C(CV::Bool(false)))
+                        }
                         _ => Ok(C(CV::Bool(false))),
                     };
                 };
@@ -4899,16 +4919,50 @@ impl<'a> Gen<'a> {
                 }
                 let g = match (graph(x), x) {
                     (Some(g), _) => g,
-                    (None, C(c)) => return outside_fn_set(c),
+                    (None, C(c)) => return c.outside_fn_set().map(|b| C(CV::Bool(b))),
+                    // an enum is in the set where its value is a member that is, and TLC's
+                    // error where its value is no function, as for a constant
+                    (None, E(u, _)) => {
+                        let (mut inside, mut stop) = (Vec::new(), Vec::new());
+                        let s = CV::Sym(Box::new(sym.clone()));
+                        for v in &u.list {
+                            match v.member(&s) {
+                                Ok(true) => inside.push(v.clone()),
+                                Ok(false) => {}
+                                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                                    stop.push(v.clone())
+                                }
+                                Err(m) => return Err(m),
+                            }
+                        }
+                        if !stop.is_empty() {
+                            let hit = self.mem(cx, x, &C(CV::set(stop)))?;
+                            let ok = self.not(cx, hit)?;
+                            self.check(cx, bv(&ok)?, Kind::Error);
+                        }
+                        return self.mem(cx, x, &C(CV::set(inside)));
+                    }
+                    // an integer, Boolean or set is no function, TLC's error where it is reached
+                    (None, I(_) | B(_) | Set(..) | Sparse(..) | Elems(_) | X(_)) => {
+                        self.check(cx, "false".into(), Kind::Error);
+                        return Ok(C(CV::Bool(false)));
+                    }
                     (None, _) => return Ok(C(CV::Bool(false))),
                 };
                 if !set_eq(&CV::set(g.iter().map(|(k, _)| k.clone()).collect()), d)? {
                     return Ok(C(CV::Bool(false)));
                 }
+                // TLC tests the values in domain order and stops at the first outside, so an
+                // error testing a later one is raised only where the earlier ones are inside
                 let mut acc = C(CV::Bool(true));
                 for (_, v) in g {
-                    let inside = self.mem(cx, &v, &C(c.clone()))?;
+                    let reached = acc.clone();
+                    let inside =
+                        self.test_reached(cx, &reached, |cx| self.mem(cx, &v, &C(c.clone())))?;
                     acc = self.and(cx, acc, inside)?;
+                    if matches!(acc, C(CV::Bool(false))) {
+                        break;
+                    }
                 }
                 acc
             }
@@ -7885,18 +7939,29 @@ impl<'a> Gen<'a> {
         match (n, a.as_slice()) {
             ("Len", [s]) => match s {
                 V::Seq(t, c) => Ok(self.seq_len(cx, t, c)),
-                _ => Ok(V::C(CV::Int(
-                    graph(s).ok_or("Len of a non-sequence")?.len() as i64,
-                ))),
+                _ => {
+                    let g = graph(s).ok_or("Len of a non-sequence")?;
+                    // Len of a function whose domain is not 1..n, such as a record, is TLC's
+                    // error where it is reached, as Tail's is
+                    if seq_graph(s).is_none() {
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    Ok(V::C(CV::Int(g.len() as i64)))
+                }
             },
             ("Head", [s]) => match s {
                 V::Seq(t, c) => self.seq_get(cx, t, c, &V::C(CV::Int(1))),
-                _ => Ok(graph(s)
-                    .ok_or("Head of a non-sequence")?
-                    .into_iter()
-                    .next()
-                    .ok_or("Head of <<>>")?
-                    .1),
+                _ => {
+                    let g = graph(s).ok_or("Head of a non-sequence")?;
+                    if seq_graph(s).is_none() {
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    // Head(<<>>) has no value to go on with, so it is an evaluation error,
+                    // which stops the run only where it is reached
+                    g.into_iter().next().map(|(_, v)| v).ok_or_else(|| {
+                        eval_error("Attempted to apply Head to the empty sequence".into())
+                    })
+                }
             },
             ("Tail", [s]) => match s {
                 V::Seq(t, c) => {
@@ -7921,11 +7986,11 @@ impl<'a> Gen<'a> {
             ("Append", [s, x]) => match s {
                 V::Seq(t, c) => self.seq_append(cx, t, c, x),
                 _ => {
-                    let mut xs: Vec<V> = graph(s)
-                        .ok_or("Append to a non-sequence")?
-                        .into_iter()
-                        .map(|(_, v)| v)
-                        .collect();
+                    let g = graph(s).ok_or("Append to a non-sequence")?;
+                    if seq_graph(s).is_none() {
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    let mut xs: Vec<V> = g.into_iter().map(|(_, v)| v).collect();
                     xs.push(x.clone());
                     Ok(norm(V::Tup(xs)))
                 }
@@ -10517,7 +10582,7 @@ impl<'a> Gen<'a> {
         };
         let g = match graph(x) {
             Some(g) => g,
-            None if let V::C(c) = x => return outside_fn_set(c),
+            None if let V::C(c) = x => return c.outside_fn_set().map(|b| V::C(CV::Bool(b))),
             None => {
                 return Err(format!(
                     "membership of a runtime value {x:?} in a function set whose codomain {c:?} is not listed"
@@ -10989,16 +11054,4 @@ pub fn instance_scopes(
         }
     }
     out
-}
-
-/// A constant that is no function tested against a set of functions: TLC holds an untyped
-/// model value outside, as it holds one outside any set, and stops on anything else rather
-/// than calling it outside, which a negation would turn into a pass
-fn outside_fn_set(c: &CV) -> R<V> {
-    match c {
-        CV::Model(m) if crate::cv::model_type(m).is_none() => Ok(V::C(CV::Bool(false))),
-        _ => Err(crate::cv::eval_error(format!(
-            "Attempted to check if the value {c} is an element of a set of functions"
-        ))),
-    }
 }

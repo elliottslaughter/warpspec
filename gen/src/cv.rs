@@ -87,6 +87,18 @@ pub fn model_type(m: &str) -> Option<char> {
 }
 
 impl CV {
+    /// A value that is no function tested against a set of functions: TLC holds an untyped
+    /// model value outside, as it holds one outside any set, and stops on anything else rather
+    /// than calling it outside, which a negation would turn into a pass
+    pub(crate) fn outside_fn_set(&self) -> R<bool> {
+        match self {
+            CV::Model(m) if model_type(m).is_none() => Ok(false),
+            _ => Err(eval_error(format!(
+                "Attempted to check if the value {self} is an element of a set of functions"
+            ))),
+        }
+    }
+
     /// The rank of a value's kind, which orders values of different kinds: an untyped model
     /// value first, as TLC orders it before any other value, tuples, records and functions
     /// as one kind, since TLC compares them as functions, and listed and described finite
@@ -493,7 +505,7 @@ impl CV {
                 },
                 Sym::FuncSet(d, c) => {
                     let Some(g) = self.graph() else {
-                        return Ok(false);
+                        return self.outside_fn_set();
                     };
                     let dom = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
                     if !set_eq(&dom, d)? {

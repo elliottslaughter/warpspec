@@ -818,7 +818,10 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("AssumeBase", "division by zero in 1 \\div 0"),
         ("AssumeFilter", "division by zero in 1 \\div 0"),
         ("AssumeNext", "division by zero in 1 \\div 0"),
-        ("AssumeAssert", "an Assert in it fails"),
+        (
+            "AssumeAssert",
+            "evaluating it fails (a false Assert or an evaluation error)",
+        ),
         ("AssumeNonBool", "its value 42 is not a Boolean"),
         (
             "QualWrapper",
@@ -2111,15 +2114,18 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
 mod metal {
     use super::*;
 
+    /// PaxosCommit with RM = 2 and 3 acceptors: TLC finds 1,321,761 distinct states,
+    /// 16,959,159 generated, depth 28. It has no CONSTRAINT, whose pruned-state checks keep
+    /// a model off the GPU
+    const PAXOS_COMMIT: [&str; 2] = [
+        "specs/paxos_commit/PaxosCommit.tla",
+        "specs/paxos_commit/PaxosCommit.cfg",
+    ];
+    const PAXOS_COMMIT_COUNTS: (u64, u64, u64) = (1_321_761, 16_959_159, 28);
+
     #[test]
-    fn ewd998_n3_matches_tlc_on_metal() {
-        let out = run(&[
-            "check",
-            "specs/ewd998/EWD998.tla",
-            "specs/ewd998/EWD998_N3_safety.cfg",
-            "--gpu",
-            "--json",
-        ]);
+    fn paxos_commit_matches_tlc_on_metal() {
+        let out = run(&["check", PAXOS_COMMIT[0], PAXOS_COMMIT[1], "--gpu", "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
         let v = json(&out);
         assert_eq!(v["backend"], "metal");
@@ -2127,21 +2133,46 @@ mod metal {
             v["device"].as_str().expect("device").ends_with("(Metal)"),
             "{v}"
         );
-        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+        assert_eq!(counts(&v), PAXOS_COMMIT_COUNTS);
         // no runner was built or cached
         assert!(v["cache"].is_null(), "{v}");
     }
 
     #[test]
+    fn ewd998_pruned_checks_refuse_metal_and_check_on_the_cpu() {
+        // EWD998's CONSTRAINT prunes states TLC still checks, which the Metal lowering skips,
+        // so --gpu refuses it and the default backend checks it on the CPU
+        let cfg = [
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+        ];
+        let out = run(&["check", cfg[0], cfg[1], "--gpu", "--json"]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
+        assert_eq!(
+            v["gpu_ineligible"]["blockers"][0]["kind"], "pruned_checks",
+            "{v}"
+        );
+
+        let out = run(&["check", cfg[0], cfg[1], "--json"]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    }
+
+    #[test]
     fn compact_and_spill_on_metal_keep_tlc_counts() {
-        // 1,024 buckets hold about 8,000 states, so EWD998 N = 3 flushes the compact set into
-        // runs many times, and 64 KiB of host memory sends most runs and chunks to files
+        // 1,024 buckets hold about 8,000 states, so PaxosCommit's 1.3 M flush the compact set
+        // into runs many times, and 64 KiB of host memory sends most runs and chunks to files
         let dir = target().join("spill-cli-metal");
         std::fs::create_dir_all(&dir).expect("spill dir");
         let out = run(&[
             "check",
-            "specs/ewd998/EWD998.tla",
-            "specs/ewd998/EWD998_N3_safety.cfg",
+            PAXOS_COMMIT[0],
+            PAXOS_COMMIT[1],
             "--gpu",
             "--compact",
             "1024",
@@ -2156,7 +2187,7 @@ mod metal {
         let v = json(&out);
         assert_eq!(out.status.code(), Some(0), "{v}");
         assert_eq!(v["backend"], "metal");
-        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+        assert_eq!(counts(&v), PAXOS_COMMIT_COUNTS);
         let spill = &v["runner"]["extra"]["spill"];
         assert!(spill["flushes"].as_u64().expect("flushes") > 100, "{v}");
         assert!(spill["file_runs"].as_u64().expect("file runs") > 0, "{v}");
@@ -2165,8 +2196,8 @@ mod metal {
         // without --spill a set too small for the model stops as a capacity error
         let full = run(&[
             "check",
-            "specs/ewd998/EWD998.tla",
-            "specs/ewd998/EWD998_N3_safety.cfg",
+            PAXOS_COMMIT[0],
+            PAXOS_COMMIT[1],
             "--gpu",
             "--compact",
             "2^14",
@@ -3079,7 +3110,7 @@ fn function_set_assumes_are_checked_and_an_unevaluable_one_stops() {
     assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
     assert!(
         stdout(&out).contains(
-            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: an Assert in it fails."
+            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: evaluating it fails (a false Assert or an evaluation error)."
         ),
         "{}",
         stdout(&out)

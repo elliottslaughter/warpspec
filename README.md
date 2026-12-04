@@ -69,7 +69,7 @@ Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, an
 
 ### TLC's command line
 
-`warpspec tlc` takes TLC's own options, prints TLC's messages in TLC's order (framed with TLC's message codes under `-tool`) and exits with TLC's codes, so scripts and tools written for `java tlc2.TLC` can run warpspec instead:
+`warpspec tlc` takes TLC's own options, prints TLC's messages in TLC's order (framed with TLC's message codes under `-tool`, written when the check completes rather than streamed as it runs) and exits with TLC's codes, so scripts and tools written for `java tlc2.TLC` can run warpspec instead:
 
 ```bash
 warpspec tlc -workers auto -config MC.cfg MySpec.tla
