@@ -419,6 +419,18 @@ impl Gen<'_> {
                     out.push((self.sp_key(cx, t, x)?, V::C(CV::Bool(true))));
                 }
             }
+            // each member keyed only where its guard holds, so a value it takes elsewhere
+            // raises no overflow
+            V::X(sx) if let SetX::Guarded(ms) = &**sx => {
+                for (x, g) in ms {
+                    let k = match g {
+                        V::C(CV::Bool(false)) => continue,
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_key(cx, t, x))?,
+                        _ => self.sp_key(cx, t, x)?,
+                    };
+                    out.push((k, g.clone()));
+                }
+            }
             V::Set(..) | V::X(_) | V::E(..) => {
                 let dom = self.domain_of(cx, v)?;
                 if dom.len() > MAX_ITEMS * 64 {
@@ -597,7 +609,16 @@ impl Gen<'_> {
             }
             V::Set(u, _) if u.len() > 0 => Some(Ty::elem_of(&u.list)?),
             V::Set(..) => None,
-            V::Elems(xs) => {
+            V::Elems(_) | V::X(_) => {
+                let xs: Vec<&V> = match v {
+                    V::Elems(xs) => xs.iter().collect(),
+                    V::X(sx) if let SetX::Guarded(ms) = &**sx => ms
+                        .iter()
+                        .filter(|(_, g)| !matches!(g, V::C(CV::Bool(false))))
+                        .map(|(x, _)| x)
+                        .collect(),
+                    _ => return Err(format!("{v:?} has no member type for a sparse set")),
+                };
                 let mut acc: Option<Ty> = None;
                 for x in xs {
                     let t = self
@@ -660,6 +681,7 @@ impl Gen<'_> {
             V::Sparse(_, _, ks) => ks.len(),
             V::C(c) => c.elems()?.len(),
             V::Elems(xs) => xs.len(),
+            V::X(sx) if let SetX::Guarded(ms) = &**sx => ms.len(),
             V::Set(u, _) => u.len(),
             _ => MAX_ITEMS,
         })
@@ -690,6 +712,26 @@ impl Gen<'_> {
                     }
                 })?;
                 self.sp_keep(cx, &a, keep)
+            }
+            // guarded members less a sparse set: each member under its guard and the test
+            // that the sparse set lacks it, which TLC makes only of the members a holds
+            _ if let V::X(sx) = &a
+                && let SetX::Guarded(ms) = &**sx =>
+            {
+                let mut out = Vec::new();
+                for (x, g) in ms {
+                    let inside = match g {
+                        V::C(CV::Bool(false)) => continue,
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_mem(cx, x, &b))?,
+                        _ => self.sp_mem(cx, x, &b)?,
+                    };
+                    let lack = self.not(cx, inside)?;
+                    let keep = self.and(cx, g.clone(), lack)?;
+                    if !matches!(keep, V::C(CV::Bool(false))) {
+                        out.push((x.clone(), keep));
+                    }
+                }
+                Ok(V::X(Box::new(SetX::Guarded(out))))
             }
             // a set that is not sparse less a sparse one: a's own kind of set, less each
             // member the sparse one holds. TLC tests only a's members against b, so a value
