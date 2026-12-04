@@ -962,6 +962,45 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
     }
 }
 
+/// A set member's unbounded integer field, `sv : Nat` in SparseNatFieldOverflow's TypeOK, is
+/// packed in `--int-bits` bits as an unbounded scalar is: TLC counts sv to 40, past the 31 that
+/// 5 bits hold, so the run must stop with an encoding overflow rather than wrap sv to 0, and
+/// 6 bits reach TLC's counts
+#[test]
+fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
+    let (spec, cfg, result, want) = regress_verdict("SparseNatFieldOverflow");
+    assert_eq!(result, "success");
+    for backend in ["jit", "rustc"] {
+        let check = |extra: &[&str]| {
+            let mut args = vec![
+                "check",
+                spec.as_str(),
+                cfg.as_str(),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ];
+            args.extend_from_slice(extra);
+            let out = run(&args);
+            let v = json(&out);
+            (out.status.code(), v)
+        };
+        let (code, v) = check(&[]);
+        assert_eq!(code, Some(75), "{backend}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
+        assert!(v["stats"].is_null(), "{backend}: {v}");
+        assert_eq!(
+            v["notes"][0], "msgs{_}.sv: no upper bound; encoded up to 31 (overflow is detected)",
+            "{backend}"
+        );
+        let (code, v) = check(&["--int-bits", "6"]);
+        assert_eq!(code, Some(0), "{backend}: {v}");
+        assert_eq!(v["cpu_backend"], backend, "{v}");
+        assert_eq!(Some(counts(&v)), want, "{backend}: {v}");
+    }
+}
+
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
 /// past even that is checked against the invariants on the values its action built, all its
 /// members kept, and then pruned, as TLC does. The JIT checks those pruned states as the rustc
@@ -1220,6 +1259,9 @@ fn generator_parity_fixtures_match_tlc() {
         "BagSparse",
         "BagVarRecord",
         "VarRecordDomain",
+        "SparseNatField",
+        "NatSubsetKey",
+        "NatSubsetVariant",
         "InvRuntimeNotBoolean",
         "InitPrunedInvError",
     ];
