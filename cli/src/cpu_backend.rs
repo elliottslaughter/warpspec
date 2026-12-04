@@ -1,5 +1,5 @@
-//! Which compiler turns a model into the code a CPU check runs: Cranelift in-process, a C
-//! compiler, or rustc. `--cpu-backend` picks one, else `WARPSPEC_CPU_BACKEND`, else `auto`
+//! Which compiler turns a model into the code a CPU check runs: Cranelift in-process, or
+//! rustc. `--cpu-backend` picks one, else `WARPSPEC_CPU_BACKEND`, else `auto`
 
 use std::fmt;
 
@@ -10,9 +10,7 @@ pub enum CpuBackendChoice {
     Auto,
     /// Cranelift only: refuses a model it cannot compile
     Jit,
-    /// A C compiler only: refuses a model it cannot lower, or a machine with no C compiler
-    C,
-    /// The rustc runner, as every check ran before the zero-rustc backends
+    /// The rustc runner, as every check ran before the zero-rustc backend
     Rustc,
 }
 
@@ -32,10 +30,9 @@ impl CpuBackendChoice {
             Some(v) => match v.as_str() {
                 "auto" => Ok(Self::Auto),
                 "jit" | "cranelift" => Ok(Self::Jit),
-                "c" | "cc" => Ok(Self::C),
                 "rustc" | "rust" => Ok(Self::Rustc),
                 _ => Err(format!(
-                    "{ENV}={v} names no CPU backend; use auto, jit, c or rustc"
+                    "{ENV}={v} names no CPU backend; use auto, jit or rustc"
                 )),
             },
         }
@@ -51,7 +48,6 @@ impl CpuBackendChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CpuBackend {
     Jit,
-    C,
     Rustc,
 }
 
@@ -60,7 +56,6 @@ impl CpuBackend {
     pub fn name(self) -> &'static str {
         match self {
             Self::Jit => "jit",
-            Self::C => "c",
             Self::Rustc => "rustc",
         }
     }
@@ -70,7 +65,6 @@ impl fmt::Display for CpuBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Jit => "Cranelift JIT",
-            Self::C => "C model library",
             Self::Rustc => "rustc runner",
         })
     }
@@ -85,7 +79,9 @@ mod tests {
         use CpuBackendChoice as C;
         assert_eq!(C::resolve(Some(C::Rustc), Some("jit")), Ok(C::Rustc));
         assert_eq!(C::resolve(None, Some(" JIT ")), Ok(C::Jit));
-        assert_eq!(C::resolve(None, Some("c")), Ok(C::C));
+        // the C model library backend is gone, so its name is refused rather than ignored
+        let e = C::resolve(None, Some("c")).unwrap_err();
+        assert!(e.contains("use auto, jit or rustc"), "{e}");
         assert_eq!(C::resolve(None, Some("")), Ok(C::Auto));
         assert_eq!(C::resolve(None, None), Ok(C::Auto));
         let e = C::resolve(None, Some("llvm")).unwrap_err();

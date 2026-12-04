@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use xtask::fuzz::diff::{self, Check, CheckResult, Deviation, Oracles, Session};
 use xtask::fuzz::minimize;
-use xtask::fuzz::oracle::{Outcome, Stats, TlcMode, WsMode};
+use xtask::fuzz::oracle::{CpuBackend, Outcome, Stats, TlcMode, WsMode};
 use xtask::fuzz::spec::{Action, Cmp, Expr, Init, Kind, Spec, Update, Var};
 
 fn root() -> PathBuf {
@@ -88,33 +88,25 @@ fn every_mode_agrees_with_tlc_on_the_feature_spec() {
         })
     );
     assert_eq!(session.ws(WsMode::Bfs).unwrap().stats, tlc.stats);
+    // the JIT checks the states the constraints prune, as TLC does, so every check agrees
     for check in Check::all() {
-        match check {
-            // TLC checks TypeOK and Inv on the states the constraints prune, which the
-            // zero-rustc backends' lowering skips, so they refuse the spec
-            Check::Jit | Check::C => match session.check(check).unwrap() {
-                CheckResult::Unanswered { why, detail } => {
-                    assert_eq!(why, "backend_unanswered", "{}", check.label());
-                    assert!(
-                        detail.contains("prunes states TLC still checks (TypeOK, Inv)"),
-                        "{}: {detail}",
-                        check.label()
-                    );
-                }
-                other => panic!("{}: {other:?}", check.label()),
-            },
-            _ => assert_eq!(
-                session.check(check).unwrap(),
-                CheckResult::Agree,
-                "{}",
-                check.label()
-            ),
-        }
+        assert_eq!(
+            session.check(check).unwrap(),
+            CheckResult::Agree,
+            "{}",
+            check.label()
+        );
     }
-    // the reference runs on the rustc runner
+    // the reference runs on the rustc runner and the zero-rustc check on its own backend, so
+    // no backend is compared with itself
     assert_eq!(
         session.ws(WsMode::Bfs).unwrap().backend.as_deref(),
         Some("rustc")
+    );
+    let b = CpuBackend::Jit;
+    assert_eq!(
+        session.ws(WsMode::Backend(b)).unwrap().backend.as_deref(),
+        Some(b.name())
     );
 }
 

@@ -1,5 +1,4 @@
-//! The C-family emitter: the IR as MSL for Metal, as CUDA C++ for NVRTC, or as portable C99
-//! for a host C compiler
+//! The C-family emitter: the IR as MSL for Metal or as CUDA C++ for NVRTC
 //!
 //! MSL and CUDA are C++ underneath, so they share this emitter and differ only in spellings:
 //! type names, address-space qualifiers, how a constant and a function are
@@ -14,8 +13,7 @@
 //! a helper that masks it, every binary expression is parenthesized (Rust ranks `&` above
 //! `==`, C++ below), and an 8- or 16-bit result is cast back to its type, since C++ promotes
 //! those operands to int. An expression block becomes an immediately invoked lambda whose
-//! `return` is its [`Stmt::Exit`]. [`Dialect::C`] has no lambdas or references, so it has an
-//! emitter of its own (`c99.rs`) that hoists blocks into statements
+//! `return` is its [`Stmt::Exit`]
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -37,11 +35,6 @@ pub enum Dialect {
     /// CUDA C++ for NVRTC; the same text compiles as host C++ under `WS_HOST`, where the
     /// prelude's `WS_FN` and `WS_CONST` drop the device qualifiers
     Cuda,
-    /// Portable C99 for a host C compiler (clang, gcc, `zig cc`, MinGW), one self-contained
-    /// translation unit with its own prelude and the `ws_successors`, `ws_invariants_hold`,
-    /// `ws_fingerprint` and `ws_traced_successors` entry points over a state's packed words;
-    /// 128-bit integers need a compiler that has `__int128`
-    C,
 }
 
 impl Dialect {
@@ -50,7 +43,6 @@ impl Dialect {
         match self {
             Dialect::Msl => "Metal",
             Dialect::Cuda => "CUDA",
-            Dialect::C => "C",
         }
     }
 
@@ -61,7 +53,7 @@ impl Dialect {
             // the CUDA C++ is the same on every platform; NVRTC on Windows, which cannot
             // compile its __int128, refuses a wider model itself (warpspec_cuda), so the
             // direct PTX backend still runs it from the same lowering
-            Dialect::Cuda | Dialect::C => 128,
+            Dialect::Cuda => 128,
         }
     }
 }
@@ -195,9 +187,7 @@ impl Cxx {
 }
 
 /// Emits `m` in dialect `d`, or gives the blocker that keeps it from that dialect's backend: a
-/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write.
-/// [`Dialect::C`]'s text carries `ws_traced_successors` when the model has the slot functions
-/// it walks; [`crate::lower_model`] requires them
+/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write
 pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
     let widest = m.widest_int();
     let limit = d.max_int_bits();
@@ -217,7 +207,6 @@ pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
     let cxx = match d {
         Dialect::Msl => Cxx::Msl,
         Dialect::Cuda => Cxx::Cuda,
-        Dialect::C => return crate::c99::emit(m, crate::c99::Trace::IfPresent),
     };
     emit_text(m, cxx).map_err(|why| Blocker::construct(d.backend(), why))
 }

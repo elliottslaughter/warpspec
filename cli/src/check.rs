@@ -4,7 +4,6 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::alias::AliasRun;
@@ -13,7 +12,7 @@ use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
 use crate::eligibility::{self, Gpu};
-use crate::generator::{self, GenFlags, Generated};
+use crate::generator::{self, GenFlags, Generated, Lowering};
 use crate::nvrtc_install;
 use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
@@ -456,7 +455,7 @@ pub(crate) fn prepare(
         );
     }
 
-    // a CPU check lowers the model for the zero-rustc backends unless rustc is asked for
+    // a CPU check lowers the model for the zero-rustc backend unless rustc is asked for
     let zero = matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering();
     // the CPU's generation beside the probe is this check's when the probe fell back to it
     let mut ready = None;
@@ -611,14 +610,14 @@ pub(crate) fn prepare(
         // from the zero-rustc runner like any CPU check's, so it needs no cargo either
         if matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering() {
             let stage = if zero {
-                zero_rustc_stage(opts, report, &cache, &generated, &files.c_lib, &model_dir)
+                zero_rustc_stage(opts, report, &generated, &files.cpu, &model_dir)
             } else {
                 // a GPU check handed the model to the CPU, so its generation lowered it for
-                // the GPU only: lower it for the zero-rustc backends now
+                // the GPU only: lower it for the zero-rustc backend now
                 let dir = files.scratch.path().join("zero");
                 let zfiles = zero_rustc::ModelFiles::in_dir(&dir);
                 match lower_for_cpu(&plan, &zfiles, &generated) {
-                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &zfiles, &model_dir),
+                    Ok(g) => zero_rustc_stage(opts, report, &g, &zfiles, &model_dir),
                     Err(why) => zero_unavailable(opts, report, why),
                 }
             };
@@ -724,7 +723,7 @@ struct GenFiles {
     out: PathBuf,
     msl: PathBuf,
     cu: PathBuf,
-    c_lib: zero_rustc::ModelFiles,
+    cpu: zero_rustc::ModelFiles,
     eligible: PathBuf,
 }
 
@@ -755,7 +754,7 @@ impl Drop for Speculative {
     }
 }
 
-/// The model for `backend`, lowered for the zero-rustc backends when `zero`: a recorded
+/// The model for `backend`, lowered for the zero-rustc backend when `zero`: a recorded
 /// generation whose model is still cached stands in for the generator when the inputs are
 /// unchanged; otherwise the generator writes into scratch space and the cache is keyed on
 /// what came out, which covers every module and flag it read. A generator failure is the
@@ -774,15 +773,15 @@ fn generate_for(
         out: scratch.path().join("model.rs"),
         msl: scratch.path().join("model.metal"),
         cu: scratch.path().join("model.cu"),
-        c_lib: zero_rustc::ModelFiles::in_dir(scratch.path()),
+        cpu: zero_rustc::ModelFiles::in_dir(scratch.path()),
         eligible: scratch.path().join("gpu.json"),
         scratch,
     };
     // a check that lowers the model reads the lowering, which only a generator run writes
     let lowering = match backend {
-        _ if backend.is_metal() => Some((Dialect::Msl, files.msl.as_path())),
-        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, files.cu.as_path())),
-        Backend::Cpu if zero => Some((Dialect::C, files.c_lib.c.as_path())),
+        _ if backend.is_metal() => Some((Lowering::Msl, files.msl.as_path())),
+        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Lowering::Cuda, files.cu.as_path())),
+        Backend::Cpu if zero => Some((Lowering::Lir, files.cpu.lir.as_path())),
         _ => None,
     };
     let input_key = || {
@@ -792,7 +791,7 @@ fn generate_for(
             &plan.inputs.cfg,
             &plan.flags,
             &plan.modules,
-            zero.then_some(Dialect::C),
+            zero.then_some(Lowering::Lir),
         )
     };
     // the GPU lowerings are read from scratch space, so only the CPU's is recorded
@@ -883,7 +882,7 @@ struct Prepared {
     cpu: Option<CpuBackend>,
 }
 
-/// Where a CPU check that lowered its model for the zero-rustc backends goes
+/// Where a CPU check that lowered its model for the zero-rustc backend goes
 enum ZeroStage {
     Run(Prepared),
     /// To the rustc runner, for this reason
@@ -891,7 +890,7 @@ enum ZeroStage {
 }
 
 /// The error for a rustc runner that cannot be built for want of cargo, saying why the
-/// zero-rustc backends did not run the model
+/// zero-rustc backend did not run the model
 fn no_cargo(why: &str) -> Stop {
     Stop::new(
         StopKind::Build,
@@ -900,11 +899,11 @@ fn no_cargo(why: &str) -> Stop {
         ),
     )
     .with_hint(
-        "install Rust from https://rustup.rs, or change the spec or flags so the zero-rustc CPU backends can check it (see the reason above)",
+        "install Rust from https://rustup.rs, or change the spec or flags so the zero-rustc CPU backend can check it (see the reason above)",
     )
 }
 
-/// The C lowering of a model a GPU check handed to the CPU, from a second generator run into
+/// The CPU lowering of a model a GPU check handed to the CPU, from a second generator run into
 /// `files`; the generation, or why there is none
 fn lower_for_cpu(
     plan: &GenPlan,
@@ -929,33 +928,35 @@ fn lower_for_cpu(
         &plan.inputs.cfg,
         &files.rust,
         Some(&dir.join("gpu.json")),
-        Some((Dialect::C, &files.c)),
+        Some((Lowering::Lir, &files.lir)),
         &flags,
         &plan.modules,
         None,
     )
     .map_err(|f| {
         format!(
-            "the generator could not lower the model to C: {}",
+            "the generator could not lower the model for the CPU: {}",
             crate::report::describe(&f.verdict)
         )
     })?;
     // the lowering must be of the model the cache holds
     if g.digest != first.digest {
-        return Err("the generator wrote another model when asked for its C lowering".to_string());
+        return Err(
+            "the generator wrote another model when asked for its CPU lowering".to_string(),
+        );
     }
     Ok(g)
 }
 
-/// A CPU check the zero-rustc backends cannot take for reason `why`: an explicit
-/// `--cpu-backend jit` or `c` stops, `auto` goes to the rustc runner with a note
+/// A CPU check the zero-rustc backend cannot take for reason `why`: an explicit
+/// `--cpu-backend jit` stops, `auto` goes to the rustc runner with a note
 fn zero_unavailable(
     opts: &CheckOptions,
     report: &mut Draft,
     why: String,
 ) -> Result<ZeroStage, Stop> {
     match opts.cpu_backend {
-        CpuBackendChoice::Jit | CpuBackendChoice::C => Err(Stop::new(StopKind::Build, why)
+        CpuBackendChoice::Jit => Err(Stop::new(StopKind::Build, why)
             .with_hint("--cpu-backend rustc checks it with the rustc runner")),
         _ => {
             note_to(
@@ -968,23 +969,21 @@ fn zero_unavailable(
     }
 }
 
-/// The zero-rustc runner for a CPU check whose model the generator lowered to C: Cranelift
-/// in the runner process, else a C compiler's model library. A model they cannot run goes to
-/// the rustc runner under `auto`, and stops the check under an explicit `--cpu-backend`
+/// The zero-rustc runner for a CPU check whose model the generator lowered for the CPU:
+/// Cranelift in the runner process. A model it cannot run goes to the rustc runner under
+/// `auto`, and stops the check under an explicit `--cpu-backend jit`
 fn zero_rustc_stage(
     opts: &CheckOptions,
     report: &mut Draft,
-    cache: &Cache,
     generated: &Generated,
     lowered: &zero_rustc::ModelFiles,
     model_dir: &Path,
 ) -> Result<ZeroStage, Stop> {
-    let choice = opts.cpu_backend;
-    let explicit = matches!(choice, CpuBackendChoice::Jit | CpuBackendChoice::C);
-    let flag = |c: CpuBackendChoice| match c {
-        CpuBackendChoice::Jit => "--cpu-backend jit",
-        CpuBackendChoice::C => "--cpu-backend c",
-        _ => "--cpu-backend auto",
+    let explicit = opts.cpu_backend == CpuBackendChoice::Jit;
+    let flag = if explicit {
+        "--cpu-backend jit"
+    } else {
+        "--cpu-backend auto"
     };
     let blockers = generated
         .gpu_blockers
@@ -1000,15 +999,14 @@ fn zero_rustc_stage(
             }
         }
         let why = format!(
-            "the zero-rustc CPU backends cannot lower this model: {}",
+            "the zero-rustc CPU backend cannot lower this model: {}",
             reasons.join("; ")
         );
         if explicit {
             return Err(
-                Stop::new(StopKind::Usage, format!("{}: {why}", flag(choice))).with_hint(format!(
-                    "{}; or drop {} to check it with the rustc runner",
+                Stop::new(StopKind::Usage, format!("{flag}: {why}")).with_hint(format!(
+                    "{}; or drop {flag} to check it with the rustc runner",
                     hints.join("; "),
-                    flag(choice)
                 )),
             );
         }
@@ -1027,17 +1025,17 @@ fn zero_rustc_stage(
         return zero_unavailable(
             opts,
             report,
-            "the generator reported no blockers but wrote no C lowering".to_string(),
+            "the generator reported no blockers but wrote no CPU lowering".to_string(),
         );
     };
     let files = zero_rustc::ModelFiles::cached(model_dir, hash);
-    // a lowering this run wrote goes under its hash, beside the model, in place of any pair
-    // there that is not that lowering; a recorded one is there already
+    // a lowering this run wrote goes under its hash, beside the model, in place of any there
+    // that is not that lowering; a recorded one is there already
     if !files.holds(hash) {
         std::fs::create_dir_all(files.lowering_dir())
             .map_err(|e| build(format!("create {}: {e}", files.lowering_dir().display())))?;
         // the IR, which the lowering's hash covers when the generator wrote one, goes first:
-        // the C and its description in place say the lowering is whole
+        // the description in place says the lowering is whole
         if lowered.lir.is_file() {
             cache::copy_atomic(&lowered.lir, &files.lir).map_err(|e| build(format!("{e:#}")))?;
         } else {
@@ -1049,12 +1047,8 @@ fn zero_rustc_stage(
                 _ => {}
             }
         }
-        for (from, to) in [
-            (&lowered.c, &files.c),
-            (&lowered.description, &files.description),
-        ] {
-            cache::copy_atomic(from, to).map_err(|e| build(format!("{e:#}")))?;
-        }
+        cache::copy_atomic(&lowered.description, &files.description)
+            .map_err(|e| build(format!("{e:#}")))?;
     }
     let warpspec = match std::env::current_exe() {
         Ok(p) => p,
@@ -1070,59 +1064,25 @@ fn zero_rustc_stage(
         Err(e) => return Err(build(format!("find the warpspec executable: {e}"))),
     };
 
-    let mut tried = Vec::new();
-    if choice != CpuBackendChoice::C {
-        match zero_rustc::jit::verify(files.lowering_dir(), &files) {
-            Ok(v) => {
-                return Ok(ZeroStage::Run(Prepared {
-                    exe: Exe::Zero {
-                        warpspec,
-                        model: runner::ZeroModel::Jit {
-                            model: files.rust.clone(),
-                            description: files.description.clone(),
-                        },
-                    },
-                    cached: v.cached,
-                    build_seconds: v.seconds,
-                    cpu: Some(CpuBackend::Jit),
-                }));
-            }
-            Err(e) if explicit => {
-                return Err(build(format!("Cranelift could not compile the model: {e:#}"))
-                    .with_hint("--cpu-backend c compiles it with a C compiler, and --cpu-backend rustc with rustc"));
-            }
-            Err(e) => tried.push(format!("Cranelift could not compile the model: {e:#}")),
-        }
-    }
-
-    match zero_rustc::clib::ensure(cache, files.lowering_dir(), &files.c, opts.progress) {
-        Ok(lib) => Ok(ZeroStage::Run(Prepared {
+    match zero_rustc::jit::verify(files.lowering_dir(), &files) {
+        Ok(v) => Ok(ZeroStage::Run(Prepared {
             exe: Exe::Zero {
                 warpspec,
-                model: runner::ZeroModel::Library {
+                model: runner::ZeroModel {
                     model: files.rust.clone(),
-                    library: lib.path,
+                    description: files.description.clone(),
                 },
             },
-            cached: lib.cached,
-            build_seconds: lib.seconds,
-            cpu: Some(CpuBackend::C),
+            cached: v.cached,
+            build_seconds: v.seconds,
+            cpu: Some(CpuBackend::Jit),
         })),
-        Err(e) if explicit => {
-            let hint = match &e {
-                zero_rustc::clib::Error::NoCompiler(u) => format!(
-                    "{}; or --cpu-backend jit needs no C compiler",
-                    u.hint
-                ),
-                zero_rustc::clib::Error::Build(_) => {
-                    "--cpu-backend jit compiles it with Cranelift, and --cpu-backend rustc with rustc".to_string()
-                }
-            };
-            Err(build(format!("--cpu-backend c: {e}")).with_hint(hint))
-        }
+        Err(e) if explicit => Err(
+            build(format!("Cranelift could not compile the model: {e:#}"))
+                .with_hint("--cpu-backend rustc compiles it with rustc"),
+        ),
         Err(e) => {
-            tried.push(format!("no C model library: {e}"));
-            let why = tried.join("; ");
+            let why = format!("Cranelift could not compile the model: {e:#}");
             note_to(
                 report,
                 opts,

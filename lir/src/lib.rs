@@ -6,17 +6,17 @@
 //! [`rust::lower`] parses the model's device subset into a [`ir::Module`], in which every
 //! expression is typed and every integer operation has Rust's release semantics, and
 //! [`c::emit`] writes that module in a C-family [`c::Dialect`] (MSL for Metal, CUDA C++ for
-//! NVRTC, portable C99 for a host C compiler). A backend that needs a new language adds a dialect or an emitter over the IR, not
-//! another reading of the Rust. [`interp`] evaluates the IR directly with the same semantics,
-//! an oracle to test a backend against
+//! NVRTC). [`cpu::lower_cpu`] gives the module and its metadata to the CPU host drivers, whose
+//! Cranelift JIT compiles the IR directly. A backend that needs a new language adds a dialect
+//! or an emitter over the IR, not another reading of the Rust. [`interp`] evaluates the IR
+//! directly with the same semantics, an oracle to test a backend against
 //!
 //! Both steps fail with a [`gpu::Blocker`], the structured reason a model cannot run on that
-//! GPU backend, which the generator and the CLI extend and report
+//! backend, which the generator and the CLI extend and report
 
 pub mod analysis;
 pub mod c;
-mod c99;
-pub mod cabi;
+pub mod cpu;
 pub mod gpu;
 pub mod interp;
 pub mod ir;
@@ -27,7 +27,7 @@ pub mod rust;
 pub mod wire;
 
 pub use c::{Dialect, emit};
-pub use cabi::lower_library;
+pub use cpu::{CpuLowered, lower_cpu};
 pub use gpu::Blocker;
 pub use meta::ModelMeta;
 pub use rust::lower;
@@ -68,20 +68,19 @@ impl LiveOff {
     }
 }
 
-/// Whether `dialect`'s backend runs the liveness pass: Metal's GPU pass, and the CPU host
-/// drivers that run a C model library. CUDA hands liveness to the CPU
+/// Whether `dialect`'s backend runs the liveness pass: Metal's GPU pass does, and CUDA hands
+/// liveness to the CPU
 pub fn has_liveness_pass(dialect: Dialect) -> bool {
-    matches!(dialect, Dialect::Msl | Dialect::C)
+    dialect == Dialect::Msl
 }
 
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
-/// what keeps it off that backend. Metal and C run the liveness pass, and atoms the dialect
-/// cannot write leave the safety lowering intact, saying why in [`Lowered::live_off`].
-/// Metal's and C's text carry the traced successors their counterexample traces are rebuilt
-/// from, so a model without the slot functions is refused. A model that checks the states
-/// CONSTRAINT or ACTION_CONSTRAINT prunes is refused with a [`gpu::Kind::PrunedChecks`]
-/// blocker, since the lowered code skips those checks and a search on it would pass a
-/// violation only a pruned state shows
+/// what keeps it off that backend. Metal runs the liveness pass, and atoms the dialect cannot
+/// write leave the safety lowering intact, saying why in [`Lowered::live_off`]. Metal's text
+/// carries the traced successors its counterexample traces are rebuilt from. A model that
+/// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes is refused with a
+/// [`gpu::Kind::PrunedChecks`] blocker, since the lowered code skips those checks and a search
+/// on it would pass a violation only a pruned state shows
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
     let module = lower(src)?;
     if module.meta.pruned_checks {
@@ -103,10 +102,7 @@ pub fn lower_model_skipping_pruned_checks(
 
 fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
     let has_pass = has_liveness_pass(dialect);
-    let emit = |m: &ir::Module| match dialect {
-        Dialect::C => c99::emit(m, c99::Trace::Required),
-        d => emit(m, d),
-    };
+    let emit = |m: &ir::Module| emit(m, dialect);
     if !has_pass && module.live != ir::Liveness::Off {
         module.live = ir::Liveness::Unsupported(LiveOff::Backend.why(dialect));
     }

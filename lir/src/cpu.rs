@@ -1,0 +1,73 @@
+//! A lowered model for the CPU host drivers' model ABI (host/src/model_abi.rs), which the
+//! Cranelift JIT compiles in-process from the IR, so checking it runs no rustc
+//!
+//! [`lower_cpu`] lowers the generated Rust model and gives the IR with the metadata the drivers
+//! need, or the blocker that sends the model to the rustc runner: liveness atoms the lowering
+//! cannot translate (the rustc runner runs the Rust atoms, so a liveness check is never
+//! dropped), a state wider than the drivers hold, or invariant flags not at the ABI's bits
+
+use crate::gpu::{Blocker, Kind};
+use crate::ir;
+use crate::meta::{self, ModelMeta};
+
+/// The widest state, in 64-bit words, the model ABI's drivers run (`MAX_WORDS` there)
+pub const MAX_WORDS: usize = 64;
+
+/// The model ABI's invariant code flags (`INV_EVAL_ERROR` and `INV_OVERFLOW` there)
+const INV_EVAL_ERROR: u32 = 1 << 30;
+const INV_OVERFLOW: u32 = 1 << 29;
+
+/// A model lowered for the CPU host drivers
+#[derive(Clone, Debug)]
+pub struct CpuLowered {
+    /// The IR the JIT compiles, which `wire` writes for it
+    pub module: ir::Module,
+    /// The metadata, liveness tables included when the PROPERTIES need the pass
+    pub meta: ModelMeta,
+}
+
+/// Lowers the generator's Rust model `src`, named `name` in reports, for the CPU host drivers,
+/// or gives what keeps it off them
+pub fn lower_cpu(src: &str, name: &str) -> Result<CpuLowered, Blocker> {
+    let module = crate::lower(src)?;
+    let liveness = match &module.live {
+        ir::Liveness::Off => None,
+        ir::Liveness::Unsupported(why) => return Err(no_atoms(why)),
+        // the tables serialize as the host reads them, every index checked
+        ir::Liveness::Lowered(l) => Some(meta::Liveness::Lowered(
+            l.meta().map_err(|why| no_atoms(&why))?,
+        )),
+    };
+    let meta = ModelMeta::new(name, &module.meta, liveness, module.widest_int());
+    if meta.words > MAX_WORDS {
+        return Err(Blocker::new(
+            Kind::Capacity,
+            format!(
+                "a state of {} words, past the {MAX_WORDS} the model ABI's drivers hold",
+                meta.words
+            ),
+            "narrow the state with bounds in TypeOK or a smaller --int-bits, or check it with the rustc runner",
+        ));
+    }
+    // the runner reads an invariant code's flags at the ABI's bits
+    if meta.inv_eval_error != INV_EVAL_ERROR || meta.inv_overflow != INV_OVERFLOW {
+        return Err(Blocker::new(
+            Kind::UnsupportedConstruct,
+            format!(
+                "invariant code flags {:#x} and {:#x}, not the model ABI's",
+                meta.inv_eval_error, meta.inv_overflow
+            ),
+            "none in the spec: report it with the spec",
+        ));
+    }
+    Ok(CpuLowered { module, meta })
+}
+
+/// The blocker for liveness atoms the lowering cannot translate, for the reason given
+fn no_atoms(why: &str) -> Blocker {
+    Blocker::new(
+        Kind::Liveness,
+        format!("the CPU lowering cannot translate the liveness atoms: {why}"),
+        "rerun with --skip-liveness to check safety only, leaving the liveness PROPERTIES unchecked",
+    )
+}

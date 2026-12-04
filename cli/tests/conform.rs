@@ -524,7 +524,7 @@ fn a_view_keeps_no_initial_state_from_the_log() {
 fn no_cache_keeps_the_build_until_the_runner_exits() {
     let dir = tempfile::tempdir().expect("temp dir");
     let twos = log(dir.path(), "twos.jsonl", &[r#"{"x": 0}"#, r#"{"x": 2}"#]);
-    for backend in ["jit", "c"] {
+    for backend in ["jit", "rustc"] {
         let (code, v) = conform_json(ACT_FIRST, &twos, &["--no-cache", "--cpu-backend", backend]);
         assert_eq!(code, Some(0), "{backend}: {v}");
     }
@@ -582,7 +582,7 @@ fn every_cpu_backend_reports_the_same_verdict() {
     );
     for (log, code, key) in [(&solved, 22, "violation"), (&wrong, 21, "mismatch")] {
         let mut seen: Option<Value> = None;
-        for backend in ["jit", "c", "rustc"] {
+        for backend in ["jit", "rustc"] {
             let (got, v) = conform_json(JUGS, log, &["--cpu-backend", backend]);
             assert_eq!(got, Some(code), "--cpu-backend {backend}: {v}");
             assert_eq!(v["cpu_backend"], backend);

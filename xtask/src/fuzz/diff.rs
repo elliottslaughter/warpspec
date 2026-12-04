@@ -11,12 +11,11 @@
 //! | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts and every violated invariant with its shortest trace |
 //! | `dfid` | TLC `-dfid D` | `--dfid D` | verdict; on a pass the distinct and generated states |
 //! | `jit` | warpspec `bfs` | `--cpu-backend jit`: Cranelift, driving the host's search | verdict, counts, trace length, invariant |
-//! | `c` | warpspec `bfs` | `--cpu-backend c`: a C compiler's model library, the same way | verdict, counts, trace length, invariant |
 //!
-//! Every run but `jit`'s and `c`'s is on the rustc runner, and a report that names another
-//! backend is a fault, so no backend is ever its own reference. A run with no answer (an
-//! encoding stop, a refusal, a timeout, a spec TLC rejects, a model a zero-rustc backend
-//! cannot lower) leaves its check uncompared. A warpspec fault is always a mismatch,
+//! Every run but `jit`'s is on the rustc runner, and a report that names another backend is a
+//! fault, so no backend is ever its own reference. A run with no answer (an encoding stop, a
+//! refusal, a timeout, a spec TLC rejects, a model the zero-rustc backend cannot lower) leaves
+//! its check uncompared. A warpspec fault is always a mismatch,
 //! and so is a stop on an initial value outside the encoding warpspec inferred where TLC gave
 //! a verdict: Init produced that value, so the inference is wrong.
 //! Every mismatch is minimized under "this check still fails on this field", and the
@@ -51,7 +50,6 @@ pub enum Check {
     Continue,
     Dfid,
     Jit,
-    C,
 }
 
 impl Check {
@@ -63,7 +61,6 @@ impl Check {
             Check::Continue,
             Check::Dfid,
             Check::Jit,
-            Check::C,
         ]
     }
 
@@ -75,7 +72,6 @@ impl Check {
             Check::Continue => "continue",
             Check::Dfid => "dfid",
             Check::Jit => "jit",
-            Check::C => "c",
         }
     }
 }
@@ -301,7 +297,6 @@ impl<'a> Session<'a> {
                 (self.tlc(TlcMode::Dfid(d))?, self.ws(WsMode::Dfid(d))?)
             }
             Check::Jit => (ws_bfs, self.ws(WsMode::Backend(CpuBackend::Jit))?),
-            Check::C => (ws_bfs, self.ws(WsMode::Backend(CpuBackend::C))?),
         };
         let mut result = compare(check, &rules, &reference, &ws);
         // TLC and warpspec may meet different invariants violated at the same depth first;
@@ -464,8 +459,8 @@ impl Rules {
                 invariant: false,
                 violations: false,
             },
-            // the zero-rustc backends drive the same host search as the rustc runner
-            Check::Jit | Check::C => Self {
+            // the zero-rustc backend drives the same host search as the rustc runner
+            Check::Jit => Self {
                 pass_depth: true,
                 trace: true,
                 invariant: true,
@@ -493,7 +488,7 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
         warpspec: w,
     };
     // a reference warpspec run that faults is as much a bug as the checked one, and a check
-    // of the zero-rustc backends alone surfaces it nowhere else
+    // of the zero-rustc backend alone surfaces it nowhere else
     if reference.outcome == Outcome::Fault {
         return CheckResult::Mismatch {
             mismatches: vec![mismatch(
@@ -995,7 +990,6 @@ fn ws_mode(check: Check, dfid: u32) -> WsMode {
         Check::Continue => WsMode::Continue,
         Check::Dfid => WsMode::Dfid(dfid),
         Check::Jit => WsMode::Backend(CpuBackend::Jit),
-        Check::C => WsMode::Backend(CpuBackend::C),
     }
 }
 
@@ -1429,13 +1423,13 @@ mod tests {
 
     #[test]
     fn a_reference_fault_is_a_mismatch_in_every_check() {
-        // a jit- or c-only campaign compares against the rustc run and nothing else
+        // a jit-only campaign compares against the rustc run and nothing else
         let fault = Run {
             detail: "the runner crashed".into(),
             ..run(Outcome::Fault, None, None)
         };
         let pass = run(Outcome::Pass, Some((3, 4, 2)), None);
-        for check in [Check::Jit, Check::C, Check::Threads, Check::Compact] {
+        for check in [Check::Jit, Check::Threads, Check::Compact] {
             let CheckResult::Mismatch { mismatches } =
                 compare(check, &Rules::for_check(check), &fault, &pass)
             else {

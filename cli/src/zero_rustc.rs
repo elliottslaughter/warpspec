@@ -1,15 +1,13 @@
 //! CPU checks with no rustc: the host drivers (`tla_gpu_host`, built into `warpspec` with its
-//! `dynamic` feature) run a model whose code Cranelift compiles in-process ([`jit`]) or a C
-//! compiler builds into a model library ([`clib`]), both from the warpspec-lir lowering of the
-//! generated model
+//! `dynamic` feature) run a model whose code Cranelift compiles in-process ([`jit`]) from the
+//! warpspec-lir lowering of the generated model
 //!
 //! `warpspec check` runs the drivers in a child process, `warpspec __runner`, exactly as it
 //! runs a runner rustc built: the same command line, JSON on stdout, exit codes and pausing
-//! at a checkpoint. Both run the liveness pass the PROPERTIES need, over atoms lowered from
-//! the generated model's `live` module. A model no backend here can lower (constructs or
-//! liveness atoms the lowering refuses) falls back to that rustc runner
+//! at a checkpoint. It runs the liveness pass the PROPERTIES need, over atoms lowered from
+//! the generated model's `live` module. A model the JIT cannot lower or compile (constructs
+//! or liveness atoms the lowering refuses) falls back to that rustc runner
 
-pub mod clib;
 pub mod jit;
 
 use std::ffi::OsString;
@@ -24,8 +22,8 @@ use warpspec_trace::Layout;
 
 use crate::runner::ZeroModel;
 
-/// What the generator writes beside its C lowering (`--emit-c`): the model's metadata and
-/// the layout its states decode by, which the JIT and the model library's glue both read
+/// What the generator writes beside its CPU lowering (`--emit-lir`): the model's metadata and
+/// the layout its states decode by, which the JIT reads
 pub struct Description {
     pub meta: ModelMeta,
     pub layout: Layout,
@@ -73,7 +71,7 @@ impl Description {
                 tla_gpu_host::model_abi::MAX_WORDS
             ));
         }
-        // the C lowering refuses atoms it cannot translate, so a description that says so
+        // the CPU lowering refuses atoms it cannot translate, so a description that says so
         // never stands for a model whose liveness checks go unchecked
         if let Some(Liveness::Unsupported(why)) = &raw.meta.liveness {
             return Err(eyre!(
@@ -97,15 +95,13 @@ impl Description {
 
 /// The model files a zero-rustc check reads, in the model's cache directory
 pub struct ModelFiles {
-    /// The generated Rust model, which the JIT lowers
+    /// The generated Rust model, which the JIT lowers when the generator wrote no IR
     pub rust: PathBuf,
-    /// The C library source the generator lowered it to
-    pub c: PathBuf,
-    /// The description beside it
-    pub description: PathBuf,
-    /// The IR the generator wrote the C from, which the JIT loads rather than lowering the
-    /// Rust model again; a generator that writes none leaves the JIT to lower it
+    /// The IR the generator lowered it to (`--emit-lir`), which the JIT loads rather than
+    /// lowering the Rust model again; a model with a liveness pass has none
     pub lir: PathBuf,
+    /// The description beside it: the metadata and the state layout
+    pub description: PathBuf,
 }
 
 impl ModelFiles {
@@ -113,9 +109,8 @@ impl ModelFiles {
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             rust: dir.join("model.rs"),
-            c: dir.join("model.c"),
-            description: dir.join("model.json"),
             lir: dir.join("model.lir"),
+            description: dir.join("model.json"),
         }
     }
 
@@ -127,9 +122,8 @@ impl ModelFiles {
             .join(&lowered[..lowered.len().min(20)]);
         Self {
             rust: model_dir.join("model.rs"),
-            c: dir.join("model.c"),
-            description: dir.join("model.json"),
             lir: dir.join("model.lir"),
+            description: dir.join("model.json"),
         }
     }
 
@@ -138,19 +132,18 @@ impl ModelFiles {
         description.with_extension("lir")
     }
 
-    /// Whether the C lowering and its description are here and are the pair hashed as
-    /// `lowered`: a pair replaced or mixed with another lowering's (a safety-only `model.c`
-    /// beside a description with liveness checks, say) never stands in for it
+    /// Whether the CPU lowering is here and is the one hashed as `lowered`: a description
+    /// and IR replaced or mixed with another lowering's (a safety-only `model.lir` beside a
+    /// description with liveness checks, say) never stand in for it
     pub fn holds(&self, lowered: &str) -> bool {
-        self.c.is_file()
-            && self.description.is_file()
-            && crate::generator::lowering_hash(&self.c, &self.description)
+        self.description.is_file()
+            && crate::generator::lowering_hash(&self.description, &self.lir)
                 .is_ok_and(|h| h == lowered)
     }
 
-    /// The directory of the lowering, where the JIT's verification and the C library go
+    /// The directory of the lowering, where the JIT's verification goes
     pub fn lowering_dir(&self) -> &Path {
-        self.c
+        self.description
             .parent()
             .expect("the lowering is a file in a directory")
     }
@@ -167,22 +160,16 @@ impl tla_gpu_host::Registry for NoModels {
     }
 }
 
-/// `warpspec __runner [--model MODEL (--description JSON | --library LIB)] -- ARGS`: the host
-/// drivers in this process, run as a runner rustc built would be with ARGS, over the model
-/// the JIT compiles from the generated MODEL described by JSON, or the C model library LIB
-/// lowered from MODEL. Either is named by MODEL's source, so a checkpoint resumes under any
-/// CPU backend. Errors print as a runner's do, so `warpspec check` reads them the same way
+/// `warpspec __runner [--model MODEL --description JSON] -- ARGS`: the host drivers in this
+/// process, run as a runner rustc built would be with ARGS, over the model the JIT compiles
+/// from the generated MODEL described by JSON. It is named by MODEL's source, so a checkpoint
+/// resumes under either CPU backend. Errors print as a runner's do, so `warpspec check` reads
+/// them the same way
 pub fn runner_main(installed: Option<ZeroModel>, args: Vec<OsString>) -> ExitCode {
     let run = || -> Result<()> {
         color_eyre::install()?;
-        match &installed {
-            Some(ZeroModel::Jit { model, description }) => jit::install(model, description)?,
-            Some(ZeroModel::Library { model, library }) => {
-                let src = std::fs::read(model)
-                    .wrap_err_with(|| format!("read the generated model {}", model.display()))?;
-                tla_gpu_host::model_abi::load_generated(library, Vec::leak(src))?;
-            }
-            None => {}
+        if let Some(ZeroModel { model, description }) = &installed {
+            jit::install(model, description)?;
         }
         let argv = std::iter::once(OsString::from("warpspec-runner")).chain(args);
         tla_gpu_host::main_from::<NoModels, _, _>(argv)

@@ -251,10 +251,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
         });
     }
 
-    if crate::cc_toolchain::Env::from_process()
-        .which("cargo")
-        .is_none()
-    {
+    if which("cargo").is_none() {
         return Err(BuildError::NoCargo);
     }
     let start = Instant::now();
@@ -625,18 +622,13 @@ pub enum Exe {
     Zero { warpspec: PathBuf, model: ZeroModel },
 }
 
-/// A model `warpspec __runner` runs
+/// A model `warpspec __runner` runs: compiled by Cranelift in the runner process from the
+/// generated model, described by the generator's description of its CPU lowering. A
+/// checkpoint names it by the model's source, as a runner rustc built does
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ZeroModel {
-    /// Compiled by Cranelift in the runner process from the generated model, described by
-    /// the generator's description of its C lowering
-    Jit {
-        model: PathBuf,
-        description: PathBuf,
-    },
-    /// A model library a C compiler built from the generated model, which a checkpoint names
-    /// as the JIT and a runner rustc built do
-    Library { model: PathBuf, library: PathBuf },
+pub struct ZeroModel {
+    pub model: PathBuf,
+    pub description: PathBuf,
 }
 
 impl Exe {
@@ -646,16 +638,12 @@ impl Exe {
         match self {
             Exe::Built(p) => (p, Vec::new(), vec!["--model".into(), MODEL_NAME.into()]),
             Exe::Zero { warpspec, model } => {
-                let (rs, flag, lowering) = match model {
-                    ZeroModel::Jit { model, description } => (model, "--description", description),
-                    ZeroModel::Library { model, library } => (model, "--library", library),
-                };
                 let lead = vec![
                     "__runner".into(),
                     "--model".into(),
-                    rs.clone().into_os_string(),
-                    flag.into(),
-                    lowering.clone().into_os_string(),
+                    model.model.clone().into_os_string(),
+                    "--description".into(),
+                    model.description.clone().into_os_string(),
                     "--".into(),
                 ];
                 (warpspec, lead, vec!["--installed".into()])
@@ -769,6 +757,31 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
         .env("RUST_LIB_BACKTRACE", "0")
         .stdin(Stdio::null());
     cmd
+}
+
+/// The first `name` on PATH that is an executable file, adding the executable suffix on
+/// Windows, so a stray non-executable `cargo` does not hide a working one later on PATH
+fn which(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(&file))
+        .find(|p| is_executable(p))
+}
+
+/// Whether `path` is a file this user's shell would run
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    // Windows runs any file with an executable suffix
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 #[cfg(test)]

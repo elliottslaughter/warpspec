@@ -20,7 +20,6 @@
 mod alias;
 mod backend;
 mod cache;
-mod cc_toolchain;
 mod check;
 mod conform;
 mod cpu_backend;
@@ -114,37 +113,25 @@ struct InstallNvrtcArgs {
 
 #[derive(Args)]
 struct RunnerArgs {
-    /// The generated model to run, compiled with Cranelift (with --description) or lowered to
-    /// the C model library --library names
-    #[arg(long, value_name = "MODEL_RS", requires = "lowering")]
+    /// The generated model to run, compiled with Cranelift
+    #[arg(long, value_name = "MODEL_RS", requires = "description")]
     model: Option<PathBuf>,
-    /// The generator's description of the model's C lowering (its metadata and state layout),
-    /// for the Cranelift JIT
-    #[arg(long, value_name = "JSON", group = "lowering", requires = "model")]
+    /// The generator's description of the model's CPU lowering (its metadata and state
+    /// layout), for the Cranelift JIT
+    #[arg(long, value_name = "JSON", requires = "model")]
     description: Option<PathBuf>,
-    /// The C model library lowered from the model
-    #[arg(long, value_name = "LIB", group = "lowering", requires = "model")]
-    library: Option<PathBuf>,
     /// The runner's command line
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<OsString>,
 }
 
 impl RunnerArgs {
-    /// The model to install before the drivers run, which clap's groups make whole
+    /// The model to install before the drivers run, which clap's requirements make whole
     fn installed(&self) -> Option<runner::ZeroModel> {
-        let model = self.model.clone()?;
-        match (&self.description, &self.library) {
-            (Some(description), None) => Some(runner::ZeroModel::Jit {
-                model,
-                description: description.clone(),
-            }),
-            (None, Some(library)) => Some(runner::ZeroModel::Library {
-                model,
-                library: library.clone(),
-            }),
-            _ => unreachable!("clap requires exactly one of --description and --library"),
-        }
+        Some(runner::ZeroModel {
+            model: self.model.clone()?,
+            description: self.description.clone()?,
+        })
     }
 }
 
@@ -175,10 +162,9 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "gpu")]
     cpu: bool,
     /// What compiles the model a CPU check runs: `jit` compiles it in-process with
-    /// Cranelift, `c` with a C compiler into a cached model library, `rustc` into a cached
-    /// runner; `auto` tries the JIT, then `c` when a C compiler is found, then `rustc`, for a
-    /// model the JIT cannot run, such as one whose state is wider than 64 words [default:
-    /// $WARPSPEC_CPU_BACKEND, else auto]
+    /// Cranelift, `rustc` into a cached runner; `auto` takes the JIT and falls back to rustc
+    /// for a model the JIT cannot run, such as one whose state is wider than 64 words
+    /// [default: $WARPSPEC_CPU_BACKEND, else auto]
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
     /// Run on the GPU: Metal on Apple silicon Macs, else NVIDIA GPU 0; fails with a setup hint
@@ -342,7 +328,7 @@ struct ConformArgs {
     /// How many matched states and nearest candidate states a mismatch shows
     #[arg(long, value_name = "N", default_value_t = 3)]
     nearest: usize,
-    /// What compiles the model: `jit`, `c`, `rustc` or `auto`, as for check [default:
+    /// What compiles the model: `jit`, `rustc` or `auto`, as for check [default:
     /// $WARPSPEC_CPU_BACKEND, else auto]
     #[arg(long, value_name = "BACKEND", value_enum)]
     cpu_backend: Option<CpuBackendChoice>,
@@ -865,7 +851,7 @@ mod tests {
         };
         let refused = Stop::new(
             StopKind::Usage,
-            "--cpu-backend jit: the zero-rustc CPU backends cannot lower this model: 70-word states",
+            "--cpu-backend jit: the zero-rustc CPU backend cannot lower this model: 70-word states",
         );
         let mut report = Draft::new(None);
         let v = without_trace(&opts, &mut report, Some(&found), refused.clone(), "")

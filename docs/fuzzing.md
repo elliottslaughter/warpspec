@@ -122,8 +122,8 @@ TLA2TOOLS_JAR=~/tools/tla2tools.jar cargo xtask fuzz diff --count 500 --seed 7 -
 # one spec of that campaign again, with its working directory kept
 cargo xtask fuzz diff --seed 7 --only 123 --keep-work --out /tmp/diff-7-123
 
-# only the zero-rustc CPU backends against the rustc runner
-cargo xtask fuzz diff --count 500 --checks jit,c --out /tmp/diff-backends
+# only the zero-rustc CPU backend against the rustc runner
+cargo xtask fuzz diff --count 500 --checks jit --out /tmp/diff-backends
 ```
 
 `--warpspec` defaults to `~/.cache/tla-gpu/target-fuzz/release/warpspec`, and `--tla2tools` (or `TLA2TOOLS_JAR`) to `tools/tla2tools.jar` or the main checkout's. The seed names the campaign, and spec `i` is generated from the seed and `i` alone, so `--only i` reproduces it on any machine.
@@ -153,18 +153,17 @@ The generator steers clear of evaluation errors, since TLC reports those as fail
 | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts, and every violated invariant with its shortest trace |
 | `dfid` | TLC `-dfid D`, D from 2 to 5 | `--dfid D` | verdict; on a pass, distinct and generated states |
 | `jit` | warpspec `bfs` | `--cpu-backend jit`: the model compiled by Cranelift, driving the host's search | verdict, counts, trace length, invariant |
-| `c` | warpspec `bfs` | `--cpu-backend c`: the model as a C compiler's library, driving the same search | verdict, counts, trace length, invariant |
 
-Every run except `jit`'s and `c`'s passes `--cpu-backend rustc`. A report that names another backend than the one asked for is a fault, so no backend is ever checked against itself. Every mode of one spec reuses the model its first check built. A model directory that did not exist before a run is deleted once the spec is done; one the `--cache-dir` already held, built by an earlier campaign or for another backend, is left alone. Ctrl-C (SIGINT, SIGTERM or SIGHUP) stops the TLC and warpspec processes running at the time along with the campaign. Each process group gets SIGTERM first, so warpspec can stop the compilers it started, and SIGKILL 500 ms later. A run past its time limit is stopped the same way.
+Every run except `jit`'s passes `--cpu-backend rustc`. A report that names another backend than the one asked for is a fault, so no backend is ever checked against itself. Every mode of one spec reuses the model its first check built. A model directory that did not exist before a run is deleted once the spec is done; one the `--cache-dir` already held, built by an earlier campaign or for another backend, is left alone. Ctrl-C (SIGINT, SIGTERM or SIGHUP) stops the TLC and warpspec processes running at the time along with the campaign. Each process group gets SIGTERM first, so warpspec can stop the compilers it started, and SIGKILL 500 ms later. A run past its time limit is stopped the same way.
 
 Each check comes out in one of four ways:
 
 | Result | Meaning |
 |---|---|
 | `agree` | Everything compared matched |
-| `mismatch` | A candidate bug. Every warpspec fault (a crash, a build failure, a report its exit status contradicts) is a mismatch. That includes a fault of the rustc run that `jit`, `c`, `threads` and `compact` compare against, so a campaign of only those checks still reports it. So is a stop on an initial value outside the encoding warpspec inferred where TLC gave a verdict, because Init produced that value and the inference is wrong |
+| `mismatch` | A candidate bug. Every warpspec fault (a crash, a build failure, a report its exit status contradicts) is a mismatch. That includes a fault of the rustc run that `jit`, `threads` and `compact` compare against, so a campaign of only those checks still reports it. So is a stop on an initial value outside the encoding warpspec inferred where TLC gave a verdict, because Init produced that value and the inference is wrong |
 | `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level. It stands only when TLC, run without the INVARIANTs, finds a deadlock at depth d too, which also shows that the cfg checks for deadlock |
-| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model a zero-rustc backend cannot lower, such as one whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC checks the invariants on, which their lowering skips. Not compared |
+| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model the zero-rustc backend cannot lower. Not compared |
 
 When TLC and warpspec name different invariants violated at the same depth, the name stands if TLC's `-continue` run finds warpspec's invariant violated at that depth too, as [architecture.md](architecture.md#errors-and-refusals) allows. TLC prints depth 1 for a search with no distinct state where warpspec prints 0, so the depth is not compared there.
 

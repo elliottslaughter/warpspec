@@ -1,10 +1,10 @@
 //! Cross-backend differential tests for warpspec-lir: every curated and randomly generated
 //! device function, on every argument row, must give the same bits under rustc (release
 //! semantics, the ground truth), the reference interpreter (on the module as lowered and as
-//! `warpspec_lir::opt::optimize` rewrites it), and the MSL, CUDA C++ and C99 the emitter
-//! writes, all built for the host with UBSan and ASan so any C or C++ undefined behavior fails
-//! the run. MSL skips functions that need 128-bit integers, which it lacks. The checked-in
-//! models' searches also run under the sanitizers in every dialect.
+//! `warpspec_lir::opt::optimize` rewrites it), and the MSL and CUDA C++ the emitter writes,
+//! both built for the host with UBSan and ASan so any C++ undefined behavior fails the run.
+//! MSL skips functions that need 128-bit integers, which it lacks. The checked-in models'
+//! searches also run under the sanitizers in both dialects.
 //!
 //! The random cases come from a seeded generator: `WARPSPEC_LIR_FUZZ_SEED` picks the seed
 //! (a fixed one by default) and `WARPSPEC_LIR_FUZZ_CASES` how many (a few hundred by default,
@@ -18,7 +18,6 @@ mod curated;
 mod random;
 
 use std::collections::HashSet;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 use warpspec_lir::gpu::Kind;
@@ -26,9 +25,7 @@ use warpspec_lir::interp::{Interp, Sink, Value};
 use warpspec_lir::ir::Module;
 use warpspec_lir::{Dialect, emit, lower};
 
-use backends::{
-    Results, c_family, c_head, device_source, interp, rustc, sanitized, sanitized_c, scratch, wide,
-};
+use backends::{Results, c_family, c_head, device_source, interp, rustc, sanitized, scratch, wide};
 use case::{Case, PRELUDE_FNS};
 
 const DEFAULT_SEED: u64 = 0x5eed_1a5e_d1ff_f022;
@@ -92,11 +89,12 @@ fn msl_subset(m: &Module, cases: &[Case]) -> (Module, Vec<usize>) {
 #[derive(Clone, Copy, PartialEq)]
 enum Dialects {
     All,
-    /// C alone, for operands whose order the C++ dialects leave open and refuse
-    COnly,
+    /// None, for operands whose order the C++ dialects leave open and refuse: rustc and the
+    /// interpreter alone
+    None,
 }
 
-/// Runs one batch on all six backends and gives every disagreement with rustc
+/// Runs one batch on all five backends and gives every disagreement with rustc
 fn differ(cases: &[Case], tag: &str) -> Vec<String> {
     differ_on(cases, tag, Dialects::All)
 }
@@ -115,7 +113,7 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
         (m.clone(), Vec::new())
     };
     let msl_batch: Vec<Case> = msl_cases.iter().map(|&i| cases[i].clone()).collect();
-    let (want, cuda, msl, c99, it) = std::thread::scope(|s| {
+    let (want, cuda, msl, it) = std::thread::scope(|s| {
         let want = s.spawn(|| rustc(cases, &dir));
         let cuda = s.spawn(|| {
             cxx.then(|| c_family(Dialect::Cuda, &m, cases, &dir))
@@ -125,14 +123,12 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
             cxx.then(|| c_family(Dialect::Msl, &msl_m, &msl_batch, &dir))
                 .transpose()
         });
-        let c = s.spawn(|| c_family(Dialect::C, &m, cases, &dir));
         let it = interp(&m, cases);
         let opt = interp(&warpspec_lir::opt::optimize(&m), cases);
         (
             want.join().unwrap(),
             cuda.join().unwrap(),
             msl.join().unwrap(),
-            c.join().unwrap(),
             (it, opt),
         )
     });
@@ -140,7 +136,6 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
     let want = want.unwrap_or_else(|e| panic!("{tag}: {e}"));
     let cuda = cuda.unwrap_or_else(|e| panic!("{tag}: CUDA: {e}"));
     let msl = msl.unwrap_or_else(|e| panic!("{tag}: MSL: {e}"));
-    let c99 = c99.unwrap_or_else(|e| panic!("{tag}: C: {e}"));
     // MSL's results are numbered within its own batch
     let msl: Option<Results> = msl.map(|msl| {
         msl.into_iter()
@@ -155,7 +150,6 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
             let got = [
                 ("interp", it.get(&(ci, k)).cloned()),
                 ("interp of the optimized IR", opt.get(&(ci, k)).cloned()),
-                ("c", c99.get(&(ci, k)).cloned()),
                 (
                     "cuda",
                     match &cuda {
@@ -272,21 +266,6 @@ fn sanitized_search(name: &str, d: Dialect, dir: &Path) -> String {
         init = init.join(", "),
     );
     let exe = format!("{name}-{d:?}").to_lowercase();
-    if d == Dialect::C {
-        let tu = format!(
-            "{code}\n#define WS_NINIT {n}ull\n#define WS_INIT_GENERATED {gen}ull\nstatic const uint64_t ws_init_words[] = {{{init}}};\n#define WS_CHECK_TRACE\n#include \"{bfs}\"\n",
-            bfs = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/host/c_bfs.h")
-                .display(),
-            n = m.meta.init.len() as u64 / words,
-            gen = m.meta.init_generated,
-            init = init.join(", "),
-        );
-        return sanitized_c(&tu, dir, &exe)
-            .unwrap_or_else(|e| panic!("{name} {d:?}: {e}"))
-            .trim()
-            .to_string();
-    }
     sanitized(&tu, dir, &exe)
         .unwrap_or_else(|e| panic!("{name} {d:?}: {e}"))
         .trim()
@@ -309,7 +288,7 @@ fn model_searches_are_free_of_undefined_behavior() {
         let hs: Vec<_> = models
             .iter()
             .flat_map(|&(name, want)| {
-                [Dialect::Msl, Dialect::Cuda, Dialect::C].map(|d| {
+                [Dialect::Msl, Dialect::Cuda].map(|d| {
                     let dir = &dir;
                     s.spawn(move || (name, d, want, sanitized_search(name, d, dir)))
                 })
@@ -830,10 +809,10 @@ fn every_model_compiles_as_host_cpp() {
 }
 
 /// What the C++ dialects refuse for an operand order C++ leaves open, or for a comparison
-/// their preludes cannot spell, C writes: it evaluates operands that call in Rust's order, and
-/// compares nested arrays and tuples lexicographically
+/// their preludes cannot spell, the interpreter evaluates in Rust's order, and compares nested
+/// arrays and tuples lexicographically
 #[test]
-fn c_orders_and_compares_what_cxx_refuses() {
+fn interp_orders_and_compares_what_cxx_refuses() {
     let items = "fn bump(x: &mut u32) -> u32 {\n    *x = x.wrapping_mul(10).wrapping_add(1);\n    *x\n}\nfn pair(a: u32, b: u32) -> u32 {\n    a.wrapping_mul(10).wrapping_add(b)\n}\nfn step(i: &mut u64) -> u64 {\n    *i = i.wrapping_mul(3).wrapping_add(1);\n    *i\n}";
     let bodies = [
         "let mut x = a; pair(bump(&mut x), bump(&mut x))",
@@ -857,7 +836,7 @@ fn c_orders_and_compares_what_cxx_refuses() {
         .enumerate()
         .map(|(k, body)| {
             probe(
-                &format!("c_only{k}"),
+                &format!("cxx_refused{k}"),
                 if k == 0 { items } else { "" },
                 &[I::U32],
                 case::Ret::Int(I::U32),
@@ -865,14 +844,13 @@ fn c_orders_and_compares_what_cxx_refuses() {
             )
         })
         .collect();
-    check_on(&cases, "c-only", Dialects::COnly);
+    check_on(&cases, "cxx-refused", Dialects::None);
 }
 
-/// C has no empty array, so the C dialect stands one element in for none: empty arrays from a
-/// constant, a literal, a fill and a function's result copy, compare and nest as Rust's do,
-/// and the emitted C compiles as strict C99
+/// Empty arrays from a constant, a literal, a fill and a function's result copy, compare and
+/// nest as Rust's do
 #[test]
-fn c_has_empty_arrays() {
+fn empty_arrays_agree_with_rustc() {
     let items = "const NONE: [u64; 0] = [];\nfn none() -> [u64; 0] {\n    []\n}";
     let bodies = [
         "let e: [u64; 0] = []; let f = NONE; ((e == f) as u32) | ((e < f) as u32) << 1 | ((e <= none()) as u32) << 2 ^ a",
@@ -884,7 +862,7 @@ fn c_has_empty_arrays() {
         .enumerate()
         .map(|(k, body)| {
             probe(
-                &format!("c_empty{k}"),
+                &format!("empty{k}"),
                 if k == 0 { items } else { "" },
                 &[I::U32],
                 case::Ret::Int(I::U32),
@@ -892,87 +870,5 @@ fn c_has_empty_arrays() {
             )
         })
         .collect();
-    check_on(&cases, "c-empty", Dialects::COnly);
-
-    let m = lower(&device_source(&cases)).expect("the cases lower");
-    let code = emit(&m, Dialect::C).expect("C takes empty arrays");
-    let dir = scratch("c-empty-strict");
-    let src = dir.join("empty.c");
-    std::fs::write(&src, &code).unwrap();
-    let out = std::process::Command::new(backends::cc())
-        .args([
-            "-std=c99",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic-errors",
-            // the cases' model has no actions, so its successors ignore the sink
-            "-Wno-unused-parameter",
-            "-fsyntax-only",
-        ])
-        .arg(&src)
-        .output()
-        .expect("run the C compiler");
-    assert!(
-        out.status.success(),
-        "strict C99 refused the empty arrays:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Rust panics at an index into an empty array, and Cranelift traps; the C dialect stops the
-/// process too, on a read or a write, rather than reading or writing its stand-in element
-#[test]
-fn c_stops_at_an_index_into_an_empty_array() {
-    let items = "const NONE: [u32; 0] = [];";
-    let cases = [
-        probe(
-            "empty_read",
-            items,
-            &[I::U32],
-            case::Ret::Int(I::U32),
-            "NONE[(a % 4) as usize]",
-        ),
-        probe(
-            "empty_write",
-            "",
-            &[I::U32],
-            case::Ret::Int(I::U32),
-            "let mut e: [u32; 0] = []; e[(a % 4) as usize] = 1; a",
-        ),
-    ];
-    let m = lower(&device_source(&cases)).expect("the cases lower");
-    let code = emit(&m, Dialect::C).expect("C takes empty arrays");
-    let dir = scratch("c-empty-index");
-    for name in ["empty_read", "empty_write"] {
-        let src = dir.join(format!("{name}.c"));
-        let exe = dir.join(name);
-        std::fs::write(
-            &src,
-            format!("{code}\nint main(int argc, char **argv) {{\n    (void)argv;\n    return (int)m_{name}((ws_u32)argc);\n}}\n"),
-        )
-        .unwrap();
-        let built = std::process::Command::new(backends::cc())
-            .args(["-std=c99", "-O2", "-w", "-o"])
-            .arg(&exe)
-            .arg(&src)
-            .output()
-            .expect("run the C compiler");
-        assert!(
-            built.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-        let ran = std::process::Command::new(&exe)
-            .output()
-            .expect("run the program");
-        assert_eq!(
-            ran.status.signal(),
-            Some(6),
-            "{name} stops with SIGABRT: {:?}",
-            ran.status
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+    check_on(&cases, "empty", Dialects::None);
 }
