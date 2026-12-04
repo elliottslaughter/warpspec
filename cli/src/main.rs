@@ -346,12 +346,15 @@ struct CheckArgs {
     #[arg(long, value_name = "N", value_parser = check::parse_gpu_device, conflicts_with = "cpu")]
     gpu_device: Option<usize>,
     /// With --compact: once the visited set or the frontier outgrows the compact set (on the
-    /// GPU, device memory), keep the rest in host memory and then in files under DIR
-    #[arg(long, value_name = "DIR", requires = "compact")]
+    /// GPU, device memory), keep the rest in host memory and then in files under DIR. Without
+    /// it: run the CPU liveness pass, which keeps its state graph and product in memory up to
+    /// --spill-ram and the rest in files under DIR (without --spill it spills under the cache
+    /// directory once past 3/4 of the memory available)
+    #[arg(long, value_name = "DIR")]
     spill: Option<PathBuf>,
-    /// Host memory --spill may fill before it writes to files, such as 512M or 64G
-    /// [default: half the memory available when the run starts, on Metal once its buffers are
-    /// taken]
+    /// Host memory --spill may fill before it writes to files, such as 512M or 64G; 0 sends
+    /// everything it can to files [default: half the memory available when the run starts, on
+    /// Metal once its buffers are taken]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = check::parse_bytes)]
     spill_ram: Option<u64>,
     /// Save the CPU search into DIR at level boundaries, every --checkpoint-interval seconds

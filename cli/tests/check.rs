@@ -86,16 +86,19 @@ fn spill_to_files_keeps_tlc_counts() {
     assert!(spill["file_runs"].as_u64().expect("file runs") > 0, "{v}");
     assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
 
+    // without --compact, --spill spills the liveness pass, which a safety-only cfg lacks
     let usage = run(&[
         "check",
         "specs/ewd998/EWD998.tla",
+        "specs/ewd998/EWD998_N3_safety.cfg",
         "--cpu",
         "--spill",
         dir.to_str().expect("utf-8"),
     ]);
     assert_eq!(usage.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&usage.stderr).contains("--compact"),
+        stdout(&usage)
+            .contains("this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"),
         "{usage:?}"
     );
 }
@@ -7164,8 +7167,9 @@ fn several_overflows_from_one_state_agree_across_cpu_backends() {
 }
 
 /// A JSON report without what may differ between two runs of the same check: timings, rates,
-/// memory and the table sized from it, the cache, the CPU backend, and the name the runner
-/// gives the model
+/// memory and the table sized from it, the cache, the CPU backend, the name the runner gives
+/// the model, and the bytes the liveness checks allocated, which depend on which worker's
+/// pool each check drew from
 fn comparable(mut v: Value) -> Value {
     fn strip(v: &mut Value) {
         match v {
@@ -7192,6 +7196,9 @@ fn comparable(mut v: Value) -> Value {
         if let Some(x) = r.get_mut("extra").and_then(Value::as_object_mut) {
             x.remove("slots");
             x.remove("auto");
+            if let Some(l) = x.get_mut("liveness").and_then(Value::as_object_mut) {
+                l.remove("array_bytes");
+            }
         }
     }
     v

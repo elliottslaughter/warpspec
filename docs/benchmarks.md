@@ -65,9 +65,37 @@ Metal also checks liveness `PROPERTIES` and fairness (see [Metal liveness](archi
 | EWD998, N = 3, `Liveness` | 1,520,618 | 11,238,019 | 0.513 s | 0.647 s | 0.79x |
 | CoffeeCan, 1000 beans | 501,500 | 2,000,002 | 0.308 s | 0.530 s | 0.58x |
 
-Metal gains most on large graphs whose components are few and small; EWD998 and CoffeeCan, whose products are mostly single-cell components in long chains, take more GPU passes than the CPU's one Tarjan walk. EWD998's `TDSpec` property is refused by the generator (an initial-state conjunct under CONSTRAINT), so its row checks `Liveness` alone.
+Metal gains most on large graphs whose components are few and small; EWD998 and CoffeeCan, whose products are mostly single-cell components in long chains, take more GPU passes than the CPU's one Tarjan walk. EWD998's row checks `Liveness` alone, as the generator refused `TDSpec` (an initial-state conjunct under CONSTRAINT) when it was measured; the CPU now checks both, at N = 4 too ([Liveness past memory](#liveness-past-memory)).
 
 Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on both backends: Metal checks 56 itself, and 10 run on the CPU with a note (SYMMETRY, MSL the Metal compiler refuses, or 128-bit sequences). 18 stop at generation on both backends, `c1cs` finishes on neither and has no TLC result, and PrisonerLightUnknown reaches depth 10 on both, which matches its single-worker TLC log. None gives a count or verdict that differs from TLC's or the CPU's.
+
+### Liveness past memory
+
+The CPU liveness pass keeps its state graph and each check's product within a memory budget and the rest in files, with the same verdict, counts and lasso as in memory ([Spilling the liveness pass](architecture.md#spilling-the-liveness-pass)). On the 24-core machine above, EWD998 with N = 4, `--int-bits 8` and both of its temporal properties, `Liveness` and `TDSpec`, checked with `--spill DIR --spill-ram 16G` on an NVMe disk:
+
+| | |
+|---|---:|
+| Distinct states, generated, depth | 248,006,200, 2,696,907,118, 104 (TLC's) |
+| Graph | 248,006,200 states, 2,331,305,001 transitions |
+| Product nodes (the larger check) | 745,909,162 |
+| Verdict | both properties hold |
+| Peak resident memory | 15.0 GiB |
+| Written to files | 49.0 GB |
+| Search and graph | 482 s |
+| Checks | 1,764 s |
+| Total | 37 min 28 s |
+
+The in-memory pass would need about 30 GB for this graph and the larger check's product. N = 3 (1,520,618 states) with `--spill-ram 64M` peaks at 242 MB against 1.1 GB in memory, with the same counts and product.
+
+A property quantified over processes is many checks of one graph. `cli/tests/specs/ManyChecks.tla` with N = 6, M = 10 (1,000,000 states) and `PROPERTIES Back Leads` is 12 checks, each under 3 WF constraints. While the graph is in memory, the checks run on as many threads as the budget holds and reuse the arrays of those before them:
+
+| Threads | This pass, checks | Peak memory | Before, checks | Peak memory |
+|---:|---:|---:|---:|---:|
+| 1 | 26.4 s | 156 MiB | 12.6 s | 654 MiB |
+| 4 | 7.9 s | 372 MiB | 13.4 s | 654 MiB |
+| 12 | 3.8 s | 787 MiB | 14.2 s | 652 MiB |
+
+"Before" is the pass that stored each product and checked one property after another. Computing each product node's successors from the graph, instead of storing them, takes about twice as long on one thread and a quarter of the memory.
 
 ## tlaplus/Examples coverage
 
@@ -82,7 +110,7 @@ Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on 
 | Refused at generation | 29 |
 | Generation over 120 s | 9 |
 
-`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses or whose liveness graph passes the checker's memory budget. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 153 generated configurations, 146 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), Barrier (its action property stages past 4,000,000 temporaries), and EWD998 (a state graph over the liveness memory budget).
+`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 153 generated configurations, 146 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), Barrier (its action property stages past 4,000,000 temporaries), and EWD998, whose state graph passed the liveness pass's memory budget when this sweep ran, before the pass spilled to disk ([Liveness past memory](#liveness-past-memory)).
 
 The 13 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), Tower of Hanoi's `Model_1` (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 42 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 29 trace fixtures) match TLC (41 with identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
 

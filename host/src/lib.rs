@@ -162,12 +162,18 @@ enum Cmd {
         spill: spill::SpillArgs,
         #[command(flatten)]
         auto: generated::AutoArgs,
+        /// Where the liveness pass spills its state graph without --spill, once it passes
+        /// three quarters of the memory available [default: the spill directory of warpspec's
+        /// default cache]
+        #[arg(long, value_name = "DIR", hide = true)]
+        live_spill_dir: Option<std::path::PathBuf>,
         /// Keep searching past every invariant violation, deadlock and encoding overflow, as
         /// TLC's -continue does, and report each kind with a trace to its first state
         #[arg(long = "continue")]
         continue_search: bool,
+        // boxed to keep this variant near the others' size on every target
         #[command(flatten)]
-        checkpoint: checkpoint::CheckpointArgs,
+        checkpoint: Box<checkpoint::CheckpointArgs>,
         #[command(flatten)]
         diag: explore::DiagArgs,
     },
@@ -259,16 +265,18 @@ impl Cmd {
                 model.params()?;
             }
             Cmd::GenCpuBfs { model, slots, compact, spill, continue_search, checkpoint, auto, diag, .. } => {
-                check_gen::<M>(model, *compact, spill)?;
-                if *continue_search && compact.is_some() {
+                // without --compact, --spill spills the liveness pass, which the run checks the
+                // model has
+                check_gen::<M>(model, *compact, &spill::SpillArgs::default())?;
+                if *continue_search && (compact.is_some() || spill.spill.is_some()) {
                     bail!("--continue keeps the visited set in the fingerprint table; it cannot take --compact or --spill");
                 }
                 // --continue's search keeps every failure's trace state, which no checkpoint saves
                 if *continue_search && checkpoint.active() {
                     bail!("--continue cannot take --checkpoint or --recover; checkpoints save the search that stops at its first failure");
                 }
-                if diag.any() && compact.is_some() {
-                    bail!("--dump-dot and --coverage keep their own visited set; they do not combine with --compact");
+                if diag.any() && (compact.is_some() || spill.spill.is_some()) {
+                    bail!("--dump-dot and --coverage keep their own visited set; they do not combine with --compact or --spill");
                 }
                 if diag.any() && *continue_search {
                     bail!("--dump-dot and --coverage stop at the first violation; they do not combine with --continue");
@@ -926,7 +934,7 @@ fn run<M: Registry>(cmd: Cmd) -> Result<Value> {
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         // --continue keeps a fixed table, of the size it had before the table grew on its own
         Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::with_spec::<M, _>(&model, generated::CpuContinue { args: &model, threads, slots: slots.unwrap_or(generated::LEVEL_SLOTS) })??,
-        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto, diag } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, ck: &checkpoint, diag: &diag })??,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto, live_spill_dir, diag } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, live_dir: live_spill_dir.as_deref(), ck: &checkpoint, diag: &diag })??,
         Cmd::GenCpuDfid { model, max_depth } => generated::with_spec::<M, _>(&model, generated::CpuDfid { args: &model, max_depth })??,
         Cmd::GenCpuSimulate { model, threads, sim } => generated::with_spec::<M, _>(&model, generated::Simulate { args: &model, threads, sim: &sim })??,
         Cmd::GenCpuConform { model, conform } => generated::with_spec::<M, _>(&model, conform::Conform { args: &model, conform: &conform })??,

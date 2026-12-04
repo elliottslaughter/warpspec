@@ -16,9 +16,6 @@ use serde_json::Value;
 use super::{Agreement, Got, Oracle, Outcome, counts_of, parse_run};
 use crate::util::{self, Catalog, ManifestModel, Waited, capture, py_splitlines, py_strip, say};
 
-/// The start of the host's refusal when the liveness graph would pass its memory budget
-const LIVENESS_BUDGET: &str = "the liveness graph needs over";
-
 /// The sweep's settings, each with the environment variable the Python script read
 #[derive(Clone, Debug)]
 pub struct SweepOpts {
@@ -143,8 +140,8 @@ impl CheckRow {
 
 /// The verdict for a run of `name` that `oracle` expects, as the expected column and the
 /// verdict column; `safety_only` is whether the generator dropped the cfg's PROPERTY
-/// entries or the host skipped them past its liveness memory budget, so the run doesn't
-/// reproduce their liveness verdict
+/// entries or a forced spill skipped them, so the run doesn't reproduce their liveness
+/// verdict
 pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) {
     let o = &oracle.outcome;
     let mut exp = match o {
@@ -388,7 +385,7 @@ impl Sweep<'_> {
         } else {
             &[None]
         };
-        let run = |extra: &[&str]| -> Result<Option<util::Captured>> {
+        let run = || -> Result<Option<util::Captured>> {
             let mut last = None;
             for &slots in tries {
                 let mut cmd = Command::new(host);
@@ -399,8 +396,7 @@ impl Sweep<'_> {
                     "--threads",
                     &self.opts.threads.to_string(),
                     "--no-trace",
-                ])
-                .args(extra);
+                ]);
                 if let Some(e) = self.opts.liveness_engine {
                     cmd.args(["--liveness-engine", e.arg()]);
                 }
@@ -413,7 +409,7 @@ impl Sweep<'_> {
                         .arg(&spill_dir);
                 }
                 if let Some(buckets) = self.opts.spill {
-                    // the tier checks safety; liveness keeps its own graph in memory
+                    // the compact tier checks safety only
                     cmd.args([
                         "--skip-liveness",
                         "--compact",
@@ -423,6 +419,9 @@ impl Sweep<'_> {
                     ])
                     .arg("--spill")
                     .arg(&spill_dir);
+                } else {
+                    // a liveness graph past three quarters of the memory available spills here
+                    cmd.arg("--live-spill-dir").arg(&spill_dir);
                 }
                 match capture(&mut cmd, Some(self.opts.timeout))? {
                     Waited::Done(c) => {
@@ -445,23 +444,13 @@ impl Sweep<'_> {
             )
         };
 
-        let Some(mut c) = run(&[])? else {
+        let Some(c) = run()? else {
             return Ok(timed_out());
         };
-        // a liveness graph past the host's memory budget is a refusal, not a verdict, so the
-        // model is still checked for safety as when the generator drops its PROPERTY entries
-        let over_budget = !c.status.success() && c.both().contains(LIVENESS_BUDGET);
-        if over_budget {
-            let Some(safe) = run(&["--skip-liveness"])? else {
-                return Ok(timed_out());
-            };
-            c = safe;
-        }
         let (got, summary) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
         let head = fs::read_to_string(self.out_dir.join(format!("{}.rs", g.name)))?;
-        let safety_only = over_budget
-            || self.opts.spill.is_some()
-            || util::first_chars(&head, 4000).contains("SAFETY ONLY");
+        let safety_only =
+            self.opts.spill.is_some() || util::first_chars(&head, 4000).contains("SAFETY ONLY");
         let (expected, verdict) = judge(&oracle, &got, safety_only);
         let verdict = sound(
             self.catalog.get(&g.cfg)?,

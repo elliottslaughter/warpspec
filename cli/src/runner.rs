@@ -496,8 +496,9 @@ pub struct Bfs {
     /// GPU frontier buffer capacity in states; the CPU driver has no frontier buffers
     pub frontier: Option<u64>,
     pub spill: Option<Spill>,
-    /// Where a CPU run without `--slots` or `--compact` spills once its table outgrows half
-    /// the memory available; the runner's temp directory without one
+    /// The cache's spill directory: where a CPU run without `--slots` or `--compact` spills
+    /// once its table outgrows half the memory available, and where the CPU liveness pass
+    /// spills its graph without `--spill`; the runner's own defaults without one
     pub auto_spill_dir: Option<PathBuf>,
     /// Checkpointing, for the CPU driver only
     pub checkpoint: Option<Checkpoint>,
@@ -541,7 +542,7 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
     // the runner's progress lines go to the meter, and stay out of its log
     let filter: crate::proc::LineFilter = crate::progress::runner_line;
     let spills = match &plan.search {
-        Search::Bfs(bfs) => spill_dirs(bfs),
+        Search::Bfs(bfs) => spill_dirs(bfs, plan.skip_liveness),
         _ => Vec::new(),
     };
     let out = if checkpointing {
@@ -610,10 +611,25 @@ fn auto_spill_dir(bfs: &Bfs) -> Option<&Path> {
     }
 }
 
+/// The directory the CPU liveness pass spills its graph to without `--spill`, when the run
+/// may have one: `gen-cpu-bfs` without `--skip-liveness` or `--continue`, which checks safety
+/// only
+fn live_spill_dir(bfs: &Bfs, skip_liveness: bool) -> Option<&Path> {
+    (!bfs.gpu && !skip_liveness && !bfs.continue_search)
+        .then_some(bfs.auto_spill_dir.as_deref())
+        .flatten()
+}
+
 /// The directories the runner may spill to, each holding a directory of the runner's own
-fn spill_dirs(bfs: &Bfs) -> Vec<&Path> {
+fn spill_dirs(bfs: &Bfs, skip_liveness: bool) -> Vec<&Path> {
     let explicit = bfs.spill.as_ref().map(|s| s.dir.as_path());
-    auto_spill_dir(bfs).into_iter().chain(explicit).collect()
+    let mut dirs: Vec<&Path> = auto_spill_dir(bfs)
+        .into_iter()
+        .chain(live_spill_dir(bfs, skip_liveness))
+        .chain(explicit)
+        .collect();
+    dirs.dedup();
+    dirs
 }
 
 /// Removes what the runner `pid` left in `dirs`: the spill tier names its directory
@@ -736,6 +752,9 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
             }
             if let Some(d) = auto_spill_dir(bfs) {
                 cmd.arg("--auto-spill-dir").arg(d);
+            }
+            if let Some(d) = live_spill_dir(bfs, plan.skip_liveness) {
+                cmd.arg("--live-spill-dir").arg(d);
             }
             if let (false, Some(c)) = (bfs.gpu, &bfs.checkpoint) {
                 if let Some(d) = &c.dir {
@@ -1039,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_spill_dir_reaches_only_an_auto_sized_cpu_run() {
+    fn the_cache_spill_dir_reaches_an_auto_sized_table_and_the_cpu_liveness_pass() {
         let with = |gpu, slots, continue_search, checkpoint: Option<Checkpoint>, diagnostics| {
             let plan = RunPlan {
                 threads: 4,
@@ -1086,15 +1105,15 @@ mod tests {
                     coverage: true,
                 }
             ),
-            "gen-cpu-bfs --model user_spec --threads 4 --coverage"
+            "gen-cpu-bfs --model user_spec --threads 4 --live-spill-dir /c/spill --coverage"
         );
         assert_eq!(
             args(false, None, false, None),
-            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill"
+            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --live-spill-dir /c/spill"
         );
         assert_eq!(
             args(false, Some(1024), false, None),
-            "gen-cpu-bfs --model user_spec --threads 4 --slots 1024"
+            "gen-cpu-bfs --model user_spec --threads 4 --slots 1024 --live-spill-dir /c/spill"
         );
         assert_eq!(
             args(false, None, true, None),
@@ -1111,7 +1130,7 @@ mod tests {
         };
         assert_eq!(
             args(false, None, false, Some(ck)),
-            "gen-cpu-bfs --model user_spec --threads 4 --checkpoint /k"
+            "gen-cpu-bfs --model user_spec --threads 4 --live-spill-dir /c/spill --checkpoint /k"
         );
     }
 

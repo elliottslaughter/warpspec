@@ -109,8 +109,110 @@ fn forced_spills_stop_where_the_plain_search_stops() {
 }
 
 #[test]
-fn spill_needs_the_compact_set() {
-    let (ok, _, stderr) = host(&["gen-cpu-bfs", "--model", "ewd998big_n2", "--spill", "/nonexistent"]);
+fn spill_needs_the_compact_set_or_a_liveness_pass() {
+    // a model without liveness, and one whose pass is skipped, have no state graph to spill
+    for args in [&["--model", "ewd998big_n2"][..], &["--model", "live_counter", "--skip-liveness"]] {
+        let (ok, _, stderr) = host(&[&["gen-cpu-bfs", "--spill", "/nonexistent"][..], args].concat());
+        assert!(!ok);
+        assert!(stderr.contains("this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"), "{args:?}: {stderr}");
+    }
+    let (ok, _, stderr) = host(&["gen-cpu-bfs", "--model", "live_counter", "--liveness-engine", "coloring", "--spill", "/nonexistent"]);
     assert!(!ok);
-    assert!(stderr.contains("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"), "{stderr}");
+    assert!(stderr.contains("the coloring liveness pass keeps its graph in memory"), "{stderr}");
+}
+
+/// `gen-cpu-bfs` of a liveness model with its trace: whether it passed, its JSON line without
+/// the timings and the spill's own fields, the liveness block's spill fields, and its stderr
+fn live(model: &str, spill: Option<&Path>) -> (bool, Value, Value, String) {
+    let mut args = vec!["gen-cpu-bfs", "--model", model, "--threads", "4"];
+    let dir = spill.map(|d| d.to_str().unwrap().to_owned());
+    if let Some(d) = &dir {
+        args.extend(["--spill", d, "--spill-ram", "0"]);
+    }
+    let (ok, stdout, stderr) = host(&args);
+    let mut v: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    let o = v.as_object_mut().unwrap();
+    for k in ["seconds", "distinct_per_s", "generated_per_s"] {
+        o.remove(k);
+    }
+    let l = o["extra"]["liveness"].as_object_mut().unwrap();
+    for k in ["check_s", "search_s"] {
+        l.remove(k);
+    }
+    let mut own = serde_json::Map::new();
+    for k in ["spilled", "spill_bytes", "ram_budget", "array_bytes", "check_workers"] {
+        if let Some(x) = l.remove(k) {
+            own.insert(k.to_owned(), x);
+        }
+    }
+    (ok, v, Value::Object(own), stderr)
+}
+
+#[test]
+fn forced_liveness_spills_match_the_pass_in_memory() {
+    // passing properties under weak and strong fairness, lassos on a cycle and on stuttering,
+    // and properties that fail on a step or an initial state; the counterexamples are on stderr
+    let cases = [
+        ("live_counter", "ok"),
+        ("live_term", "ok"),
+        ("live_strong", "ok"),
+        ("live_ewd998_atd", "ok"),
+        ("live_review_enabled", "ok"),
+        ("live_strong_only", "liveness_violated"),
+        ("live_weak", "liveness_violated"),
+        ("live_unfair", "liveness_violated"),
+        ("live_loop", "liveness_violated"),
+        ("live_idle", "liveness_violated"),
+        ("live_eachdone", "liveness_violated"),
+        ("live_stayslow", "liveness_violated"),
+        ("live_anglestutter", "liveness_violated"),
+        ("live_review_mixed", "property_violated"),
+        ("live_counter_action", "property_violated"),
+        ("live_counter_init", "property_violated"),
+        ("live_action_order", "property_violated"),
+    ];
+    for (model, status) in cases {
+        let dir = spill_dir(&format!("live-{model}"));
+        let (ok_mem, mem, own_mem, err_mem) = live(model, None);
+        let (ok, v, own, err) = live(model, Some(&dir));
+        assert_eq!(v["status"], status, "{model}: {v}");
+        assert_eq!((ok, &v), (ok_mem, &mem), "{model}");
+        assert_eq!(err, err_mem, "{model}");
+        if status == "liveness_violated" {
+            assert!(err.contains("Back to state") || err.contains("Stuttering"), "{model}: {err}");
+        }
+        assert_eq!(own_mem["spilled"], false, "{model}");
+        assert_eq!(own["spilled"], true, "{model}");
+        assert_eq!(own["ram_budget"], 0, "{model}");
+        assert!(own["spill_bytes"].as_u64().unwrap() > 0, "{model}: {own}");
+        // the run's directory goes when it ends
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{model}: files left in {}", dir.display());
+    }
+}
+
+#[test]
+fn a_bad_liveness_budget_stops_only_the_runs_that_use_it() {
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tla-gpu-host"))
+            .args([&["gen-cpu-bfs", "--model", "live_counter", "--no-trace"][..], extra].concat())
+            .env("WARPSPEC_LIVE_SPILL_RAM", "lots")
+            .output()
+            .expect("run tla-gpu-host")
+    };
+    let used = run(&[]);
+    assert_eq!(used.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&used.stderr);
+    assert!(stderr.contains("WARPSPEC_LIVE_SPILL_RAM: expected a byte count such as 512M or 64G, not \"lots\""), "{stderr}");
+    // the safety search, with or without --coverage's labeled search, and the coloring pass,
+    // its tables sized for the four states, record no graph to spill
+    for extra in [
+        &["--skip-liveness"][..],
+        &["--skip-liveness", "--coverage"],
+        &["--liveness-engine", "coloring", "--slots", "65536", "--live-states", "16", "--live-edges", "64"],
+    ] {
+        let o = run(extra);
+        assert!(o.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let v: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().last().unwrap()).unwrap();
+        assert_eq!(v["distinct"], 4, "{extra:?}: {v}");
+    }
 }

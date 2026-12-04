@@ -1675,7 +1675,9 @@ mod tests {
         fn strip(v: &mut Value) {
             match v {
                 Value::Object(m) => {
-                    m.retain(|k, _| !(k == "seconds" || k.ends_with("_s") || k.ends_with("per_s") || k == "peak_rss"));
+                    // the liveness arrays' bytes depend, past a violation, on how many checks
+                    // the parallel workers had started before it stopped them
+                    m.retain(|k, _| !(k == "seconds" || k.ends_with("_s") || k.ends_with("per_s") || k == "peak_rss" || k == "array_bytes"));
                     m.values_mut().for_each(strip);
                 }
                 Value::Array(xs) => xs.iter_mut().for_each(strip),
@@ -1851,12 +1853,12 @@ mod tests {
         let diag = crate::explore::DiagArgs { coverage: true, ..Default::default() };
         let spill = SpillArgs { spill: None, spill_ram: None };
         let want = outcome(generated::cpu_run::<generated::Models>(&args(Some(P::meta().name), false), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
-        let labeled = outcome(crate::explore::run::<P>(&args(Some(P::meta().name), false), 4, &diag));
+        let labeled = outcome(crate::explore::run::<P>(&args(Some(P::meta().name), false), 4, &diag, &|| crate::liveness::LiveSpill::auto(None)));
         for version in [1, 2] {
             let vt = Bridge::<P>::vtable(true).cast_mut();
             unsafe { (*vt).abi_version = version };
             unsafe { install(vt, None, P::meta().code) }.unwrap();
-            let err = with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)).expect_err("refused");
+            let err = with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag, &|| crate::liveness::LiveSpill::auto(None))).expect_err("refused");
             assert!(format!("{err:#}").contains("model ABI version 3 or later"), "version {version}: {err:#}");
             let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
             assert_eq!(got, want, "version {version}'s plain search");
@@ -1866,7 +1868,7 @@ mod tests {
             let vt = Bridge::<P>::vtable(true).cast_mut();
             unsafe { (*vt).abi_version = version };
             unsafe { install(vt, None, P::meta().code) }.unwrap();
-            let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
+            let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag, &|| crate::liveness::LiveSpill::auto(None))));
             assert_eq!(got, labeled, "the labeled search through version {version}");
         }
     }

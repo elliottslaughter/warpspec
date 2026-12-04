@@ -1302,8 +1302,9 @@ pub fn cross<P: Spec>(
     caps: &LiveCaps,
     decode: bool,
     deadlock: bool,
+    live: &crate::liveness::LiveSpill,
 ) -> Result<Value> {
-    let a = crate::liveness::run::<P>(inline, threads, decode, deadlock);
+    let a = crate::liveness::run::<P>(inline, threads, decode, deadlock, live);
     let b = cpu::<P>(inline, threads, slots, caps, deadlock);
     const SAME: [&str; 8] = [
         "status",
@@ -1754,7 +1755,7 @@ mod tests {
 
     /// Runs both passes through `cross` and returns the agreed status, property and counts
     fn agree<P: Spec>(threads: usize) -> (String, Option<String>, u64, u64) {
-        let v = cross::<P>(false, threads, 1 << 16, &CAPS, false, P::meta().check_deadlock).unwrap();
+        let v = cross::<P>(false, threads, 1 << 16, &CAPS, false, P::meta().check_deadlock, &crate::liveness::LiveSpill::auto(None).unwrap()).unwrap();
         assert_eq!(v["cross"]["agree"], json!(true));
         let s = |k: &str| v[k].as_str().map(str::to_string);
         (
@@ -1833,10 +1834,10 @@ mod tests {
         // TLC checks [A]_v on the step CONSTRAINT prunes, where Append passes the sequence
         // cap, so evaluating it errs; both passes must stop there rather than pass
         let runs = [
-            ("Prop", cross::<pruned_seq_prop::Params>(false, 1, 1 << 16, &CAPS, false, true)),
-            ("PropFold", cross::<pruned_seq_guard_fold::Params>(false, 1, 1 << 16, &CAPS, false, true)),
-            ("PropFork", cross::<pruned_seq_guard_fork::Params>(false, 1, 1 << 16, &CAPS, false, true)),
-            ("PropElem", cross::<pruned_seq_guard_elem::Params>(false, 1, 1 << 16, &CAPS, false, true)),
+            ("Prop", cross::<pruned_seq_prop::Params>(false, 1, 1 << 16, &CAPS, false, true, &crate::liveness::LiveSpill::auto(None).unwrap())),
+            ("PropFold", cross::<pruned_seq_guard_fold::Params>(false, 1, 1 << 16, &CAPS, false, true, &crate::liveness::LiveSpill::auto(None).unwrap())),
+            ("PropFork", cross::<pruned_seq_guard_fork::Params>(false, 1, 1 << 16, &CAPS, false, true, &crate::liveness::LiveSpill::auto(None).unwrap())),
+            ("PropElem", cross::<pruned_seq_guard_elem::Params>(false, 1, 1 << 16, &CAPS, false, true, &crate::liveness::LiveSpill::auto(None).unwrap())),
         ];
         for (prop, r) in runs {
             assert_eq!(

@@ -460,7 +460,9 @@ fn fails_action<P: Spec>(s: &P::St, t: &P::St, bits: &mut Vec<u64>) -> bool {
 
 /// The liveness pass when the model needs one, then the search; the runner's JSON object,
 /// with `coverage` and `dump_dot` added
-pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs) -> Result<Value> {
+/// `live` gives the liveness pass's budget, read only when the run has a liveness pass, so a
+/// bad budget stops only a run that uses it
+pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn Fn() -> Result<crate::liveness::LiveSpill>) -> Result<Value> {
     // this search neither stops at INIT_ERROR nor keeps the liveness pass off the graph of
     // views, so a VIEW model, generated or a library's, stays on the plain search
     if P::meta().view {
@@ -479,11 +481,13 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs) -> Result<V
     let mut bound = Bound::default();
     let live = if P::meta().live.on && !args.skip_liveness {
         let mut tot = Totals::default();
+        let spill = live()?;
         let res = crate::liveness::run_counted::<P>(
             args.inline,
             threads,
             !args.trace.no_trace,
             args.deadlock::<P>(),
+            &spill,
             &mut tot,
         );
         // a step that fails a [][A]_v conjunct stops the pass as a violation, and one that
@@ -727,6 +731,7 @@ mod tests {
             compact: None,
             spill: &spill,
             auto: &auto,
+            live_dir: None,
             ck: &ck,
             diag,
         };

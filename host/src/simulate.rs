@@ -224,14 +224,15 @@ impl Tally {
 
 /// The run's parameters
 #[derive(Clone, Copy)]
-struct Plan {
+struct Plan<'a> {
     inline: bool,
     /// Whether a state with no successor kept fails the behavior
     deadlock: bool,
     /// Whether the cfg's PROPERTIES are checked, as they are unless `--skip-liveness`
     props: bool,
-    /// The memory a behavior's liveness product may take
-    budget: Option<usize>,
+    /// Where and within how much memory a behavior's temporal checks run, when the run has
+    /// any
+    live: Option<&'a liveness::LiveSpill>,
     seed: u64,
     traces: u64,
     depth: u64,
@@ -284,7 +285,7 @@ fn action_fault<P: Spec>(cur: &P::St, ex: &Expansion<P::St>, bits: &mut Vec<u64>
 
 /// Walks behavior `id` of block `block`, giving up once `stop` names a lower block; the states
 /// Next generates go into `tally`, `path` and `ex` are scratch space
-fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut Tally, path: &mut Vec<P::St>, ex: &mut Expansion<P::St>) -> Walk<P::St> {
+fn walk<P: Spec>(plan: Plan<'_>, id: u64, block: u64, stop: &AtomicU64, tally: &mut Tally, path: &mut Vec<P::St>, ex: &mut Expansion<P::St>) -> Walk<P::St> {
     let mut rng = Rng::for_trace(plan.seed, id);
     let init = P::init();
     let mut bits = Vec::new();
@@ -383,8 +384,8 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
 
     let steps = path.len() as u64 - 1;
     // the temporal checks hold of the behavior as it ended, as TLC checks each trace
-    if plan.props && !P::meta().live.checks.is_empty() {
-        let fault = match liveness::check_behavior::<P>(path, plan.budget) {
+    if let Some(spill) = plan.live {
+        let fault = match liveness::check_behavior::<P>(path, spill) {
             Ok(None) => return Walk::Done { steps },
             Ok(Some(v)) => Fault::Temporal(v),
             Err(e) => Fault::Atom(e),
@@ -404,7 +405,7 @@ struct BlockOut<St> {
 
 /// Walks `plan.traces` behaviors on `threads` workers; the totals of every behavior before the
 /// first that failed, and that failure
-fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failure<P::St>>) {
+fn run_walks<P: Spec>(plan: Plan<'_>, threads: NonZeroUsize) -> (Tally, Option<Failure<P::St>>) {
     let threads = threads.get();
     // a few hundred blocks a worker keep every worker busy to the end, and the blocks few
     let size = (plan.traces / (threads as u64 * 256)).clamp(1, 1 << 12);
@@ -473,7 +474,7 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
 
 /// Behavior `id` of the run alone, its totals and its failure: what the run walks for it,
 /// whichever behaviors walk around it
-fn replay<P: Spec>(plan: Plan, id: u64) -> Result<(Tally, Option<Failure<P::St>>)> {
+fn replay<P: Spec>(plan: Plan<'_>, id: u64) -> Result<(Tally, Option<Failure<P::St>>)> {
     if id >= plan.traces {
         bail!("--replay {id}: the run walks behaviors 0 to {}", plan.traces - 1);
     }
@@ -498,8 +499,8 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
     let live = &P::meta().live;
     let props = live.on && !args.skip_liveness;
     // the bound is read once, as every behavior's product is small and checked many times
-    let budget = if props && !live.checks.is_empty() { liveness::memory_budget() } else { None };
-    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), props, budget, seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
+    let spill = if props && !live.checks.is_empty() { Some(liveness::LiveSpill::auto(None)?) } else { None };
+    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), props, live: spill.as_ref(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
     let traced = !args.trace.no_trace;
     let start = Instant::now();
     // the live counts start from Init's states, as the summary's do

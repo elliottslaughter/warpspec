@@ -1196,6 +1196,11 @@ fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
             "--compact",
             "they keep their own visited set",
         ),
+        (
+            opts.spill.is_some(),
+            "--spill",
+            "they keep their own visited set, and the liveness pass under them spills on its own",
+        ),
         (opts.dfid.is_some(), "--dfid", "they search breadth first"),
         (
             opts.simulate.is_some(),
@@ -1233,6 +1238,22 @@ fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
 fn backend_choice(opts: &CheckOptions, report: &mut Draft) -> Result<BackendChoice, Stop> {
     let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
     if opts.diagnostics.any() {
+        return Ok(BackendChoice::Cpu);
+    }
+    // --spill without --compact spills the CPU liveness pass's graph
+    if opts.spill.is_some() && opts.compact.is_none() {
+        if opts.generator.skip_liveness || opts.continue_search {
+            return usage(
+                "--spill without --compact spills the liveness pass's state graph, which --skip-liveness and --continue leave out",
+                "add --compact to spill the safety search's visited set",
+            );
+        }
+        if opts.backend == BackendChoice::Gpu {
+            return usage(
+                "--spill without --compact spills the liveness pass's state graph, which the CPU pass keeps",
+                "drop --gpu, or add --compact to spill the GPU search's visited set",
+            );
+        }
         return Ok(BackendChoice::Cpu);
     }
     if !opts.continue_search {

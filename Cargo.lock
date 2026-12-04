@@ -1377,6 +1377,7 @@ dependencies = [
  "color-eyre",
  "libc",
  "libloading",
+ "memmap2",
  "serde_json",
  "warpspec-intern",
  "windows-sys 0.61.2",

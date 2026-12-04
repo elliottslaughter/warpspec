@@ -1740,6 +1740,8 @@ pub struct CpuBfs<'a> {
     pub compact: Option<u64>,
     pub spill: &'a crate::spill::SpillArgs,
     pub auto: &'a AutoArgs,
+    /// `--live-spill-dir`, where the liveness pass spills without `--spill`
+    pub live_dir: Option<&'a std::path::Path>,
     pub ck: &'a CheckpointArgs,
     pub diag: &'a crate::explore::DiagArgs,
 }
@@ -1748,16 +1750,24 @@ impl WithModel for CpuBfs<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        let Self { args, threads, slots, compact, spill, auto, ck, diag } = self;
+        let Self { args, threads, slots, compact, spill, auto, live_dir, ck, diag } = self;
         let t = args.trace;
         compact_view::<P>(compact)?;
+        // --spill without --compact spills the liveness pass; with it, the safety search. Read
+        // only by the searches that record a graph, so a budget they would not use stops none
+        let live = || -> Result<crate::liveness::LiveSpill> {
+            Ok(match (compact, spill.config()?) {
+                (None, Some(cfg)) => crate::liveness::LiveSpill { dir: cfg.dir, ram: cfg.ram },
+                _ => crate::liveness::LiveSpill::auto(live_dir.map(std::path::Path::to_path_buf))?,
+            })
+        };
         if diag.any() {
             // the labeled search checks a level's successors once it is expanded and keeps no
             // level, so it would run TLC's runtime operators out of TLC's order
             if P::meta().runtime.is_some() {
                 bail!("{RUNTIME_OPERATORS}, which --dump-dot and --coverage do not run as TLC does; run without them");
             }
-            return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, trace::PrunedChecks::Checked, threads);
+            return traced::<P>(crate::explore::run::<P>(args, threads, diag, &live), t, trace::PrunedChecks::Checked, threads);
         }
 
         let threads = rt_begin::<P>(threads, ck.recover.is_some())?;
@@ -1775,7 +1785,11 @@ impl WithModel for CpuBfs<'_> {
                 bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
             }
 
-            if let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS)) {
+            if spill.spill.is_some() && args.liveness_engine == crate::fair::LiveEngine::Coloring {
+                bail!("the coloring liveness pass keeps its graph in memory; --spill without --compact spills the tarjan pass's (--liveness-engine tarjan)");
+            }
+
+            if let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS), &live) {
                 return traced::<P>(run, t, trace::PrunedChecks::Checked, threads);
             }
         }
@@ -1789,7 +1803,7 @@ impl WithModel for CpuBfs<'_> {
         match (compact, spill.config()?) {
             (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
             (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
-            (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+            (None, Some(_)) => bail!("--spill without --compact spills the liveness pass's state graph, and this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"),
             (None, None) => {
                 // a checkpoint restores its visited set into a table of the size the run starts
                 // with, so a checkpointed run keeps a fixed table, the size it had before tables
@@ -1807,16 +1821,16 @@ impl WithModel for CpuBfs<'_> {
 
 /// A liveness model's run with the chosen pass (`--liveness-engine`), or None for a model
 /// whose build has none (`Spec::LIVE`). The coloring pass keeps its states in a table of
-/// `slots` slots
-fn cpu_live<P: Spec>(args: &GenArgs, threads: usize, slots: u64) -> Option<Result<Value>> {
+/// `slots` slots; `live` gives the budget and directory the Tarjan pass spills within
+fn cpu_live<P: Spec>(args: &GenArgs, threads: usize, slots: u64, live: &dyn Fn() -> Result<crate::liveness::LiveSpill>) -> Option<Result<Value>> {
     if P::LIVE {
         use crate::fair::LiveEngine;
         let (inline, caps, decode, deadlock) = (args.inline, &args.live_caps, !args.trace.no_trace, args.deadlock::<P>());
         Some(match args.liveness_engine {
-            LiveEngine::Tarjan => crate::liveness::run::<P>(inline, threads, decode, deadlock),
+            LiveEngine::Tarjan => live().and_then(|l| crate::liveness::run::<P>(inline, threads, decode, deadlock, &l)),
             _ if P::meta().symmetry => Err(eyre!("the coloring pass does not check liveness under SYMMETRY; use --liveness-engine tarjan")),
             LiveEngine::Coloring => crate::fair::cpu::<P>(inline, threads, slots, caps, deadlock),
-            LiveEngine::Cross => crate::fair::cross::<P>(inline, threads, slots, caps, decode, deadlock),
+            LiveEngine::Cross => live().and_then(|l| crate::fair::cross::<P>(inline, threads, slots, caps, decode, deadlock, &l)),
         })
     } else {
         None
@@ -1861,7 +1875,7 @@ impl WithModel for GpuLiveness<'_> {
 #[cfg_attr(not(all(test, feature = "dynamic", not(feature = "sweep"))), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
 pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
     let diag = crate::explore::DiagArgs::default();
-    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), ck, diag: &diag })?
+    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), live_dir: None, ck, diag: &diag })?
 }
 
 /// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)
@@ -2260,7 +2274,7 @@ pub mod gpu {
             match (compact, spill.config()?) {
                 (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg, args.deadlock::<P>()), t, checks, threads)),
                 (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, args.deadlock::<P>()), t, checks, threads)),
-                (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+                (None, Some(_)) => bail!("--spill without --compact spills the liveness pass's state graph, and this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"),
                 (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels, args.deadlock::<P>()), t, checks, threads)),
             }
         }
