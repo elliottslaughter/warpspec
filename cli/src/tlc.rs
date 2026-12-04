@@ -29,6 +29,7 @@ use crate::outcome::{
 use crate::progress;
 use crate::report::{self, Draft, Mode, Report};
 use crate::runner::{self, DumpFormat, StateDump};
+use crate::symmetry_liveness::SymmetryRequest;
 use crate::trace_dump::{ModuleName, TraceDump, TraceFormat, TraceOutput};
 
 /// TLC's message code for a command line it cannot run
@@ -39,6 +40,11 @@ const CODE_GENERAL: u16 = 1000;
 const CODE_NUMBER_TOO_BIG: u16 = 2265;
 /// TLC's code for a cfg it cannot read (`EC.CFG_ERROR_READING_FILE`)
 const CODE_CFG_UNREADABLE: u16 = 5001;
+/// TLC's code for its warning that symmetry during liveness checking may miss violations,
+/// whose text is [`SYMMETRY_LIVENESS_WARNING`]
+const CODE_SYMMETRY_LIVENESS: u16 = 2279;
+/// TLC's text for [`CODE_SYMMETRY_LIVENESS`], word for word
+const SYMMETRY_LIVENESS_WARNING: &str = "Declaring symmetry during liveness checking is dangerous. It might cause TLC to miss violations of the stated liveness properties. Please check liveness without symmetry defined.";
 
 const USAGE: &str = "Usage: warpspec tlc [-option] SPEC[.tla]";
 
@@ -86,6 +92,12 @@ Options:
   -generateSpecTE, -userFile, -debugger, -postcondition
                       refused: warpspec has no counterpart yet; the cfg's POSTCONDITION names
                       what -postcondition would
+
+warpspec's own options, which TLC does not have:
+  --sound-symmetry-liveness
+                      under the cfg's SYMMETRY, check temporal PROPERTIES over every state, as
+                      `warpspec check` does, instead of over the symmetry-reduced graph as TLC
+                      does (which can miss a violation, as TLC warns)
 
 Modules are looked up as TLC looks them up: in the working directory, then the spec's
 directory, then the CommunityModules, TLC and TLAPS modules built into warpspec.
@@ -224,6 +236,9 @@ pub struct Invocation {
     /// Directories searched after the spec's own, which `warpspec java` takes from the
     /// command line TLC would read them from (`-DTLA-Library`, the classpath)
     pub libs: Vec<PathBuf>,
+    /// `--sound-symmetry-liveness`, warpspec's own: check temporal PROPERTIES under a SYMMETRY
+    /// over every state rather than over the orbits as TLC does
+    pub sound_symmetry_liveness: bool,
 }
 
 /// Why a command line cannot run
@@ -300,6 +315,7 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         ignored: Vec::new(),
         lib_first: Vec::new(),
         libs: Vec::new(),
+        sound_symmetry_liveness: false,
     };
     let (mut simulate, mut traces, mut depth, mut seed) = (false, None, None, None);
     // the arguments after -simulate that TLC reads as its options, such as `num=10`
@@ -355,6 +371,8 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
             "-metadir" => inv.metadir = Some(PathBuf::from(value("-metadir")?)),
             "-tool" => inv.tool = true,
             "-nowarning" => inv.no_warning = true,
+            // double-dashed, as no TLC option is, so it cannot collide with one TLC adds
+            "--sound-symmetry-liveness" => inv.sound_symmetry_liveness = true,
             "-difftrace" => inv.trace_output.diff = true,
             "-coverage" => {
                 // TLC reports every MIN minutes and once more at the end; warpspec at the end
@@ -689,6 +707,10 @@ impl Invocation {
                 coverage: self.coverage,
             },
             trace_output: self.trace_output.clone(),
+            symmetry_liveness: Some(SymmetryRequest::tlc(
+                self.sound_symmetry_liveness,
+                self.no_warning,
+            )),
         }
     }
 }
@@ -1156,6 +1178,20 @@ fn opening(out: &mut Lines, header: &progress::Header, inv: &Invocation, started
         Class::Info,
         format!("Starting... ({})", timestamp(started, ' ')),
     ));
+    // TLC warns as it starts, before the ASSUMEs print
+    if header.symmetry_warning && !inv.no_warning {
+        // without -tool, TLC follows it with how to turn it off
+        out.push(Msg {
+            plain: Some(format!(
+                "Warning: {SYMMETRY_LIVENESS_WARNING}\n(Use the -nowarning option to disable this warning.)"
+            )),
+            ..Msg::new(
+                CODE_SYMMETRY_LIVENESS,
+                Class::Warning,
+                SYMMETRY_LIVENESS_WARNING,
+            )
+        });
+    }
     if !inv.no_warning {
         for (flag, why) in &inv.ignored {
             out.push(Msg::new(

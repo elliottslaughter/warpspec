@@ -1333,7 +1333,8 @@ pub fn cross<P: Spec>(
     deadlock: bool,
     live: &crate::liveness::LiveSpill,
 ) -> Result<Value> {
-    let a = crate::liveness::run::<P>(inline, threads, decode, deadlock, live);
+    // the coloring pass refuses a SYMMETRY with temporal PROPERTIES, so the mode is moot
+    let a = crate::liveness::run::<P>(inline, threads, decode, deadlock, live, Default::default());
     let b = cpu::<P>(inline, threads, slots, caps, deadlock);
     const SAME: [&str; 8] = [
         "status",
@@ -1900,6 +1901,7 @@ mod tests {
             no_deadlock: false,
             installed: false,
             liveness_engine: LiveEngine::Coloring,
+            symmetry_liveness: Default::default(),
             live_caps: LiveCaps::DEFAULT,
             trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
         };

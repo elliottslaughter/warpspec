@@ -1796,6 +1796,7 @@ mod tests {
             skip_liveness: false,
             no_deadlock: false,
             liveness_engine: Default::default(),
+            symmetry_liveness: Default::default(),
             live_caps: Default::default(),
             trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
         }

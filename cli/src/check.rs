@@ -18,6 +18,7 @@ use crate::outcome::{Diagnostics, EvalError, Failure, Stop, StopKind, Verdict, p
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
+use crate::symmetry_liveness::{SymmetryLiveness, SymmetryRun};
 use crate::zero_rustc;
 
 /// `--threads`
@@ -162,6 +163,10 @@ pub struct CheckOptions {
     pub diagnostics: runner::Diagnostics,
     /// `--diff-trace` and `--dump-trace-json`/`--dump-trace-tla`
     pub trace_output: crate::trace_dump::TraceOutput,
+    /// How temporal PROPERTIES under a SYMMETRY are checked: `warpspec check`'s
+    /// `--unsafe-symmetry-liveness`, or `warpspec tlc`'s default and `--sound-symmetry-liveness`;
+    /// None for a run that never checks them over the state graph (`warpspec conform`)
+    pub symmetry_liveness: Option<crate::symmetry_liveness::SymmetryRequest>,
 }
 
 impl CheckOptions {
@@ -341,6 +346,12 @@ fn run_into(
     if opts.build_only {
         return Ok(Verdict::Built);
     }
+    // set for the search, whose live header prints TLC's warning from it, and cleared below
+    // unless the liveness pass ran
+    report.symmetry_liveness = ready.symmetry_liveness.take();
+    if let Some(run) = report.symmetry_liveness.as_ref().filter(|r| r.announced()) {
+        note_to(report, opts, run.note());
+    }
 
     let mut plan = run_plan(opts, gpu);
     // TLC's registers are shared by every state's expansion, so a model that writes them is
@@ -368,6 +379,7 @@ fn run_into(
     // the cache is on a disk the user chose for builds, where /tmp may be memory
     if let Search::Bfs(b) = &mut plan.search {
         b.auto_spill_dir = Some(cache.spill_dir());
+        b.symmetry_liveness = report.symmetry_liveness.as_ref().map_or_default(|r| r.mode);
     }
     // a GPU simulation's failing behavior, walked again alone for its trace
     if let (Search::Simulate(sim), Some(behavior)) =
@@ -383,6 +395,7 @@ fn run_into(
     let output = match runner::run(exe, &plan) {
         Ok(o) => o,
         Err(e) => {
+            report.symmetry_liveness = None;
             return without_trace(
                 opts,
                 report,
@@ -423,6 +436,15 @@ fn run_into(
     report.prints.extend(parsed.prints);
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    // the report says how the pass checked the PROPERTIES only once it ran, not when the
+    // runner refused the run or stopped before it
+    let pass_ran = report
+        .runner
+        .as_ref()
+        .is_some_and(|r| r["extra"].get("liveness").is_some());
+    if !pass_ran {
+        report.symmetry_liveness = None;
+    }
     report.stopped_dfid = parsed.stopped_dfid;
     report.stopped_bfs = parsed.stopped_bfs;
     report.diagnostics = Diagnostics::parse(report.runner.as_ref());
@@ -446,6 +468,8 @@ pub(crate) struct Ready {
     pub cache: Cache,
     /// Next's actions in the order TLC's coverage lists them (`Generated::actions`)
     pub actions: Vec<String>,
+    /// How the liveness pass decides temporal PROPERTIES under a SYMMETRY, when it meets them
+    pub symmetry_liveness: Option<SymmetryRun>,
     /// The generation's scratch space, where a `--no-cache` check keeps the model the runner
     /// reads, and an earlier generation whose record this one replayed: both live until the
     /// runner is done
@@ -650,6 +674,17 @@ pub(crate) fn prepare(
         }
         report.notes.push(n.clone());
     }
+    // only the breadth-first search records a graph for the liveness pass; the others check the
+    // PROPERTIES on concrete behaviors or refuse temporal ones
+    let liveness_pass = opts.simulate.is_none()
+        && opts.dfid.is_none()
+        && opts.checkpoint.is_none()
+        && !opts.continue_search;
+    // announced once a search runs, so a refused or --build-only check says nothing of it
+    let symmetry_liveness = opts
+        .symmetry_liveness
+        .filter(|_| liveness_pass)
+        .and_then(|r| SymmetryRun::resolve(r, generated.under_symmetry.as_ref()));
     report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
@@ -818,6 +853,7 @@ pub(crate) fn prepare(
         cuda_found,
         cache,
         actions: generated.actions.clone(),
+        symmetry_liveness,
         _files: files,
         _earlier: earlier,
     })))
@@ -1448,6 +1484,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
             trace_limit: opts.trace_limit,
             continue_search: opts.continue_search,
             diagnostics: opts.diagnostics.clone(),
+            symmetry_liveness: SymmetryLiveness::default(),
         })),
     };
     RunPlan {
@@ -1575,6 +1612,7 @@ mod tests {
             lowered: None,
             prints: Vec::new(),
             effects: Vec::new(),
+            under_symmetry: None,
             seconds: 0.0,
             io_record: None,
             actions: Vec::new(),

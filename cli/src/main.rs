@@ -50,6 +50,7 @@ mod report;
 mod runner;
 mod runtime;
 mod sany;
+mod symmetry_liveness;
 mod tlc;
 mod trace_dump;
 mod zero_rustc;
@@ -64,6 +65,7 @@ use crate::backend::BackendChoice;
 use crate::check::CheckOptions;
 use crate::cpu_backend::CpuBackendChoice;
 use crate::outcome::{Stop, StopKind};
+use crate::symmetry_liveness::SymmetryRequest;
 
 #[derive(Parser)]
 #[command(
@@ -374,6 +376,14 @@ struct CheckArgs {
     recover: Option<PathBuf>,
     #[command(flatten)]
     generator: GeneratorFlags,
+    /// Under the cfg's SYMMETRY, check temporal PROPERTIES over the symmetry-reduced graph, as
+    /// TLC does, instead of over every state. Faster on large symmetry groups (up to N! fewer
+    /// states), but unsound: it can miss a violation or report a behavior the spec does not
+    /// have, as TLC warns. A PROPERTY that needs a tableau (`<>P`, `P ~> Q`) is still checked
+    /// over every state, since TLC's verdict on it depends on its own search order. Runs on
+    /// the CPU, as every liveness check under SYMMETRY does
+    #[arg(long, conflicts_with = "skip_liveness")]
+    unsafe_symmetry_liveness: bool,
     /// Search depth first with iterative deepening, as TLC's `-dfid MAX_DEPTH` does: check
     /// every behavior of at most MAX_DEPTH states (Init's counting as the first) against the
     /// invariants, and its first MAX_DEPTH - 1 states for deadlock, on one CPU thread with no
@@ -940,6 +950,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             diff: args.diff_trace,
             dumps,
         },
+        symmetry_liveness: Some(SymmetryRequest::check(args.unsafe_symmetry_liveness)),
     }
 }
 

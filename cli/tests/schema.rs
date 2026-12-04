@@ -201,6 +201,20 @@ fn every_kind_of_report_matches_the_schema() {
     );
     assert_eq!(aliased["alias"]["name"], "Derived");
 
+    // temporal PROPERTIES under SYMMETRY, over every state and over the orbits
+    for (flags, mode) in [
+        (&[][..], "unreduced"),
+        (&["--unsafe-symmetry-liveness"][..], "orbits"),
+    ] {
+        let sym = check(
+            &v,
+            &[&["specs/regress/SymEdges.tla", "--cpu"][..], flags].concat(),
+            if mode == "orbits" { 0 } else { 13 },
+            if mode == "orbits" { "ok" } else { "violation" },
+        );
+        assert_eq!(sym["symmetry_liveness"]["mode"], mode, "{sym:#}");
+    }
+
     let post = "cli/tests/specs/tlc/Post.tla";
     let held = check(
         &v,

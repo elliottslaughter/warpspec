@@ -489,6 +489,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
             !args.trace.no_trace,
             args.deadlock::<P>(),
             &spill,
+            args.symmetry_liveness,
             &mut tot,
         );
         // a step that fails a [][A]_v conjunct stops the pass as a violation, and one that
@@ -724,6 +725,7 @@ mod tests {
             skip_liveness: false,
             no_deadlock: false,
             liveness_engine: Default::default(),
+            symmetry_liveness: Default::default(),
             live_caps: Default::default(),
             trace: TraceArgs {
                 trace: false,

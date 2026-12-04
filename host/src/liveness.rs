@@ -118,11 +118,34 @@ enum StepTo<St> {
     Pruned { code: u32, error: Option<Fault> },
 }
 
+/// How the pass checks temporal PROPERTIES under the cfg's SYMMETRY
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SymmetryLiveness {
+    /// Over every state, after a search by orbits that gives the counts and the safety
+    /// verdicts, so the verdict and counterexample are those of the spec without SYMMETRY
+    #[default]
+    Unreduced,
+    /// Over the symmetry-reduced graph with TLC's edges between orbits, as TLC checks them:
+    /// faster, and unsound, since a cycle of orbits need not be one of any behavior
+    Orbits,
+}
+
+impl SymmetryLiveness {
+    fn name(self) -> &'static str {
+        match self {
+            SymmetryLiveness::Unreduced => "unreduced",
+            SymmetryLiveness::Orbits => "orbits",
+        }
+    }
+}
+
 /// What a node of the recorded graph stands for
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Nodes {
-    /// One of the model's fingerprints: under SYMMETRY a whole orbit, as in TLC's graph
+    /// One of the model's fingerprints, one state each without SYMMETRY
     Fingerprints,
+    /// One orbit under SYMMETRY, with the edges TLC keeps between orbits
+    Orbits,
     /// One state, told apart from the others of its orbit
     States,
 }
@@ -130,7 +153,7 @@ enum Nodes {
 impl Nodes {
     fn fp<P: Spec>(self, s: &P::St) -> u64 {
         match self {
-            Nodes::Fingerprints => P::fingerprint(s),
+            Nodes::Fingerprints | Nodes::Orbits => P::fingerprint(s),
             Nodes::States => state_fp(s.as_ref()),
         }
     }
@@ -566,8 +589,8 @@ pub(crate) fn check_behavior<P: Spec>(path: &[P::St], spill: &LiveSpill) -> Resu
 /// whose `status` is `ok`, `property_violated` (an initial-state or `[][A]_v` conjunct) or
 /// `liveness_violated`. With `decode`, a violated temporal property's lasso is printed to
 /// stderr as TLC prints it and its decoded states go in the object's `counterexample`
-pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool, deadlock: bool, spill: &LiveSpill) -> Result<Value> {
-    run_counted::<P>(inline, threads, decode, deadlock, spill, &mut Totals::default())
+pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool, deadlock: bool, spill: &LiveSpill, sym: SymmetryLiveness) -> Result<Value> {
+    run_counted::<P>(inline, threads, decode, deadlock, spill, sym, &mut Totals::default())
 }
 
 /// `run`, leaving in `tot` the counts of the search as far as it went, so the caller knows
@@ -578,11 +601,12 @@ pub fn run_counted<P: Spec>(
     decode: bool,
     deadlock: bool,
     spill: &LiveSpill,
+    sym: SymmetryLiveness,
     tot: &mut Totals,
 ) -> Result<Value> {
     let mut text = None;
     let mem = Mem::new(spill);
-    let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock, tot, &mem)?;
+    let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock, sym, tot, &mem)?;
     if let Some(text) = text {
         eprint!("{text}");
     }
@@ -596,12 +620,19 @@ fn search<P: Spec>(
     threads: usize,
     text: Option<&mut Option<String>>,
     deadlock: bool,
+    sym: SymmetryLiveness,
     tot: &mut Totals,
     mem: &Mem,
 ) -> Result<Value> {
     let m = P::meta();
     if !(m.symmetry && !m.live.checks.is_empty()) {
         return explore::<P>(Nodes::Fingerprints, Checks::All, inline, threads, text, deadlock, tot, mem);
+    }
+    if sym == SymmetryLiveness::Orbits {
+        // one search, its graph TLC's, which is as unsound as TLC's: the caller warns
+        let mut out = explore::<P>(Nodes::Orbits, Checks::All, inline, threads, text, deadlock, tot, mem)?;
+        out["extra"]["liveness"]["symmetry"] = json!(sym.name());
+        return Ok(out);
     }
 
     // under SYMMETRY a cycle of orbits need not be one of any behavior, and a fairness
@@ -624,6 +655,7 @@ fn search<P: Spec>(
         full[rate] = json!(full[k].as_f64().unwrap_or(0.0) / secs);
     }
     full["extra"]["liveness"]["reduced_states"] = reduced["extra"]["liveness"]["states"].clone();
+    full["extra"]["liveness"]["symmetry"] = json!(sym.name());
     Ok(full)
 }
 
@@ -845,9 +877,25 @@ fn explore<P: Spec>(
                         run.push((id, e));
                     }
 
-                    // a step reached through several actions is one edge
-                    run.sort_unstable_by_key(|&(id, _)| id);
-                    run.dedup_by_key(|&mut (id, _)| id);
+                    if nodes == Nodes::Orbits {
+                        // a node stands for an orbit, and steps to different states of it can
+                        // differ in their atoms. TLC keeps each such transition to a state it
+                        // has not expanded yet, the state itself included, but only the first,
+                        // in the order the stutter and then the successors were generated, to
+                        // one it has: the states before `src`, as a one-worker search expands
+                        // them in id order
+                        let bits = |e: usize| &p.ebits[e * ew..(e + 1) * ew];
+                        run.sort_unstable_by(|a, b| (a.0, bits(a.1), a.1).cmp(&(b.0, bits(b.1), b.1)));
+                        run.dedup_by(|b, a| a.0 == b.0 && bits(a.1) == bits(b.1));
+                        if run.iter().any(|&(id, _)| id < src) {
+                            run.sort_unstable_by_key(|&(id, e)| (id, e));
+                            run.dedup_by(|b, a| a.0 == b.0 && a.0 < src);
+                        }
+                    } else {
+                        // a step reached through several actions is one edge
+                        run.sort_unstable_by_key(|&(id, _)| id);
+                        run.dedup_by_key(|&mut (id, _)| id);
+                    }
                     for &(id, e) in run.iter() {
                         g.dst.push(id);
                         pack(&p.ebits[e * ew..(e + 1) * ew], ebw, &mut g.eb);
@@ -971,6 +1019,17 @@ fn explore<P: Spec>(
         if let Some((stem, cycle)) = r.lasso {
             let at = |ids: Vec<u32>| ids.into_iter().map(|i| g.state::<P>(i)).collect();
             let lasso = Lasso::new(at(stem), at(cycle))?;
+            // consecutive states of a lasso through orbits need not be steps of Next, so it is
+            // rebuilt as a behavior for its trace, which has the same steps. That can fail where
+            // TLC's does not, as TLC's ignores an ACTION_CONSTRAINT that is not symmetric, and
+            // the violation stands without its trace
+            let (lasso, trace) = match nodes {
+                Nodes::Orbits if text.is_some() => match lasso.behavior::<P>() {
+                    Ok(b) => (b, Ok(())),
+                    Err(e) => (lasso, Err(e)),
+                },
+                Nodes::Orbits | Nodes::Fingerprints | Nodes::States => (lasso, Ok(())),
+            };
             let v = Violation {
                 status: "liveness_violated",
                 kind: "temporal",
@@ -988,7 +1047,7 @@ fn explore<P: Spec>(
             out["check"] = json!(k);
             if let Some(text) = text {
                 // the counterexample goes to stderr as TLC prints it and into the JSON
-                match render_lasso::<P>(c.0, &lasso) {
+                match trace.and_then(|()| render_lasso::<P>(c.0, &lasso)) {
                     Ok(r) => {
                         *text = Some(r.text);
                         out["counterexample"] = r.json;
@@ -1125,7 +1184,7 @@ mod tests {
 
     /// `search` within `spill`, with no lasso text
     fn quiet<P: Spec>(spill: &LiveSpill) -> Result<Value> {
-        search::<P>(false, 2, None, P::meta().check_deadlock, &mut Totals::default(), &Mem::new(spill))
+        search::<P>(false, 2, None, P::meta().check_deadlock, Default::default(), &mut Totals::default(), &Mem::new(spill))
     }
 
     /// Runs the fixture's liveness pass and compares its counterexample with TLC's in `log`:
@@ -1139,6 +1198,7 @@ mod tests {
             2,
             Some(&mut text),
             P::meta().check_deadlock,
+            Default::default(),
             &mut Totals::default(),
             &Mem::new(&in_memory()),
         )
@@ -1154,11 +1214,11 @@ mod tests {
         assert_eq!(out["property"], property);
         // the counterexample does not depend on how many threads search
         assert_eq!(
-            run::<P>(false, 1, true, P::meta().check_deadlock, &in_memory()).unwrap()["counterexample"],
+            run::<P>(false, 1, true, P::meta().check_deadlock, &in_memory(), Default::default()).unwrap()["counterexample"],
             out["counterexample"]
         );
         // nor on whether the graph and the checks spill to files
-        let spilled = run::<P>(false, 2, true, P::meta().check_deadlock, &forced()).unwrap();
+        let spilled = run::<P>(false, 2, true, P::meta().check_deadlock, &forced(), Default::default()).unwrap();
         assert_eq!(spilled["extra"]["liveness"]["spilled"], true, "{spilled}");
         for k in ["status", "property", "lasso", "counterexample", "distinct", "generated_all", "depth"] {
             assert_eq!(spilled[k], out[k], "{k}");
@@ -1320,7 +1380,7 @@ mod tests {
         // without fairness the counter may stutter at x = 0 forever, which never reaches
         // x = 3: a lasso of one state. TLC's search prints one that climbs to x = 2 first
         let mut text = None;
-        let out = search::<live_unfair::Params>(false, 2, Some(&mut text), true, &mut Totals::default(), &Mem::new(&in_memory())).unwrap();
+        let out = search::<live_unfair::Params>(false, 2, Some(&mut text), true, Default::default(), &mut Totals::default(), &Mem::new(&in_memory())).unwrap();
         assert_eq!(out["status"], "liveness_violated");
         assert_eq!(out["lasso"], json!({"stem": 0, "cycle": 1}));
         let ce = &out["counterexample"];
@@ -1374,7 +1434,7 @@ mod tests {
     fn truncated_append_on_a_pruned_step_stops_the_run() {
         // TLC finds Prop violated on the step CONSTRAINT prunes, where Append(s, 1) passes the
         // sequence cap; the checker cannot hold that value, so it stops rather than passing
-        let e = search::<pruned_seq_prop::Params>(false, 1, None, true, &mut Totals::default(), &Mem::new(&in_memory()))
+        let e = search::<pruned_seq_prop::Params>(false, 1, None, true, Default::default(), &mut Totals::default(), &Mem::new(&in_memory()))
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -1392,15 +1452,15 @@ mod tests {
         let runs = [
             (
                 "PropFold",
-                search::<pruned_seq_guard_fold::Params>(false, 1, None, true, &mut Totals::default(), &Mem::new(&in_memory())),
+                search::<pruned_seq_guard_fold::Params>(false, 1, None, true, Default::default(), &mut Totals::default(), &Mem::new(&in_memory())),
             ),
             (
                 "PropFork",
-                search::<pruned_seq_guard_fork::Params>(false, 1, None, true, &mut Totals::default(), &Mem::new(&in_memory())),
+                search::<pruned_seq_guard_fork::Params>(false, 1, None, true, Default::default(), &mut Totals::default(), &Mem::new(&in_memory())),
             ),
             (
                 "PropElem",
-                search::<pruned_seq_guard_elem::Params>(false, 1, None, true, &mut Totals::default(), &Mem::new(&in_memory())),
+                search::<pruned_seq_guard_elem::Params>(false, 1, None, true, Default::default(), &mut Totals::default(), &Mem::new(&in_memory())),
             ),
         ];
         for (prop, r) in runs {

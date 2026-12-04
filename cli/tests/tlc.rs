@@ -2006,3 +2006,99 @@ fn refuses_two_dumps_into_one_file() {
         0
     );
 }
+
+/// TLC's warning for a SYMMETRY with temporal PROPERTIES, word for word
+const SYMMETRY_WARNING: &str = "Declaring symmetry during liveness checking is dangerous. It might cause TLC to miss violations of the stated liveness properties. Please check liveness without symmetry defined.";
+
+/// Under a SYMMETRY, `warpspec tlc` checks temporal PROPERTIES over the orbits as TLC does,
+/// reaching TLC's verdict where it is unsound (SymFairExit reports a violation no behavior
+/// has, SymEdges misses one), and warns as TLC warns, right after it starts.
+/// `--sound-symmetry-liveness` checks them over every state instead, with no TLC warning
+#[test]
+fn symmetry_liveness_is_tlcs_unless_asked_to_be_sound() {
+    for (spec, tlc_exit, sound_exit) in [
+        ("specs/regress/SymFairExit", 13, 0),
+        ("specs/regress/SymEdges", 0, 13),
+    ] {
+        let out = tlc(&["-tool", spec]);
+        let f = frames(&stdout(&out));
+        assert_eq!(out.status.code(), Some(tlc_exit), "{spec}: {f:#?}");
+        let codes: Vec<u16> = f.iter().map(|(c, ..)| *c).collect();
+        let at = codes
+            .iter()
+            .position(|&c| c == 2279)
+            .expect("TLC's warning");
+        assert_eq!(codes[at - 1], 2185, "after Starting...: {f:#?}");
+        assert_eq!(f[at], (2279, 3, SYMMETRY_WARNING.to_string()), "{spec}");
+
+        let quiet = tlc(&["-tool", "-nowarning", spec]);
+        assert_eq!(quiet.status.code(), Some(tlc_exit), "{spec}");
+        assert!(frames(&stdout(&quiet)).iter().all(|(c, ..)| *c != 2279));
+
+        let sound = tlc(&["-tool", "--sound-symmetry-liveness", spec]);
+        let f = frames(&stdout(&sound));
+        assert_eq!(sound.status.code(), Some(sound_exit), "{spec}: {f:#?}");
+        assert!(f.iter().all(|(c, ..)| *c != 2279), "{spec}: {f:#?}");
+    }
+
+    // without -tool, TLC says how to turn the warning off, and warpspec's note on stderr names
+    // the sound flag; -nowarning silences both
+    let plain = tlc(&["specs/regress/SymEdges"]);
+    let text = stdout(&plain);
+    let warning = format!(
+        "Warning: {SYMMETRY_WARNING}\n(Use the -nowarning option to disable this warning.)\n"
+    );
+    assert!(text.contains(&warning), "{text}");
+    let note = |o: &std::process::Output| {
+        String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .filter(|l| l.contains("symmetry"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let said = note(&plain);
+    assert!(
+        said.len() == 1 && said[0].contains("--sound-symmetry-liveness checks them"),
+        "{said:#?}"
+    );
+    let quiet = tlc(&["-nowarning", "specs/regress/SymEdges"]);
+    assert!(
+        !stdout(&quiet).contains(SYMMETRY_WARNING),
+        "{}",
+        stdout(&quiet)
+    );
+    assert_eq!(note(&quiet), Vec::<String>::new());
+    let sound = tlc(&["--sound-symmetry-liveness", "specs/regress/SymEdges"]);
+    let said = note(&sound);
+    assert!(
+        said.len() == 1 && said[0].contains("--sound-symmetry-liveness: "),
+        "{said:#?}"
+    );
+    let sound_quiet = tlc(&[
+        "-nowarning",
+        "--sound-symmetry-liveness",
+        "specs/regress/SymEdges",
+    ]);
+    assert_eq!(note(&sound_quiet), Vec::<String>::new());
+
+    // TLC's own frame, when TLC is at hand
+    let Some(jar) = tlc_jar() else {
+        eprintln!(
+            "skipped TLC's frame: no TLC (set TLA2TOOLS_JAR, or put tla2tools.jar in tools/) or no java"
+        );
+        return;
+    };
+    let meta = tempfile::tempdir().expect("a temporary directory");
+    let theirs = tlc_from(
+        jar.as_os_str(),
+        &repo().join("specs/regress"),
+        meta.path(),
+        &["-tool", "SymFairExit"],
+    );
+    let f = framed(&String::from_utf8_lossy(&theirs.stdout));
+    assert_eq!(theirs.status.code(), Some(13));
+    assert!(
+        f.contains(&(2279, 3, SYMMETRY_WARNING.to_string())),
+        "{f:#?}"
+    );
+}

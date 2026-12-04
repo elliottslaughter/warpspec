@@ -4918,6 +4918,9 @@ fn run(args: &Args) -> Result<()> {
     for n in &report.notes {
         eprintln!("note: {n}");
     }
+    if let Some(u) = &model.live.under_symmetry {
+        eprintln!("{}", u.line());
+    }
     // after the summary line, which tools read first
     if !args.no_effects {
         for line in &report.io.printed {

@@ -11,6 +11,7 @@ use crate::cache::{self, Cache};
 use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
 use crate::runtime;
+use crate::symmetry_liveness::SymmetryLiveness;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -507,6 +508,9 @@ pub struct Bfs {
     /// `--continue`, which only the CPU driver takes
     pub continue_search: bool,
     pub diagnostics: Diagnostics,
+    /// How the CPU liveness pass checks temporal PROPERTIES under a SYMMETRY; the GPU driver
+    /// runs no liveness pass under one
+    pub symmetry_liveness: crate::symmetry_liveness::SymmetryLiveness,
 }
 
 /// `--simulate`: how many random behaviors to walk, how far, and the seed they derive from
@@ -615,9 +619,15 @@ fn auto_spill_dir(bfs: &Bfs) -> Option<&Path> {
 /// may have one: `gen-cpu-bfs` without `--skip-liveness` or `--continue`, which checks safety
 /// only
 fn live_spill_dir(bfs: &Bfs, skip_liveness: bool) -> Option<&Path> {
-    (!bfs.gpu && !skip_liveness && !bfs.continue_search)
+    cpu_liveness_pass(bfs, skip_liveness)
         .then_some(bfs.auto_spill_dir.as_deref())
         .flatten()
+}
+
+/// Whether the run may have the CPU liveness pass: `gen-cpu-bfs` without `--skip-liveness` or
+/// `--continue`
+fn cpu_liveness_pass(bfs: &Bfs, skip_liveness: bool) -> bool {
+    !bfs.gpu && !skip_liveness && !bfs.continue_search
 }
 
 /// The directories the runner may spill to, each holding a directory of the runner's own
@@ -755,6 +765,13 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
             }
             if let Some(d) = live_spill_dir(bfs, plan.skip_liveness) {
                 cmd.arg("--live-spill-dir").arg(d);
+            }
+            // the runner's default is the sound check over every state
+            if cpu_liveness_pass(bfs, plan.skip_liveness)
+                && bfs.symmetry_liveness == SymmetryLiveness::Orbits
+            {
+                cmd.arg("--symmetry-liveness")
+                    .arg(bfs.symmetry_liveness.name());
             }
             if let (false, Some(c)) = (bfs.gpu, &bfs.checkpoint) {
                 if let Some(d) = &c.dir {
@@ -1014,6 +1031,7 @@ mod tests {
                     gpu,
                     trace_limit: None,
                     continue_search: false,
+                    symmetry_liveness: SymmetryLiveness::Orbits,
                     diagnostics: Diagnostics {
                         dump: Some(StateDump {
                             path: "/d.dot".into(),
@@ -1076,6 +1094,7 @@ mod tests {
                     trace_limit: None,
                     continue_search,
                     diagnostics,
+                    symmetry_liveness: SymmetryLiveness::Unreduced,
                 })),
             };
             command_for(&Exe::Built("/r".into()), &plan)

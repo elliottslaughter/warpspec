@@ -91,6 +91,12 @@ pub struct Generated {
     /// generator proved can never be taken among them, which no slot counts
     #[serde(default)]
     pub actions: Vec<String>,
+    /// The temporal checks of a cfg with a SYMMETRY (the `symmetry-liveness:` line), which
+    /// the liveness pass checks over every state or over the orbits; None for a model without
+    /// both, or from a generator that predates the line, whose models the pass checks over
+    /// every state
+    #[serde(default)]
+    pub under_symmetry: Option<crate::symmetry_liveness::UnderSymmetry>,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
@@ -348,6 +354,9 @@ fn run(
         .filter_map(|l| l.strip_prefix("action: "))
         .map(str::to_string)
         .collect();
+    let under_symmetry = text
+        .lines()
+        .find_map(crate::symmetry_liveness::UnderSymmetry::parse);
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
@@ -357,6 +366,7 @@ fn run(
         prints: prints.clone(),
         effects,
         actions,
+        under_symmetry,
         seconds,
         io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
     })

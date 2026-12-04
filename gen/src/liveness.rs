@@ -138,6 +138,28 @@ impl Tf {
         }
     }
 
+    /// Whether TLC checks this formula without a tableau: each term of its disjunctive normal
+    /// form is a conjunction of `[]<>A` and `<>[]A` for non-temporal A, which TLC turns into
+    /// conditions on the cycles of the state graph itself
+    fn tableau_free(&self) -> bool {
+        let flat = |x: &Tf| !matches!(x, Tf::Always(_) | Tf::Eventually(_)) && x.non_temporal();
+        match self {
+            Tf::Bool(_) => true,
+            Tf::And(xs) | Tf::Or(xs) => xs.iter().all(Tf::tableau_free),
+            Tf::Always(x) => matches!(&**x, Tf::Eventually(y) if flat(y)),
+            Tf::Eventually(x) => matches!(&**x, Tf::Always(y) if flat(y)),
+            Tf::State(..) | Tf::Step(..) => false,
+        }
+    }
+
+    fn non_temporal(&self) -> bool {
+        match self {
+            Tf::Bool(_) | Tf::State(..) | Tf::Step(..) => true,
+            Tf::And(xs) | Tf::Or(xs) => xs.iter().all(Tf::non_temporal),
+            Tf::Always(_) | Tf::Eventually(_) => false,
+        }
+    }
+
     fn disjuncts(self) -> Vec<Tf> {
         match self {
             Tf::Or(xs) => xs,
@@ -414,6 +436,31 @@ pub struct LiveCode {
     /// for each step atom, whether it is a PROPERTY's `[][A]_v` conjunct, which TLC evaluates
     /// on generated transitions only, never on the stuttering steps behaviors add
     pub real_only: Vec<bool>,
+    /// The temporal checks of a cfg with a SYMMETRY, which the host checks over every state or,
+    /// asked to, over the orbits as TLC does; None without a SYMMETRY or a temporal check
+    pub under_symmetry: Option<UnderSymmetry>,
+}
+
+/// What a check over the orbits, as TLC makes it, would get right of a model whose cfg has a
+/// SYMMETRY and temporal PROPERTIES
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnderSymmetry {
+    /// The PROPERTIES with a check that needs a tableau, in the cfg's order. TLC checks one
+    /// over the concrete states of each orbit in its search order, so a check over the orbits
+    /// would not reproduce its verdict, and the host checks such a model over every state
+    pub tableau: Vec<String>,
+}
+
+impl UnderSymmetry {
+    /// The line the generator prints for it on stderr, which `warpspec check` reads:
+    /// `symmetry-liveness: tableau-free`, or `symmetry-liveness: tableau P Q` naming the
+    /// PROPERTIES that need a tableau
+    pub fn line(&self) -> String {
+        match self.tableau.is_empty() {
+            true => "symmetry-liveness: tableau-free".to_string(),
+            false => format!("symmetry-liveness: tableau {}", self.tableau.join(" ")),
+        }
+    }
 }
 
 impl LiveCode {
@@ -975,15 +1022,6 @@ impl<'a> Live<'a> {
         let mut notes = Vec::new();
         let mut fair = Vec::new();
         if !self.temporal.is_empty() {
-            if symmetry {
-                // a cycle through the orbits need not be a cycle of any behavior, and fairness
-                // can hold on an orbit's cycle that no behavior's meets, so the host checks
-                // these over every state (`host/src/liveness.rs`)
-                notes.push(
-                    "SYMMETRY with temporal PROPERTIES: the liveness check ignores SYMMETRY and searches every state, so its verdict and counterexample are those of the spec without SYMMETRY. TLC checks the symmetry-reduced graph instead, which can miss a violation or report a behavior the spec does not have. The state counts are those of the reduced search, as TLC's are"
-                        .into(),
-                );
-            }
             for a in std::mem::take(&mut self.fair_src) {
                 self.fairness(g, a, &None, &mut fair)?;
             }
@@ -1119,6 +1157,19 @@ impl<'a> Live<'a> {
             .map(|k| sp_map.get(&k).copied().ok_or(false))
             .collect();
 
+        // a cycle through the orbits need not be a cycle of any behavior, and fairness can hold
+        // on an orbit's cycle that no behavior's meets, so the host checks these over every
+        // state unless asked to check them over the orbits, as TLC does
+        // (`host/src/liveness.rs`); the CLI says which and why
+        let under_symmetry = (symmetry && !checks_tf.is_empty()).then(|| {
+            let mut tableau: Vec<String> = Vec::new();
+            for (name, f) in &checks_tf {
+                if !f.tableau_free() && !tableau.contains(name) {
+                    tableau.push(name.clone());
+                }
+            }
+            UnderSymmetry { tableau }
+        });
         let mut checks = Vec::new();
         for (name, f) in &checks_tf {
             let f = f.fold(&st_re, &sp_re);
@@ -1189,6 +1240,7 @@ impl<'a> Live<'a> {
                 .iter()
                 .map(|&k| matches!(self.step[k].kind, AtomKind::Implied(_)))
                 .collect(),
+            under_symmetry,
         };
         Ok((lc, notes))
     }

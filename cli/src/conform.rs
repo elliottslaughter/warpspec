@@ -340,6 +340,8 @@ fn check_options(opts: &ConformOptions) -> CheckOptions {
         progress: opts.progress,
         diagnostics: runner::Diagnostics::default(),
         trace_output: Default::default(),
+        // a log is checked against the spec's own states, never the reduced graph
+        symmetry_liveness: None,
     }
 }
 

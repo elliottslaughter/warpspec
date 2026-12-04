@@ -81,7 +81,7 @@ Pass `--json` for one machine-readable object on stdout, or give a coding agent 
 
 A search that runs longer than 2 seconds shows its progress on stderr: the depth, the states generated and distinct, the states left on the queue and the rate, redrawn in place each second on a terminal and printed as a line every 10 seconds otherwise. `--json` and `--quiet` turn it off, and `WARPSPEC_PROGRESS_INTERVAL=SECS` changes how often it shows. Without `--cpu` or `--gpu`, a check runs on the GPU when there is one and the model can run there, and on the CPU otherwise, with a note listing what kept it off the GPU.
 
-Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, and liveness violations print the lasso's stem and cycle. Each state prints through the cfg's `ALIAS` when it names one, as TLC prints it. `VIEW` (fingerprints taken over the view, safety only) and `SYMMETRY` are supported. Liveness under `SYMMETRY` is checked over every state, so its verdict is that of the spec without the symmetry, with a note saying so.
+Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, and liveness violations print the lasso's stem and cycle. Each state prints through the cfg's `ALIAS` when it names one, as TLC prints it. `VIEW` (fingerprints taken over the view, safety only) and `SYMMETRY` are supported. Liveness under `SYMMETRY` is checked over every state, so its verdict is that of the spec without the symmetry, with a note saying so. `--unsafe-symmetry-liveness` checks it over the symmetry-reduced graph as TLC does instead: up to N! fewer states, but like TLC it can miss a violation or report one no behavior has (a `PROPERTY` that needs a tableau, such as `P ~> Q`, is still checked over every state).
 
 ### TLC's command line
 
@@ -91,6 +91,8 @@ Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, an
 warpspec tlc -workers auto -config MC.cfg MySpec.tla
 warpspec tlc -help
 ```
+
+Under `SYMMETRY`, `warpspec tlc` checks temporal `PROPERTIES` over the reduced graph as TLC does, with TLC's warning that this can miss violations. Its one option of its own, `--sound-symmetry-liveness`, checks them over every state as `warpspec check` does.
 
 ### SANY and `java` command lines
 
@@ -124,6 +126,7 @@ warpspec java -cp tla2tools.jar pcal.trans -wf MySpec.tla
 | `--coverage`, `--dump-dot PATH`, `--dump-states PATH` | Per-action generated and new state counts, as TLC's `-coverage` reports them, the state graph as Graphviz DOT, or every state as TLC's `-dump` writes them (CPU) |
 | `--dump-trace-json PATH`, `--dump-trace-tla PATH`, `--diff-trace` | Write the counterexample as TLC's `-dumpTrace json` or `tla` does, or print each trace state with only what changed, as `-difftrace` does |
 | `--skip-liveness`, `--no-deadlock` | Skip liveness, initial-state and `[][A]_v` `PROPERTY` checks, or turn deadlock checking off at run time |
+| `--unsafe-symmetry-liveness` | Under `SYMMETRY`, check temporal `PROPERTIES` over the symmetry-reduced graph as TLC does, not over every state: faster, but it can miss a violation or report one no behavior has (CPU) |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
 | `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |

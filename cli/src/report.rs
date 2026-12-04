@@ -12,6 +12,7 @@ use crate::outcome::{
 };
 use crate::postcondition::PostconditionReport;
 use crate::runner::Simulate;
+use crate::symmetry_liveness::SymmetryRun;
 
 /// The version of the `--json` report's contract, `docs/schema/check-v<N>.json`; it changes
 /// only when a field is removed, renamed or retyped
@@ -130,6 +131,9 @@ pub struct Draft {
     pub trace_dumps: Vec<crate::trace_dump::Written>,
     /// What the cfg's POSTCONDITIONs came to, when TLC evaluates them after this check
     pub postcondition: Option<PostconditionReport>,
+    /// How the liveness pass decides the temporal PROPERTIES of a cfg with a SYMMETRY, for a
+    /// check that has both
+    pub symmetry_liveness: Option<SymmetryRun>,
 }
 
 /// A finished check
@@ -169,6 +173,7 @@ impl Draft {
             alias: None,
             trace_dumps: Vec::new(),
             postcondition: None,
+            symmetry_liveness: None,
         }
     }
 }
@@ -324,6 +329,9 @@ impl Report {
         }
         if let Some(p) = &self.draft.postcondition {
             out["postcondition"] = p.to_json();
+        }
+        if let Some(s) = &self.draft.symmetry_liveness {
+            out["symmetry_liveness"] = s.to_json();
         }
         if self.draft.continue_search {
             out["violations"] = match &self.verdict {
