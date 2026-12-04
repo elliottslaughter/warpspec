@@ -77,16 +77,6 @@ fn conj(xs: &[String]) -> String {
     }
 }
 
-/// What a slot body yields
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Body {
-    /// DISABLED, or the branch count shifted left 2 over BUILT, CONSTRAINED or OVERFLOW
-    Build,
-    /// The `FAULT_*` code of the first check that stops the run, the cold path a trace takes
-    /// to name the error an OVERFLOW stands for; 0 when none does
-    Fault,
-}
-
 /// The `FAULT_*` constant for a check of `kind` that stops the run
 fn fault_code(kind: Kind) -> &'static str {
     match kind {
@@ -96,9 +86,12 @@ fn fault_code(kind: Kind) -> &'static str {
     }
 }
 
-/// The body of one slot's builder, a labeled block yielding what `body` says; `t` starts as a
-/// copy of `s`
-fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
+/// The body of slot `k`'s function, a labeled block in which `t` starts as a copy of `s`. With
+/// `fault` false, as `build` runs it, it yields DISABLED or the branch count shifted left 2
+/// over BUILT, CONSTRAINED or OVERFLOW; with `fault`, the cold path a trace takes to name the
+/// error an OVERFLOW stands for, the `FAULT_*` code of the first check that stops the run, or
+/// 0 when none does
+fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     let sl = &m.slots[k];
     // Next's checks, then the ACTION_CONSTRAINT's, which TLC evaluates only on a successor the
     // CONSTRAINT keeps
@@ -127,7 +120,7 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         .collect();
     // each error check, and each check of a value cut short, with the fault it stands for, in
     // the order the conjunction evaluates them, so the first that fails names the fault, for
-    // `Body::Fault`
+    // `fault`
     let pick_faults = |range: std::ops::Range<usize>| -> Vec<(String, &'static str)> {
         range
             .filter_map(|i| {
@@ -229,16 +222,16 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         .map(|l| format!("{} {} {}", l.cur, l.has, l.next))
         .collect();
     roots.extend(fam.iter().map(|s| s.as_str()));
-    let fault = body == Body::Fault;
-    // what a block that builds no successor and stops no run yields
-    let none = if fault { "0" } else { "DISABLED" };
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
     for s in needed(&sl.cx.stmts, &roots) {
         writeln!(o, "{ind}    {s}").unwrap();
     }
+    // what a block that builds no successor and stops no run yields: DISABLED to `build`, and
+    // no fault to `fault`
+    let none = "{ if fault { break 'b 0; } break 'b DISABLED; }";
     if !pre.is_empty() {
-        writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&pre)).unwrap();
+        writeln!(o, "{ind}    if !({}) {none}", conj(&pre)).unwrap();
     }
     // a family slot steps its cursor like an odometer before anything can end the block:
     // the innermost level with a value after its current one advances, the levels inside it
@@ -265,18 +258,11 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
             )
             .unwrap();
         }
-        writeln!(o, "{ind}    if !fok{} {{ break 'b {none}; }}", lv.len() - 1).unwrap();
+        writeln!(o, "{ind}    if !fok{} {none}", lv.len() - 1).unwrap();
     }
     if !post.is_empty() {
-        writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&post)).unwrap();
+        writeln!(o, "{ind}    if !({}) {none}", conj(&post)).unwrap();
     }
-    // each check on its own, in the order the conjunction evaluates them, so the first that
-    // fails names the fault
-    let faults = |o: &mut String, xs: &[(String, &str)]| {
-        for (c, f) in xs {
-            writeln!(o, "{ind}    if !{c} {{ break 'b {f}; }}").unwrap();
-        }
-    };
     // a probe holds only the checks that stop the run, a value cut short among them
     let stops: Vec<(String, &str)> = sl
         .cx
@@ -284,164 +270,193 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         .iter()
         .map(|(c, k)| (format!("({c})"), fault_code(*k)))
         .collect();
-    if sl.cx.probe && fault {
-        faults(&mut o, &stops);
-        write!(o, "{ind}    0\n{ind}}}").unwrap();
-        return o;
-    }
-    if sl.cx.probe {
-        // an error TLC raises before evaluating the branch's later guards, which may be false
-        let stops: Vec<String> = stops.into_iter().map(|(c, _)| c).collect();
-        writeln!(
-            o,
-            "{ind}    if !({}) {{ break 'b (1 << 2) | OVERFLOW; }}",
-            conj(&stops)
-        )
-        .unwrap();
-        write!(o, "{ind}    DISABLED\n{ind}}}").unwrap();
-        return o;
-    }
-    if !sl.cx.mult.is_empty() && !fault {
-        writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
-    }
-    // TLC's errors building the successor come before any pruning; then its CONSTRAINT, the
-    // bounds and the conjuncts left over, an error evaluating which stops the run; then its
-    // ACTION_CONSTRAINT, evaluated only on a successor the CONSTRAINT keeps. A value an Append
-    // cut short stops the run before anything reads it. The rest of the encoding is checked
-    // last, as TLC has none and a pruned successor is never packed
-    let stop = |o: &mut String, xs: &[String], f: &str| {
-        if fault {
-            if !xs.is_empty() {
-                writeln!(o, "{ind}    if !({}) {{ break 'b {f}; }}", conj(xs)).unwrap();
+    // what follows the guards, as `build` runs it or as `fault` tells its checks apart; the
+    // `fault` tail breaks out of the block with its code, and `build`'s ends in its value
+    let tail = |fault: bool, ind: &str| -> String {
+        let mut o = String::new();
+        let end = |o: &mut String, value: &str| {
+            if fault {
+                writeln!(o, "{ind}    break 'b {value};").unwrap();
+            } else {
+                writeln!(o, "{ind}    {value}").unwrap();
             }
-        } else if !xs.is_empty() {
+        };
+        // each check on its own, in the order the conjunction evaluates them, so the first
+        // that fails names the fault
+        let faults = |o: &mut String, xs: &[(String, &str)]| {
+            for (c, f) in xs {
+                writeln!(o, "{ind}    if !{c} {{ break 'b {f}; }}").unwrap();
+            }
+        };
+        if sl.cx.probe && fault {
+            faults(&mut o, &stops);
+            end(&mut o, "0");
+            return o;
+        }
+        if sl.cx.probe {
+            // an error TLC raises before evaluating the branch's later guards, which may be
+            // false
+            let stops: Vec<String> = stops.iter().map(|(c, _)| c.clone()).collect();
             writeln!(
                 o,
-                "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
-                conj(xs)
+                "{ind}    if !({}) {{ break 'b (1 << 2) | OVERFLOW; }}",
+                conj(&stops)
             )
             .unwrap();
+            end(&mut o, "DISABLED");
+            return o;
         }
-    };
-    let prune = |o: &mut String, xs: &[String]| {
-        if !xs.is_empty() {
-            let r = if fault {
-                "0".to_string()
-            } else {
-                format!("({kc} << 2) | CONSTRAINED")
-            };
-            writeln!(o, "{ind}    if !({}) {{ break 'b {r}; }}", conj(xs)).unwrap();
+        if !sl.cx.mult.is_empty() && !fault {
+            writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
         }
-    };
-    if fault {
-        faults(&mut o, &err_faults);
-    } else {
-        stop(&mut o, &err, "");
-    }
-    stop(&mut o, &next_cut, "FAULT_OVERFLOW");
-    prune(&mut o, &cons);
-    if let Some(c) = &sl.constraint {
-        // an error evaluating the CONSTRAINT, which TLC raises too: the first check that fails
-        // names it
+        // TLC's errors building the successor come before any pruning; then its CONSTRAINT,
+        // the bounds and the conjuncts left over, an error evaluating which stops the run;
+        // then its ACTION_CONSTRAINT, evaluated only on a successor the CONSTRAINT keeps. A
+        // value an Append cut short stops the run before anything reads it. The rest of the
+        // encoding is checked last, as TLC has none and a pruned successor is never packed
+        let stop = |o: &mut String, xs: &[String], f: &str| {
+            if fault {
+                if !xs.is_empty() {
+                    writeln!(o, "{ind}    if !({}) {{ break 'b {f}; }}", conj(xs)).unwrap();
+                }
+            } else if !xs.is_empty() {
+                writeln!(
+                    o,
+                    "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
+                    conj(xs)
+                )
+                .unwrap();
+            }
+        };
+        let prune = |o: &mut String, xs: &[String]| {
+            if !xs.is_empty() {
+                let r = if fault {
+                    "0".to_string()
+                } else {
+                    format!("({kc} << 2) | CONSTRAINED")
+                };
+                writeln!(o, "{ind}    if !({}) {{ break 'b {r}; }}", conj(xs)).unwrap();
+            }
+        };
         if fault {
-            let each: Vec<(String, &str)> = c
-                .checks
-                .iter()
-                .map(|(s, k)| (s.clone(), fault_code(*k)))
-                .collect();
-            faults(&mut o, &each);
+            faults(&mut o, &err_faults);
         } else {
-            let all: Vec<String> = c.checks.iter().map(|(s, _)| s.clone()).collect();
-            stop(&mut o, &all, "");
+            stop(&mut o, &err, "");
         }
-        if c.holds != "true" {
-            prune(&mut o, &[format!("({})", c.holds)]);
+        stop(&mut o, &next_cut, "FAULT_OVERFLOW");
+        prune(&mut o, &cons);
+        if let Some(c) = &sl.constraint {
+            // an error evaluating the CONSTRAINT, which TLC raises too: the first check that
+            // fails names it
+            if fault {
+                let each: Vec<(String, &str)> = c
+                    .checks
+                    .iter()
+                    .map(|(s, k)| (s.clone(), fault_code(*k)))
+                    .collect();
+                faults(&mut o, &each);
+            } else {
+                let all: Vec<String> = c.checks.iter().map(|(s, _)| s.clone()).collect();
+                stop(&mut o, &all, "");
+            }
+            if c.holds != "true" {
+                prune(&mut o, &[format!("({})", c.holds)]);
+            }
         }
-    }
-    if fault {
-        faults(&mut o, &action_err_faults);
-    } else {
-        stop(&mut o, &action_err, "");
-    }
-    stop(&mut o, &action_cut, "FAULT_OVERFLOW");
-    prune(&mut o, &action_cons);
-    if fault {
+        if fault {
+            faults(&mut o, &action_err_faults);
+        } else {
+            stop(&mut o, &action_err, "");
+        }
+        stop(&mut o, &action_cut, "FAULT_OVERFLOW");
+        prune(&mut o, &action_cons);
+        if fault {
+            if !ovf.is_empty() {
+                writeln!(
+                    o,
+                    "{ind}    if !({}) {{ break 'b FAULT_OVERFLOW; }}",
+                    conj(&ovf)
+                )
+                .unwrap();
+            }
+            // the CONSTRAINT's runtime checks and the VIEW read the packed successor, which
+            // an encoding check that passed lets them
+            let rt_constraint = m.rt.as_ref().is_some_and(|r| r.constraint.is_some());
+            if rt_constraint {
+                for (w, off, width, raw) in &sl.writes {
+                    let mask = crate::stage::mask(*width) << off;
+                    writeln!(
+                        o,
+                        "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    o,
+                    "{ind}    let cf: u32 = constraint_fault(t);\n{ind}    if cf != 0 {{ break 'b cf; }}"
+                )
+                .unwrap();
+            }
+            // an error the VIEW raises is told apart from an overflow only by the run that
+            // stops on it, so it stays an overflow, as does a CONSTRAINT check that holds again
+            // here
+            if rt_constraint || m.view.as_ref().is_some_and(|v| v.ok != "true") {
+                end(&mut o, "FAULT_OVERFLOW");
+            } else {
+                end(&mut o, "0");
+            }
+            return o;
+        }
         if !ovf.is_empty() {
             writeln!(
                 o,
-                "{ind}    if !({}) {{ break 'b FAULT_OVERFLOW; }}",
+                "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
                 conj(&ovf)
             )
             .unwrap();
         }
-        // the CONSTRAINT's runtime checks and the VIEW read the packed successor, which an
-        // encoding check that passed lets them
-        let rt_constraint = m.rt.as_ref().is_some_and(|r| r.constraint.is_some());
-        if rt_constraint {
-            for (w, off, width, raw) in &sl.writes {
-                let mask = crate::stage::mask(*width) << off;
-                writeln!(
-                    o,
-                    "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
-                )
-                .unwrap();
-            }
+        for (w, off, width, raw) in &sl.writes {
+            let mask = crate::stage::mask(*width) << off;
             writeln!(
                 o,
-                "{ind}    let cf: u32 = constraint_fault(t);\n{ind}    if cf != 0 {{ break 'b cf; }}"
+                "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
             )
             .unwrap();
         }
-        // an error the VIEW raises is told apart from an overflow only by the run that stops
-        // on it, so it stays an overflow, as does a CONSTRAINT check that holds again here
-        if rt_constraint || m.view.as_ref().is_some_and(|v| v.ok != "true") {
-            write!(o, "{ind}    FAULT_OVERFLOW\n{ind}}}").unwrap();
-        } else {
-            write!(o, "{ind}    0\n{ind}}}").unwrap();
+        if let Some(r) = &m.rt
+            && r.constraint.is_some()
+        {
+            // the CONSTRAINT's effects, reads and checks run in the order TLC evaluates them,
+            // so a read sees the write before it; an error it raises comes before the pruning
+            let pruned = if r.invariants.iter().any(|e| !e.is_empty()) {
+                "let _ = invariants_hold(t, &Params); "
+            } else {
+                ""
+            };
+            writeln!(
+                o,
+                "{ind}    let cs: u32 = constraint_status(t);\n{ind}    if cs == 2 {{ break 'b ({kc} << 2) | OVERFLOW; }}\n{ind}    if cs == 1 {{ {pruned}break 'b ({kc} << 2) | CONSTRAINED; }}"
+            )
+            .unwrap();
         }
-        return o;
-    }
-    if !ovf.is_empty() {
-        writeln!(
-            o,
-            "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
-            conj(&ovf)
-        )
-        .unwrap();
-    }
-    for (w, off, width, raw) in &sl.writes {
-        let mask = crate::stage::mask(*width) << off;
-        writeln!(
-            o,
-            "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
-        )
-        .unwrap();
-    }
-    if let Some(r) = &m.rt
-        && r.constraint.is_some()
-    {
-        // the CONSTRAINT's effects, reads and checks run in the order TLC evaluates them, so
-        // a read sees the write before it; an error it raises comes before the pruning
-        let pruned = if r.invariants.iter().any(|e| !e.is_empty()) {
-            "let _ = invariants_hold(t, &Params); "
-        } else {
-            ""
-        };
-        writeln!(
-            o,
-            "{ind}    let cs: u32 = constraint_status(t);\n{ind}    if cs == 2 {{ break 'b ({kc} << 2) | OVERFLOW; }}\n{ind}    if cs == 1 {{ {pruned}break 'b ({kc} << 2) | CONSTRAINED; }}"
-        )
-        .unwrap();
-    }
-    // TLC evaluates the VIEW only on a successor the constraints keep, and stops on its error
-    if m.view.as_ref().is_some_and(|v| v.ok != "true") {
-        writeln!(
-            o,
-            "{ind}    if !view_ok(t) {{ break 'b ({kc} << 2) | OVERFLOW; }}"
-        )
-        .unwrap();
-    }
-    writeln!(o, "{ind}    ({kc} << 2) | BUILT").unwrap();
+        // TLC evaluates the VIEW only on a successor the constraints keep, and stops on its
+        // error
+        if m.view.as_ref().is_some_and(|v| v.ok != "true") {
+            writeln!(
+                o,
+                "{ind}    if !view_ok(t) {{ break 'b ({kc} << 2) | OVERFLOW; }}"
+            )
+            .unwrap();
+        }
+        end(&mut o, &format!("({kc} << 2) | BUILT"));
+        o
+    };
+    // the `fault` tail first, as the cold path a trace takes, then `build`'s, so the slot's
+    // statements and guards above are written once for both
+    writeln!(o, "{ind}    if fault {{").unwrap();
+    o.push_str(&tail(true, &format!("{ind}    ")));
+    writeln!(o, "{ind}    }}").unwrap();
+    o.push_str(&tail(false, ind));
     write!(o, "{ind}}}").unwrap();
     o
 }
@@ -997,16 +1012,21 @@ pub const FAULT_ASSERT: u32 = 3;
     } else {
         writeln!(o, "/// Builds enabled slot `k`'s successor into `t`, a copy of `s`\n#[inline(always)]\nfn build(s: &State, t: &mut State, k: u32) -> u32 {{\n    match k {{").unwrap();
     }
+    // a slot's code is its own function, which `build`, `fault` and `successors_inline` all
+    // call, so it is written once; `build`'s hot path inlines it with `fault` false
+    let call = |k: usize, fault: bool| {
+        let it = if m.slots[k].cx.family.is_empty() {
+            ""
+        } else {
+            "it, "
+        };
+        format!("slot_{k}(s, t, {it}{fault})")
+    };
     for k in 0..n {
-        writeln!(
-            o,
-            "        {k} => {},",
-            slot_body(m, k, "        ", Body::Build)
-        )
-        .unwrap();
+        writeln!(o, "        {k} => {},", call(k, false)).unwrap();
     }
     writeln!(o, "        _ => OVERFLOW,\n    }}\n}}\n").unwrap();
-    // fault: `build`'s checks again, told apart, for the trace of a run an OVERFLOW stopped
+    // fault: `build`'s checks told apart, for the trace of a run an OVERFLOW stopped
     let sig = if families {
         "s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]"
     } else {
@@ -1014,14 +1034,22 @@ pub const FAULT_ASSERT: u32 = 3;
     };
     writeln!(o, "/// The `FAULT_*` code of the first check that stops the run as slot `k` builds its successor\n/// from `s`, as `build` does, which reports any of them as OVERFLOW; 0 when none does\npub fn fault({sig}) -> u32 {{\n    match k {{").unwrap();
     for k in 0..n {
+        writeln!(o, "        {k} => {},", call(k, true)).unwrap();
+    }
+    writeln!(o, "        _ => FAULT_OVERFLOW,\n    }}\n}}\n").unwrap();
+    for k in 0..n {
+        let it = if m.slots[k].cx.family.is_empty() {
+            ""
+        } else {
+            " it: &mut [u64; FAM],"
+        };
         writeln!(
             o,
-            "        {k} => {},",
-            slot_body(m, k, "        ", Body::Fault)
+            "/// Slot {k}: `build`'s code for it, or with `fault` its checks told apart\n#[inline(always)]\nfn slot_{k}(s: &State, t: &mut State,{it} fault: bool) -> u32 {{\n    {}\n}}\n",
+            slot_body(m, k, "    ")
         )
         .unwrap();
     }
-    writeln!(o, "        _ => FAULT_OVERFLOW,\n    }}\n}}\n").unwrap();
     writeln!(o, "/// The code of the first check TLC still makes that fails on the successor slot `k`\n/// builds from `s`, with its cursor at `it`, when CONSTRAINT or ACTION_CONSTRAINT prunes it:\n/// an `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into `live::ACTION`, or\n/// `PRUNED_TRUNCATED`; 0 when every check holds\n#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]\npub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {{\n    match k {{").unwrap();
     for (k, sl) in m.slots.iter().enumerate() {
         if sl.pruned.is_some() {
@@ -1068,11 +1096,11 @@ pub const FAULT_ASSERT: u32 = 3;
             } else {
                 ""
             };
-            writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n{from}        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ", Body::Build)).unwrap();
+            writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n{from}        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = slot_{k}(s, t, it, false);", k / 64, k % 64).unwrap();
             writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}", pruned_call(k, "&from")).unwrap();
             continue;
         }
-        writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ", Body::Build)).unwrap();
+        writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = slot_{k}(s, t, false);", k / 64, k % 64).unwrap();
         writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n    }}", pruned_call(k, "&[]")).unwrap();
     }
     if m.rt.is_none() {
