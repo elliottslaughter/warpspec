@@ -946,8 +946,9 @@ impl<P: Spec> Engine for NotingCpu<P> {
 /// can grow no further within `a.ram`, as `spill::cpu::resume` carries on the plain search;
 /// the totals and the failures found from there, with the tier's fields added to `extra`
 fn spilled<P: Spec>(inline: bool, threads: usize, table: FpTable, r: Handed<P>, a: &Auto, deadlock: bool, extra: &mut Value) -> Result<(Totals, Found)> {
-    let (store, ram, runs_s) = crate::spill::cpu::runs_of(table, a, threads)?;
+    let (mut store, ram, runs_s) = crate::spill::cpu::runs_of(table, a, threads, r.frontier_bytes())?;
     let (_, cpu) = crate::spill::cpu::auto_engine::<P>(inline, threads, a)?;
+    crate::spill::cpu::tier_budget(&mut store, &cpu, a, ram);
     let mut eng = NotingCpu { cpu, inline, deadlock, threads, depth: 0, found: Found::default() };
     let (tot, spill, _) = crate::spill::resume::<P, _>(&mut eng, store, ram, threads, r, None)?;
     extra["auto"]["table_to_runs_s"] = json!(runs_s);

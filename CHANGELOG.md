@@ -4,6 +4,7 @@
 
 ### Backends and performance
 
+- A CPU search that moves to the compact set and spills keeps its runs and frontier chunks in memory as far as the budget leaves room (about 0.6 of it, where it was a quarter), so a model whose fingerprint table fills with memory to spare no longer writes tens of GB to disk at once.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.
 - `--simulate` on NVIDIA GPUs no longer needs NVRTC, and `--no-deadlock` runs on the GPU instead of the CPU.
@@ -21,6 +22,7 @@
 
 ### CLI and tools
 
+- `warpspec check --auto-ram BYTES` sets the CPU search's memory budget, which only the runner took before.
 - `warpspec conform` checks that a JSON Lines log of a real system is a behavior of the spec. See [docs/conform.md](docs/conform.md).
 - `warpspec pcal` translates PlusCal as pcal.trans 1.12 does, byte for byte, with no Java. See [docs/pcal.md](docs/pcal.md).
 - `warpspec sany` checks specs as SANY does, and `warpspec java` stands in for `java` when scripts run `tlc2.TLC`, `tla2sany.SANY` or `pcal.trans`.

@@ -239,13 +239,15 @@ pub(crate) fn tier_extra<P: Spec>(eng: &Cpu<P>, spill: Value, extra: &mut Value)
 /// Carries on with the compact set and the spill tier (`auto_engine`) a plain CPU search
 /// (`gen-cpu-bfs` without `--slots`) whose table can grow no further within `a.ram`,
 /// checkpointing through `ck` from the next level boundary on: the table's keys become sorted
-/// runs a piece at a time, then the table is freed for the tier's. The table and the frontier
-/// filled the budget, so while the keys move the runs in memory come on top of it. `start` is
-/// when the search began, and `extra` its summary's extra fields so far
+/// runs a piece at a time (`runs_of`), then the table is freed for the tier's, and runs and
+/// frontier chunks may take what the budget leaves beside the tier's tables and the level
+/// loop's working memory (`tier_budget`). `start` is when the search began, and `extra` its
+/// summary's extra fields so far
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: Handed<P>, a: &Auto, start: Instant, mut extra: Value, mut ck: Option<Session>) -> Result<Value> {
-    let (store, ram, runs_s) = runs_of(table, a, threads)?;
+    let (mut store, ram, runs_s) = runs_of(table, a, threads, r.frontier_bytes())?;
     let (_, mut eng) = auto_engine::<P>(inline, threads, a)?;
+    tier_budget(&mut store, &eng, a, ram);
     if let Some(ck) = &mut ck {
         ck.set_mode(Mode::Spill);
     }
@@ -256,15 +258,19 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
     Ok(crate::checkpoint::reported(ck, summary::<P>("cpu", &tot, secs, extra), paused))
 }
 
-/// The keys of `table`, an auto-sized search's, as the sorted runs of a store under `a.dir`
-/// that may keep `a.ram / 4` in host memory, a piece at a time, freeing the table; the store,
-/// that budget and the seconds it took
-pub(crate) fn runs_of(table: FpTable, a: &Auto, threads: usize) -> Result<(Store, u64, f64)> {
-    let cfg = Config { dir: a.dir.clone(), ram: a.ram / 4 };
+/// The keys of `table`, an auto-sized search's, as the sorted runs of a store under `a.dir`, a
+/// piece at a time, freeing the table. While the keys move, the runs stay in host memory within
+/// what the table and the `frontier` bytes beside it leave of `a.ram`, or a quarter of it if
+/// that is more, and the rest go to files. The store, the quarter the spill tier's level loop
+/// sizes its batches and flush pieces from, and the seconds it took
+pub(crate) fn runs_of(table: FpTable, a: &Auto, threads: usize, frontier: u64) -> Result<(Store, u64, f64)> {
+    let sizing = a.ram / 4;
+    let moving = a.ram.saturating_sub(table.0.len() as u64 * 8 + frontier).max(sizing);
+    let cfg = Config { dir: a.dir.clone(), ram: moving };
     let mut store = Store::new(&cfg, threads)?;
     // each slot holds its key at most once, so the pieces need no dedup, and runs that share
     // no key never drop one merging
-    let piece = (cfg.ram / 4 / 8).max(MIN_PIECE) as usize;
+    let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
     let t_runs = Instant::now();
     for slots in table.0.chunks(piece) {
         let mut keys: Vec<u64> = par_over(&[slots], threads, Vec::new, |v, s| {
@@ -279,7 +285,26 @@ pub(crate) fn runs_of(table: FpTable, a: &Auto, threads: usize) -> Result<(Store
     }
 
     drop(table);
-    Ok((store, cfg.ram, t_runs.elapsed().as_secs_f64()))
+    Ok((store, sizing, t_runs.elapsed().as_secs_f64()))
+}
+
+/// Lets `store`'s runs and frontier chunks take what `a.ram` leaves beside `eng`'s tables and
+/// the level loop's working memory (`working`), and at least `sizing`, the quarter the loop
+/// sizes its batches from. What the store holds past it stays where it is
+pub(crate) fn tier_budget<P: Spec>(store: &mut Store, eng: &Cpu<P>, a: &Auto, sizing: u64) {
+    let work = working(eng.level.0.len() as u64, eng.hot.g.nb, eng.chunk as u64, P::W, sizing);
+    store.set_budget(a.ram.saturating_sub(work).max(sizing));
+}
+
+/// The host memory the spill tier's level loop takes beside its store, for a level table of
+/// `slots` slots, a hot tier of `nb` buckets, chunks of `chunk` states of `w` words, and a
+/// loop that sizes its batches and flush pieces from `sizing` bytes: the two tables, one chunk
+/// of whole states being expanded, a batch of misses with up to one more span's worth past it
+/// (their words and 16 bytes each to sort them), and one flush piece
+fn working(slots: u64, nb: u64, chunk: u64, w: usize, sizing: u64) -> u64 {
+    let per_miss = w as u64 * 8 + 16;
+    let batch = (chunk * per_miss).max(sizing / 4);
+    slots * 8 + nb * cset::WORDS as u64 * 8 + chunk * w as u64 * 8 + batch + chunk * per_miss + sizing / 4
 }
 
 /// Resumes, with `--recover` under an auto-sized table, a checkpoint whose visited set and

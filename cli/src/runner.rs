@@ -527,6 +527,9 @@ pub struct Bfs {
     /// once its table outgrows half the memory available, and where the CPU liveness pass
     /// spills its graph without `--spill`; the runner's own defaults without one
     pub auto_spill_dir: Option<PathBuf>,
+    /// The memory budget of such a run, the runner's default (half the memory available) when
+    /// `None`
+    pub auto_ram: Option<u64>,
     /// Checkpointing, for the CPU driver only
     pub checkpoint: Option<Checkpoint>,
     pub gpu: bool,
@@ -929,6 +932,9 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
             }
             if let Some(d) = auto_spill_dir(bfs) {
                 cmd.arg("--auto-spill-dir").arg(d);
+                if let Some(r) = bfs.auto_ram {
+                    cmd.arg("--auto-ram").arg(r.to_string());
+                }
             }
             if let Some(d) = live_spill_dir(bfs, plan.skip_liveness) {
                 cmd.arg("--live-spill-dir").arg(d);
@@ -1190,6 +1196,7 @@ mod tests {
                         ram: Some(4096),
                     }),
                     auto_spill_dir: Some("/c/spill".into()),
+                    auto_ram: None,
                     checkpoint: Some(Checkpoint {
                         dir: Some("/c".into()),
                         interval: Some(0),
@@ -1263,7 +1270,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_spill_dir_reaches_every_auto_sized_table_and_the_cpu_liveness_pass() {
+    fn the_cache_spill_dir_and_auto_ram_reach_every_auto_sized_table_and_the_cpu_liveness_pass() {
         let with = |gpu, slots, continue_search, checkpoint: Option<Checkpoint>, diagnostics| {
             let plan = RunPlan {
                 threads: 4,
@@ -1276,6 +1283,7 @@ mod tests {
                     frontier: None,
                     spill: None,
                     auto_spill_dir: Some("/c/spill".into()),
+                    auto_ram: Some(64 << 30),
                     checkpoint,
                     gpu,
                     trace_limit: None,
@@ -1315,15 +1323,16 @@ mod tests {
         );
         assert_eq!(
             args(false, None, false, None),
-            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --live-spill-dir /c/spill"
+            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --auto-ram 68719476736 --live-spill-dir /c/spill"
         );
         assert_eq!(
             args(false, Some(1024), false, None),
             "gen-cpu-bfs --model user_spec --threads 4 --slots 1024 --live-spill-dir /c/spill"
         );
+        // a continue search's table is auto-sized too, and its spill takes the same budget
         assert_eq!(
             args(false, None, true, None),
-            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --continue"
+            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --auto-ram 68719476736 --continue"
         );
         assert_eq!(
             args(true, None, false, None),
@@ -1336,7 +1345,7 @@ mod tests {
         };
         assert_eq!(
             args(false, None, false, Some(ck)),
-            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --live-spill-dir /c/spill --checkpoint /k"
+            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill --auto-ram 68719476736 --live-spill-dir /c/spill --checkpoint /k"
         );
     }
 

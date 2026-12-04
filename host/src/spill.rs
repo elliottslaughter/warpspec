@@ -125,6 +125,15 @@ pub(crate) struct Handed<P: Spec> {
     pub deadlock: bool,
 }
 
+impl<P: Spec> Handed<P> {
+    /// Bytes the frontier handed over holds: this level's states, the next level's so far and
+    /// the successors kept aside, waiting or checked
+    pub fn frontier_bytes(&self) -> u64 {
+        let states: usize = self.cur.iter().chain(&self.next).map(Vec::len).sum::<usize>() + self.pending.len() + self.checked.len();
+        states as u64 * std::mem::size_of::<P::St>() as u64
+    }
+}
+
 /// Carries on the search `r` hands over on `eng`, whose `store` holds every state visited so
 /// far in its runs while the hot tier is empty, checkpointing through `ck`; the totals, the
 /// tier's report and whether the run paused at a checkpoint

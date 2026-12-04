@@ -433,6 +433,12 @@ impl Store {
         Ok(Self { dir, budget: cfg.ram, used: 0, seq: 0, runs: Vec::new(), threads: threads.max(1), stats: Stats::default() })
     }
 
+    /// Sets the host memory runs and frontier chunks may take from now on. What is held past
+    /// it stays where it is; later runs and chunks go to files until the store is back under it
+    pub fn set_budget(&mut self, ram: u64) {
+        self.budget = ram;
+    }
+
     /// Takes `bytes` of the host-memory budget if it has room
     fn reserve(&mut self, bytes: u64) -> bool {
         if self.used + bytes > self.budget {
