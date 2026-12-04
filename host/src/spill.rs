@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::Totals;
 use crate::checkpoint::{Kind, Loaded, Out, Session, Stage};
-use crate::generated::{Spec, check, init_pruned_inv, mask_deadlock};
+use crate::generated::{Spec, check, init_error, init_pruned_inv, mask_deadlock};
 use tier::{Checkpoints, Handover, Put, Resume, Save, Shape};
 pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, MIN_PIECE, Misses, SpillTotals, Store, as_bytes, as_bytes_mut, decode, first_failure, par_sort};
 
@@ -82,7 +82,16 @@ pub(crate) fn fingerprints<P: Spec>(words: &[u64], threads: usize) -> Vec<u64> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn search<P: Spec, E: Engine>(eng: &mut E, cfg: &Config, threads: usize, levels: bool, ck: Option<&mut Session>, deadlock: bool, pruned: bool) -> Result<(Totals, Value, bool)> {
     let init: Vec<u64> = P::init().iter().flat_map(|x| x.as_ref().iter().copied()).collect();
-    let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);
+    // the first level the tier checks is Init's, after which TLC stops where a later branch
+    // of Init raises its error, or evaluating the VIEW of the next initial state fails
+    let seeded = std::cell::Cell::new(false);
+    let check = |err: u64, inv: u32| {
+        check::<P>(mask_deadlock(err, deadlock), inv)?;
+        if !seeded.replace(true) {
+            init_error::<P>()?;
+        }
+        Ok(())
+    };
     let inv = if pruned { init_pruned_inv::<P>() } else { 0 };
     let init_faults = Faults { err: if inv != 0 { crate::ERR_INVARIANT } else { 0 }, inv };
     let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check, table_full: crate::ERR_TABLE_FULL, init_faults };

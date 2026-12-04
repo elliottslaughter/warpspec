@@ -1,0 +1,21 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+-5689053842920920897 [label="/\\ x = 0\n/\\ hist = <<>>",style = filled]
+-5689053842920920897 -> 864229720847026061 [label="Up",color="black",fontcolor="black"];
+864229720847026061 [label="/\\ x = 1\n/\\ hist = <<\"up\">>",tooltip="/\\ x = 1\n/\\ hist = <<\"up\">>"];
+864229720847026061 -> 2940098667945863637 [label="Up",color="black",fontcolor="black"];
+2940098667945863637 [label="/\\ x = 2\n/\\ hist = <<\"up\", \"up\">>",tooltip="/\\ x = 2\n/\\ hist = <<\"up\", \"up\">>"];
+864229720847026061 -> -5689053842920920897 [label="Down",color="black",fontcolor="black"];
+2940098667945863637 -> -7908492638854084889 [label="Up",color="black",fontcolor="black"];
+-7908492638854084889 [label="/\\ x = 3\n/\\ hist = <<\"up\", \"up\", \"up\">>",tooltip="/\\ x = 3\n/\\ hist = <<\"up\", \"up\", \"up\">>"];
+2940098667945863637 -> 864229720847026061 [label="Down",color="black",fontcolor="black"];
+-7908492638854084889 -> 2940098667945863637 [label="Down",color="black",fontcolor="black"];
+{rank = same; -5689053842920920897;}
+{rank = same; 864229720847026061;}
+{rank = same; 2940098667945863637;}
+{rank = same; -7908492638854084889;}
+}
+}

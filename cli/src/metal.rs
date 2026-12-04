@@ -508,6 +508,15 @@ fn live(
         live::Verdict::AtomError(name) => {
             ran.stderr = format!("Error: checker error: error evaluating liveness atom {name}");
         }
+        live::Verdict::ActionError(property) => {
+            // the GPU cannot tell a false Assert, which keeps the model on the CPU, from any
+            // other error
+            summary["status"] = json!("property_error");
+            summary["kind"] = json!("action");
+            summary["property"] = json!(property);
+            summary["raised"] = json!("error");
+            ran.stdout = summary.to_string();
+        }
         live::Verdict::PropertyViolated {
             kind,
             property,
@@ -1145,7 +1154,23 @@ pub fn stage(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.stopped_bfs = parsed.stopped_bfs;
     let mut verdict = parsed.verdict;
+    // the liveness pass records no behavior to a step whose [][A]_v conjunct failed to
+    // evaluate, so the CPU runner's search, which stops on the same step, traces it
+    if matches!(
+        verdict,
+        Verdict::Error(crate::outcome::EvalError::ActionProperty { .. })
+    ) && !opts.no_trace
+    {
+        describe(report, opts, &Backend::Cpu);
+        return Ok(Stage::Trace(crate::cuda::Found {
+            gpu: crate::eligibility::Gpu::Metal,
+            level: vec![verdict.clone()],
+            verdict,
+            replay: None,
+        }));
+    }
     let failed = ran
         .stop
         .as_ref()

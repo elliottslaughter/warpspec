@@ -121,7 +121,7 @@ pub struct Cut {
 }
 
 /// What a failed check means for a successor
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// outside a CONSTRAINT bound: generated, not explored
     Constrained,
@@ -131,15 +131,34 @@ pub enum Kind {
     Truncated,
     /// outside the encoding: the run must stop with an error
     Overflow,
-    /// an error TLC raises while building the successor, such as a failed Assert: the run
-    /// stops even if a CONSTRAINT or ACTION_CONSTRAINT would prune the successor
+    /// an error TLC raises while building the successor, such as a function applied outside
+    /// its domain: the run stops even if a CONSTRAINT or ACTION_CONSTRAINT would prune the
+    /// successor
     Error,
+    /// an `Assert` whose first argument is FALSE, an `Error` TLC reports apart (exit 14 in
+    /// Next or an action property)
+    Assert,
 }
 
 impl Kind {
+    /// Whether a failed check of this kind is an error TLC raises, which stops the run
+    pub fn raises(self) -> bool {
+        matches!(self, Kind::Error | Kind::Assert)
+    }
+
     /// Whether a failed check of this kind prunes the successor rather than stopping the run
     pub fn prunes(self) -> bool {
         matches!(self, Kind::Constrained | Kind::Truncated)
+    }
+
+    /// The kind of the check that stops the run where a check of this kind in `Cx::err_at`
+    /// fails: a value cut short is no error TLC raises, only one the encoding cannot hold
+    pub fn stopping(self) -> Kind {
+        match self {
+            Kind::Truncated | Kind::Overflow => Kind::Overflow,
+            Kind::Assert => Kind::Assert,
+            Kind::Error | Kind::Constrained => Kind::Error,
+        }
     }
 }
 
@@ -537,6 +556,11 @@ pub struct Gen<'a> {
     /// What the model's TLC runtime operators need: the registers while generating, and
     /// which operators the model calls as it runs (`crate::rt`)
     pub rt: crate::rt::Runtime,
+    /// Each action name a branch is named for, its arguments dropped, in the order the
+    /// enumeration meets them, wrappers that only call other actions among them
+    pub actions: RefCell<Vec<String>>,
+    /// The actions among `actions` with a branch a guard proves false, which builds no slot
+    pub dead_actions: RefCell<BTreeSet<String>>,
     /// The TLC and CommunityModules operators TLC implements in Java that the generator
     /// evaluates on constants (`const_eval`), with their seed, registers and prints
     pub builtins: crate::const_eval::Builtins,
@@ -2247,7 +2271,7 @@ impl<'a> Gen<'a> {
         // where no successor is built, an Append past a CONSTRAINT cap prunes nothing, and the
         // guards after it would read the value it cut short: it stops the run wherever the
         // guards before it hold, as an error does
-        let err_ix = if kind == Kind::Error || (kind == Kind::Truncated && cx.builds_nothing()) {
+        let err_ix = if kind.raises() || (kind == Kind::Truncated && cx.builds_nothing()) {
             let ei = cx.err_at.len();
             cx.err_at.push((code.clone(), pos.0, pos.1, pos.2, kind));
             Some(ei)
@@ -7738,7 +7762,7 @@ impl<'a> Gen<'a> {
         let v = r?;
         let mut fails = Vec::new();
         for (code, kind) in added {
-            if kind == Kind::Error {
+            if kind.raises() {
                 fails.push(V::B(self.t(cx, "bool", format!("!({code})"))));
             } else {
                 self.push_check(cx, code, kind);
@@ -8903,10 +8927,10 @@ impl<'a> Gen<'a> {
                 let c = self.ev(cx, env, &args[0])?;
                 match c {
                     V::C(CV::Bool(true)) => {}
-                    V::C(CV::Bool(false)) => self.check(cx, "false".into(), Kind::Error),
+                    V::C(CV::Bool(false)) => self.check(cx, "false".into(), Kind::Assert),
                     _ => {
                         let c = bv(&c)?;
-                        self.check(cx, c, Kind::Error);
+                        self.check(cx, c, Kind::Assert);
                     }
                 }
                 return Ok(V::C(CV::Bool(true)));
@@ -11955,13 +11979,7 @@ impl<'a> Gen<'a> {
                 pg = self.and(out, pg, V::B(c.clone()))?;
             }
             let reached = bv(&self.and(out, pg, open.clone())?)?;
-            // a cut-short value is no error TLC raises, only one the encoding cannot hold
-            let kind = if *k == Kind::Truncated {
-                Kind::Overflow
-            } else {
-                Kind::Error
-            };
-            oks.push((format!("!({reached}) || ({ok})"), kind));
+            oks.push((format!("!({reached}) || ({ok})"), k.stopping()));
         }
         let all = bv(&self.and(out, gd.clone(), open.clone())?)?;
         if b.failed.is_some() {

@@ -133,8 +133,8 @@ pub enum Class {
     /// warpspec declined the entry; never counted as agreement
     Refused(Refusal),
     /// warpspec stopped on `encoding_overflow` where TLC's evaluation failed. warpspec raises
-    /// it for a failed action as well as for a value outside its encoding, so this may be the
-    /// same error or an encoding limit; never counted as agreement
+    /// it for a value outside its encoding, and an older warpspec for a failed action too, so
+    /// this may be the same error or an encoding limit; never counted as agreement
     EncodingUnconfirmed,
     /// warpspec ran past the adapter's limit
     Timeout,

@@ -406,9 +406,19 @@ pub struct SpecInfo {
     seen_order: HashMap<String, usize>,
     /// Each top-level operator's parameters by name
     params: HashMap<String, Vec<String>>,
+    /// Where each named instance, `I == INSTANCE M`, names it
+    instances: HashMap<String, Location>,
+    /// The modules read, the root's first and then those it extends in the order it names
+    /// them, which is the order TLC lists a module's coverage in
+    modules: Vec<String>,
 }
 
 impl SpecInfo {
+    /// Where module `name` comes among the modules read, the root's at 0
+    pub fn module_place(&self, name: &str) -> Option<usize> {
+        self.modules.iter().position(|m| m == name)
+    }
+
     /// The definitions of the spec at `spec` and of the modules it extends found beside it or
     /// in `libs`
     pub fn load(spec: &Path, libs: &[PathBuf]) -> Self {
@@ -444,12 +454,22 @@ impl SpecInfo {
 
     /// The definitions of `module`, read from `src`, behind those already found
     fn add(&mut self, module: &Module, src: &str) {
+        self.modules.push(module.name.name.to_string());
         for unit in &module.units {
             let Unit::Def(def) = unit else { continue };
             let (body, params) = match &def.kind {
                 DefKind::Op { body, params } => (body, params.as_slice()),
                 DefKind::Fcn { body, .. } => (body, &[][..]),
-                DefKind::Instance { .. } => continue,
+                DefKind::Instance { .. } => {
+                    let at = Location {
+                        range: def.name.range,
+                        module: module.name.name.to_string(),
+                    };
+                    self.instances
+                        .entry(def.name.name.to_string())
+                        .or_insert(at);
+                    continue;
+                }
             };
             // TLC places a definition by its name and parameter list, `Step(i)`
             let head = match params.last() {
@@ -479,6 +499,11 @@ impl SpecInfo {
     /// Where `action` is defined: its name and its body
     pub fn definition(&self, action: &str) -> Option<&(Location, Location)> {
         self.defs.get(action)
+    }
+
+    /// Where the spec names the instance `name`, as TLC places an action reached through it
+    pub fn instance(&self, name: &str) -> Option<&Location> {
+        self.instances.get(name)
     }
 
     /// The initial predicate of the specification `spec` defines, when its first conjunct

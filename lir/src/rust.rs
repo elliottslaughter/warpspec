@@ -109,6 +109,7 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
         // the generator writes `rt_start` only in a model that calls the checker's runtime
         runtime: m.fns.contains_key("rt_start"),
         one_worker: m.consts.contains_key("RT_ONE_WORKER") && m.int_const("RT_ONE_WORKER")? != 0,
+        init_error: m.init_error.clone(),
     };
     // the atoms only the liveness pass reads: outside the subset, they are left out with the
     // reason, so the safety search still lowers
@@ -309,7 +310,8 @@ fn kind_code(p: &syn::Path) -> R<u32> {
 struct LiveCode {
     state_atoms: u64,
     step_atoms: u64,
-    /// `state` and `step`, renamed `live_state` and `live_step`, with `out` given its length
+    /// `state` and `step`, renamed `live_state` and `live_step`, with `out` given its length,
+    /// and `step_fault`, renamed `live_step_fault`, where the model has it
     fns: Vec<(ItemFn, Sig)>,
     tables: BTreeMap<String, Table>,
 }
@@ -374,6 +376,16 @@ impl LiveCode {
                 .ok_or_else(|| format!("live::{name} has no out parameter"))?;
             *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {words}]"))
                 .map_err(|e| e.to_string())?;
+            let sig = m.sig(&f)?;
+            fns.push((f, sig));
+        }
+        // the [][A]_v conjuncts' checks told apart, which a model generated before it lacks
+        if let Some(f) = items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.sig.ident == "step_fault" => Some(f),
+            _ => None,
+        }) {
+            let mut f = (*f).clone();
+            f.sig.ident = syn::Ident::new("live_step_fault", f.sig.ident.span());
             let sig = m.sig(&f)?;
             fns.push((f, sig));
         }
@@ -549,6 +561,8 @@ struct ModuleCx {
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
     invariant_names: Vec<String>,
+    /// `INIT_EVAL_ERROR`, which a model from an older generator leaves out
+    init_error: String,
     /// The `live` module when the PROPERTIES need the liveness pass, or why it is outside the
     /// subset
     live: Option<R<LiveCode>>,
@@ -902,6 +916,16 @@ impl ModuleCx {
                         );
                     }
                 }
+                return Ok(());
+            }
+            "INIT_EVAL_ERROR" => {
+                let SynExpr::Lit(syn::ExprLit {
+                    lit: Lit::Str(s), ..
+                }) = &*c.expr
+                else {
+                    return Err("INIT_EVAL_ERROR is not a string".into());
+                };
+                self.init_error = s.value();
                 return Ok(());
             }
             "INVARIANT_NAMES" | "VAR_NAMES" | "SLOT_NAMES" => {

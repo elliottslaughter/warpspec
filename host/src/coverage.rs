@@ -7,8 +7,8 @@
 //! where this sums them under the action's name, and TLC counts a successor the
 //! CONSTRAINT prunes under the action that generated it, where `trace::successors` never
 //! shows such a successor, so they are counted once for the whole run instead. An action
-//! the generator finds can never be taken has no slot, so it has no row, where TLC lists it
-//! at 0:0
+//! the generator finds can never be taken has no slot, so it has no row here; the CLI lists
+//! it at 0:0 from the generator's list of Next's actions, as TLC does
 
 use serde_json::{Value, json};
 

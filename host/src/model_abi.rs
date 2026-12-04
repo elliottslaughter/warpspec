@@ -23,7 +23,10 @@
 //! invariant a state violates, as TLC's `-continue` does; without it the runner reports the
 //! first, as `invariants_hold` gives it. Version 7 appends `intern`, which a model whose states
 //! hold handles into an interned-value arena sets, so a checkpoint saves that arena and a
-//! resumed run restores it before the model first uses its own
+//! resumed run restores it before the model first uses its own. Version 8 appends
+//! `overflow_fault` and `action_fault`, which tell a false Assert and an evaluation error from
+//! an encoding overflow, so the runner reports TLC's exit code for each, and `init_error`, the
+//! error a branch of Init raises after the states before it
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -53,15 +56,16 @@ use std::sync::{Mutex, OnceLock};
 
 use color_eyre::eyre::{Result, WrapErr, bail, ensure, eyre};
 
-use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, Spec, SpecMeta};
+use crate::generated::{Fault, GenSink, InitStop, LiveCheck, LiveMeta, ModelCode, OverflowAction, Spec, SpecMeta};
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
 /// version 3 is version 2's layout, version 4 is version 3 with `runtime`, version 5 is
-/// version 4 with `pruned`, version 6 is version 5 with `invariant_failed`, and version 7 is
-/// version 6 with `intern`
+/// version 4 with `pruned`, version 6 is version 5 with `invariant_failed`, version 7 is version
+/// 6 with `intern`, and version 8 is version 7 with `overflow_fault`, `action_fault` and
+/// `init_error`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -291,6 +295,18 @@ pub struct ModelVTable {
     /// Version 7: for a model whose states hold handles into an interned-value arena, else
     /// null
     pub intern: *const ModelIntern,
+    /// Version 8, optional: what stopped the slot `overflow_slot` names from `state`, as
+    /// `FAULT_*` (1 an encoding overflow, 2 an evaluation error, 3 a false Assert), or 0 when
+    /// the model cannot tell, which the runner reports as an overflow
+    pub overflow_fault: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
+    /// Version 8, optional: the `FAULT_*` code of the first check that fails among the
+    /// PROPERTY's `[][A]_v` conjuncts on the transition `s -> t`, as `overflow_fault`'s, or 0
+    /// when none does or the model cannot tell, which the runner reports as an error other
+    /// than a false Assert
+    pub action_fault: Option<unsafe extern "C" fn(ctx: *mut c_void, s: *const u64, t: *const u64) -> u32>,
+    /// Version 8: TLC's error that the branch of Init after the last state `init` emits
+    /// raises, which stops the run once those states are checked, or empty when none does
+    pub init_error: StrRef,
 }
 
 /// Where `ModelIntern::export` writes the arena's snapshot, in one or more pieces
@@ -350,6 +366,7 @@ type CanonFn = unsafe extern "C" fn(*mut c_void, *const u64, *mut u64) -> u32;
 type LiveStateFn = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
 type LiveStepFn = unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
 type OverflowSlotFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
+type ActionFaultFn = unsafe extern "C" fn(*mut c_void, *const u64, *const u64) -> u32;
 type TracedPrunedFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitPruned, *mut c_void) -> u32;
 type DecodePrunedFn = unsafe extern "C" fn(*mut c_void, *const u64, u32, *const u64, usize, usize, *const ValueVisitor, *mut c_void) -> u32;
 type DecodeInitPrunedFn = unsafe extern "C" fn(*mut c_void, usize, usize, *const ValueVisitor, *mut c_void) -> u32;
@@ -390,6 +407,8 @@ struct Loaded {
     fingerprint: Fingerprint,
     live: Option<LiveFns>,
     overflow_slot: Option<OverflowSlotFn>,
+    overflow_fault: Option<OverflowSlotFn>,
+    action_fault: Option<ActionFaultFn>,
     /// The model's `runtime.start`, for a model that calls the checker's runtime
     rt_start: Option<unsafe extern "C" fn(*mut c_void)>,
     /// For a model that checks pruned states
@@ -597,6 +616,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         4 => std::mem::offset_of!(ModelVTable, pruned),
         5 => std::mem::offset_of!(ModelVTable, invariant_failed),
         6 => std::mem::offset_of!(ModelVTable, intern),
+        7 => std::mem::offset_of!(ModelVTable, overflow_fault),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -618,6 +638,10 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     ensure!(vt.runtime.is_null() || vt.invariant_failed.is_none(), "a model with a runtime table sets invariant_failed");
     let decode = vt.decode_var.ok_or_else(|| required("decode_var"))?;
     let overflow_slot = vt.overflow_slot;
+    let overflow_fault = vt.overflow_fault;
+    let action_fault = vt.action_fault;
+    // SAFETY: the caller's contract; an older table's zeroed field reads as no error
+    let init_error = unsafe { text(vt.init_error, "init_error")? };
     let fingerprint = match (vt.fingerprint, vt.canonicalize) {
         (Some(f), _) => Fingerprint::Model(f),
         (None, Some(c)) => Fingerprint::Canonical(c),
@@ -682,8 +706,9 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         check_deadlock: m.check_deadlock,
         symmetry: m.has_symmetry,
         init_generated: m.init_generated,
-        // the generator leaves a VIEW model off the model library, so its Init never fails
-        init_error: false,
+        // the generator leaves a VIEW model off the model library, so only a branch of Init
+        // that raises stops it
+        init_error: InitStop::of(false, init_error),
         view: m.has_view,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
@@ -718,6 +743,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         fingerprint,
         live: live_fns,
         overflow_slot,
+        overflow_fault,
+        action_fault,
         rt_start: runtime.map(|(start, _)| start),
         pruned,
         intern,
@@ -1225,6 +1252,12 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         unsafe { (f.state)(l.ctx, s.as_ptr(), init, out.as_mut_ptr()) }
     }
 
+    fn step_fault(s: &[u64; W], t: &[u64; W]) -> u32 {
+        let l = model::<W>();
+        // SAFETY: the ABI's action_fault contract
+        l.action_fault.map_or(0, |f| unsafe { f(l.ctx, s.as_ptr(), t.as_ptr()) })
+    }
+
     fn live_step(s: &[u64; W], t: &[u64; W], real: bool, out: &mut [u64]) -> u32 {
         let l = model::<W>();
         let f = l.live.expect("the liveness pass runs only on a model with liveness tables");
@@ -1359,7 +1392,11 @@ impl<const W: usize> Spec for DynamicSpec<W> {
             k if (k - 1) as usize >= l.meta.slot_names.len() => {
                 fault(l, format_args!("overflow_slot named slot {} of {}", k - 1, l.meta.slot_names.len()))
             }
-            k => Some(OverflowAction::Slot(k - 1)),
+            k => {
+                // SAFETY: the ABI's overflow_fault contract
+                let fault = l.overflow_fault.map_or(0, |f| unsafe { f(l.ctx, s.as_ptr()) });
+                Some(OverflowAction::Slot { slot: k - 1, fault: Fault::from_code(fault).unwrap_or(Fault::Overflow) })
+            }
         }
     }
 }
@@ -1559,7 +1596,15 @@ mod tests {
         unsafe extern "C" fn overflow_slot(_: *mut c_void, s: *const u64) -> u32 {
             enter();
             match P::overflow_action(&Self::state(s)) {
-                Some(OverflowAction::Slot(k)) => k + 1,
+                Some(OverflowAction::Slot { slot, .. }) => slot + 1,
+                Some(OverflowAction::Unnamed) | None => 0,
+            }
+        }
+
+        unsafe extern "C" fn overflow_fault(_: *mut c_void, s: *const u64) -> u32 {
+            enter();
+            match P::overflow_action(&Self::state(s)) {
+                Some(OverflowAction::Slot { fault, .. }) => fault.code(),
                 Some(OverflowAction::Unnamed) | None => 0,
             }
         }
@@ -1619,6 +1664,11 @@ mod tests {
             enter();
             let n = P::meta().live.step_atoms.div_ceil(64).max(1);
             P::live_step(&Self::state(s), &Self::state(t), real, unsafe { std::slice::from_raw_parts_mut(out, n) })
+        }
+
+        unsafe extern "C" fn action_fault(_: *mut c_void, s: *const u64, t: *const u64) -> u32 {
+            enter();
+            P::step_fault(&Self::state(s), &Self::state(t))
         }
 
         unsafe extern "C" fn fingerprint(_: *mut c_void, s: *const u64) -> u64 {
@@ -1711,6 +1761,12 @@ mod tests {
                 live_state: l.on.then_some(Self::live_state as LiveStateFn),
                 live_step: l.on.then_some(Self::live_step as LiveStepFn),
                 overflow_slot: Some(Self::overflow_slot),
+                overflow_fault: Some(Self::overflow_fault),
+                action_fault: Some(Self::action_fault),
+                init_error: str_ref(match P::meta().init_error {
+                    Some(InitStop::Eval(m)) => m,
+                    Some(InitStop::View) | None => "",
+                }),
                 runtime: std::ptr::null(),
                 pruned: if m.pruned_checks {
                     Box::leak(Box::new(ModelPruned {
@@ -1876,7 +1932,7 @@ mod tests {
             stop.trace.expect("a trace")
         };
         let want = run(&args(Some(P::meta().name), false));
-        assert_eq!(want.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(want.json["violation"], json!({"kind": "evaluation error", "name": "Div"}));
         unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
         let named = run(&args(None, true));
         assert_eq!(named.json["violation"], want.json["violation"]);

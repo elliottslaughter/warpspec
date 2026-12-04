@@ -23,12 +23,13 @@ use crate::cpu_backend::{self, CpuBackendChoice};
 use crate::generator::{GenFlags, Ints};
 use crate::java::ModulePath;
 use crate::outcome::{
-    EvalError, IntError, OverflowAt, OverflowSite, Stop, StopKind, StoppedBfs, Verdict,
+    self, EvalError, Found, IntError, OverflowAt, OverflowSite, Raised, Stop, StopKind, StoppedBfs,
+    Verdict,
 };
 use crate::progress;
 use crate::report::{self, Draft, Mode, Report};
 use crate::runner::{self, DumpFormat, StateDump};
-use crate::trace_dump::{ModuleName, SpecInfo, TraceDump, TraceFormat, TraceOutput};
+use crate::trace_dump::{ModuleName, TraceDump, TraceFormat, TraceOutput};
 
 /// TLC's message code for a command line it cannot run
 const CODE_BAD_COMMAND_LINE: u16 = 1102;
@@ -48,8 +49,11 @@ Usage: warpspec tlc [-option] SPEC[.tla]
 
 Runs `warpspec check` on SPEC.tla with the cfg beside it, printing TLC's messages and exiting
 with TLC's exit codes: 0 no error, 10 assumption, 11 deadlock, 12 safety, 13 liveness or an
-initial-state or action property, 75 and 76 evaluation errors, 150 a spec SANY rejects, 151 a
-cfg TLC rejects, and 1 for anything else that stopped the check.
+initial-state or action property, 14 a false Assert in an action or action property, 75 an
+error evaluating Init or an action, 76 one evaluating an invariant, 255 another error evaluating
+an action property, 150 a spec SANY rejects, 151 a cfg TLC rejects, and 1 for anything else
+that stopped the check. Under -continue, violated
+invariants do not set the exit code, as TLC's, so a search that found nothing else exits 0.
 
 Options:
   -config FILE        the cfg [default: SPEC.cfg]
@@ -773,7 +777,11 @@ pub fn main(args: &[OsString], path: &ModulePath) -> ExitCode {
         "{}",
         render(&messages(&report, &inv, &clock, &live), inv.tool)
     );
-    ExitCode::from(report.verdict.exit_code())
+    ExitCode::from(if inv.continue_search {
+        report.verdict.continued_exit_code()
+    } else {
+        report.verdict.exit_code()
+    })
 }
 
 /// How long TLC's search runs before its first progress report
@@ -1232,10 +1240,16 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
         Verdict::Stopped(_) | Verdict::Built | Verdict::Error(EvalError::Assumption(_))
     );
     let dfid = draft.mode == Mode::Dfid;
+    // TLC stops inside Init on a PROPERTY an initial state breaks, as on such an INVARIANT,
+    // so it prints neither Init's total nor the search's
+    let stats = match verdict {
+        Verdict::PropertyViolated { kind, .. } if kind == "initial" => None,
+        v => v.stats(),
+    };
     // TLC counts what its depth-first search found before a failure too
     let counted = match dfid {
-        true => verdict.stats().or(draft.stopped_dfid.as_ref()),
-        false => verdict.stats(),
+        true => stats.or(draft.stopped_dfid.as_ref()),
+        false => stats,
     };
     if searched && dfid {
         // TLC's depth-first search announces Init only once it is done
@@ -1245,6 +1259,12 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
     } else if searched && draft.mode != Mode::Simulate {
         if !live.head {
             out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
+        }
+        // -continue reports an initial state's failure as Init finds it, before its total
+        if let Verdict::Violations { found, .. } = verdict {
+            for f in found.tlc_reported().into_iter().filter(|f| at_init(f)) {
+                found_failure(out, f, dfid, &draft.notes);
+            }
         }
         if let (false, Some(init)) = (
             live.init,
@@ -1314,21 +1334,17 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             }
         }
         Verdict::Violations { found, .. } => {
-            for f in found.all() {
-                failure(
-                    out,
-                    &f.failure.verdict(),
-                    f.trace_text.as_deref(),
-                    dfid,
-                    &draft.notes,
-                );
-                if let Some(e) = &f.trace_error {
-                    out.push(Msg::new(
-                        CODE_GENERAL,
-                        Class::Warning,
-                        format!("No counterexample trace: {e}"),
-                    ));
-                }
+            let init = searched && !dfid && draft.mode != Mode::Simulate;
+            for f in found.tlc_reported().into_iter().filter(|f| !(init && at_init(f))) {
+                found_failure(out, f, dfid, &draft.notes);
+            }
+            // TLC's -continue claims no error once the search ends past its violations
+            if verdict.continued_exit_code() == 0 && draft.mode != Mode::Simulate {
+                out.push(Msg::new(
+                    2193,
+                    Class::Info,
+                    "Model checking completed. No error has been found.",
+                ));
             }
         }
         Verdict::Stopped(s) => {
@@ -1454,22 +1470,6 @@ fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
     let Some(c) = &draft.diagnostics.coverage else {
         return;
     };
-    let info = draft
-        .spec
-        .as_deref()
-        .map(|spec| SpecInfo::load(spec, &[]))
-        .unwrap_or_default();
-    // the runner's row for the initial states is `Init`, where TLC names the cfg's INIT, or
-    // the initial predicate its SPECIFICATION opens with
-    let cfg = draft
-        .cfg
-        .as_deref()
-        .and_then(|cfg| warpspec_syntax::cfg::parse_file(cfg).ok());
-    let init = cfg.and_then(|cfg| match (cfg.init, cfg.specification) {
-        (Some(init), _) => Some(init.as_str().to_string()),
-        (None, Some(spec)) => info.initial_predicate(spec.as_str()).map(str::to_string),
-        (None, None) => None,
-    });
     out.push(Msg::new(
         2201,
         Class::Info,
@@ -1478,21 +1478,16 @@ fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
             timestamp(clock.finished, ' ')
         ),
     ));
-    for (i, a) in c.actions.iter().enumerate() {
-        let (code, name) = match (i, &init) {
-            (0, Some(init)) => (2773, init.as_str()),
-            (0, None) => (2773, a.action.as_str()),
-            _ => (2772, a.action.as_str()),
-        };
-        let at = match info.definition(name) {
-            Some((loc, _)) => {
-                let r = &loc.range;
-                format!(
-                    "{name} line {}, col {} to line {}, col {} of module {}",
-                    r.begin_line, r.begin_col, r.end_line, r.end_col, loc.module
-                )
-            }
-            None => name.to_string(),
+    for (i, (a, (name, at))) in c
+        .actions
+        .iter()
+        .zip(report::coverage_names(draft, c))
+        .enumerate()
+    {
+        let code = if i == 0 { 2773 } else { 2772 };
+        let at = match at {
+            Some(at) => format!("{name} {at}"),
+            None => name,
         };
         out.push(Msg::new(
             code,
@@ -1506,6 +1501,11 @@ fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
 /// The breadth-first totals TLC closes with: the search's, or, when a failure stopped it,
 /// its counts as the failing level started
 fn closing(verdict: &Verdict, draft: &Draft, searched: bool) -> Option<StoppedBfs> {
+    // TLC stops inside Init on a PROPERTY an initial state breaks, as on such an INVARIANT,
+    // so it prints neither Init's total nor the search's
+    if matches!(verdict, Verdict::PropertyViolated { kind, .. } if kind == "initial") {
+        return None;
+    }
     match verdict.stats() {
         Some(s) => Some(StoppedBfs {
             depth: s.depth,
@@ -1596,6 +1596,33 @@ fn finish(out: &mut Lines, clock: &Clock) {
             timestamp(clock.finished, ' ')
         ),
     ));
+}
+
+/// Whether `-continue`'s failure `f` is of an initial state, which TLC reports as Init finds it
+fn at_init(f: &Found) -> bool {
+    matches!(f.failure, outcome::Failure::Invariant(_))
+        && f.trace_text.as_deref().is_some_and(|t| {
+            t.contains(" by the initial state:\n")
+                || matches!(steps(t).as_slice(), [Step::State { .. }])
+        })
+}
+
+/// TLC's messages for one of `-continue`'s failures, and why it has no trace when it has none
+fn found_failure(out: &mut Lines, f: &Found, dfid: bool, notes: &[String]) {
+    failure(
+        out,
+        &f.failure.verdict(),
+        f.trace_text.as_deref(),
+        dfid,
+        notes,
+    );
+    if let Some(e) = &f.trace_error {
+        out.push(Msg::new(
+            CODE_GENERAL,
+            Class::Warning,
+            format!("No counterexample trace: {e}"),
+        ));
+    }
 }
 
 /// TLC's messages for one failure: what failed, then the counterexample in `trace_text`, the
@@ -1719,11 +1746,45 @@ fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool, n
                         "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.NumberFormatException\n: For input string: \"{numeral}\""
                     ),
                 ),
-                // TLC raises both while it computes a state, as a general error
+                // TLC's "The first argument of Assert evaluated to FALSE", whose second
+                // argument the model does not keep
+                EvalError::Next {
+                    raised: Raised::Assert,
+                    ..
+                } => {
+                    let text = report::describe(v);
+                    error(
+                        2132,
+                        text.strip_prefix("Error: ").unwrap_or(&text).to_string(),
+                    )
+                }
+                // TLC frames the Assert's own message inside its error for the property, whose
+                // second argument the model does not keep
+                EvalError::ActionProperty {
+                    property,
+                    raised: Raised::Assert,
+                } => within(
+                    2113,
+                    format!("Evaluating action property {property} failed."),
+                    Msg::new(
+                        2132,
+                        Class::Info,
+                        "The first argument of Assert evaluated to FALSE.",
+                    ),
+                ),
+                EvalError::ActionProperty {
+                    property,
+                    raised: Raised::Error,
+                } => error(
+                    2113,
+                    format!("Evaluating action property {property} failed."),
+                ),
+                // TLC raises these while it computes a state, as a general error
                 EvalError::EncodingOverflow(OverflowSite::Next { .. })
-                | EvalError::InitView
+                | EvalError::Next { .. }
                 | EvalError::Init(_)
-                | EvalError::InitInvariant(_) => {
+                | EvalError::InitInvariant(_)
+                | EvalError::InitView => {
                     let text = report::describe(v);
                     let text = text.strip_prefix("Error: ").unwrap_or(&text).to_string();
                     error(CODE_GENERAL, text)

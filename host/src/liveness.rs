@@ -32,9 +32,10 @@ use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
 
 use crate::generated::{
-    GenSink, PrunedFail, Spec, check, first_failure, init_error, init_pruned_inv, summary,
+    Fault, GenSink, PrunedFail, Spec, check, first_failure, init_error, init_pruned_inv,
+    summary,
 };
-use crate::trace::{Lasso, render_action, render_initial_property, render_lasso};
+use crate::trace::{self, Lasso, PropertyKind, render_action, render_initial_property, render_lasso, render_step_failure};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 use index::{FpMap, Index};
 use store::{Arr, Column, Mem};
@@ -112,8 +113,9 @@ enum ActionFail {
 enum StepTo<St> {
     /// A successor the search keeps
     Kept(St),
-    /// A successor CONSTRAINT prunes, which the graph does not hold
-    Pruned,
+    /// A successor CONSTRAINT prunes, which the graph does not hold: its pruned-check `code`,
+    /// and how evaluating the conjunct failed when it did
+    Pruned { code: u32, error: Option<Fault> },
 }
 
 /// What a node of the recorded graph stands for
@@ -236,12 +238,12 @@ impl<P: Spec> GenSink<P::St> for EdgeSink<'_, P> {
         match PrunedFail::parse::<P>(code) {
             PrunedFail::Property { k, error } => {
                 if self.out.action.is_none() {
-                    let fail = if error {
+                    let fail = if error.is_some() {
                         ActionFail::Error(k)
                     } else {
                         ActionFail::Violated(k)
                     };
-                    self.out.action = Some((fail, self.cur_id, StepTo::Pruned));
+                    self.out.action = Some((fail, self.cur_id, StepTo::Pruned { code, error }));
                 }
             }
             f => f.fold_safety(&mut self.out.err, &mut self.out.inv),
@@ -409,6 +411,15 @@ fn pack(words: &[u64], nbytes: usize, out: &mut Column<u8>) {
 
 /// The states of a shortest behavior from an initial state to graph state `from`, then `to`
 fn behavior_to<P: Spec>(g: &Graph, from: u32, to: P::St, mem: &Mem) -> Result<Option<Vec<P::St>>> {
+    let Some(mut states) = behavior_at::<P>(g, from, mem)? else {
+        return Ok(None);
+    };
+    states.push(to);
+    Ok(Some(states))
+}
+
+/// The path through `g` from an initial state to node `from`
+fn behavior_at<P: Spec>(g: &Graph, from: u32, mem: &Mem) -> Result<Option<Vec<P::St>>> {
     // ids are given in the order a breadth-first search meets states, so the first edge into a
     // state, in source order, is from the state that found it, a level shallower
     let n_init = g.init.len() as u32;
@@ -432,9 +443,30 @@ fn behavior_to<P: Spec>(g: &Graph, from: u32, to: P::St, mem: &Mem) -> Result<Op
         path.push(s);
     }
     path.reverse();
-    let mut states: Vec<P::St> = path.iter().map(|&s| g.state::<P>(s)).collect();
-    states.push(to);
-    Ok(Some(states))
+    Ok(Some(path.iter().map(|&s| g.state::<P>(s)).collect()))
+}
+
+/// The trace of the behavior through `g` to node `from` and the step from it to `to`, which
+/// fails the `[][A]_v` PROPERTY `property`; a pruned successor ends it as TLC prints it,
+/// though the graph does not keep it
+fn step_path<P: Spec>(g: &Graph, property: &'static str, from: u32, to: StepTo<P::St>, mem: &Mem) -> Result<trace::Path<P::St>> {
+    let no_path = || eyre!("no path in the graph leads to state {from}");
+    let target = trace::Target::Property(PropertyKind::Action, property);
+    match to {
+        StepTo::Kept(to) => trace::path_through::<P>(target, behavior_to::<P>(g, from, to, mem)?.ok_or_else(no_path)?, None),
+        StepTo::Pruned { code, .. } => trace::path_through::<P>(target, behavior_at::<P>(g, from, mem)?.ok_or_else(no_path)?, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
+    }
+}
+
+/// Splits the state atom error `code` the initial states raised into one in a PROPERTY's
+/// initial predicate, which TLC raises while it computes the initial states, and one in any
+/// other atom, which it raises only once they are all computed
+pub(crate) fn init_atom_errors<P: Spec>(code: u64) -> (u64, u64) {
+    if P::meta().live.init.iter().any(|&(_, a)| u64::from(a) + 1 == code) {
+        (code, 0)
+    } else {
+        (0, code)
+    }
 }
 
 /// Stops the run where evaluating the liveness atom `code` names failed, `initial` where an
@@ -657,8 +689,8 @@ fn explore<P: Spec>(
         };
         check::<P>(err, first_failure(inv, pruned))?;
     }
-    init_error::<P>()?;
-    atom_error::<P>(0, aerr, true)?;
+    let (pred_err, atom_err) = init_atom_errors::<P>(u64::from(aerr));
+    atom_error::<P>(0, pred_err as u32, true)?;
     tot.distinct = g.states() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
     // explores any
@@ -699,6 +731,10 @@ fn explore<P: Spec>(
             return Ok(report::<P>(tot, (g.states(), g.edges()), start, v.json(), None, mem));
         }
     }
+    // where TLC stops computing the initial states, once their invariants and properties are
+    // checked, before it evaluates any other atom on them
+    init_error::<P>()?;
+    atom_error::<P>(0, atom_err as u32, true)?;
 
     // the last chunk's bytes per state, which sizes the next level's and, once spilled, its
     // chunks
@@ -856,11 +892,7 @@ fn explore<P: Spec>(
                 if let Some(text) = text {
                     // the trace goes to stderr as TLC prints it and into the JSON
                     let g = g.finish(mem)?;
-                    let behavior = match to {
-                        StepTo::Kept(to) => behavior_to::<P>(&g, from, to, mem)?.ok_or_else(|| eyre!("no path in the graph leads to state {from}")),
-                        StepTo::Pruned => Err(eyre!("the violating step leads to a state CONSTRAINT prunes, which the liveness graph does not keep")),
-                    };
-                    match behavior.and_then(|b| render_action::<P>(property, &b)) {
+                    match step_path::<P>(&g, property, from, to, mem).and_then(|b| render_action::<P>(property, &b)) {
                         Ok(r) => {
                             *text = Some(r.text);
                             out["trace"] = r.json;
@@ -870,8 +902,49 @@ fn explore<P: Spec>(
                 }
                 return Ok(out);
             }
-            Some((ActionFail::Error(k), ..)) => {
-                atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1, false)?;
+            Some((ActionFail::Error(k), from, to)) => {
+                // TLC stops with its error and the behavior up to the step, exiting 14 for a
+                // false Assert and 255 for any other error
+                let property = P::meta().live.action[k].0;
+                let counts = (g.states(), g.edges());
+                let g = g.finish(mem)?;
+                let fault = match to {
+                    StepTo::Kept(t) => Fault::from_code(P::step_fault(&g.state::<P>(from), &t)),
+                    // the pruned step's code says which error the conjunct raised
+                    StepTo::Pruned { error, .. } => error,
+                };
+                // a check the encoding failed, such as an Append past its cap, is no error
+                // TLC raises, and stops the run as an atom that could not be evaluated
+                let raised = match fault {
+                    Some(Fault::Assert) => "assert",
+                    Some(Fault::Eval) => "error",
+                    Some(Fault::Overflow) | None => {
+                        return atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1, false).map(|()| unreachable!("a nonzero code is an error"));
+                    }
+                };
+                let mut out = report::<P>(
+                    tot,
+                    counts,
+                    start,
+                    json!({"status": "property_error", "kind": "action", "property": property, "raised": raised}),
+                    None,
+                    mem,
+                );
+                out["violation"] = json!({"kind": "action property error", "name": property});
+                if let Some(text) = text {
+                    let mut head = format!("Error: Evaluating action property {property} failed.");
+                    if fault == Some(Fault::Assert) {
+                        head.push_str("\nThe first argument of Assert evaluated to FALSE.");
+                    }
+                    match step_path::<P>(&g, property, from, to, mem).and_then(|b| render_step_failure::<P>(&head, &b)) {
+                        Ok(r) => {
+                            *text = Some(r.text);
+                            out["trace"] = r.json;
+                        }
+                        Err(e) => eprintln!("no counterexample trace: {e}"),
+                    }
+                }
+                return Ok(out);
             }
             None => {}
         }

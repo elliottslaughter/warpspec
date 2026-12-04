@@ -29,7 +29,18 @@ pub enum Failure {
     Deadlock,
     /// Building a successor of the last state overflowed the encoding
     Overflow,
+    /// Building a successor of the last state raised an error TLC raises too, an Assert's
+    /// where `assert`, rather than overflowing the encoding; the path's end names the slot
+    Raised {
+        assert: bool,
+    },
 }
+
+/// The model's `FAULT_EVAL`: a check of an error TLC raises failed
+pub const FAULT_EVAL: u32 = 2;
+
+/// The model's `FAULT_ASSERT`: an Assert's first argument was FALSE
+pub const FAULT_ASSERT: u32 = 3;
 
 impl Failure {
     /// The state the trace search looks for
@@ -38,6 +49,7 @@ impl Failure {
             Failure::Invariant { code, .. } => Target::Invariant(*code),
             Failure::Deadlock => Target::Deadlock,
             Failure::Overflow => Target::Overflow,
+            Failure::Raised { .. } => Target::Overflow,
         }
     }
 }
@@ -83,6 +95,30 @@ pub fn render(
                 format!("Error: Encoding overflow computing a successor of state {n}"),
             ),
         },
+        // the host runner's words for the same failures (host/src/trace.rs)
+        Failure::Raised { assert } => {
+            let End::Overflow(k) = path.end else {
+                return Err("a raised error with no slot that raised it".into());
+            };
+            let a = op_name(layout.slot_name(k));
+            if *assert {
+                (
+                    "assert",
+                    Some(a),
+                    format!(
+                        "Error: The first argument of Assert evaluated to FALSE computing a successor of state {n} with action {a}"
+                    ),
+                )
+            } else {
+                (
+                    "evaluation error",
+                    Some(a),
+                    format!(
+                        "Error: Evaluating action {a} failed computing a successor of state {n}"
+                    ),
+                )
+            }
+        }
         Failure::Invariant {
             kind: InvKind::Violated,
             name,

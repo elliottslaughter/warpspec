@@ -160,9 +160,9 @@ struct Args {
     eval_postcondition: Option<PathBuf>,
 }
 
-/// How a generator error starts when computing the initial states raises an error TLC raises
-/// there too (TLC's exit 75), which `warpspec` reports as that error rather than a refusal
-pub const INIT_EVAL_ERROR: &str = "Evaluating the initial states failed";
+/// How `Rejected::Init` starts for a check TLC makes as it computes the initial states, such as
+/// a constant invariant, whose evaluation raises an error
+const INIT_EVAL_ERROR: &str = "Evaluating the initial states failed";
 
 /// The `--int-bits` an integer with an unbounded side gets when the flag is not given
 pub(crate) const DEFAULT_INT_BITS: u32 = 5;
@@ -238,6 +238,9 @@ pub enum Rejected {
     /// `--tlc-ints`: a numeral outside TLC's 32-bit integers, in a loaded module or the cfg,
     /// which TLC fails on before it computes a state: its exit 255
     TooBig { numeral: String, in_cfg: bool },
+    /// Evaluating Init, or a check TLC makes as it computes the initial states, raises an error
+    /// TLC raises too, such as a false Assert or a division by zero: TLC's exit 75
+    Init(String),
 }
 
 impl Rejected {
@@ -247,6 +250,7 @@ impl Rejected {
             Self::Spec(_) => 150,
             Self::Config(_) => 151,
             Self::TooBig { .. } => 255,
+            Self::Init(_) => 75,
         }
     }
 }
@@ -254,7 +258,7 @@ impl Rejected {
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Spec(m) | Self::Config(m) => f.write_str(m),
+            Self::Spec(m) | Self::Config(m) | Self::Init(m) => f.write_str(m),
             // the CLI reads the numeral and where it was back from this text
             Self::TooBig { numeral, in_cfg } => {
                 let place = if *in_cfg { " in the cfg" } else { "" };
@@ -291,6 +295,32 @@ fn too_big(m: &Module) -> Option<i64> {
         )
         .find_map(walk)
         .or_else(|| m.inner.iter().find_map(too_big))
+}
+
+/// The error enumerating Init gave: TLC's evaluation error when it is one TLC raises too,
+/// otherwise what the generator could not lower, under `context`
+fn init_failed(context: &str, m: String) -> color_eyre::Report {
+    match m.strip_prefix(EVAL_ERROR) {
+        Some(why) => init_eval_error(why),
+        None => eyre!("{context}{m}"),
+    }
+}
+
+/// How TLC's error evaluating Init is worded, before why it failed
+const INIT_FAILED: &str = "Evaluating Init failed: ";
+
+/// TLC's error evaluating Init, for `why`
+fn init_eval_error(why: &str) -> color_eyre::Report {
+    Rejected::Init(format!("{INIT_FAILED}{why}")).into()
+}
+
+/// Where TLC stops computing the initial states, after the last of `Model::init`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InitStop {
+    /// Evaluating the cfg's VIEW of the next initial state fails
+    View,
+    /// The next branch of Init raises TLC's error, worded as the run reports it
+    Eval(String),
 }
 
 /// A cfg that names what the spec does not define, or that does not parse
@@ -1320,11 +1350,7 @@ fn startup_value(g: &Gen, body: &Ast) -> Startup {
         Err(m) if m.starts_with(EVAL_ERROR) => Startup::Error(format!(": {m}")),
         // a constant's guards fold away, so an error check that is simply false, such as
         // `Assert(FALSE, msg)`'s, is one TLC raises evaluating it
-        _ if cx
-            .checks
-            .iter()
-            .any(|(c, k)| c == "false" && *k == stage::Kind::Error) =>
-        {
+        _ if cx.checks.iter().any(|(c, k)| c == "false" && k.raises()) => {
             Startup::Error(String::new())
         }
         Ok(V::C(c)) if cx.checks.is_empty() => Startup::Value(c),
@@ -1374,7 +1400,10 @@ fn check_constant_checks(
                 }
                 // TLC raises the error evaluating it at startup, before any successor
                 Startup::Error(m) => {
-                    bail!("{INIT_EVAL_ERROR}: evaluating the {what} {n} raises TLC's error{m}");
+                    return Err(Rejected::Init(format!(
+                        "{INIT_EVAL_ERROR}: evaluating the {what} {n} raises TLC's error{m}"
+                    ))
+                    .into());
                 }
                 _ => {}
             }
@@ -1411,11 +1440,7 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
             // an ASSUME is constant, so every guard folds away and an error check that is
             // simply false, such as `Assert(FALSE, msg)`'s, is one TLC raises evaluating it,
             // whatever the staging met after it
-            if cx
-                .checks
-                .iter()
-                .any(|(c, k)| c == "false" && *k == stage::Kind::Error)
-            {
+            if cx.checks.iter().any(|(c, k)| c == "false" && k.raises()) {
                 // TLC printed and wrote what came before, and stops here
                 g.builtins.stash_io();
                 bail!("ASSUME at {at}: evaluating it fails (a false Assert or an evaluation error)")
@@ -1642,6 +1667,8 @@ pub struct Report {
     pub types: Vec<String>,
     /// What evaluating the constants printed, wrote and read (`const_eval`)
     pub io: const_eval::Io,
+    /// Next's actions in the order TLC's coverage lists them, those no slot takes among them
+    pub actions: Vec<String>,
 }
 
 /// One unrolled action instance
@@ -1663,9 +1690,9 @@ pub struct Slot {
 /// The residual CONSTRAINT on one slot's successor, over the values the slot computes, so a
 /// value the constraint prunes need not fit the layout, as TLC needs no encoding for it
 pub struct SlotConstraint {
-    /// The checks evaluating the constraint raised, each of which stops the run when it fails,
-    /// as TLC's error would
-    pub checks: Vec<String>,
+    /// The checks evaluating the constraint raised, in order, each of which stops the run when
+    /// it fails, as TLC's error would, with the kind of error it raises
+    pub checks: Vec<(String, stage::Kind)>,
     /// The constraint itself
     pub holds: String,
 }
@@ -1681,8 +1708,8 @@ pub struct Pruned {
     /// The invariants, then the `[]P` properties, in `INVARIANT_NAMES` order
     pub invs: Vec<Invariant>,
     /// Each `[][A]_v` conjunct, in `live::ACTION` order: its value and the checks that must
-    /// hold for it to be defined
-    pub actions: Vec<(String, Vec<String>)>,
+    /// hold for it to be defined, each with the kind of error its failure raises
+    pub actions: Vec<(String, Vec<(String, stage::Kind)>)>,
     /// The successor's value of each variable as a trace prints it, every runtime set literal
     /// placed in a universe so its members print once and in order, or why it cannot be
     /// printed, which costs only a trace ending in this successor
@@ -1737,8 +1764,8 @@ pub struct Model {
     pub canon: Option<String>,
     /// the cfg's VIEW, which `fingerprint` hashes in place of the state
     pub view: Option<ViewCode>,
-    /// whether TLC stops evaluating the VIEW of the initial state after the last of `init`
-    pub init_error: bool,
+    /// where TLC stops computing the initial states after the last of `init`
+    pub init_error: Option<InitStop>,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
     /// For a model with a variable holding interned handles: the constants its arena is
@@ -2459,6 +2486,8 @@ fn new_gen<'a>(
         guarded_code: Default::default(),
         resolving: Default::default(),
         subst_cycle: Default::default(),
+        actions: Default::default(),
+        dead_actions: Default::default(),
         quiet_sets: Default::default(),
         cont: Default::default(),
         cdot,
@@ -2560,9 +2589,10 @@ fn compile_staged(
                         return Err(config_error(format!("The value of {s} is equal to {v}")));
                     }
                     Startup::Error(m) => {
-                        bail!(
+                        return Err(Rejected::Init(format!(
                             "{INIT_EVAL_ERROR}: evaluating the SPECIFICATION {s} raises TLC's error{m}"
-                        );
+                        ))
+                        .into());
                     }
                     Startup::Unknown => {}
                 }
@@ -2742,7 +2772,16 @@ fn compile_staged(
             None => {
                 if init_vals.is_none() {
                     g.rt.restart();
-                    let brs = g.enumerate(init_ast, &None, Cx { init: true, when: rt::When::Init, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
+                    let brs = g.enumerate(init_ast, &None, Cx { init: true, when: rt::When::Init, ..Default::default() }).map_err(|m| init_failed(&format!("{v}: no TypeOK type, and Init does not enumerate before a layout: "), m))?;
+                    // with no state to take a type from, TLC stops on Init's first error
+                    if let Some(why) = brs
+                        .iter()
+                        .map(|b| b.failed.as_deref())
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|f| f.first().copied())
+                    {
+                        return Err(init_eval_error(why));
+                    }
                     let mut m: HashMap<String, Vec<CV>> = HashMap::new();
                     for b in &brs {
                         for (n, x) in &b.assigns {
@@ -2961,7 +3000,7 @@ fn compile_staged(
                 ..Default::default()
             },
         )
-        .map_err(e)?;
+        .map_err(|m| init_failed("", m))?;
     // what Init printed and set, each once though branches share it, then what the CONSTRAINT
     // and invariants evaluated on its states did, which the model replays as a run starts
     let mut start: Vec<rt::Start> = Vec::new();
@@ -2976,13 +3015,15 @@ fn compile_staged(
     // the packed views of the initial states kept so far, and whether TLC stops on the view
     // of the state after them
     let mut init_views: HashSet<Vec<u64>> = HashSet::new();
-    let mut init_error = false;
+    let mut init_error = None;
     let init_reads = g.rt.reads() > reads_before_init;
     let sets_before_checks = g.rt.sets();
     // TLC checks each initial state's CONSTRAINT and invariants as Init finds it, so they read
     // the registers as Init's effects up to that state and the checks before it left them
     g.rt.restart();
-    for b in &init_brs {
+    // the Init branch that raises TLC's error after the states before it
+    let mut cut = None;
+    for (i, b) in init_brs.iter().enumerate() {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
         }
@@ -2999,21 +3040,34 @@ fn compile_staged(
             assigns: b.assigns.clone(),
             ..Default::default()
         };
-        // an Init that fails an Assert or a range check is a TLC error, not a state; TLC
-        // stops on it with exit 75 where no initial state came before it, since an earlier
-        // one's failed invariant would be reported first
+        // an Init that fails an Assert or a range check is a TLC error, not a state; Init is
+        // constant, so a check that fails is constant false. TLC stops on it where no initial
+        // state came before it, since an earlier one's failed invariant would be reported first
         if let Some((c, _)) = b.checks.first() {
-            if init.is_empty()
-                && init_pruned.is_empty()
-                && b.checks
-                    .iter()
-                    .any(|(c, k)| c == "false" && *k == stage::Kind::Error)
-            {
-                bail!(
-                    "{INIT_EVAL_ERROR}: Init raises TLC's evaluation error on constants, such as Tail(<<>>) or a failed Assert, before any initial state"
-                );
+            let raised = b.checks.iter().find_map(|(c, k)| match k {
+                stage::Kind::Assert if c == "false" => {
+                    Some("the first argument of Assert evaluated to FALSE")
+                }
+                stage::Kind::Error if c == "false" => Some(b.failed.as_deref().unwrap_or(
+                    "an evaluation error, such as a function applied outside its domain",
+                )),
+                _ => None,
+            });
+            let Some(why) = raised else {
+                bail!("Init raises a check that may fail: {c}");
+            };
+            if init.is_empty() && init_pruned.is_empty() {
+                return Err(init_eval_error(why));
             }
-            bail!("Init raises a check that may fail: {c}");
+            // TLC checks each initial state as Init finds it, so the run checks the states
+            // before this branch and then stops on its error, as TLC's -continue does after
+            // their violations
+            notes.push(
+                "Init raises TLC's error after its first initial states, so the run checks those and then stops on it, as TLC does".to_string(),
+            );
+            init_error = Some(InitStop::Eval(format!("{INIT_FAILED}{why}")));
+            cut = Some(i);
+            break;
         }
         // a branch false after its effects ran is no state, though TLC ran them
         if b.dead {
@@ -3062,10 +3116,7 @@ fn compile_staged(
                 start.append(&mut cx.effects.take_start());
                 // the state's values are constants, so a check that is simply false, such as
                 // a failed Assert's, is one TLC raises evaluating it
-                let raised = cx
-                    .checks
-                    .iter()
-                    .any(|(c, k)| c == "false" && *k == stage::Kind::Error);
+                let raised = cx.checks.iter().any(|(c, k)| c == "false" && k.raises());
                 match held {
                     _ if raised => Ok(Some(true)),
                     Ok(V::C(CV::Bool(x))) if cx.checks.is_empty() => Ok((!x).then_some(false)),
@@ -3140,7 +3191,7 @@ fn compile_staged(
                     notes.push(format!(
                         "VIEW {n}: evaluating it on an initial state fails ({m}), so the run stops there, as TLC does"
                     ));
-                    init_error = true;
+                    init_error = Some(InitStop::View);
                     break;
                 }
                 Err(m) => bail!("VIEW {n} of an initial state: {m}"),
@@ -3156,6 +3207,11 @@ fn compile_staged(
         if seen.insert(words.clone()) {
             init.push(words);
         }
+    }
+    // TLC never evaluates the branches from the one that raised its error
+    let mut init_brs = init_brs;
+    if let Some(i) = cut {
+        init_brs.truncate(i);
     }
 
     // Init is evaluated whole before the checks of its states, where TLC evaluates the
@@ -3205,7 +3261,12 @@ fn compile_staged(
     if let (None, Some(n)) = (&cfg.spec, &cfg.next) {
         cx.act.enter(n);
     }
+    g.actions.borrow_mut().clear();
+    g.dead_actions.borrow_mut().clear();
+    g.note_action(&cx);
     let brs = g.enumerate(next_ast, &None, cx).map_err(e)?;
+    let actions = g.actions.take();
+    let dead_actions = g.dead_actions.take();
     let mut slots = Vec::new();
     let mut incomplete = Vec::new();
     let mut failing = Vec::new();
@@ -3214,10 +3275,12 @@ fn compile_staged(
         // TLC raises an error before evaluating the guards after it, so an error that precedes
         // some of the branch's guards gets a slot of its own under only the guards before it
         let full = (b.pre.len(), b.post.len(), b.family.len());
-        let mut at: BTreeMap<(usize, usize, usize), Vec<String>> = BTreeMap::new();
-        for (ok, np, nq, nf, _) in &b.err_at {
+        let mut at: BTreeMap<(usize, usize, usize), Vec<(String, stage::Kind)>> = BTreeMap::new();
+        for (ok, np, nq, nf, k) in &b.err_at {
             if b.dead || (*np, *nq, *nf) != full {
-                at.entry((*np, *nq, *nf)).or_default().push(ok.clone());
+                at.entry((*np, *nq, *nf))
+                    .or_default()
+                    .push((ok.clone(), k.stopping()));
             }
         }
         for ((np, nq, nf), oks) in at {
@@ -3238,7 +3301,7 @@ fn compile_staged(
             p.pre.truncate(np);
             p.post.truncate(nq);
             p.family.truncate(nf);
-            p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
+            p.checks = oks;
             p.mult.clear();
             p.probe = true;
             // the branch's own slot runs its effects, after the guards that come before them
@@ -3476,6 +3539,11 @@ fn compile_staged(
             stmts: cx.stmts,
             holds: join(&parts),
             checks: join(&ovf),
+            each: cx
+                .checks
+                .iter()
+                .map(|(c, k)| (format!("({c})"), *k))
+                .collect(),
             effects,
         })
     } else {
@@ -3523,7 +3591,7 @@ fn compile_staged(
         let (mut errors, mut overflows) = (Vec::new(), Vec::new());
         for (c, k) in &cx.checks[first..] {
             match k {
-                stage::Kind::Error => errors.push(format!("({c})")),
+                stage::Kind::Error | stage::Kind::Assert => errors.push(format!("({c})")),
                 _ => overflows.push(format!("({c})")),
             }
         }
@@ -3627,20 +3695,6 @@ fn compile_staged(
         constraint: rt_constraint,
         invariants: invariant_effects,
     });
-    // such a model builds every slot in order and leaves out `pruned`, which recomputes the
-    // slot's values, its runtime operators among them
-    if rt.is_some()
-        && slots
-            .iter()
-            .any(|s| s.pruned.as_ref().is_some_and(|p| p.may_fail(s)))
-    {
-        bail!(
-            "{} with a CONSTRAINT or ACTION_CONSTRAINT is not supported where an invariant or \
-             property may fail on a successor it prunes: TLC checks it there, and warpspec \
-             does not yet",
-            rt::names(&ops)
-        );
-    }
     if rt.is_some() && live.on() {
         bail!(
             "{} with liveness PROPERTIES is not supported: the liveness pass explores the state graph again (--skip-liveness checks safety only)",
@@ -3754,6 +3808,21 @@ fn compile_staged(
         notes,
         types: type_lines,
         io: g.builtins.take_io(),
+        // TLC lists an action that names a successor, or one a guard proves false; an operator
+        // that only wraps others, Next among them, names neither
+        actions: actions
+            .into_iter()
+            .filter(|a| {
+                dead_actions.contains(a)
+                    || model.slots.iter().any(|s| {
+                        s.cx.act
+                            .name
+                            .as_deref()
+                            .map(|n| n.split_once('(').map_or(n, |(b, _)| b))
+                            == Some(a.as_str())
+                    })
+            })
+            .collect(),
     };
     Ok((model, report))
 }
@@ -3802,7 +3871,11 @@ fn stage_constraint<'a>(
             Err(m) => return Err(m),
         }
     }
-    let checks: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+    let checks: Vec<(String, stage::Kind)> = cx
+        .checks
+        .iter()
+        .map(|(c, k)| (format!("({c})"), *k))
+        .collect();
     if parts.is_empty() && checks.is_empty() {
         return Ok(None);
     }
@@ -3917,7 +3990,7 @@ fn stage_pruned<'a>(
         let (mut errors, mut overflows) = (Vec::new(), Vec::new());
         for (c, k) in &cx.checks[first..] {
             match k {
-                stage::Kind::Error => errors.push(format!("({c})")),
+                stage::Kind::Error | stage::Kind::Assert => errors.push(format!("({c})")),
                 _ => overflows.push(format!("({c})")),
             }
         }
@@ -4773,6 +4846,16 @@ fn run(args: &Args) -> Result<()> {
             refused.push((*target, vec![b]));
             continue;
         }
+        if let (Target::Gpu(_), Some(b)) = (target, gpu::init_raises(&model)) {
+            stale()?;
+            refused.push((*target, vec![b]));
+            continue;
+        }
+        if let (Target::Gpu(_), Some(b)) = (target, gpu::asserts(&model)) {
+            stale()?;
+            refused.push((*target, vec![b]));
+            continue;
+        }
         let blockers = match target {
             Target::Gpu(dialect) => lower_gpu(
                 &src,
@@ -4800,6 +4883,8 @@ fn run(args: &Args) -> Result<()> {
                     gpu::NoPass::Gpu(&LiveOff::Backend, "CUDA"),
                 ));
                 blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
+                blockers.extend(gpu::asserts(&model));
+                blockers.extend(gpu::init_raises(&model));
                 if let Some(r) = &model.rt {
                     blockers.extend(rt::blockers(&r.ops, &args.spec, "CUDA"));
                 }
@@ -4841,6 +4926,9 @@ fn run(args: &Args) -> Result<()> {
     }
     for e in &report.io.effects {
         eprintln!("effects: {e}");
+    }
+    for a in &report.actions {
+        eprintln!("action: {a}");
     }
     Ok(())
 }
@@ -5901,7 +5989,11 @@ mod tests {
             assert_eq!((base.init.len(), base.init_generated), (6, 6));
             let kept = if v == "Pair" { 6 } else { 3 };
             assert_eq!(
-                (m.init.len(), m.init_generated, m.init_error),
+                (
+                    m.init.len(),
+                    m.init_generated,
+                    m.init_error == Some(crate::InitStop::View)
+                ),
                 (kept, 6, false),
                 "{v}"
             );
@@ -5917,7 +6009,7 @@ mod tests {
         let init_fail = main.replace("x \\in 0..2", "x \\in {1, 2, 3, 0}");
         let (m, _) =
             compile_model("view-init", &[("Main", &init_fail)], &cfg("VIEW Picky\n")).unwrap();
-        assert!(m.init_error);
+        assert_eq!(m.init_error, Some(crate::InitStop::View));
         // the set is enumerated in value order, so x = 0, 1 and 2 come before x = 3
         assert_eq!(m.init.len(), 3);
     }
@@ -6070,7 +6162,11 @@ mod tests {
             let m = run(rest);
             let vc = m.view.as_ref().expect("a VIEW model has view code");
             assert_eq!(
-                (m.init.len(), m.init_error, vc.ok == "false"),
+                (
+                    m.init.len(),
+                    m.init_error == Some(crate::InitStop::View),
+                    vc.ok == "false"
+                ),
                 (kept, init_error, fails),
                 "{rest}"
             );
@@ -6121,7 +6217,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.view.as_ref().map(|v| v.ok.as_str()), Some("false"));
-        assert!(m.init_error);
+        assert_eq!(m.init_error, Some(crate::InitStop::View));
     }
 
     /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's
@@ -8154,6 +8250,27 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
                 .join()
                 .unwrap();
             assert!(err.contains("R: calls nest past 4096"), "{body}: {err}");
+        }
+    }
+
+    /// A tail call guarded by an Assert lowers to a loop, as one guarded by another error does,
+    /// rather than unrolling past every depth the runtime value allows
+    #[test]
+    fn runtime_recursion_with_an_assert_lowers_to_a_loop() {
+        let body = "EXTENDS Naturals, TLC\nNodes == 1..2\nRECURSIVE Root(_, _)\nRoot(p, n) == IF Assert(p[n] # n + 1, \"root check\") /\\ p[n] = n THEN n ELSE Root(p, p[n])\nVARIABLE parent\nInit == parent = [n \\in Nodes |-> n]\nNext == \\E a, b \\in Nodes : parent[a] = a /\\ Root(parent, b) # a /\\ parent' = [parent EXCEPT ![a] = b]\nInv == \\A n \\in Nodes : parent[Root(parent, n)] = Root(parent, n)";
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+        let (next, inv) = std::thread::Builder::new()
+            .stack_size(crate::GEN_STACK)
+            .spawn(move || {
+                let (m, _) = compile_model("recassert", &[("Main", body)], cfg).expect("generates");
+                let next: Vec<String> = m.slots.iter().flat_map(|s| s.cx.stmts.clone()).collect();
+                (next.join(" "), m.invariants.stmts.join(" "))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for (what, code) in [("Next", &next), ("Inv", &inv)] {
+            assert!(code.contains(" loop { "), "{what} unrolls Root: {code}");
         }
     }
 

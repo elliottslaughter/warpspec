@@ -1,6 +1,6 @@
-//! Cranelift's `traced_successors` and `overflow_slot` against the generated Rust model's
-//! `trace::successors` and `trace::overflows` on every reachable state: the same slots and
-//! successors, in the same order, and the same first overflowing slot
+//! Cranelift's `traced_successors`, `overflow_slot` and `overflow_fault` against the generated
+//! Rust model's `trace::successors` and `trace::overflows` on every reachable state: the same
+//! slots and successors, in the same order, and the same first overflowing slot and its fault
 
 use std::collections::{HashSet, VecDeque};
 
@@ -28,7 +28,7 @@ fn compare(
     name: &str,
     init: &[Vec<u64>],
     limit: usize,
-    rust: impl Fn(&[u64]) -> (Edges, Option<u32>),
+    rust: impl Fn(&[u64]) -> (Edges, Option<(u32, u32)>),
 ) -> usize {
     let src = std::fs::read_to_string(format!(
         "{}/../model/gen/{name}.rs",
@@ -45,7 +45,16 @@ fn compare(
         let mut got = Edges::new();
         traced.traced_successors(&s, &mut |k, t| got.push((k, t.to_vec())));
         assert_eq!(got, want, "{name}: state {s:x?}");
-        assert_eq!(traced.overflow_slot(&s), overflow, "{name}: state {s:x?}");
+        assert_eq!(
+            traced.overflow_slot(&s),
+            overflow.map(|(k, _)| k),
+            "{name}: state {s:x?}"
+        );
+        assert_eq!(
+            traced.overflow_fault(&s),
+            overflow.map(|(_, f)| f),
+            "{name}: state {s:x?}"
+        );
         compared += 1;
         for (_, t) in want {
             if seen.len() < limit && seen.insert(t.clone()) {
@@ -58,13 +67,13 @@ fn compare(
 
 macro_rules! rust_edges {
     ($m:ident) => {
-        |s: &[u64]| -> (Edges, Option<u32>) {
+        |s: &[u64]| -> (Edges, Option<(u32, u32)>) {
             let st: $m::State = s.try_into().expect("a state");
             let mut out = Edges::new();
             $m::trace::successors(&st, |k, t| out.push((k, t.to_vec())));
             let mut first = None;
-            $m::trace::overflows(&st, |k| {
-                first.get_or_insert(k);
+            $m::trace::overflows(&st, |k, f| {
+                first.get_or_insert((k, f));
             });
             (out, first)
         }
@@ -107,4 +116,9 @@ fn overflow_slot_matches_rustc() {
     let names = trace_overflow::SLOT_NAMES;
     let at = |x: u64| traced.overflow_slot(&[x]).map(|k| names[k as usize]);
     assert_eq!((at(0), at(1), at(2)), (None, None, Some("Div")));
+    // a division by zero is an error TLC raises, not a value outside the encoding
+    assert_eq!(
+        traced.overflow_fault(&[2]),
+        Some(trace_overflow::FAULT_EVAL)
+    );
 }

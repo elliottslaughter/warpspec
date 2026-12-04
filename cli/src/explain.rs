@@ -1,9 +1,9 @@
 //! `--tlc-ints`: a counterexample that ends in TLC's integer overflow, reported as TLC
 //! reports it
 //!
-//! Every backend raises one flag for a successor it cannot build, whether a value fell
-//! outside the state encoding or evaluating the action raised an error, and one for an error
-//! evaluating an invariant, without saying which error. After the check, the generator
+//! A backend raises one flag for a successor it cannot build, and one for an error evaluating
+//! an invariant; the CPU trace tells an evaluation error from a value outside the encoding,
+//! but not which evaluation error. After the check, the generator
 //! stages Next, or the invariant, over the counterexample's last state as constants
 //! (`tla-gpu-gen --explain-error`, see gen/src/explain.rs), where each of TLC's errors is
 //! raised with TLC's text. When that is TLC's integer overflow, the verdict becomes it, with
@@ -13,7 +13,7 @@
 use serde_json::{Value, json};
 
 use crate::generator::{After, AfterCheck};
-use crate::outcome::{EvalError, IntError, OverflowAt, OverflowSite, Verdict};
+use crate::outcome::{EvalError, IntError, OverflowAt, OverflowSite, Raised, Verdict};
 use crate::report::{Draft, describe};
 
 /// Where the check failed, for the generator's request
@@ -26,7 +26,13 @@ enum Site {
 /// is the error TLC raises at the trace's last state
 pub fn apply(run: &AfterCheck, draft: &mut Draft, verdict: &mut Verdict) {
     let site = match &*verdict {
-        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) => Site::Next {
+        Verdict::Error(
+            EvalError::EncodingOverflow(OverflowSite::Next { action })
+            | EvalError::Next {
+                action,
+                raised: Raised::Error,
+            },
+        ) => Site::Next {
             action: action.clone(),
         },
         Verdict::Error(EvalError::Invariant(n) | EvalError::InitInvariant(n)) => {

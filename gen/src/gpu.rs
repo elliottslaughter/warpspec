@@ -135,6 +135,63 @@ pub(crate) fn view(model: &Model, src: Option<&Source>, target: Target) -> Optio
     )
 }
 
+/// The blocker for a GPU target when a branch of Init raises TLC's error after the initial
+/// states before it, which the GPU searches do not stop at; none otherwise
+pub(crate) fn init_raises(model: &Model) -> Option<Blocker> {
+    let Some(crate::InitStop::Eval(why)) = &model.init_error else {
+        return None;
+    };
+    Some(
+        Blocker::new(
+            Kind::UnsupportedConstruct,
+            format!("a branch of Init raises TLC's error after the initial states before it ({why}), where the GPU search does not stop"),
+            "the CPU runner checks those states and then stops on the error, as TLC does",
+        )
+        .about(SubjectKind::Operator, "Init"),
+    )
+}
+
+/// The blocker for a GPU target when an action of Next or a PROPERTY's `[][A]_v` conjunct can
+/// fail an Assert: the kernels report it as an encoding overflow or another error, while TLC
+/// exits 14 for it, which the CPU runner tells apart; none when nothing asserts
+pub(crate) fn asserts(model: &Model) -> Option<Blocker> {
+    let asserts = |checks: &[(String, crate::stage::Kind)]| {
+        checks.iter().any(|(_, k)| *k == crate::stage::Kind::Assert)
+    };
+    // a [][A]_v conjunct that asserts, whose failure TLC exits 14 for too
+    let property = model.live.actions.iter().find(|(_, k)| {
+        model
+            .live
+            .step
+            .get(*k)
+            .is_some_and(|(_, _, oks)| asserts(oks))
+    });
+    if let Some((name, _)) = property {
+        return Some(
+            Blocker::new(
+                Kind::UnsupportedConstruct,
+                format!(
+                    "PROPERTY {name} calls Assert in a [][A]_v conjunct, whose failure the GPU reports as an error other than a false Assert, where TLC exits 14"
+                ),
+                "the CPU runner reports a false Assert as TLC does",
+            )
+            .about(SubjectKind::Property, name.as_str()),
+        );
+    }
+    let slot = model.slots.iter().find(|s| asserts(&s.cx.checks))?;
+    let action = slot.label.as_str();
+    Some(
+        Blocker::new(
+            Kind::UnsupportedConstruct,
+            format!(
+                "action {action} calls Assert, whose failure the GPU kernels report as an encoding overflow where TLC exits 14"
+            ),
+            "the CPU runner reports a false Assert as TLC does",
+        )
+        .about(SubjectKind::Operator, action),
+    )
+}
+
 /// The blockers for `backend` behind the lowering's blocker `b`: the checks on pruned states,
 /// which the lowering keeps but the backend's liveness pass does not make, become one per
 /// constraint, named with the checks it leaves to the CPU

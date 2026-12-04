@@ -439,8 +439,9 @@ struct CheckArgs {
     #[arg(long, value_name = "PATH", conflicts_with_all = ["dump_dot", "gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
     dump_states: Option<PathBuf>,
     /// Report how many states each action generated and how many were new, as TLC's
-    /// `-coverage` does, flagging actions that generated none. An action the generator finds
-    /// can never be taken has no row, where TLC lists it at 0:0. CPU only
+    /// `-coverage` does, each action where the spec defines it and flagged when it generated
+    /// none, one the generator finds can never be taken listed at 0:0 as TLC lists it. TLC's
+    /// counts of each subexpression, variable and invariant are not reported. CPU only
     #[arg(long, conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
     coverage: bool,
     /// Print each counterexample state after the first with only the variables whose values

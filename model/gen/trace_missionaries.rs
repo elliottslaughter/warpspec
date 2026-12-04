@@ -55,6 +55,11 @@ const CONSTRAINED: u32 = 1;
 const DISABLED: u32 = 2;
 const OVERFLOW: u32 = 3;
 
+/// `fault`'s codes: a value outside the state encoding, an error TLC raises, a false Assert
+pub const FAULT_OVERFLOW: u32 = 1;
+pub const FAULT_EVAL: u32 = 2;
+pub const FAULT_ASSERT: u32 = 3;
+
 /// Reads one state from `W` consecutive words
 ///
 /// # Safety
@@ -172,6 +177,61 @@ fn build(s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]) -> u32 {
             (k << 2) | BUILT
         },
         _ => OVERFLOW,
+    }
+}
+
+/// The `FAULT_*` code of the first check that stops the run as slot `k` builds its successor
+/// from `s`, as `build` does, which reports any of them as OVERFLOW; 0 when none does
+pub fn fault(s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]) -> u32 {
+    match k {
+        0 => 'b: {
+            let v0: u64 = (s[0] >> 0) & 0x3f;
+            let v1: u64 = (s[0] >> 6) & 0x3f;
+            let v2: u64 = (s[0] >> 12) & 0x1;
+            let v3: bool = v2 == 0;
+            let v4: u64 = if v3 { v0 } else { v1 };
+            let v5: u64 = v4;
+            let v6: u64 = it[0] & !(1u64 << 63);
+            let v7: i64 = (v6.count_ones() as i64);
+            let v8: bool = (v7 >= 1) & (v7 <= 2);
+            let v10: u64 = v4 & !v6;
+            let v11: u64 = v10 & !0x7u64;
+            let v12: bool = (v11 == 0x0u64);
+            let v13: i64 = if v12 { 1i64 } else { 0i64 };
+            let v14: u64 = v10 & 0x7u64;
+            let v15: i64 = (v14.count_ones() as i64);
+            let v16: u64 = v10 & 0x38u64;
+            let v17: i64 = (v16.count_ones() as i64);
+            let v18: bool = v15 <= v17;
+            let v19: i64 = if v18 { 1i64 } else { 0i64 };
+            let v20: i64 = v13.wrapping_add(v19);
+            let v21: bool = 0i64 < v20;
+            let v26: u64 = if v3 { 1u64 } else { 0u64 };
+            let v27: bool = v26 == 0;
+            let v28: u64 = if v27 { v0 } else { v1 };
+            let v29: u64 = v28 | v6;
+            let v30: u64 = v29 & !0x7u64;
+            let v31: bool = (v30 == 0x0u64);
+            let v32: i64 = if v31 { 1i64 } else { 0i64 };
+            let v33: u64 = v29 & 0x7u64;
+            let v34: i64 = (v33.count_ones() as i64);
+            let v35: u64 = v29 & 0x38u64;
+            let v36: i64 = (v35.count_ones() as i64);
+            let v37: bool = v34 <= v36;
+            let v38: i64 = if v37 { 1i64 } else { 0i64 };
+            let v39: i64 = v32.wrapping_add(v38);
+            let v40: bool = 0i64 < v39;
+            let v41: u64 = if v3 { v10 } else { v29 };
+            let v42: bool = v2 == 1;
+            let v43: u64 = if v42 { v10 } else { v29 };
+            let fok0: bool = true;
+            let adv = false;
+            if !adv { let nx: u64 = if fok0 { if v6 == v5 { 0 } else { ((v6 | !v5).wrapping_add(1) & v5) | (1u64 << 63) } } else { 0 }; it[0] = nx; }
+            if !fok0 { break 'b 0; }
+            if !((v8) && (v21) && (v40)) { break 'b 0; }
+            0
+        },
+        _ => FAULT_OVERFLOW,
     }
 }
 
@@ -331,7 +391,9 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
 /// Set in the code of a failed check on a pruned state (`Sink::pruned`, `INIT_PRUNED`) when it
-/// names a PROPERTY conjunct rather than an invariant
+/// names a PROPERTY conjunct rather than an invariant; then `INV_EVAL_ERROR` marks an error
+/// evaluating it that TLC raises, a false Assert with `INV_OVERFLOW` too, and `INV_OVERFLOW`
+/// alone a value outside the encoding
 pub const PRUNED_PROPERTY: u32 = 1 << 28;
 /// The code `Sink::pruned` takes for a pruned successor whose sequence the slot cut short at
 /// its capacity, so no check can run on it: an encoding overflow
@@ -671,8 +733,9 @@ pub mod trace {
     }
 
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
-    /// an evaluation error, in the order `successors` tries them
-    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+    /// an evaluation error, in the order `successors` tries them, with the `FAULT_*` code of
+    /// the check that failed
+    pub fn overflows<F: FnMut(u32, u32)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
         while w < MASK_WORDS {
@@ -682,10 +745,13 @@ pub mod trace {
                 b &= b - 1;
                 let mut it = [0u64; super::FAM];
                 loop {
+                    let from = it;
                     let mut t = *s;
                     let r = super::build(s, &mut t, k, &mut it);
                     if r & 3 == super::OVERFLOW && r >> 2 > 0 {
-                        f(k);
+                        let mut at = from;
+                        let mut t = *s;
+                        f(k, super::fault(s, &mut t, k, &mut at));
                     }
                     if super::cursor_done(&it) {
                         break;
@@ -731,6 +797,12 @@ pub mod live {
     /// generated
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
+        0
+    }
+
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on the transition `s -> t`, in the order `step` evaluates them; 0 when none
+    pub fn step_fault(s: &State, t: &State) -> u32 {
         0
     }
 

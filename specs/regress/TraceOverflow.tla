@@ -1,6 +1,6 @@
 ---- MODULE TraceOverflow ----
-\* Div divides by zero once x = 2, an error computing a successor (TLC's exit 75) that the
-\* generated checker reports as an overflow in Next; both print the behavior up to x = 2
+\* Div divides by zero once x = 2, an error computing a successor that TLC and the generated
+\* checker both stop on, printing the behavior up to x = 2
 EXTENDS Integers
 VARIABLE x
 Init == x = 0

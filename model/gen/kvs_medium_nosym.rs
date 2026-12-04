@@ -116,6 +116,11 @@ const CONSTRAINED: u32 = 1;
 const DISABLED: u32 = 2;
 const OVERFLOW: u32 = 3;
 
+/// `fault`'s codes: a value outside the state encoding, an error TLC raises, a false Assert
+pub const FAULT_OVERFLOW: u32 = 1;
+pub const FAULT_EVAL: u32 = 2;
+pub const FAULT_ASSERT: u32 = 3;
+
 /// Reads one state from `W` consecutive words
 ///
 /// # Safety
@@ -978,6 +983,294 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             (1 << 2) | BUILT
         },
         _ => OVERFLOW,
+    }
+}
+
+/// The `FAULT_*` code of the first check that stops the run as slot `k` builds its successor
+/// from `s`, as `build` does, which reports any of them as OVERFLOW; 0 when none does
+pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
+    match k {
+        0 => 'b: {
+            let v0: u64 = (s[0] >> 18) & 0x3;
+            let v3: u64 = v0 | 0x1u64;
+            let v10: u64 = (s[0] >> 12) & 0x3;
+            let v11: u64 = (s[0] >> 14) & 0x3;
+            let v12: u64 = (s[0] >> 16) & 0x3;
+            0
+        },
+        1 => 'b: {
+            let v17: u64 = (s[0] >> 18) & 0x3;
+            let v20: u64 = v17 | 0x2u64;
+            let v27: u64 = (s[0] >> 12) & 0x3;
+            let v28: u64 = (s[0] >> 14) & 0x3;
+            let v29: u64 = (s[0] >> 16) & 0x3;
+            0
+        },
+        2 => 'b: {
+            let v45: u64 = (s[0] >> 0) & 0x7;
+            let v47: u64 = v45 | 0x1u64;
+            0
+        },
+        3 => 'b: {
+            let v60: u64 = (s[0] >> 0) & 0x7;
+            let v62: u64 = v60 | 0x1u64;
+            0
+        },
+        4 => 'b: {
+            let v75: u64 = (s[0] >> 0) & 0x7;
+            let v77: u64 = v75 | 0x1u64;
+            0
+        },
+        5 => 'b: {
+            let v90: u64 = (s[0] >> 0) & 0x7;
+            let v92: u64 = v90 | 0x2u64;
+            0
+        },
+        6 => 'b: {
+            let v105: u64 = (s[0] >> 0) & 0x7;
+            let v107: u64 = v105 | 0x2u64;
+            0
+        },
+        7 => 'b: {
+            let v120: u64 = (s[0] >> 0) & 0x7;
+            let v122: u64 = v120 | 0x2u64;
+            0
+        },
+        8 => 'b: {
+            let v135: u64 = (s[0] >> 0) & 0x7;
+            let v137: u64 = v135 | 0x4u64;
+            0
+        },
+        9 => 'b: {
+            let v150: u64 = (s[0] >> 0) & 0x7;
+            let v152: u64 = v150 | 0x4u64;
+            0
+        },
+        10 => 'b: {
+            let v165: u64 = (s[0] >> 0) & 0x7;
+            let v167: u64 = v165 | 0x4u64;
+            0
+        },
+        11 => 'b: {
+            let v181: u64 = (s[0] >> 3) & 0x7;
+            let v182: u64 = v181 | 0x1u64;
+            0
+        },
+        12 => 'b: {
+            let v196: u64 = (s[0] >> 3) & 0x7;
+            let v197: u64 = v196 | 0x1u64;
+            0
+        },
+        13 => 'b: {
+            let v211: u64 = (s[0] >> 3) & 0x7;
+            let v212: u64 = v211 | 0x1u64;
+            0
+        },
+        14 => 'b: {
+            let v226: u64 = (s[0] >> 3) & 0x7;
+            let v227: u64 = v226 | 0x2u64;
+            0
+        },
+        15 => 'b: {
+            let v241: u64 = (s[0] >> 3) & 0x7;
+            let v242: u64 = v241 | 0x2u64;
+            0
+        },
+        16 => 'b: {
+            let v256: u64 = (s[0] >> 3) & 0x7;
+            let v257: u64 = v256 | 0x2u64;
+            0
+        },
+        17 => 'b: {
+            let v271: u64 = (s[0] >> 3) & 0x7;
+            let v272: u64 = v271 | 0x4u64;
+            0
+        },
+        18 => 'b: {
+            let v286: u64 = (s[0] >> 3) & 0x7;
+            let v287: u64 = v286 | 0x4u64;
+            0
+        },
+        19 => 'b: {
+            let v301: u64 = (s[0] >> 3) & 0x7;
+            let v302: u64 = v301 | 0x4u64;
+            0
+        },
+        20 => 'b: {
+            let v320: u64 = (s[0] >> 0) & 0x7;
+            let v322: u64 = v320 | 0x1u64;
+            0
+        },
+        21 => 'b: {
+            let v336: u64 = (s[0] >> 0) & 0x7;
+            let v338: u64 = v336 | 0x1u64;
+            0
+        },
+        22 => 'b: {
+            let v352: u64 = (s[0] >> 0) & 0x7;
+            let v354: u64 = v352 | 0x1u64;
+            0
+        },
+        23 => 'b: {
+            let v368: u64 = (s[0] >> 0) & 0x7;
+            let v370: u64 = v368 | 0x2u64;
+            0
+        },
+        24 => 'b: {
+            let v384: u64 = (s[0] >> 0) & 0x7;
+            let v386: u64 = v384 | 0x2u64;
+            0
+        },
+        25 => 'b: {
+            let v400: u64 = (s[0] >> 0) & 0x7;
+            let v402: u64 = v400 | 0x2u64;
+            0
+        },
+        26 => 'b: {
+            let v416: u64 = (s[0] >> 0) & 0x7;
+            let v418: u64 = v416 | 0x4u64;
+            0
+        },
+        27 => 'b: {
+            let v432: u64 = (s[0] >> 0) & 0x7;
+            let v434: u64 = v432 | 0x4u64;
+            0
+        },
+        28 => 'b: {
+            let v448: u64 = (s[0] >> 0) & 0x7;
+            let v450: u64 = v448 | 0x4u64;
+            0
+        },
+        29 => 'b: {
+            let v465: u64 = (s[0] >> 3) & 0x7;
+            let v466: u64 = v465 | 0x1u64;
+            0
+        },
+        30 => 'b: {
+            let v481: u64 = (s[0] >> 3) & 0x7;
+            let v482: u64 = v481 | 0x1u64;
+            0
+        },
+        31 => 'b: {
+            let v497: u64 = (s[0] >> 3) & 0x7;
+            let v498: u64 = v497 | 0x1u64;
+            0
+        },
+        32 => 'b: {
+            let v513: u64 = (s[0] >> 3) & 0x7;
+            let v514: u64 = v513 | 0x2u64;
+            0
+        },
+        33 => 'b: {
+            let v529: u64 = (s[0] >> 3) & 0x7;
+            let v530: u64 = v529 | 0x2u64;
+            0
+        },
+        34 => 'b: {
+            let v545: u64 = (s[0] >> 3) & 0x7;
+            let v546: u64 = v545 | 0x2u64;
+            0
+        },
+        35 => 'b: {
+            let v561: u64 = (s[0] >> 3) & 0x7;
+            let v562: u64 = v561 | 0x4u64;
+            0
+        },
+        36 => 'b: {
+            let v577: u64 = (s[0] >> 3) & 0x7;
+            let v578: u64 = v577 | 0x4u64;
+            0
+        },
+        37 => 'b: {
+            let v593: u64 = (s[0] >> 3) & 0x7;
+            let v594: u64 = v593 | 0x4u64;
+            0
+        },
+        38 => 'b: {
+            let v612: u64 = (s[0] >> 0) & 0x7;
+            let v614: u64 = v612 | 0x1u64;
+            0
+        },
+        39 => 'b: {
+            let v628: u64 = (s[0] >> 0) & 0x7;
+            let v630: u64 = v628 | 0x2u64;
+            0
+        },
+        40 => 'b: {
+            let v644: u64 = (s[0] >> 0) & 0x7;
+            let v646: u64 = v644 | 0x4u64;
+            0
+        },
+        41 => 'b: {
+            let v661: u64 = (s[0] >> 3) & 0x7;
+            let v662: u64 = v661 | 0x1u64;
+            0
+        },
+        42 => 'b: {
+            let v677: u64 = (s[0] >> 3) & 0x7;
+            let v678: u64 = v677 | 0x2u64;
+            0
+        },
+        43 => 'b: {
+            let v693: u64 = (s[0] >> 3) & 0x7;
+            let v694: u64 = v693 | 0x4u64;
+            0
+        },
+        44 => 'b: {
+            let v701: u64 = (s[0] >> 18) & 0x3;
+            let v704: u64 = v701 & !0x1u64;
+            0
+        },
+        45 => 'b: {
+            let v701: u64 = (s[0] >> 18) & 0x3;
+            let v718: u64 = v701 & !0x2u64;
+            0
+        },
+        46 => 'b: {
+            let v733: u64 = (s[0] >> 18) & 0x3;
+            let v737: u64 = (s[0] >> 9) & 0x7;
+            let v738: u64 = (s[0] >> 0) & 0x7;
+            let v742: bool = (v738 >> 0) & 1 != 0;
+            let v743: u64 = (s[0] >> 20) & 0x3;
+            let v744: u64 = (s[0] >> 22) & 0x3;
+            let v745: u64 = (s[0] >> 24) & 0x3;
+            let v749: u64 = (s[0] >> 12) & 0x3;
+            let v750: u64 = (s[0] >> 14) & 0x3;
+            let v751: u64 = (s[0] >> 16) & 0x3;
+            let v752: u64 = if v742 { v743 } else { v749 };
+            let v753: bool = (v738 >> 1) & 1 != 0;
+            let v754: u64 = if v753 { v744 } else { v750 };
+            let v755: bool = (v738 >> 2) & 1 != 0;
+            let v756: u64 = if v755 { v745 } else { v751 };
+            let v757: u64 = v733 & !0x1u64;
+            let v758: bool = (v757 >> 1) & 1 != 0;
+            let v759: u64 = v737 | v738;
+            let v760: u64 = if v758 { v759 } else { 0x0u64 };
+            0
+        },
+        47 => 'b: {
+            let v733: u64 = (s[0] >> 18) & 0x3;
+            let v761: u64 = (s[0] >> 6) & 0x7;
+            let v764: u64 = (s[0] >> 3) & 0x7;
+            let v767: bool = (v764 >> 0) & 1 != 0;
+            let v771: u64 = (s[0] >> 26) & 0x3;
+            let v772: u64 = (s[0] >> 28) & 0x3;
+            let v773: u64 = (s[0] >> 30) & 0x3;
+            let v774: u64 = (s[0] >> 12) & 0x3;
+            let v775: u64 = (s[0] >> 14) & 0x3;
+            let v776: u64 = (s[0] >> 16) & 0x3;
+            let v777: u64 = if v767 { v771 } else { v774 };
+            let v778: bool = (v764 >> 1) & 1 != 0;
+            let v779: u64 = if v778 { v772 } else { v775 };
+            let v780: bool = (v764 >> 2) & 1 != 0;
+            let v781: u64 = if v780 { v773 } else { v776 };
+            let v782: u64 = v733 & !0x2u64;
+            let v783: bool = (v782 >> 0) & 1 != 0;
+            let v784: u64 = v761 | v764;
+            let v785: u64 = if v783 { v784 } else { 0x0u64 };
+            0
+        },
+        _ => FAULT_OVERFLOW,
     }
 }
 
@@ -2322,7 +2615,9 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
 /// Set in the code of a failed check on a pruned state (`Sink::pruned`, `INIT_PRUNED`) when it
-/// names a PROPERTY conjunct rather than an invariant
+/// names a PROPERTY conjunct rather than an invariant; then `INV_EVAL_ERROR` marks an error
+/// evaluating it that TLC raises, a false Assert with `INV_OVERFLOW` too, and `INV_OVERFLOW`
+/// alone a value outside the encoding
 pub const PRUNED_PROPERTY: u32 = 1 << 28;
 /// The code `Sink::pruned` takes for a pruned successor whose sequence the slot cut short at
 /// its capacity, so no check can run on it: an encoding overflow
@@ -2883,8 +3178,9 @@ pub mod trace {
     }
 
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
-    /// an evaluation error, in the order `successors` tries them
-    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+    /// an evaluation error, in the order `successors` tries them, with the `FAULT_*` code of
+    /// the check that failed
+    pub fn overflows<F: FnMut(u32, u32)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
         while w < MASK_WORDS {
@@ -2895,7 +3191,8 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::OVERFLOW && r >> 2 > 0 {
-                    f(k);
+                    let mut t = *s;
+                    f(k, super::fault(s, &mut t, k));
                 }
             }
             w += 1;
@@ -2937,6 +3234,12 @@ pub mod live {
     /// generated
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
+        0
+    }
+
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on the transition `s -> t`, in the order `step` evaluates them; 0 when none
+    pub fn step_fault(s: &State, t: &State) -> u32 {
         0
     }
 

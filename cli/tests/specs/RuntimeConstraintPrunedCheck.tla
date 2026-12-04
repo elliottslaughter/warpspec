@@ -1,6 +1,6 @@
 ---- MODULE RuntimeConstraintPrunedCheck ----
-\* Con prunes x = 1, where TLC still checks Safe and reports it violated; a model running
-\* TLC's operators leaves out the checks of a pruned successor, so warpspec refuses
+\* Con prunes x = 1, where TLC still checks Safe and reports it violated, as a model running
+\* TLC's operators does too
 EXTENDS Naturals, TLC
 VARIABLE x
 Init == x = 0

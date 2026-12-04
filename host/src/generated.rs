@@ -58,6 +58,10 @@ pub trait Spec: 'static {
     /// Sets the bits of the step atoms that hold on `s -> t`, a transition Next generated when
     /// `real` is set; nonzero names an atom that failed
     fn live_step(s: &Self::St, t: &Self::St, real: bool, out: &mut [u64]) -> u32;
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on the transition `s -> t`, which `live_step` reports only as an error; 0
+    /// when none does or the model cannot tell
+    fn step_fault(s: &Self::St, t: &Self::St) -> u32;
     /// Variable `i` of `s` as a TLA+ value
     fn decode_var(s: &Self::St, i: usize) -> Result<trace::Val>;
     /// Variable `i` of `s` as TLA+ text
@@ -80,11 +84,55 @@ pub trait Spec: 'static {
     fn overflow_action(s: &Self::St) -> Option<OverflowAction>;
 }
 
+/// What stopped a slot computing its successor, which the search reports as an overflow:
+/// the model's `fault` tells them apart on the trace's last state
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A value fell outside the state encoding, or the model cannot tell which check failed
+    Overflow,
+    /// An error TLC raises too, such as a function applied outside its domain
+    Eval,
+    /// An Assert whose first argument is FALSE, which TLC reports apart
+    Assert,
+}
+
+impl Fault {
+    /// The model's `FAULT_*` code: 1 an overflow, 2 an evaluation error, 3 a false Assert;
+    /// `None` for 0, no fault, or a code no model writes
+    pub fn from_code(code: u32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Overflow),
+            2 => Some(Self::Eval),
+            3 => Some(Self::Assert),
+            _ => None,
+        }
+    }
+
+    /// The model's `FAULT_*` code
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Overflow => 1,
+            Self::Eval => 2,
+            Self::Assert => 3,
+        }
+    }
+
+    /// The trace's `violation.kind` for a successor that failed this way
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Overflow => "encoding overflow",
+            Self::Eval => "evaluation error",
+            Self::Assert => "assert",
+        }
+    }
+}
+
 /// The action of Next that overflowed from a state, as far as the model can name it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowAction {
-    /// The first slot, in the order `successors` tries them, whose action overflowed
-    Slot(u32),
+    /// The first slot, in the order `successors` tries them, whose action overflowed, and
+    /// what stopped it
+    Slot { slot: u32, fault: Fault },
     /// An action overflowed, but the model does not say which: a model library's overflow
     /// event names no slot
     #[cfg_attr(not(feature = "dynamic"), allow(dead_code, reason = "only the dynamic feature loads model libraries"))]
@@ -106,9 +154,9 @@ pub struct SpecMeta {
     pub symmetry: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
-    /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last
-    /// of `init()`, once those are checked (`init_error`)
-    pub init_error: bool,
+    /// Where TLC stops computing the initial states after the last of `init()`, once those are
+    /// checked (`init_error`)
+    pub init_error: Option<InitStop>,
     /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
     pub view: bool,
     /// The cfg's invariants, in the order `invariants_hold` checks them
@@ -203,8 +251,8 @@ pub(crate) enum PrunedFail {
     /// An `invariants_hold` code
     Invariant(u32),
     /// A PROPERTY conjunct, by index into `LIVE_ACTION` for a successor or `LIVE_INIT` for an
-    /// initial state; `error` when evaluating it raised an error rather than giving false
-    Property { k: usize, error: bool },
+    /// initial state; `error` when evaluating it failed rather than giving false, and how
+    Property { k: usize, error: Option<Fault> },
     /// The slot cut a sequence short at its capacity, so the successor holds no value to check
     Truncated,
 }
@@ -218,11 +266,16 @@ impl PrunedFail {
         if code & P::meta().pruned_property == 0 {
             return Self::Invariant(code);
         }
-        let k = (code & !(P::meta().pruned_property | P::meta().inv_eval_error)) as usize - 1;
-        Self::Property {
-            k,
-            error: code & P::meta().inv_eval_error != 0,
-        }
+        let k = (code & !(P::meta().pruned_property | P::meta().inv_eval_error | P::meta().inv_overflow)) as usize - 1;
+        // INV_EVAL_ERROR marks an error TLC raises, a false Assert with INV_OVERFLOW too, and
+        // INV_OVERFLOW alone a value outside the encoding
+        let error = match (code & P::meta().inv_eval_error != 0, code & P::meta().inv_overflow != 0) {
+            (true, true) => Some(Fault::Assert),
+            (true, false) => Some(Fault::Eval),
+            (false, true) => Some(Fault::Overflow),
+            (false, false) => None,
+        };
+        Self::Property { k, error }
     }
 
     /// The invariant code, or 0 for anything else
@@ -352,6 +405,8 @@ pub struct Stopped {
     /// The level's error bits that are not the spec's, such as a full table
     pub other: u64,
     pub trace: Option<trace::Rendered>,
+    /// How the successor that stopped an overflow failed, when no trace names it
+    pub fault: Option<Fault>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
     /// and counts, or the states a depth-first search counted, which TLC reports for it; a
     /// breadth-first search has no use for these once it stops
@@ -402,7 +457,7 @@ pub(crate) const SPEC_ERRORS: u64 = ERR_DEADLOCK | ERR_INVARIANT | ERR_ENCODING;
 /// and drops the spec's other errors, and a spec error stops the run as `Stopped`
 pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
     match Cause::of::<P>(err, inv)? {
-        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, summary: None, initial: false })),
+        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, fault: None, summary: None, initial: false })),
         None => check_err(err),
     }
 }
@@ -417,10 +472,50 @@ pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
 /// state (TLC's exit 75), told apart from an overflow computing a successor
 pub const INIT_VIEW_ERROR: &str = "error evaluating the cfg's VIEW on an initial state";
 
-/// Stops the run, once the initial states are checked, where TLC stops evaluating the VIEW of
-/// the initial state after them
+/// How the checker error of a run that stops where a later branch of Init raises TLC's error
+/// starts (TLC's exit 75); the generator's words for the error follow it
+pub const INIT_EVAL_ERROR: &str = "Evaluating Init failed";
+
+/// Where TLC stops computing the initial states, after the last of `init()`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitStop {
+    /// Evaluating the cfg's VIEW of the next initial state fails
+    View,
+    /// The next branch of Init raises TLC's error, worded as the run reports it (starting
+    /// [`INIT_EVAL_ERROR`])
+    Eval(&'static str),
+}
+
+impl InitStop {
+    /// What a generated module's `INIT_ERROR` and `INIT_EVAL_ERROR` say, the latter empty
+    /// where Init raises no error after its states
+    pub const fn of(view: bool, eval: &'static str) -> Option<Self> {
+        match (view, eval.is_empty()) {
+            (true, _) => Some(Self::View),
+            (false, false) => Some(Self::Eval(eval)),
+            (false, true) => None,
+        }
+    }
+}
+
+/// Stops the run where TLC stops computing the initial states after the last of `init()`:
+/// once those are checked in a search that checks each state as Init finds it, or at once in
+/// one that computes all of Init first (`--dfid`, `--simulate`)
 pub(crate) fn init_error<P: Spec>() -> Result<()> {
-    if P::meta().init_error { bail!("checker error: {INIT_VIEW_ERROR}") } else { Ok(()) }
+    match P::meta().init_error {
+        None => Ok(()),
+        Some(InitStop::View) => bail!("checker error: {INIT_VIEW_ERROR}"),
+        Some(InitStop::Eval(m)) => bail!("checker error: {m}"),
+    }
+}
+
+/// [`init_error`] for a search that computes all of Init before it checks any state, as
+/// TLC's `-dfid` and `-simulate` do, so a branch of Init that raises stops it first
+pub(crate) fn init_eval_error<P: Spec>() -> Result<()> {
+    match P::meta().init_error {
+        Some(InitStop::Eval(m)) => bail!("checker error: {m}"),
+        Some(InitStop::View) | None => Ok(()),
+    }
 }
 
 /// Whether and how a run that stops on the spec looks for its counterexample
@@ -512,17 +607,21 @@ pub(crate) fn traced<P: Spec>(
     if let Cause::Invariant { code, failure: InvFailure::EvalError(_) } = stop.cause {
         stop.initial = fails_initially::<P>(threads, code);
     }
-    if t.no_trace {
-        return Err(Report::new(stop));
-    }
     let inv = match stop.cause {
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,
     };
-    let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit));
-    match found.and_then(|p| trace::render::<P>(&p, inv)) {
-        Ok(r) => stop.trace = Some(r),
-        Err(e) => eprintln!("no counterexample trace: {e}"),
+    if !t.no_trace {
+        let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit));
+        match found.and_then(|p| trace::render::<P>(&p, inv)) {
+            Ok(r) => stop.trace = Some(r),
+            Err(e) => eprintln!("no counterexample trace: {e}"),
+        }
+    }
+    // the exit code tells a false Assert and an evaluation error from an overflow, so a run
+    // without the trace that names one still finds how it failed
+    if stop.trace.is_none() && matches!(stop.cause, Cause::Overflow) {
+        stop.fault = exploring_again::<P, _>(threads, trace::overflow_fault::<P>);
     }
 
     Err(Report::new(stop))
@@ -566,6 +665,23 @@ macro_rules! symmetry_of {
             #[allow(unused_imports)]
             use $name::*;
             SYMMETRY
+        }
+    }};
+}
+
+/// Where generated module `$name`'s Init stops ([`InitStop`]): an older generator writes no
+/// `INIT_EVAL_ERROR`, and its model must still build. A glob import in the inner block shadows
+/// the outer default only when the module has the constant
+#[doc(hidden)]
+#[macro_export]
+macro_rules! init_stop_of {
+    ($name:ident) => {{
+        #[allow(dead_code)]
+        const INIT_EVAL_ERROR: &str = "";
+        {
+            #[allow(unused_imports)]
+            use $name::*;
+            $crate::generated::InitStop::of($name::INIT_ERROR, INIT_EVAL_ERROR)
         }
     }};
 }
@@ -672,7 +788,7 @@ macro_rules! models {
                         check_deadlock: $name::CHECK_DEADLOCK,
                         symmetry: $crate::symmetry_of!($name),
                         init_generated: $name::INIT_GENERATED,
-                        init_error: $name::INIT_ERROR,
+                        init_error: $crate::init_stop_of!($name),
                         view: $name::VIEW,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
@@ -793,8 +909,8 @@ macro_rules! models {
 
                 fn overflow_action(s: &Self::St) -> Option<$crate::generated::OverflowAction> {
                     let mut first = None;
-                    $name::trace::overflows(s, |k| {
-                        first.get_or_insert(k);
+                    $name::trace::overflows(s, |k, f| {
+                        first.get_or_insert((k, $crate::generated::Fault::from_code(f).unwrap_or($crate::generated::Fault::Overflow)));
                     });
                     // a sequence a pruned successor's capacity cut short leaves the encoding
                     // too, as the search counts it; only a fallback, since a run that did not
@@ -802,11 +918,11 @@ macro_rules! models {
                     if first.is_none() {
                         $name::trace::pruned(s, |k, code, _| {
                             if code == $name::PRUNED_TRUNCATED {
-                                first.get_or_insert(k);
+                                first.get_or_insert((k, $crate::generated::Fault::Overflow));
                             }
                         });
                     }
-                    first.map($crate::generated::OverflowAction::Slot)
+                    first.map(|(slot, fault)| $crate::generated::OverflowAction::Slot { slot, fault })
                 }
 
                 fn slot_of(fp: u64, cap: u64) -> u64 {
@@ -815,6 +931,10 @@ macro_rules! models {
 
                 fn live_state(s: &Self::St, init: bool, out: &mut [u64]) -> u32 {
                     $name::live::state(s, init, out)
+                }
+
+                fn step_fault(s: &Self::St, t: &Self::St) -> u32 {
+                    $name::live::step_fault(s, t)
                 }
 
                 fn live_step(s: &Self::St, t: &Self::St, real: bool, out: &mut [u64]) -> u32 {
@@ -1161,7 +1281,20 @@ impl CSet {
 /// takes at least one chunk, so a level of one chunk runs on this thread: the small levels of
 /// a small spec cost no thread spawns, which took longer than their search
 pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
+    par_over_at(segs, threads, init, |st, _, x| f(st, x))
+}
+
+/// `par_over`, giving `f` each item's place in `segs` laid end to end too
+pub(crate) fn par_over_at<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, usize, &T) + Sync) -> Vec<S> {
     const CHUNK: usize = 1024;
+    let base: Vec<usize> = segs
+        .iter()
+        .scan(0, |at, v| {
+            let b = *at;
+            *at += v.as_ref().len();
+            Some(b)
+        })
+        .collect();
     let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.as_ref().len()).step_by(CHUNK).map(move |a| (g, a))).collect();
     let idx = AtomicUsize::new(0);
     let work = || {
@@ -1170,8 +1303,8 @@ pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threa
             let k = idx.fetch_add(1, Ordering::Relaxed);
             let Some(&(g, a)) = chunks.get(k) else { break };
             let seg = segs[g].as_ref();
-            for x in &seg[a..(a + CHUNK).min(seg.len())] {
-                f(&mut st, x);
+            for (j, x) in seg[a..(a + CHUNK).min(seg.len())].iter().enumerate() {
+                f(&mut st, base[g] + a + j, x);
             }
         }
 

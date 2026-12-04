@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use crate::alias::AliasReport;
 use crate::eligibility::Ineligible;
 use crate::outcome::{
-    Diagnostics, EvalError, Failure, Found, IntError, OverflowAt, OverflowSite, SimRun, Stats,
-    StoppedBfs, Verdict,
+    Diagnostics, EvalError, Failure, Found, IntError, OverflowAt, OverflowSite, Raised, SimRun,
+    Stats, StoppedBfs, Verdict,
 };
 use crate::postcondition::PostconditionReport;
 use crate::runner::Simulate;
@@ -213,6 +213,23 @@ impl Report {
                     EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
                         ("encoding_overflow", None)
                     }
+                    EvalError::Next {
+                        raised: Raised::Assert,
+                        ..
+                    } => ("assert", None),
+                    EvalError::Next {
+                        raised: Raised::Error,
+                        ..
+                    } => ("next_evaluation", None),
+                    EvalError::ActionProperty {
+                        raised: Raised::Assert,
+                        ..
+                    } => ("action_property_assert", None),
+                    EvalError::ActionProperty {
+                        raised: Raised::Error,
+                        ..
+                    } => ("action_property_evaluation", None),
+                    EvalError::Init(_) => ("init_evaluation", None),
                     EvalError::InitView => ("view_evaluation", None),
                     EvalError::NumberTooBig { .. } => ("number_too_big", None),
                     EvalError::Int { at, error } => (
@@ -225,7 +242,6 @@ impl Report {
                             OverflowAt::Init | OverflowAt::Next { .. } => None,
                         },
                     ),
-                    EvalError::Init(_) => ("init_evaluation", None),
                 };
                 let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e, &self.draft.notes) });
                 match e {
@@ -233,7 +249,11 @@ impl Report {
                     | EvalError::Int {
                         at: OverflowAt::Next { action },
                         ..
-                    } => error["action"] = json!(action),
+                    }
+                    | EvalError::Next { action, .. } => error["action"] = json!(action),
+                    EvalError::ActionProperty { property, .. } => {
+                        error["property"] = json!(property)
+                    }
                     _ => {}
                 }
                 if let EvalError::NumberTooBig { numeral, in_cfg } = e {
@@ -320,7 +340,19 @@ impl Report {
         // present only when asked for, so the default report keeps its shape
         let d = &self.draft.diagnostics;
         if let Some(c) = &d.coverage {
-            out["coverage"] = json!(c.actions);
+            let rows: Vec<Value> = c
+                .actions
+                .iter()
+                .zip(coverage_names(&self.draft, c))
+                .map(|(a, (_, at))| {
+                    let mut row = json!(a);
+                    if let Some(at) = at {
+                        row["location"] = json!(at);
+                    }
+                    row
+                })
+                .collect();
+            out["coverage"] = rows.into();
             out["coverage_constraint_pruned"] = json!(c.constraint_pruned);
         }
         if let Some(dump) = &d.dump_states {
@@ -487,7 +519,7 @@ impl Report {
             print_seed(sim);
         }
 
-        print_diagnostics(&self.draft.diagnostics);
+        print_diagnostics(&self.draft);
         for w in &self.draft.trace_dumps {
             match &w.error {
                 None => println!("Wrote the counterexample to {}.", w.path.display()),
@@ -602,7 +634,20 @@ fn found_line(f: &Found) -> String {
             "A successor overflows the state encoding, or an action fails to evaluate, in"
                 .to_string()
         }
+        Failure::Next { action, raised } => {
+            let with = action
+                .as_ref()
+                .map(|a| format!(" with action {a}"))
+                .unwrap_or_default();
+            match raised {
+                Raised::Assert => format!(
+                    "The first argument of Assert evaluated to FALSE computing a successor{with} in"
+                ),
+                Raised::Error => format!("Evaluating a successor{with} failed in"),
+            }
+        }
         Failure::Deadlock => "Deadlock reached in".to_string(),
+        Failure::Init(m) => return format!("{m}, after the initial states before it."),
     };
     format!(
         "{what} {n} state{}; the shortest trace has {} state{}.",
@@ -658,9 +703,96 @@ fn print_seed(sim: &Simulation) {
     }
 }
 
-/// The coverage table as TLC prints it, `<Action>: distinct:generated`, with actions that
-/// generated no state flagged, and where the state graph went
-fn print_diagnostics(d: &Diagnostics) {
+/// Each row of coverage `c` named as TLC's coverage names it, Init by the cfg's INIT or the
+/// initial predicate its SPECIFICATION opens with, and where the spec defines that operator
+/// (`line 5, col 1 to line 5, col 2 of module M`) when it is found
+pub(crate) fn coverage_names(
+    draft: &Draft,
+    c: &crate::outcome::Coverage,
+) -> Vec<(String, Option<String>)> {
+    let info = draft
+        .spec
+        .as_deref()
+        .map(|spec| crate::trace_dump::SpecInfo::load(spec, &[]))
+        .unwrap_or_default();
+    let cfg = draft
+        .cfg
+        .as_deref()
+        .and_then(|cfg| warpspec_syntax::cfg::parse_file(cfg).ok());
+    let init = cfg.and_then(|cfg| match (cfg.init, cfg.specification) {
+        (Some(init), _) => Some(init.as_str().to_string()),
+        (None, Some(spec)) => info.initial_predicate(spec.as_str()).map(str::to_string),
+        (None, None) => None,
+    });
+    c.actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let name = match (i, &init) {
+                (0, Some(init)) => init.clone(),
+                _ => a.action.clone(),
+            };
+            // an action of an instance, `I!A`, is where the spec names the instance `I`
+            let loc = match name.split_once('!') {
+                Some((i, _)) => info.instance(i),
+                None => info.definition(&name).map(|(loc, _)| loc),
+            };
+            let at = loc.map(|loc| {
+                let r = &loc.range;
+                format!(
+                    "line {}, col {} to line {}, col {} of module {}",
+                    r.begin_line, r.begin_col, r.end_line, r.end_col, loc.module
+                )
+            });
+            (name, at)
+        })
+        .collect()
+}
+
+/// Puts the coverage rows in TLC's order: Init's first, then each action by where the spec
+/// defines it, the root module's first and then each module it extends in the order it names
+/// them, those it cannot place last in the runner's order
+pub(crate) fn order_coverage(draft: &mut Draft) {
+    let Some(c) = draft.diagnostics.coverage.as_ref() else {
+        return;
+    };
+    let info = draft
+        .spec
+        .as_deref()
+        .map(|spec| crate::trace_dump::SpecInfo::load(spec, &[]))
+        .unwrap_or_default();
+    let unplaced = (usize::MAX, u64::MAX, u64::MAX);
+    let at: Vec<(usize, u64, u64)> = coverage_names(draft, c)
+        .into_iter()
+        .map(|(_, at)| {
+            at.and_then(|at| {
+                let rest = at.strip_prefix("line ")?;
+                let (line, rest) = rest.split_once(", col ")?;
+                let (col, rest) = rest.split_once(' ')?;
+                let (_, module) = rest.rsplit_once(" of module ")?;
+                Some((
+                    info.module_place(module).unwrap_or(usize::MAX),
+                    line.parse().ok()?,
+                    col.parse().ok()?,
+                ))
+            })
+            .unwrap_or(unplaced)
+        })
+        .collect();
+    let Some(c) = draft.diagnostics.coverage.as_mut() else {
+        return;
+    };
+    let mut rows: Vec<_> = c.actions.drain(..).zip(at).collect();
+    if let Some((_, rest)) = rows.split_first_mut() {
+        rest.sort_by_key(|(_, at)| *at);
+    }
+    c.actions = rows.into_iter().map(|(a, _)| a).collect();
+}
+
+/// The coverage table as TLC prints it, `<Action location>: distinct:generated`, with
+/// actions that generated no state flagged, and where the state graph went
+fn print_diagnostics(draft: &Draft) {
+    let d = &draft.diagnostics;
     if let Some(c) = &d.coverage {
         // a pruned successor is in no action's count, so an action at 0 may have fired
         let (flag, none) = if c.constraint_pruned == 0 {
@@ -672,14 +804,15 @@ fn print_diagnostics(d: &Diagnostics) {
             )
         };
         println!("Coverage (distinct states found:states generated, per action):");
-        for a in &c.actions {
+        for (a, (name, at)) in c.actions.iter().zip(coverage_names(draft, c)) {
+            let row = match at {
+                Some(at) => format!("  <{name} {at}>: {}:{}", a.distinct, a.generated),
+                None => format!("  <{name}>: {}:{}", a.distinct, a.generated),
+            };
             if a.generated == 0 {
-                println!(
-                    "  <{}>: {}:{}  <- {flag}",
-                    a.action, a.distinct, a.generated
-                );
+                println!("{row}  <- {flag}");
             } else {
-                println!("  <{}>: {}:{}", a.action, a.distinct, a.generated);
+                println!("{row}");
             }
         }
         let zero: Vec<&str> = c
@@ -749,6 +882,17 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action or the cfg's VIEW failed.".to_string(),
         Verdict::Error(EvalError::InitView) => "Error: Evaluating the cfg's VIEW on an initial state failed.".to_string(),
+        Verdict::Error(EvalError::Next { action, raised }) => {
+            let with = action.as_ref().map(|a| format!(" with action {a}")).unwrap_or_default();
+            match raised {
+                Raised::Assert => format!("Error: The first argument of Assert evaluated to FALSE computing a successor{with}."),
+                Raised::Error => format!("Error: Evaluating Next failed computing a successor{with}."),
+            }
+        }
+        Verdict::Error(EvalError::ActionProperty { property, raised }) => match raised {
+            Raised::Assert => format!("Error: Evaluating action property {property} failed: the first argument of Assert evaluated to FALSE."),
+            Raised::Error => format!("Error: Evaluating action property {property} failed."),
+        },
         Verdict::Error(EvalError::Init(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
         Verdict::Error(EvalError::Int { at: OverflowAt::Invariant { name, initial: false }, error }) => format!("Error: Evaluating invariant {name} failed.\n{}", error.message()),
@@ -775,7 +919,28 @@ pub fn eval_hint(e: &EvalError, notes: &[String]) -> Option<String> {
         EvalError::Init(_) => Some(
             "TLC stops computing the initial states with this error too; fix the expression Init evaluates".to_string(),
         ),
-        EvalError::Assumption(_) | EvalError::Int { .. } | EvalError::NumberTooBig { .. } => None,
+        EvalError::Next {
+            raised: Raised::Error,
+            ..
+        }
+        | EvalError::ActionProperty {
+            raised: Raised::Error,
+            ..
+        } => Some(
+            "TLC stops with this error too, such as a function applied outside its domain or a division by zero"
+                .to_string(),
+        ),
+        EvalError::Next {
+            raised: Raised::Assert,
+            ..
+        }
+        | EvalError::ActionProperty {
+            raised: Raised::Assert,
+            ..
+        }
+        | EvalError::Assumption(_)
+        | EvalError::Int { .. }
+        | EvalError::NumberTooBig { .. } => None,
     }
 }
 

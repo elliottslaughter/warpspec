@@ -87,6 +87,10 @@ pub struct Generated {
     /// since another run may read or write differently
     #[serde(default)]
     pub effects: Vec<String>,
+    /// Next's actions in the order TLC's coverage lists them (`action:` lines), the ones the
+    /// generator proved can never be taken among them, which no slot counts
+    #[serde(default)]
+    pub actions: Vec<String>,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
@@ -339,6 +343,11 @@ fn run(
         .filter_map(|l| l.strip_prefix("effects: "))
         .map(str::to_string)
         .collect();
+    let actions = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("action: "))
+        .map(str::to_string)
+        .collect();
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
@@ -347,6 +356,7 @@ fn run(
         lowered,
         prints: prints.clone(),
         effects,
+        actions,
         seconds,
         io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
     })
@@ -446,11 +456,15 @@ impl AfterCheck {
 /// action as the model runs, so this is TLC's error computing the initial states
 fn init_overflow(v: Verdict) -> Verdict {
     const AT: &str = "evaluation error: ";
+    // how gen/src/main.rs's Rejected::Init words its error
+    const INIT_FAILED: &str = "Evaluating Init failed: ";
     let error = match &v {
         Verdict::Stopped(s) if s.kind == StopKind::Generation => s
             .message
             .split_once(AT)
             .and_then(|(_, rest)| IntError::parse(rest)),
+        // the generator's Rejected::Init, TLC's error evaluating Init
+        Verdict::Error(EvalError::Init(m)) => m.strip_prefix(INIT_FAILED).and_then(IntError::parse),
         _ => None,
     };
     match error {

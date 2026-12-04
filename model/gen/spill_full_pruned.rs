@@ -120,6 +120,11 @@ const CONSTRAINED: u32 = 1;
 const DISABLED: u32 = 2;
 const OVERFLOW: u32 = 3;
 
+/// `fault`'s codes: a value outside the state encoding, an error TLC raises, a false Assert
+pub const FAULT_OVERFLOW: u32 = 1;
+pub const FAULT_EVAL: u32 = 2;
+pub const FAULT_ASSERT: u32 = 3;
+
 /// Reads one state from `W` consecutive words
 ///
 /// # Safety
@@ -693,6 +698,210 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             (1 << 2) | BUILT
         },
         _ => OVERFLOW,
+    }
+}
+
+/// The `FAULT_*` code of the first check that stops the run as slot `k` builds its successor
+/// from `s`, as `build` does, which reports any of them as OVERFLOW; 0 when none does
+pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
+    match k {
+        0 => 'b: {
+            0
+        },
+        1 => 'b: {
+            0
+        },
+        2 => 'b: {
+            0
+        },
+        3 => 'b: {
+            0
+        },
+        4 => 'b: {
+            0
+        },
+        5 => 'b: {
+            0
+        },
+        6 => 'b: {
+            0
+        },
+        7 => 'b: {
+            0
+        },
+        8 => 'b: {
+            0
+        },
+        9 => 'b: {
+            0
+        },
+        10 => 'b: {
+            0
+        },
+        11 => 'b: {
+            0
+        },
+        12 => 'b: {
+            0
+        },
+        13 => 'b: {
+            0
+        },
+        14 => 'b: {
+            0
+        },
+        15 => 'b: {
+            0
+        },
+        16 => 'b: {
+            0
+        },
+        17 => 'b: {
+            0
+        },
+        18 => 'b: {
+            0
+        },
+        19 => 'b: {
+            0
+        },
+        20 => 'b: {
+            0
+        },
+        21 => 'b: {
+            0
+        },
+        22 => 'b: {
+            0
+        },
+        23 => 'b: {
+            0
+        },
+        24 => 'b: {
+            0
+        },
+        25 => 'b: {
+            0
+        },
+        26 => 'b: {
+            0
+        },
+        27 => 'b: {
+            0
+        },
+        28 => 'b: {
+            0
+        },
+        29 => 'b: {
+            0
+        },
+        30 => 'b: {
+            0
+        },
+        31 => 'b: {
+            0
+        },
+        32 => 'b: {
+            0
+        },
+        33 => 'b: {
+            0
+        },
+        34 => 'b: {
+            0
+        },
+        35 => 'b: {
+            0
+        },
+        36 => 'b: {
+            0
+        },
+        37 => 'b: {
+            0
+        },
+        38 => 'b: {
+            0
+        },
+        39 => 'b: {
+            0
+        },
+        40 => 'b: {
+            0
+        },
+        41 => 'b: {
+            0
+        },
+        42 => 'b: {
+            0
+        },
+        43 => 'b: {
+            0
+        },
+        44 => 'b: {
+            0
+        },
+        45 => 'b: {
+            0
+        },
+        46 => 'b: {
+            0
+        },
+        47 => 'b: {
+            0
+        },
+        48 => 'b: {
+            0
+        },
+        49 => 'b: {
+            0
+        },
+        50 => 'b: {
+            0
+        },
+        51 => 'b: {
+            0
+        },
+        52 => 'b: {
+            0
+        },
+        53 => 'b: {
+            0
+        },
+        54 => 'b: {
+            0
+        },
+        55 => 'b: {
+            0
+        },
+        56 => 'b: {
+            0
+        },
+        57 => 'b: {
+            0
+        },
+        58 => 'b: {
+            0
+        },
+        59 => 'b: {
+            0
+        },
+        60 => 'b: {
+            0
+        },
+        61 => 'b: {
+            0
+        },
+        62 => 'b: {
+            0
+        },
+        63 => 'b: {
+            0
+        },
+        64 => 'b: {
+            if !((false)) { break 'b 0; }
+            0
+        },
+        _ => FAULT_OVERFLOW,
     }
 }
 
@@ -2220,7 +2429,9 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
 /// Set in the code of a failed check on a pruned state (`Sink::pruned`, `INIT_PRUNED`) when it
-/// names a PROPERTY conjunct rather than an invariant
+/// names a PROPERTY conjunct rather than an invariant; then `INV_EVAL_ERROR` marks an error
+/// evaluating it that TLC raises, a false Assert with `INV_OVERFLOW` too, and `INV_OVERFLOW`
+/// alone a value outside the encoding
 pub const PRUNED_PROPERTY: u32 = 1 << 28;
 /// The code `Sink::pruned` takes for a pruned successor whose sequence the slot cut short at
 /// its capacity, so no check can run on it: an encoding overflow
@@ -2533,8 +2744,9 @@ pub mod trace {
     }
 
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
-    /// an evaluation error, in the order `successors` tries them
-    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+    /// an evaluation error, in the order `successors` tries them, with the `FAULT_*` code of
+    /// the check that failed
+    pub fn overflows<F: FnMut(u32, u32)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
         while w < MASK_WORDS {
@@ -2545,7 +2757,8 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::OVERFLOW && r >> 2 > 0 {
-                    f(k);
+                    let mut t = *s;
+                    f(k, super::fault(s, &mut t, k));
                 }
             }
             w += 1;
@@ -2587,6 +2800,12 @@ pub mod live {
     /// generated
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
+        0
+    }
+
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on the transition `s -> t`, in the order `step` evaluates them; 0 when none
+    pub fn step_fault(s: &State, t: &State) -> u32 {
         0
     }
 

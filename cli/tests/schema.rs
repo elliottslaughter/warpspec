@@ -170,6 +170,10 @@ fn every_kind_of_report_matches_the_schema() {
         "ok",
     );
     assert!(diagnosed["coverage"].is_array() && diagnosed["dump_dot"].is_object());
+    assert_eq!(
+        diagnosed["coverage"][0]["location"],
+        "line 7, col 1 to line 7, col 4 of module LiveCounter"
+    );
 
     let dfid = check(
         &v,
@@ -221,10 +225,11 @@ fn every_kind_of_report_matches_the_schema() {
             "cli/tests/specs/ActionFail.cfg",
             "--cpu",
         ],
-        76,
+        14,
         "error",
     );
-    assert_eq!(eval["error"]["kind"], "evaluation");
+    assert_eq!(eval["error"]["kind"], "action_property_assert");
+    assert_eq!(eval["error"]["property"], "Prop");
     let assume = check(
         &v,
         &[
@@ -261,6 +266,40 @@ fn every_kind_of_report_matches_the_schema() {
     );
     assert_eq!(init_inv["error"]["kind"], "evaluation");
     assert_eq!(init_inv["error"]["invariant"], "Inv");
+
+    // TLC's errors computing a state: a false Assert, any other error, and either in a
+    // [][A]_v property, which names it
+    let errors = "cli/tests/specs/tlc/Errors.tla";
+    let tlc_cfg = |c: &str| format!("cli/tests/specs/tlc/{c}");
+    let asserted = check(
+        &v,
+        &[errors, &tlc_cfg("ErrorsNextAssert.cfg"), "--cpu"],
+        14,
+        "error",
+    );
+    assert_eq!(asserted["error"]["kind"], "assert");
+    let property = check(
+        &v,
+        &[errors, &tlc_cfg("ErrorsActionDiv.cfg"), "--cpu"],
+        255,
+        "error",
+    );
+    assert_eq!(property["error"]["kind"], "action_property_evaluation");
+    assert!(property["error"]["property"].is_string(), "{property:#}");
+    let init = check(
+        &v,
+        &[errors, &tlc_cfg("ErrorsInitDiv.cfg"), "--cpu"],
+        75,
+        "error",
+    );
+    assert_eq!(init["error"]["kind"], "init_evaluation");
+    let skipped = check(
+        &v,
+        &["specs/regress/GuardErr.tla", "--cpu", "--continue"],
+        75,
+        "error",
+    );
+    assert_eq!(skipped["violations"][0]["kind"], "next_evaluation");
 
     // TLC's integer errors under --tlc-ints carry fields of their own
     let ints = "cli/tests/specs/tlc_ints";

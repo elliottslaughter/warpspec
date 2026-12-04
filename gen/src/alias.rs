@@ -330,7 +330,7 @@ impl<'a> Alias<'a> {
         for (code, kind) in &cx.checks {
             match (const_bool(code), kind) {
                 (Some(true), _) => {}
-                (Some(false), Kind::Error) => {
+                (Some(false), Kind::Error | Kind::Assert) => {
                     return Ok(Aliased::EvalError(
                         "evaluating the ALIAS fails here: an Assert is FALSE, or a CASE has no true condition"
                             .into(),

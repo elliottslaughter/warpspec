@@ -877,12 +877,13 @@ impl Gen<'_> {
                 Kind::Overflow => 1,
                 Kind::Constrained => 2,
                 Kind::Truncated => 3,
+                Kind::Assert => 4,
             };
             oks.entry(key).or_default().push(format!("({c})"));
         }
         let mut stmts = sub.stmts.join(" ");
         // the member's checks: the first member that fails one stops the loop
-        for k in 0..4u8 {
+        for k in 0..5u8 {
             if let Some(cs) = oks.get(&k) {
                 stmts.push_str(&format!(
                     " if !({}) {{ ok{k} = false; break; }}",
@@ -958,9 +959,9 @@ impl Gen<'_> {
         };
         let t = self.t(
             cx,
-            &format!("({ty}, bool, bool, bool, bool, bool)"),
+            &format!("({ty}, bool, bool, bool, bool, bool, bool)"),
             format!(
-                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; let mut ok0 = true; let mut ok1 = true; let mut ok2 = true; let mut ok3 = true; for ({it}, &{elem}) in ms.iter().enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, ok0, ok1, ok2, ok3) }}"
+                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; let mut ok0 = true; let mut ok1 = true; let mut ok2 = true; let mut ok3 = true; let mut ok4 = true; for ({it}, &{elem}) in ms.iter().enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, ok0, ok1, ok2, ok3, ok4) }}"
             ),
         );
         self.check(cx, format!("{t}.1"), Kind::Error);
@@ -974,6 +975,7 @@ impl Gen<'_> {
             (1, Kind::Overflow),
             (2, Kind::Constrained),
             (3, Kind::Truncated),
+            (4, Kind::Assert),
         ] {
             if oks.contains_key(&k) || (k == 0 && step_raises) {
                 self.check(cx, format!("{t}.{}", k + 2), kind);

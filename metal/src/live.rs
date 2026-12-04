@@ -141,6 +141,9 @@ pub enum Verdict {
     Stopped(Stop),
     /// Evaluating the liveness atom of this label raised an error
     AtomError(String),
+    /// Evaluating the named property's `[][A]_v` conjunct on a step raised an error, which
+    /// TLC stops on as an error of the action property
+    ActionError(String),
     /// A property conjunct failed outside a liveness check. For a `[][A]_v` conjunct,
     /// `behavior` holds a shortest behavior's states, each `words` words, from an initial
     /// state through the step that violates it; it is empty for an initial-state conjunct
@@ -1010,7 +1013,7 @@ fn record(run: &mut Run, tot: &mut Totals) -> Result<Option<Verdict>> {
                 return Ok(Some(unordered(step(a), step(b))));
             }
             let key = a - 1;
-            let (name, at) = &live.action[(key / 2) as usize];
+            let (name, _) = &live.action[(key / 2) as usize];
             return Ok(Some(if key % 2 == 0 {
                 Verdict::PropertyViolated {
                     kind: PropertyKind::Action,
@@ -1018,7 +1021,7 @@ fn record(run: &mut Run, tot: &mut Totals) -> Result<Option<Verdict>> {
                     behavior: run.action_behavior((key / 2) as usize, edges, c[R_EDGES]),
                 }
             } else {
-                atom(live.state_atoms, at + 1)
+                Verdict::ActionError(name.clone())
             }));
         }
         for (kind, base) in [(1, live.state_atoms), (2, 0)] {

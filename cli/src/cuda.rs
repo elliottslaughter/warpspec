@@ -148,10 +148,14 @@ impl Found {
 /// but for the action of an overflow in Next, which only the CPU runner's trace names, and
 /// the counts and lasso a PROPERTY's violation carries, which are each run's own
 fn same_failure(gpu: &Verdict, cpu: &Verdict) -> bool {
+    // the GPU reports any error computing a successor as an overflow, which the CPU's trace
+    // tells apart from a false Assert or another error TLC raises
     let next = |v: &Verdict| {
         matches!(
             v,
-            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+            Verdict::Error(
+                EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::Next { .. }
+            )
         )
     };
     match (gpu, cpu) {

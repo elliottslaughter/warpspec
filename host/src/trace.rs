@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use serde_json::{Map, Value, json};
 
-use crate::generated::{GenSink, InvFailure, OverflowAction, Spec};
+use crate::generated::{Fault, GenSink, InvFailure, OverflowAction, Spec};
 
 /// The kind of a compound TLA+ value, as a model's `trace::Kind`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -711,6 +711,47 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], checks: PrunedChecks, thread
         .collect()
 }
 
+/// How the first state the search reaches with a successor that overflows or fails to
+/// evaluate fails, found as `reconstruct` finds it but keeping only the level it expands, so a
+/// run that prints no trace, or whose trace passes `--trace-limit`, still tells a false Assert
+/// and another evaluation error from an overflow; None when the model does not say which
+/// slot failed, or the search never reaches such a state
+pub fn overflow_fault<P: Spec>(threads: usize) -> Option<Fault> {
+    let in_order = P::meta().runtime.is_some_and(|r| r.one_worker);
+    let mut seen = FpSet::default();
+    crate::rt::set_thread_level(None);
+    crate::rt::set_level(0);
+    let mut level: Vec<(P::St, usize)> = P::init().iter().filter(|s| seen.insert(P::fingerprint(s))).map(|s| (*s, usize::MAX)).collect();
+    let mut d = 0u64;
+    while !level.is_empty() {
+        crate::rt::set_level(d + 1);
+        let mut regs = Vec::new();
+        let expanded = if in_order { expand_in_order::<P>(&level, &seen, usize::MAX, true, &[], &mut regs) } else { expand::<P>(&level, &seen, threads, usize::MAX, true, &[]) };
+        if let Some(i) = expanded.chunks.iter().find_map(|o| o.over) {
+            // the slot that fails reads the registers the search expanded the state with
+            if let Some(r) = regs.get(i) {
+                crate::rt::restore(r);
+            }
+            crate::rt::expand_begin();
+            return match P::overflow_action(&level[i].0)? {
+                OverflowAction::Slot { fault, .. } => Some(fault),
+                OverflowAction::Unnamed => None,
+            };
+        }
+        let mut next = Vec::new();
+        for o in expanded.chunks {
+            for (t, fp, _, parent) in o.kids {
+                if seen.insert(fp) {
+                    next.push((t, parent));
+                }
+            }
+        }
+        level = next;
+        d += 1;
+    }
+    None
+}
+
 /// The path through `levels` that ends at `(level, index)`, with the slot of each step; with
 /// `regs`, each step's slot is named under the registers its state was expanded with
 fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], regs: &[Vec<BTreeMap<i64, i64>>], target: Target, (mut d, mut i): (usize, usize)) -> Result<Path<P::St>> {
@@ -738,6 +779,20 @@ fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], regs: &[Vec<BTreeMap<i64, i6
 /// as `target` says, with the slot of each step and the last state's place `end` in its level
 pub fn path_through<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>) -> Result<Path<P::St>> {
     path_through_with::<P>(target, states, end, false, |_| {})
+}
+
+/// `path_through` for a walk that saved `regs[j]`, the registers as state `j`'s expansion
+/// started, for each state it expanded: each step is named under the registers the walk read
+/// there, and the registers are left as the last state's expansion started
+pub fn path_through_regs<P: Spec>(target: Target, states: Vec<P::St>, regs: &[BTreeMap<i64, i64>]) -> Result<Path<P::St>> {
+    if regs.is_empty() {
+        return path_through::<P>(target, states, None);
+    }
+    path_through_with::<P>(target, states, None, true, |j| {
+        if let Some(r) = regs.get(j) {
+            crate::rt::restore(r);
+        }
+    })
 }
 
 /// `path_through`, calling `before(j)` before naming the slot that leaves state `j`; with
@@ -912,43 +967,40 @@ fn action<P: Spec>(slot: Option<u32>) -> &'static str {
     }
 }
 
-/// `path` as TLC prints a counterexample, and as JSON; `inv` is the failure the run reported
-/// for an invariant target. An overflow's trace names the action that overflowed from its
-/// last state
-pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Rendered> {
-    let (kind, name, head) = match (path.target, inv) {
-        (Target::Deadlock, _) => ("deadlock", None, "Error: Deadlock reached.".to_string()),
-        (Target::Overflow, _) => {
-            let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
-            let n = path.states.len();
-            // naming the action expands the last state again, which prints and sets nothing a
-            // second time
-            let was = crate::rt::mute(crate::rt::Mute::All);
-            // at the last state's level, where the search expanded it
-            crate::rt::set_thread_level(None);
-            crate::rt::set_level(n as u64);
-            crate::rt::expand_begin();
-            let action = P::overflow_action(last);
-            crate::rt::mute(was);
-            match action.ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
-                OverflowAction::Slot(k) => {
-                    let a = op_name(slot_name::<P>(k));
-                    ("encoding overflow", Some(a), format!("Error: Encoding overflow computing a successor of state {n} with action {a}"))
-                }
-                OverflowAction::Unnamed => ("encoding overflow", None, format!("Error: Encoding overflow computing a successor of state {n}")),
-            }
-        }
-        (Target::Invariant(_), Some(InvFailure::Violated(n))) => ("invariant", Some(n), format!("Error: Invariant {n} is violated")),
-        (Target::Invariant(_), Some(InvFailure::EvalError(n))) => ("invariant evaluation error", Some(n), format!("Error: Evaluating invariant {n} failed")),
-        (Target::Invariant(_), Some(InvFailure::Overflow(n))) => ("invariant encoding overflow", Some(n), format!("Error: Encoding overflow evaluating invariant {n}")),
-        (Target::Invariant(c), None) => bail!("invariant code {c:#x} with no failure to name"),
-        (Target::Property(PropertyKind::Initial, n), _) => ("initial property", Some(n), format!("Error: Property {n} is violated")),
-        (Target::Property(PropertyKind::Action, n), _) => ("action property", Some(n), format!("Error: Action property {n} is violated")),
-    };
-    // TLC words a false invariant or initial-state property on an initial state apart
-    let lone_initial = matches!(inv, Some(InvFailure::Violated(_))) || matches!(path.target, Target::Property(PropertyKind::Initial, _));
-    // each state with the slot into it
-    let mut shown: Vec<(Shown<P::St>, Option<u32>)> = path
+/// The action that overflows from `last`, the `n`th state of a behavior, expanded again at
+/// its level as the search expanded it
+fn overflow_from<P: Spec>(last: &P::St, n: usize) -> Option<OverflowAction> {
+    // naming the action expands the last state again, which prints nothing a second time,
+    // from the registers the search expanded it with; a slot reads what a sibling before it
+    // wrote, as in the search, so its Assert fails as it did there, and the registers are
+    // left as they were
+    let regs = crate::rt::snapshot();
+    let writes = crate::generated::writes_registers::<P>();
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
+    crate::rt::set_thread_level(None);
+    crate::rt::set_level(n as u64);
+    crate::rt::expand_begin();
+    let action = P::overflow_action(last);
+    crate::rt::mute(was);
+    crate::rt::restore(&regs);
+    action
+}
+
+/// How the successor of the last of `states` failed, for a behavior that stopped on an
+/// overflow and printed no trace naming it
+pub fn behavior_fault<P: Spec>(states: &[P::St]) -> Option<Fault> {
+    match overflow_from::<P>(states.last()?, states.len())? {
+        OverflowAction::Slot { fault, .. } => Some(fault),
+        OverflowAction::Unnamed => None,
+    }
+}
+
+/// A state a trace shows, with the slot into it
+type ShownStep<'a, St> = (Shown<'a, St>, Option<u32>);
+
+/// Each state `path` shows with the slot into it, the pruned one it ends in included
+fn shown_of<P: Spec>(path: &Path<P::St>) -> Result<Vec<ShownStep<'_, P::St>>> {
+    let mut shown: Vec<ShownStep<P::St>> = path
         .states
         .iter()
         .enumerate()
@@ -972,6 +1024,42 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
         Some(PrunedEnd::Init(j)) => shown.push((Shown::Init(*j), None)),
         None => {}
     }
+    Ok(shown)
+}
+
+/// `path` as TLC prints a counterexample, and as JSON; `inv` is the failure the run reported
+/// for an invariant target. An overflow's trace names the action that overflowed from its
+/// last state
+pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Rendered> {
+    let (kind, name, head) = match (path.target, inv) {
+        (Target::Deadlock, _) => ("deadlock", None, "Error: Deadlock reached.".to_string()),
+        (Target::Overflow, _) => {
+            let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
+            let n = path.states.len();
+            match overflow_from::<P>(last, n).ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
+                OverflowAction::Slot { slot, fault } => {
+                    let a = op_name(slot_name::<P>(slot));
+                    let head = match fault {
+                        Fault::Overflow => format!("Error: Encoding overflow computing a successor of state {n} with action {a}"),
+                        // TLC's words, without the message, which the model does not keep
+                        Fault::Assert => format!("Error: The first argument of Assert evaluated to FALSE computing a successor of state {n} with action {a}"),
+                        Fault::Eval => format!("Error: Evaluating action {a} failed computing a successor of state {n}"),
+                    };
+                    (fault.kind(), Some(a), head)
+                }
+                OverflowAction::Unnamed => ("encoding overflow", None, format!("Error: Encoding overflow computing a successor of state {n}")),
+            }
+        }
+        (Target::Invariant(_), Some(InvFailure::Violated(n))) => ("invariant", Some(n), format!("Error: Invariant {n} is violated")),
+        (Target::Invariant(_), Some(InvFailure::EvalError(n))) => ("invariant evaluation error", Some(n), format!("Error: Evaluating invariant {n} failed")),
+        (Target::Invariant(_), Some(InvFailure::Overflow(n))) => ("invariant encoding overflow", Some(n), format!("Error: Encoding overflow evaluating invariant {n}")),
+        (Target::Invariant(c), None) => bail!("invariant code {c:#x} with no failure to name"),
+        (Target::Property(PropertyKind::Initial, n), _) => ("initial property", Some(n), format!("Error: Property {n} is violated")),
+        (Target::Property(PropertyKind::Action, n), _) => ("action property", Some(n), format!("Error: Action property {n} is violated")),
+    };
+    // TLC words a false invariant or initial-state property on an initial state apart
+    let lone_initial = matches!(inv, Some(InvFailure::Violated(_))) || matches!(path.target, Target::Property(PropertyKind::Initial, _));
+    let shown = shown_of::<P>(path)?;
     let n = shown.len();
     // TLC reports an initial state's error evaluating an invariant as one computing the
     // initial states
@@ -1129,22 +1217,23 @@ pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Ren
     Ok(Rendered { text, json: json!({"stem": stem, "cycle": cycle, "back_to": back_to}) })
 }
 
-/// `states`, a behavior from an initial state whose last step violates the `[][A]_v`
-/// PROPERTY `property`, as TLC prints it, and its states as a safety trace's JSON
-pub fn render_action<P: Spec>(property: &str, states: &[P::St]) -> Result<Rendered> {
-    let mut text = format!("Error: Action property {property} is violated.\nError: The behavior up to this point is:\n");
+/// `path`, a behavior from an initial state whose last step violates the `[][A]_v` PROPERTY
+/// `property`, as TLC prints it, and its states as a safety trace's JSON
+pub fn render_action<P: Spec>(property: &str, path: &Path<P::St>) -> Result<Rendered> {
+    render_step_failure::<P>(&format!("Error: Action property {property} is violated."), path)
+}
+
+/// `path` as TLC prints the behavior up to a step that failed an action property, the
+/// trace's message `head` first; a step to a successor CONSTRAINT prunes ends in that state
+pub fn render_step_failure<P: Spec>(head: &str, path: &Path<P::St>) -> Result<Rendered> {
+    let mut text = format!("{head}\nError: The behavior up to this point is:\n");
     let mut steps = Vec::new();
-    for (i, s) in states.iter().enumerate() {
-        let slot = match i {
-            0 => None,
-            _ => Some(slot_between::<P>(&states[i - 1], s).ok_or_else(|| eyre!("no slot builds trace state {} from state {i}", i + 1))?),
-        };
-        let action = slot.map_or("Initial predicate", slot_name::<P>);
+    for (i, (s, slot)) in shown_of::<P>(path)?.iter().enumerate() {
+        let action = action::<P>(*slot);
         text.push_str(&format!("State {}: <{action}>\n", i + 1));
-        let shown = Shown::Kept(s);
-        text.push_str(&shown.text::<P>()?);
+        text.push_str(&s.text::<P>()?);
         text.push_str("\n\n");
-        steps.push(step_json::<P>(&shown, i + 1, action, slot)?);
+        steps.push(step_json::<P>(s, i + 1, action, *slot)?);
     }
 
     Ok(Rendered { text, json: Value::Array(steps) })
@@ -1770,9 +1859,9 @@ pub(crate) mod tests {
         let p = check::<P>(Want::Overflow, "regress/trace_overflow-w1.log", true);
         assert_eq!(p.states.len(), 3);
         let r = render::<P>(&p, None).unwrap();
-        assert!(r.text.starts_with("Error: Encoding overflow computing a successor of state 3 with action Div.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", r.text);
+        assert!(r.text.starts_with("Error: Evaluating action Div failed computing a successor of state 3.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", r.text);
         assert!(r.text.ends_with("State 3: <Inc>\nx = 2\n\n"), "{}", r.text);
-        assert_eq!(r.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(r.json["violation"], json!({"kind": "evaluation error", "name": "Div"}));
         assert_eq!(r.json["trace"][2]["vars"], json!({"x": 2}));
     }
 

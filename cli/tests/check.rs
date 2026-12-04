@@ -1282,32 +1282,22 @@ fn view_collapses_states_with_one_view() {
         );
     }
 
-    // the labeled search behind --coverage and --dump-dot does not stop at INIT_ERROR, so
-    // it refuses before it writes anything
-    let dot = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/never-written.dot");
-    for mode in [&["--coverage"][..], &["--dump-dot", dot]] {
-        let out = run(&[
-            &[
-                "check",
-                "cli/tests/specs/Countdown.tla",
-                "cli/tests/specs/CountdownView.cfg",
-                "--cpu",
-            ][..],
-            mode,
-        ]
-        .concat());
-        assert_eq!(out.status.code(), Some(1), "{mode:?} {out:?}");
-        let all = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            all.contains("--dump-dot and --coverage under the cfg's VIEW are not supported"),
-            "{mode:?}: {all}"
-        );
+    // --coverage runs under a VIEW and lists what TLC 2026.12.01 lists for it
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--coverage",
+    ]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for row in [
+        "  <Init line 11, col 1 to line 11, col 4 of module Countdown>: 1:1\n",
+        "  <Next line 13, col 1 to line 13, col 4 of module Countdown>: 1:2\n",
+    ] {
+        assert!(text.contains(row), "{text}");
     }
-    assert!(!std::path::Path::new(dot).exists());
 }
 
 #[test]
@@ -2942,7 +2932,7 @@ State 6: <Send>
         let dir = tempfile::tempdir().expect("temp dir");
         let spec = long_seq_spec(dir.path());
         let spec = spec.to_str().expect("utf-8 temp dir");
-        let note = "no counterexample trace: the GPU cannot decode this model's states (variable x: a sequence of up to 65537 elements, past the 65536 a state can hold); rerun with --cpu for the CPU runner's trace";
+        let note = "no counterexample trace: the GPU cannot decode this model's states (variable x: a sequence of up to 65538 elements, past the 65536 a state can hold); rerun with --cpu for the CPU runner's trace";
 
         let traced = run(&["check", spec, "--gpu", "--json"]);
         assert_eq!(traced.status.code(), Some(12), "{}", stdout(&traced));
@@ -4260,10 +4250,11 @@ Prop == [][Assert(FALSE, \"boom\") /\\ x' = 1]_x
         "--cpu",
         "--json",
     ]);
-    assert_eq!(act.status.code(), Some(76), "{}", stdout(&act));
+    // TLC stops on the Assert with its exit code for one, 14
+    assert_eq!(act.status.code(), Some(14), "{}", stdout(&act));
     let act_v = json(&act);
     assert_eq!(act_v["result"], "error");
-    assert_eq!(act_v["error"]["kind"], "evaluation");
+    assert_eq!(act_v["error"]["kind"], "action_property_assert");
 
     // folding IF Assert(FALSE, ...) THEN ... ELSE ... must not drop the failed Assert
     let if_tla = dir.join("IfAssert.tla");
@@ -4664,8 +4655,8 @@ mod continue_search {
         assert_eq!(out.status.code(), Some(75), "{v}");
         let found = v["violations"].as_array().expect("violations");
         assert_eq!(found.len(), 1, "{v}");
-        assert_eq!(found[0]["kind"], "encoding_overflow");
-        assert!(found[0]["name"].is_null(), "{v}");
+        assert_eq!(found[0]["kind"], "next_evaluation");
+        assert_eq!(found[0]["name"], "Next", "{v}");
         assert_eq!(
             (found[0]["states"].as_u64(), found[0]["depth"].as_u64()),
             (Some(1), Some(3))
@@ -4683,7 +4674,7 @@ mod continue_search {
         let text = stdout(&human);
         assert_eq!(human.status.code(), Some(75), "{text}");
         assert_eq!(
-            text.matches("Error: Encoding overflow").count(),
+            text.matches("Error: Evaluating action Next failed").count(),
             1,
             "{text}"
         );
@@ -5532,7 +5523,11 @@ fn interned_coverage_and_state_graph_match_on_cranelift_and_rustc() {
     }
     assert_eq!(
         seen[0].0,
-        ["  <Init>: 1:1", "  <Grow>: 66:66", "  <Prune>: 40:85"],
+        [
+            "  <Init line 8, col 1 to line 8, col 4 of module InternShapes>: 1:1",
+            "  <Grow line 11, col 1 to line 11, col 4 of module InternShapes>: 66:66",
+            "  <Prune line 15, col 1 to line 15, col 5 of module InternShapes>: 40:85",
+        ],
         "{seen:?}"
     );
     assert_eq!(seen[0], seen[1]);
@@ -6383,7 +6378,7 @@ fn simulate_follows_tlcs_simulator_at_its_edges() {
     assert_eq!(out.status.code(), Some(75), "{}", stdout(&out));
     let v = json(&out);
     assert_eq!(v["result"], "error");
-    assert_eq!(v["error"]["kind"], "encoding_overflow");
+    assert_eq!(v["error"]["kind"], "next_evaluation");
     assert_eq!(v["error"]["action"], "Next", "{v}");
     assert_eq!(
         v["trace"][0]["vars"],
@@ -6394,7 +6389,7 @@ fn simulate_follows_tlcs_simulator_at_its_edges() {
     let text = stdout(&error(false));
     assert!(!text.contains("Deadlock"), "{text}");
     assert!(
-        text.contains("Error: Encoding overflow computing a successor of state 1 with action Next"),
+        text.contains("Error: Evaluating action Next failed computing a successor of state 1."),
         "{text}"
     );
 
@@ -6907,6 +6902,140 @@ fn parse_dot(text: &str) -> Dot {
     }
 }
 
+/// `--coverage` lists an action the generator proves can never be taken at 0:0, and each row
+/// where the spec defines its operator, as TLC does (`java tlc2.TLC -workers 1 -coverage 1`)
+#[test]
+fn coverage_lists_untaken_actions_where_the_spec_defines_them() {
+    let spec = "cli/tests/specs/CoverageDead.tla";
+    let out = run(&["check", spec, "--cpu", "--coverage", "--json"]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(
+        coverage_rows(&v),
+        [
+            ("Init".to_string(), 1, 1),
+            ("Up".to_string(), 2, 2),
+            ("Reset".to_string(), 0, 0),
+            ("Step".to_string(), 0, 0),
+            ("Down".to_string(), 0, 2)
+        ]
+    );
+    assert_eq!(
+        v["coverage"][2]["location"], "line 8, col 1 to line 8, col 5 of module CoverageDead",
+        "{v}"
+    );
+
+    let human = run(&["check", spec, "--cpu", "--coverage"]);
+    let text = stdout(&human);
+    for row in [
+        "  <Init line 6, col 1 to line 6, col 4 of module CoverageDead>: 1:1\n",
+        "  <Step line 9, col 1 to line 9, col 7 of module CoverageDead>: 0:0  <- never generated a state\n",
+        "  <Down line 10, col 1 to line 10, col 4 of module CoverageDead>: 0:2\n",
+    ] {
+        assert!(text.contains(row), "{row:?} in:\n{text}");
+    }
+
+    // TLC 2026.12.01's rows (`java tlc2.TLC -coverage 1`): a dead Next that is the only
+    // action, never an operator that only calls another, and each action by where the spec
+    // defines it, an instance's where the spec names the instance, module by module
+    for (spec, want) in [
+        (
+            "DeadOnly",
+            &[
+                "  <Init line 4, col 1 to line 4, col 4 of module DeadOnly>: 1:1\n",
+                "  <Next line 5, col 1 to line 5, col 4 of module DeadOnly>: 0:0",
+            ][..],
+        ),
+        (
+            "Wrapper",
+            &[
+                "  <Init line 6, col 1 to line 6, col 4 of module Wrapper>: 1:1\n",
+                "  <Dead line 7, col 1 to line 7, col 4 of module Wrapper>: 0:0",
+                "  <A line 8, col 1 to line 8, col 1 of module Wrapper>: 0:1\n",
+            ],
+        ),
+        (
+            "CoverageOuter",
+            &[
+                "  <Init line 7, col 1 to line 7, col 4 of module CoverageOuter>: 1:1\n",
+                "  <I!Zed line 6, col 1 to line 6, col 1 of module CoverageOuter>: 2:2\n",
+                "  <Back line 8, col 1 to line 8, col 4 of module CoverageOuter>: 0:1\n",
+                "  <Aaa line 9, col 1 to line 9, col 3 of module CoverageOuter>: 0:1\n",
+            ],
+        ),
+        // the root module's actions, then each extended module's in the order it names them
+        (
+            "CoverageModules",
+            &[
+                "  <Init line 5, col 1 to line 5, col 4 of module CoverageModules>: 1:1\n",
+                "  <Here line 6, col 1 to line 6, col 4 of module CoverageModules>: 1:5\n",
+                "  <Second line 3, col 1 to line 3, col 6 of module CoverageFromB>: 1:5\n",
+                "  <First line 3, col 1 to line 3, col 5 of module CoverageFromA>: 1:5\n",
+                "  <Third line 4, col 1 to line 4, col 5 of module CoverageFromA>: 1:5\n",
+            ],
+        ),
+    ] {
+        let path = format!("cli/tests/specs/tlc/{spec}.tla");
+        let out = run(&["check", &path, "--cpu", "--coverage"]);
+        let text = stdout(&out);
+        let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("  <")).collect();
+        assert_eq!(rows.len(), want.len(), "{spec}:\n{text}");
+        for (row, want) in rows.iter().zip(want) {
+            assert!(
+                format!("{row}\n").starts_with(want),
+                "{spec}: {row:?} is not {want:?}:\n{text}"
+            );
+        }
+    }
+}
+
+/// `--dump-dot` and `--coverage` under a VIEW search the graph of views, keeping the first
+/// state of each view, as TLC does (`java tlc2.TLC -workers 1 -coverage 1 -dump
+/// dot,actionlabels`, results/tlc/dump/viewhistory.dot), and stop where the plain search does
+/// on an error evaluating the view of an initial state
+#[test]
+fn dump_dot_and_coverage_under_a_view_match_tlc() {
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let dot = dir.path().join("view.dot");
+    let out = run(&[
+        "check",
+        "specs/regress/ViewHistory.tla",
+        "--cpu",
+        "--coverage",
+        "--dump-dot",
+        dot.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    let tlc = std::fs::read_to_string(repo().join("results/tlc/dump/viewhistory.dot"))
+        .expect("TLC's dump");
+    assert_eq!(
+        parse_dot(&std::fs::read_to_string(&dot).expect("the dump")),
+        parse_dot(&tlc)
+    );
+    assert_eq!(
+        coverage_rows(&v),
+        [
+            ("Init".to_string(), 1, 1),
+            ("Up".to_string(), 3, 3),
+            ("Down".to_string(), 0, 3)
+        ]
+    );
+
+    let out = run(&[
+        "check",
+        "specs/regress/ViewEvalError.tla",
+        "specs/regress/ViewEvalErrorInit.cfg",
+        "--cpu",
+        "--coverage",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(75), "{v}");
+    assert_eq!(v["error"]["kind"], "view_evaluation", "{v}");
+}
+
 /// Coverage rows as (action, distinct, generated)
 fn coverage_rows(v: &Value) -> Vec<(String, u64, u64)> {
     v["coverage"]
@@ -7038,11 +7167,11 @@ fn dump_dot_and_coverage_match_tlc() {
         },
         Case {
             // TLC lists Unused, which can never be taken, at 0:0; the generated model has no
-            // slot for it, so it has no row
+            // slot for it, so its row comes from the generator's list of Next's actions
             args: &["cli/tests/specs/MissingAction.tla"],
             oracle: "missingaction",
             exit: 0,
-            coverage: Some(&[("Init", 1, 1), ("Stay", 0, 1)]),
+            coverage: Some(&[("Init", 1, 1), ("Stay", 0, 1), ("Unused", 0, 0)]),
             pruned: 0,
         },
     ];
@@ -7233,7 +7362,8 @@ fn dump_dot_and_coverage_match_tlc() {
         act_arg,
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(76), "{}", stdout(&out));
+    // TLC's exit for a false Assert evaluating an action property
+    assert_eq!(out.status.code(), Some(14), "{}", stdout(&out));
     let mut tlc = parse_dot(
         &std::fs::read_to_string(repo().join("results/tlc/dump/actionfail.dot"))
             .expect("TLC's dump"),
@@ -7252,7 +7382,7 @@ fn dump_dot_and_coverage_match_tlc() {
     // the counts take the whole level
     for (spec, extra, code, next, graph) in [
         ("LiveDiv", &["--skip-liveness"][..], 75, (0, 0), (1, 0)),
-        ("LiveAssert", &[][..], 76, (1, 2), (1, 1)),
+        ("LiveAssert", &[][..], 14, (1, 2), (1, 1)),
     ] {
         let tla = format!("cli/tests/specs/{spec}.tla");
         let mut args = vec![
@@ -7304,8 +7434,8 @@ fn dump_dot_and_coverage_match_tlc() {
     assert_eq!(human.status.code(), Some(0), "{text}");
     for line in [
         "Coverage (distinct states found:states generated, per action):",
-        "  <Inc>: 3:6\n",
-        "  <Stuck>: 0:0  <- generated no state the CONSTRAINT kept",
+        "  <Inc line 11, col 1 to line 11, col 3 of module Coverage>: 3:6\n",
+        "  <Stuck line 15, col 1 to line 15, col 5 of module Coverage>: 0:0  <- generated no state the CONSTRAINT kept",
         "Warning: 1 action generated no states the CONSTRAINT kept (zero coverage): Stuck.",
         "2 generated successors the CONSTRAINT pruned",
     ] {
@@ -7347,7 +7477,7 @@ fn error_in_next_prints_its_trace_and_names_the_action() {
     assert_eq!(out.status.code(), Some(75));
     let v = json(&out);
     assert_eq!(v["result"], "error");
-    assert_eq!(v["error"]["kind"], "encoding_overflow");
+    assert_eq!(v["error"]["kind"], "next_evaluation");
     assert_eq!(v["error"]["action"], "Div", "{v}");
     assert!(v["error"]["invariant"].is_null());
     let xs: Vec<i64> = v["trace"]
@@ -7363,7 +7493,7 @@ fn error_in_next_prints_its_trace_and_names_the_action() {
     let text = stdout(&human);
     assert_eq!(human.status.code(), Some(75), "{text}");
     assert!(
-        text.contains("Error: Encoding overflow computing a successor of state 3 with action Div.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0"),
+        text.contains("Error: Evaluating action Div failed computing a successor of state 3.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0"),
         "{text}"
     );
     assert!(text.contains("State 3: <Inc>\nx = 2"), "{text}");
@@ -8045,7 +8175,7 @@ fn cpu_backends_agree_on_liveness() {
         (r, "LiveReview", "LiveReviewFairOrder", &[], "ok", 0),
         (r, "LiveReview", "LiveReviewInitOnly", &[], "ok", 0),
         (r, "LiveReview", "LiveReviewImpliedStutter", &[], "ok", 0),
-        (r, "LiveReview", "LiveReviewImpliedError", &[], "error", 76),
+        (r, "LiveReview", "LiveReviewImpliedError", &[], "error", 14),
         (
             r,
             "LiveReview",
@@ -8103,7 +8233,8 @@ fn cpu_backends_agree_on_liveness() {
             "error",
             76,
         ),
-        (t, "LiveAtomErrors", "LiveAtomActionErr", &[], "error", 76),
+        // TLC exits 255 for an error evaluating a [][A]_v property
+        (t, "LiveAtomErrors", "LiveAtomActionErr", &[], "error", 255),
         (
             t,
             "LiveAtomErrors",
@@ -8944,6 +9075,74 @@ fn checkpoints_resume_under_every_cpu_backend() {
     }
 }
 
+/// The default CPU backend runs every mode on the Cranelift JIT when it can lower the model, so
+/// no flag quietly builds the rustc runner with cargo
+#[test]
+fn auto_runs_every_mode_without_cargo() {
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let d = |f: &str| dir.path().join(f).to_string_lossy().into_owned();
+    let (dot, ck) = (d("a.dot"), d("ck"));
+    let sym = "specs/regress/SymConstraint.tla";
+    let live = "specs/regress/LiveCounter.tla";
+    let cases: [(&str, Vec<&str>); 12] = [
+        ("safety", vec![sym]),
+        ("liveness", vec![live]),
+        (
+            "symmetric liveness",
+            vec!["specs/regress/SymLive.tla", "specs/regress/SymLiveLive.cfg"],
+        ),
+        ("simulate", vec![sym, "--simulate", "--depth", "20"]),
+        ("coverage", vec![sym, "--coverage"]),
+        ("dump-dot", vec![sym, "--dump-dot", &dot]),
+        ("int-bits", vec![sym, "--int-bits", "32"]),
+        ("dfid", vec![sym, "--dfid", "5"]),
+        ("checkpoint", vec![sym, "--checkpoint", &ck]),
+        ("continue", vec![sym, "--continue"]),
+        ("skip-liveness", vec![live, "--skip-liveness"]),
+        ("PrintT", vec!["specs/regress/RuntimePrintPruned.tla"]),
+    ];
+    for (what, args) in cases {
+        let out = run(&[
+            &["check"][..],
+            &args,
+            &["--cpu", "--cpu-backend", "auto", "--json"],
+        ]
+        .concat());
+        let v = json(&out);
+        assert_eq!(v["cpu_backend"], "jit", "{what}: {v}");
+    }
+}
+
+/// A pruned state's sequence of variable-domain maps prints as TLC prints it (`java tlc2.TLC
+/// -workers 1`) on both CPU backends, where the JIT once printed no trace at all
+#[test]
+fn a_pruned_sequence_of_maps_prints_in_its_trace() {
+    for backend in ["jit", "rustc"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/PrunedSeqMaps.tla",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+        let states: Vec<&str> = v["trace"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{backend}: a trace: {v}"))
+            .iter()
+            .map(|t| t["tla"]["s"].as_str().expect("s"))
+            .collect();
+        assert_eq!(
+            states,
+            ["<<>>", "<<[a |-> 0]>>", "<<[a |-> 0], [a |-> 1, b |-> 1]>>"],
+            "{backend}: {v}"
+        );
+        assert_eq!(v["trace"][2]["pruned"], true, "{backend}: {v}");
+    }
+}
+
 /// TLCGet, TLCSet, Print and PrintT run as the CPU explores states, printing what TLC prints
 /// (`java tlc2.TLC -workers 1` on each fixture) in its order and with its counts
 mod runtime_builtins {
@@ -9352,12 +9551,12 @@ mod runtime_builtins {
             );
 
             let (out, v) = check("RuntimeErrorPrint", &args);
-            assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
+            assert_eq!(out.status.code(), Some(14), "{backend}: {v}");
             assert_eq!(prints(&v), ["<<\"n\", 0>>", "<<\"n\", 1>>"], "{backend}");
 
             // naming the failing action reads TLCGet("level") at the failing state's level
             let (out, v) = check("RuntimeErrorLevel", &args);
-            assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
+            assert_eq!(out.status.code(), Some(14), "{backend}: {v}");
             assert_eq!(
                 steps(&v),
                 [("Initial predicate", 0), ("Next", 1)],
@@ -9405,10 +9604,6 @@ mod runtime_builtins {
                 "RuntimeActionConstraintSet",
                 "only on a successor the CONSTRAINT keeps",
             ),
-            (
-                "RuntimeConstraintPrunedCheck",
-                "may fail on a successor it prunes",
-            ),
         ] {
             let path = format!("cli/tests/specs/{spec}.tla");
             let out = run(&["check", path.as_str(), "--cpu", "--json"]);
@@ -9416,6 +9611,59 @@ mod runtime_builtins {
             assert_eq!(out.status.code(), Some(1), "{spec}: {v}");
             let msg = v["error"]["message"].as_str().expect("message");
             assert!(msg.contains(why), "{spec}: {v}");
+        }
+    }
+
+    /// A model whose Next prints checks the invariants on a successor the CONSTRAINT prunes,
+    /// as TLC does, without printing again (`java tlc2.TLC -workers 1` on each fixture)
+    #[test]
+    fn a_printing_next_checks_its_pruned_successors() {
+        let cases: [(&str, &[&str], &str); 2] = [
+            (
+                "RuntimePrintPruned",
+                &["<<\"step\", 0>>", "<<\"step\", 1>>"],
+                "x = 2",
+            ),
+            (
+                "RuntimePrintPrunedFamily",
+                &[
+                    "<<\"step\", 0, 1>>",
+                    "<<\"step\", 0, 2>>",
+                    "<<\"step\", 1, 1>>",
+                    "<<\"step\", 1, 2>>",
+                ],
+                "x = 3",
+            ),
+        ];
+        // a CONSTRAINT that writes a register prunes x = 1, where TLC still checks Safe
+        for backend in BACKENDS {
+            let out = run(&[
+                "check",
+                "cli/tests/specs/RuntimeConstraintPrunedCheck.tla",
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Safe", "{backend}: {v}");
+            assert_eq!(v["trace"][1]["tla"]["x"], "1", "{backend}: {v}");
+        }
+        for (spec, printed, last) in cases {
+            for backend in BACKENDS {
+                let (out, v) = check(spec, &["--cpu", "--cpu-backend", backend]);
+                assert_eq!(out.status.code(), Some(12), "{spec} {backend}: {v}");
+                assert_eq!(v["violation"]["property"], "Inv", "{spec} {backend}: {v}");
+                assert_eq!(prints(&v), printed, "{spec} {backend}: {v}");
+                let trace = v["trace"].as_array().expect("trace");
+                assert_eq!(trace.len(), 3, "{spec} {backend}: {v}");
+                assert_eq!(
+                    format!("x = {}", trace[2]["tla"]["x"].as_str().expect("x")),
+                    last,
+                    "{spec} {backend}: {v}"
+                );
+            }
         }
     }
 

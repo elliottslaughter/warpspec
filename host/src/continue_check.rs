@@ -16,7 +16,7 @@ use color_eyre::eyre::Result;
 use serde_json::{Value, json};
 
 use super::{ERR_TABLE_FULL, Totals, check_err};
-use crate::generated::{FpTable, GenSink, InvFailure, PrunedFail, Spec, TraceArgs, par_over, summary};
+use crate::generated::{FpTable, GenSink, InitStop, InvFailure, PrunedFail, Spec, TraceArgs, par_over_at, summary};
 use crate::trace::{self, PrunedChecks, Target};
 
 /// One kind of failure the search notes
@@ -47,6 +47,10 @@ struct Seen {
     states: u64,
     /// The least depth of one, counting an initial state as 1 as TLC counts a trace's states
     depth: u64,
+    /// Where the search first met one: the level it expanded, 0 for the initial states, and
+    /// the place in that level of the state it expanded, which orders failures in one level as
+    /// a search by one worker meets them
+    first: (u64, u64),
 }
 
 /// The failures one worker saw
@@ -54,17 +58,19 @@ struct Seen {
 struct Found(BTreeMap<Failure, Seen>);
 
 impl Found {
-    fn note(&mut self, f: Failure, depth: u64) {
-        let s = self.0.entry(f).or_insert(Seen { states: 0, depth });
+    fn note(&mut self, f: Failure, depth: u64, at: (u64, u64)) {
+        let s = self.0.entry(f).or_insert(Seen { states: 0, depth, first: at });
         s.states += 1;
         s.depth = s.depth.min(depth);
+        s.first = s.first.min(at);
     }
 
     fn merge(&mut self, other: Found) {
         for (f, o) in other.0 {
-            let s = self.0.entry(f).or_insert(Seen { states: 0, depth: o.depth });
+            let s = self.0.entry(f).or_insert(Seen { states: 0, ..o });
             s.states += o.states;
             s.depth = s.depth.min(o.depth);
+            s.first = s.first.min(o.first);
         }
     }
 }
@@ -82,12 +88,14 @@ struct Sink<'a, P: Spec> {
     depth: u64,
     /// Whether the state being expanded produced a successor outside the encoding
     overflowed: bool,
+    /// The level being expanded and the place in it of the state being expanded
+    at: (u64, u64),
     found: Found,
 }
 
 impl<'a, P: Spec> Sink<'a, P> {
     fn new(table: &'a FpTable, depth: u64) -> Self {
-        Self { table, next: Vec::new(), gen_all: 0, gen_in: 0, added: 0, full: false, depth, overflowed: false, found: Found::default() }
+        Self { table, next: Vec::new(), gen_all: 0, gen_in: 0, added: 0, full: false, depth, overflowed: false, at: (0, 0), found: Found::default() }
     }
 }
 
@@ -105,12 +113,13 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
                 // TLC's -continue checks every invariant on an initial state, and only up to the
                 // first that fails on a successor
                 if self.depth == 1 {
-                    let (found, depth) = (&mut self.found, self.depth);
-                    P::invariant_failures(s, &mut |code| found.note(Failure::Invariant(code), depth));
+                    // the initial states are checked in the order Init gives them
+                    let (found, depth, at) = (&mut self.found, self.depth, (0, self.added - 1));
+                    P::invariant_failures(s, &mut |code| found.note(Failure::Invariant(code), depth, at));
                 } else {
                     let code = P::invariants_hold(s);
                     if code != 0 {
-                        self.found.note(Failure::Invariant(code), self.depth);
+                        self.found.note(Failure::Invariant(code), self.depth, self.at);
                     }
                 }
 
@@ -129,7 +138,7 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
     // generated, as TLC checks it then; a sequence cut short there leaves the encoding
     fn pruned(&mut self, code: u32) {
         match PrunedFail::parse::<P>(code) {
-            PrunedFail::Invariant(c) => self.found.note(Failure::Invariant(c), self.depth),
+            PrunedFail::Invariant(c) => self.found.note(Failure::Invariant(c), self.depth, self.at),
             PrunedFail::Truncated => self.overflowed = true,
             PrunedFail::Property { .. } => {}
         }
@@ -177,7 +186,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
     // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
     for &code in P::meta().init_pruned {
         if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
-            seed.found.note(Failure::Invariant(c), 1);
+            seed.found.note(Failure::Invariant(c), 1, (0, u64::MAX));
         }
     }
 
@@ -186,7 +195,13 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
     tot.gen_in += seed.gen_in;
     tot.distinct += seed.added;
     let mut found = seed.found;
-    let mut cur: Vec<Vec<P::St>> = vec![seed.next];
+    // a later branch of Init that raises stops TLC once the states before it are checked,
+    // after the violations they report
+    let init_error = match P::meta().init_error {
+        Some(InitStop::Eval(m)) => Some(m),
+        Some(InitStop::View) | None => None,
+    };
+    let mut cur: Vec<Vec<P::St>> = if init_error.is_some() { Vec::new() } else { vec![seed.next] };
     loop {
         let width: usize = cur.iter().map(Vec::len).sum();
         if width == 0 {
@@ -198,14 +213,15 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
         tot.widest = tot.widest.max(width as u64);
         crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width as u64);
         let depth = tot.depth;
-        let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
+        let sinks = par_over_at(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, i, s| {
             sink.overflowed = false;
+            sink.at = (depth, i as u64);
             if P::successors(s, inline, sink) == 0 && deadlock {
-                sink.found.note(Failure::Deadlock, depth);
+                sink.found.note(Failure::Deadlock, depth, sink.at);
             }
 
             if sink.overflowed {
-                sink.found.note(Failure::Overflow, depth);
+                sink.found.note(Failure::Overflow, depth, sink.at);
             }
         });
 
@@ -233,6 +249,10 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
     let mut out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "slots": slots, "alloc_s": alloc_s, "inline": inline, "continue": true}));
     out["status"] = json!(if kinds.is_empty() { "ok" } else { "violations" });
     out["violations"] = Value::Array(violations);
+    if let Some(m) = init_error {
+        out["status"] = json!("violations");
+        out["init_error"] = json!(m);
+    }
     Ok(out)
 }
 
@@ -263,6 +283,7 @@ fn kinds<P: Spec>(found: Found) -> Result<Vec<Kind>> {
                 k.failures.push(f);
                 k.seen.states += seen.states;
                 k.seen.depth = k.seen.depth.min(seen.depth);
+                k.seen.first = k.seen.first.min(seen.first);
             }
             None => kinds.push(Kind { inv, failures: vec![f], seen }),
         }
@@ -298,10 +319,13 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
             (Err(_), Ok(_)) => p,
             _ => best,
         });
-        let mut v = json!({"kind": kind, "name": name, "states": k.seen.states, "depth": k.seen.depth, "trace": null, "text": null});
+        let mut v = json!({"kind": kind, "name": name, "states": k.seen.states, "depth": k.seen.depth, "first": [k.seen.first.0, k.seen.first.1], "trace": null, "text": null});
         match path.map(|p| p.and_then(|p| trace::render::<P>(&p, k.inv))) {
             Some(Ok(r)) => {
                 eprint!("{}", r.text);
+                // what the trace leads to, which tells a false Assert computing a successor
+                // from an overflow
+                v["violation"] = r.json["violation"].clone();
                 v["trace"] = r.json["trace"].clone();
                 v["text"] = json!(r.text);
             }
@@ -311,6 +335,15 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
                 v["trace_error"] = json!(e.to_string());
             }
             None => {}
+        }
+        // a successor overflow with no trace to name it still tells a false Assert or an
+        // evaluation error apart, which picks TLC's exit code
+        if kind == "encoding_overflow"
+            && name.is_none()
+            && v["violation"].is_null()
+            && let Some(f) = crate::generated::exploring_again::<P, _>(threads, trace::overflow_fault::<P>)
+        {
+            v["violation"] = json!({"kind": f.kind(), "name": null});
         }
 
         out.push(v);

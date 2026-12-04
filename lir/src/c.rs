@@ -193,6 +193,9 @@ pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
     emit_text(m, cxx).map_err(|why| Blocker::construct(d.backend(), why))
 }
 
+/// The model's functions only the CPU runner's traces call, left out of the kernels
+const CPU_TRACE_FNS: &[&str] = &["fault", "live_step_fault"];
+
 fn emit_text(m: &Module, d: Cxx) -> R<String> {
     let mut e = Emitter {
         d,
@@ -205,7 +208,11 @@ fn emit_text(m: &Module, d: Cxx) -> R<String> {
     }
     let mut protos = String::new();
     let mut fns = String::new();
-    for f in m.all_funcs() {
+    // the faults a counterexample trace on the CPU tells apart, which no kernel calls
+    for f in m
+        .all_funcs()
+        .filter(|f| !CPU_TRACE_FNS.contains(&f.name.as_str()))
+    {
         let head = e.head(f).map_err(|err| format!("{}: {err}", f.name))?;
         writeln!(protos, "{head};").unwrap();
         let body = FnEmitter::new(&mut e, m, f)

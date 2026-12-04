@@ -49,7 +49,7 @@ struct JitModel {
     _compiled: CompiledModel,
     /// The liveness atoms, for a model whose PROPERTIES need the pass
     live: Option<(LiveStateFn, LiveStepFn)>,
-    /// Keeps `live` valid
+    /// Keeps `live` valid, and tells apart the errors of the `[][A]_v` conjuncts
     _live: Option<LiveModel>,
     /// For `traced_successors`, compiled the first time a trace asks
     module: Module,
@@ -320,6 +320,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         liveness,
     }));
     let pruned_checks = module.meta.pruned_checks;
+    let init_error = leak_str(&module.meta.init_error);
     let init_codes = leak_u32s(&module.meta.init_pruned);
     let jit: &'static JitModel = Box::leak(Box::new(JitModel {
         words: meta.words,
@@ -348,6 +349,9 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         live_state: jit.live.is_some().then_some(live_state as LiveStateAbi),
         live_step: jit.live.is_some().then_some(live_step as LiveStepAbi),
         overflow_slot: Some(overflow_slot),
+        overflow_fault: Some(overflow_fault),
+        action_fault: jit.live.is_some().then_some(action_fault as ActionFaultAbi),
+        init_error,
         runtime: match &meta.runtime {
             Some(rt) => Box::leak(Box::new(ModelRuntime {
                 install: Some(rt_install),
@@ -701,6 +705,17 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     slot.map_or(0, |k| k + 1)
 }
 
+unsafe extern "C" fn overflow_fault(ctx: *mut c_void, s: *const u64) -> u32 {
+    let m = model(ctx);
+    // without `fault` the overflow's kind goes untold, as the ABI allows
+    let Some(traced) = traced(m) else {
+        return 0;
+    };
+    // SAFETY: the ABI passes one state
+    let st = unsafe { state(m, s) };
+    traced.overflow_fault(st).unwrap_or(0)
+}
+
 unsafe extern "C" fn traced_pruned(
     ctx: *mut c_void,
     s: *const u64,
@@ -826,6 +841,18 @@ unsafe extern "C" fn live_step(
         .expect("the table has live_step only with the atoms");
     // SAFETY: the ABI passes two states and the words of every step atom's bit
     unsafe { step(s, t, real, out) }
+}
+
+type ActionFaultAbi = unsafe extern "C" fn(*mut c_void, *const u64, *const u64) -> u32;
+
+unsafe extern "C" fn action_fault(ctx: *mut c_void, s: *const u64, t: *const u64) -> u32 {
+    let m = model(ctx);
+    let Some(live) = m._live.as_ref() else {
+        return 0;
+    };
+    // SAFETY: the ABI passes two states of the model's width
+    let (s, t) = unsafe { (state(m, s), state(m, t)) };
+    live.step_fault(s, t)
 }
 
 unsafe extern "C" fn invariants_hold(ctx: *mut c_void, s: *const u64) -> u32 {

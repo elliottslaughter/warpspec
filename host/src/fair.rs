@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::fairstep::{At, Desc, Flags, LiveModel, Need, PrunedCodes, Rec, Sweep, Tally, ctl};
 use crate::generated::{
-    GenSink, LiveCheck, PrunedFail, Spec, check, first_failure, init_pruned_inv, mask_deadlock, summary,
+    Fault, GenSink, LiveCheck, PrunedFail, Spec, check, first_failure, init_pruned_inv, mask_deadlock, summary,
 };
 use crate::trace::PrunedChecks;
 use crate::{ERR_ENCODING, Totals};
@@ -332,7 +332,7 @@ fn atom_error<P: Spec>(base: usize, code: u64, initial: bool) -> Result<()> {
             .get(base + code as usize - 1)
             .copied()
             .unwrap_or("?");
-        let init_pred = P::meta().live.init.iter().any(|&(_, a)| base == 0 && u64::from(a) + 1 == u64::from(code));
+        let init_pred = P::meta().live.init.iter().any(|&(_, a)| base == 0 && u64::from(a) + 1 == code);
         let on = if initial && init_pred { crate::generated::INIT_SUFFIX } else { "" };
         bail!("checker error: error evaluating liveness atom {name}{on}");
     }
@@ -346,6 +346,8 @@ fn atom_error<P: Spec>(base: usize, code: u64, initial: bool) -> Result<()> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Firsts {
     action: Option<(usize, bool)>,
+    /// What the conjunct `action` errs on raised, as `Spec::step_fault` tells it
+    action_fault: Option<Fault>,
     step: u64,
     state: u64,
 }
@@ -379,6 +381,9 @@ impl<P: Spec> FirstSink<'_, P> {
                     None
                 }
             });
+            if matches!(self.f.action, Some((_, false))) {
+                self.f.action_fault = Fault::from_code(P::step_fault(&self.cur, t));
+            }
         }
     }
 }
@@ -401,10 +406,10 @@ impl<P: Spec> GenSink<P::St> for FirstSink<'_, P> {
         if self.checks == PrunedChecks::Unchecked {
             return;
         }
-        if let PrunedFail::Property { k, error } = PrunedFail::parse::<P>(code)
+        if let PrunedFail::Property { k, error, .. } = PrunedFail::parse::<P>(code)
             && self.f.action.is_none()
         {
-            self.f.action = Some((k, !error));
+            self.f.action = Some((k, error.is_none()));
         }
     }
 }
@@ -529,9 +534,11 @@ pub fn run<P: Spec, D: Dev>(
     let pruned = if init_pruned.is_empty() { 0 } else { init_pruned_inv::<P>() };
     let err = if pruned != 0 { c[ctl::ERR] | crate::fairstep::ERR_INVARIANT } else { c[ctl::ERR] };
     check::<P>(mask_deadlock(err, deadlock), first_failure(inv_code(c[ctl::INV]), pruned))?;
-    if c[ctl::STATE_ERR] != ctl::NONE {
-        atom_error::<P>(0, firsts::<P>(0, checks).state, true)?;
-    }
+    let (pred_err, atom_err) = match c[ctl::STATE_ERR] {
+        ctl::NONE => (0, 0),
+        _ => crate::liveness::init_atom_errors::<P>(firsts::<P>(0, checks).state),
+    };
+    atom_error::<P>(0, pred_err, true)?;
     tot.distinct = c[ctl::STATES];
     let report = |tot: &Totals, status: Value, edges: u64, live: Option<(f64, f64, u64, Value)>| {
         let mut extra = json!({"device": device, "liveness": {"engine": "coloring", "states": tot.distinct, "edges": edges, "checks": P::meta().live.checks.len(), "fairness": P::meta().live.fair.len()}});
@@ -571,6 +578,10 @@ pub fn run<P: Spec, D: Dev>(
             return Ok(report(&tot, violation("initial", P::meta().live.init[k].0), 0, None));
         }
     }
+    // where TLC stops computing the initial states, once their invariants and properties are
+    // checked, before it evaluates any other atom on them
+    crate::generated::init_error::<P>()?;
+    atom_error::<P>(0, atom_err, true)?;
 
     let mut lo = 0;
     let mut c = c;
@@ -604,6 +615,19 @@ pub fn run<P: Spec, D: Dev>(
                     ));
                 }
                 Some((k, false)) => {
+                    // an error TLC raises too, as the Tarjan pass reports it; a check the
+                    // encoding failed stops the run as an atom that could not be evaluated
+                    let raised = match f.action_fault {
+                        Some(Fault::Assert) => Some("assert"),
+                        Some(Fault::Eval) => Some("error"),
+                        Some(Fault::Overflow) | None => None,
+                    };
+                    if let Some(raised) = raised {
+                        let property = P::meta().live.action[k].0;
+                        let mut v = json!({"status": "property_error", "kind": "action", "property": property, "raised": raised});
+                        v["violation"] = json!({"kind": "action property error", "name": property});
+                        return Ok(report(&tot, v, c[ctl::EDGES], None));
+                    }
                     atom_error::<P>(P::meta().live.state_atoms, u64::from(P::meta().live.action[k].1) + 1, false)?;
                 }
                 None => {}
@@ -1828,6 +1852,7 @@ mod tests {
             firsts::<live_action_order::Params>(1, PrunedChecks::Checked),
             Firsts {
                 action: Some((1, true)),
+                action_fault: None,
                 step: 0,
                 state: 0
             }

@@ -368,6 +368,8 @@ impl<P: Spec> Search<P> {
 /// `deadlock`, a deadlock stops the run as `Stopped`, with its counterexample from the stack
 /// unless `trace` is off
 pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool, deadlock: bool) -> Result<Value> {
+    // TLC's depth-first search computes all of Init before it checks a state
+    crate::generated::init_eval_error::<P>()?;
     let start = Instant::now();
     let mut search = Search::<P>::new(inline, deadlock);
     let run = search.run(max_depth);
@@ -422,8 +424,13 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
         _ => None,
     };
 
+    // how the overflowing successor failed, which a rendered trace names on its own
+    let fault = match (cause, &end) {
+        (Cause::Overflow, End::Kept) if !trace => trace::behavior_fault::<P>(&states),
+        _ => None,
+    };
     let initial = matches!(cause, Cause::Invariant { code, failure: InvFailure::EvalError(_) } if crate::generated::fails_initially::<P>(1, code));
-    let mut stop = Stopped { cause, other: 0, trace: None, summary: Some(counted), initial };
+    let mut stop = Stopped { cause, other: 0, trace: None, fault, summary: Some(counted), initial };
     if trace {
         let path = match end {
             End::Kept => trace::path_through::<P>(target, states, None),
@@ -550,9 +557,9 @@ mod tests {
         let stop = stopped::<trace_overflow::Params>(10);
         assert_eq!(stop.cause, Cause::Overflow);
         let r = stop.trace.as_ref().expect("a trace");
-        assert_eq!(r.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(r.json["violation"], json!({"kind": "evaluation error", "name": "Div"}));
         assert_eq!(trace_states(&stop), vec![json!({"x": 0}), json!({"x": 1}), json!({"x": 2})]);
-        assert!(r.text.starts_with("Error: Encoding overflow computing a successor of state 3 with action Div.\n"), "{}", r.text);
+        assert!(r.text.starts_with("Error: Evaluating action Div failed computing a successor of state 3.\n"), "{}", r.text);
     }
 
     #[test]

@@ -410,6 +410,8 @@ pub enum Verdict {
     Stopped(Stop),
     /// Evaluating the liveness atom of this label raised an error
     AtomError(String),
+    /// Evaluating this `[][A]_v` conjunct on a step raised an error
+    ActionError(String),
     /// A property conjunct failed outside a liveness check
     PropertyViolated {
         kind: PropertyKind,
@@ -1056,14 +1058,14 @@ fn record<D: Device>(run: &mut Run<D>, tot: &mut Totals, deadlock: bool) -> R<Op
                 return Ok(Some(unordered(step(a), step(b))));
             }
             let key = a - 1;
-            let (name, at) = &live.action[(key / 2) as usize];
+            let (name, _) = &live.action[(key / 2) as usize];
             return Ok(Some(if key % 2 == 0 {
                 Verdict::PropertyViolated {
                     kind: PropertyKind::Action,
                     property: name.clone(),
                 }
             } else {
-                atom(live.state_atoms, u64::from(at + 1))
+                Verdict::ActionError(name.clone())
             }));
         }
         for (kind, base) in [(1, live.state_atoms), (2, 0)] {

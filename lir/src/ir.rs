@@ -884,6 +884,10 @@ pub struct Meta {
     pub runtime: bool,
     /// Whether the search must run on one worker, as the model writes TLC's registers
     pub one_worker: bool,
+    /// TLC's error the branch of Init after the last of `init` raises, which stops the run once
+    /// those states are checked, or empty where none does
+    #[serde(default)]
+    pub init_error: String,
 }
 
 /// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it

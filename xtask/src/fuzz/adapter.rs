@@ -46,15 +46,15 @@ pub enum Outcome {
     /// A violation TLC reports with a counterexample: an assumption (10), a deadlock (11), a
     /// safety (12) or a liveness (13) violation
     Counterexample { exit: TlcViolation, what: String },
-    /// An error TLC reports as a failed evaluation (75 to 77): an invariant whose evaluation
-    /// failed, or the cfg's VIEW on an initial state
+    /// An error TLC reports as a failed evaluation, with TLC's exit code: a false `Assert` (14),
+    /// an action whose evaluation failed or the cfg's VIEW on an initial state (75), an
+    /// invariant whose evaluation failed (76), or a `[][A]_v` property's other error (255)
     EvalError { exit: u8, message: String },
     /// A spec SANY rejects (150) or a cfg TLC rejects (151), with TLC's exit code
     Rejected { exit: u8, message: String },
-    /// warpspec's `encoding_overflow`: a successor value outside the state encoding, or an
-    /// action whose evaluation failed, which warpspec does not tell apart. Also a generation
-    /// stop on an initial value outside the encoding, the same stop in the first state. It
-    /// is no verdict TLC could match, so it stays out of FuzzTLA's comparison
+    /// warpspec's `encoding_overflow`: a successor value outside the state encoding. Also a
+    /// generation stop on an initial value outside the encoding, the same stop in the first
+    /// state. It is no verdict TLC could match, so it stays out of FuzzTLA's comparison
     EncodingStop { message: String },
     /// warpspec declined the spec: a construct it does not support, or a full table
     Refused { reason: Refusal, message: String },

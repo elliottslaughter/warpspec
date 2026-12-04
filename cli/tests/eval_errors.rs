@@ -1,0 +1,255 @@
+//! Errors TLC raises evaluating a spec, told apart from a value outside the state encoding: a
+//! false Assert computing a successor or in a `[][A]_v` conjunct (TLC's exit 14), an error
+//! computing an initial state (75) and any other error in a `[][A]_v` conjunct (255), each
+//! with its own JSON kind, message and trace, and none with the overflow's `--int-bits` hint
+
+#[path = "support/harness.rs"]
+mod harness;
+
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+use harness::{cache_dir, generator, json, repo, run, stdout};
+
+const ERRORS: &str = "cli/tests/specs/tlc/Errors.tla";
+
+fn check(cfg: &str) -> (Output, Value) {
+    let cfg = format!("cli/tests/specs/tlc/{cfg}");
+    let out = run(&["check", ERRORS, &cfg, "--cpu", "--json"]);
+    let v = json(&out);
+    (out, v)
+}
+
+/// The values of `x` along the report's trace
+fn xs(v: &Value) -> Vec<i64> {
+    v["trace"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a trace: {v}"))
+        .iter()
+        .map(|s| s["vars"]["x"].as_i64().expect("x"))
+        .collect()
+}
+
+#[test]
+fn a_false_assert_in_next_is_no_encoding_overflow() {
+    let (out, v) = check("ErrorsNextAssert.cfg");
+    assert_eq!(out.status.code(), Some(14), "{v}");
+    assert_eq!(v["exit_code"], 14);
+    assert_eq!(v["error"]["kind"], "assert", "{v}");
+    assert_eq!(v["error"]["action"], "NextAssert", "{v}");
+    assert_eq!(v["error"]["hint"], Value::Null, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "Error: The first argument of Assert evaluated to FALSE computing a successor with action NextAssert."
+    );
+    // TLC's behavior up to the state whose successor fails the Assert
+    assert_eq!(xs(&v), [0, 1, 2]);
+    assert!(!v.to_string().contains("--int-bits"), "{v}");
+}
+
+/// The runner names how a successor failed whether or not it prints the trace that leads to it
+#[test]
+fn trace_settings_leave_the_failure_as_it_is() {
+    for flags in [
+        &["--no-trace"][..],
+        &["--trace-limit", "1"],
+        &["--no-trace", "--tlc-ints"],
+        // the other searches name the failure without a trace too
+        &["--no-trace", "--dfid", "5"],
+        &["--no-trace", "--simulate", "--seed", "1"],
+        &["--no-trace", "--continue"],
+        &["--continue", "--trace-limit", "1"],
+    ] {
+        for backend in ["jit", "rustc"] {
+            let out = run(&[
+                &[
+                    "check",
+                    ERRORS,
+                    "cli/tests/specs/tlc/ErrorsNextAssert.cfg",
+                    "--cpu",
+                    "--cpu-backend",
+                    backend,
+                    "--json",
+                ][..],
+                flags,
+            ]
+            .concat());
+            let v = json(&out);
+            let at = format!("{flags:?} {backend}");
+            assert_eq!(out.status.code(), Some(14), "{at}: {v}");
+            assert_eq!(v["error"]["kind"], "assert", "{at}: {v}");
+            assert_eq!(v["error"]["hint"], Value::Null, "{at}: {v}");
+        }
+    }
+}
+
+/// A false Assert keeps its kind wherever TLC evaluates it: on a step to a successor the
+/// CONSTRAINT prunes, before a later Append past a sequence's capacity, and in a CONSTRAINT or
+/// ACTION_CONSTRAINT, as TLC 2026.12.01 exits 14 for each
+#[test]
+fn an_assert_is_one_wherever_tlc_evaluates_it() {
+    let tlc = |f: &str| format!("cli/tests/specs/tlc/{f}");
+    for (spec, cfg, flags, kind) in [
+        ("PrunedAssert.tla", None, &[][..], "action_property_assert"),
+        // a simulation checks the step to the pruned successor as the search does
+        (
+            "PrunedAssert.tla",
+            None,
+            &["--simulate", "--seed", "1"],
+            "action_property_assert",
+        ),
+        (
+            "Errors.tla",
+            Some("ErrorsActionAssert.cfg"),
+            &["--simulate", "--seed", "1"],
+            "action_property_assert",
+        ),
+        // in a CONSTRAINT that runs TLC's operators as the CPU explores
+        ("RuntimeAssert.tla", None, &[], "assert"),
+        ("CutOrder.tla", None, &[], "assert"),
+        ("CutOrder.tla", None, &["--int-bits", "32"], "assert"),
+        (
+            "ConstraintAssert.tla",
+            Some("ConstraintAssertState.cfg"),
+            &[],
+            "assert",
+        ),
+        (
+            "ConstraintAssert.tla",
+            Some("ConstraintAssertStep.cfg"),
+            &[],
+            "assert",
+        ),
+    ] {
+        for backend in ["jit", "rustc"] {
+            let spec = tlc(spec);
+            let cfg = cfg.map(tlc);
+            let mut args = vec!["check", &spec];
+            args.extend(cfg.as_deref());
+            args.extend(["--cpu", "--cpu-backend", backend, "--json"]);
+            args.extend(flags);
+            let out = run(&args);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(14), "{args:?}: {v}");
+            assert_eq!(v["error"]["kind"], kind, "{args:?}: {v}");
+        }
+    }
+}
+
+#[test]
+fn an_encoding_overflow_keeps_its_hint() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/EncodingOverflow.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(75), "{v}");
+    assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
+    assert_eq!(v["error"]["action"], "Next", "{v}");
+    let hint = v["error"]["hint"].as_str().expect("a hint");
+    assert!(hint.contains("--int-bits"), "{hint}");
+    assert_eq!(xs(&v).last(), Some(&31), "{v}");
+}
+
+#[test]
+fn an_error_computing_an_initial_state_exits_75() {
+    for (cfg, why) in [
+        (
+            "ErrorsInitAssert.cfg",
+            "Error: Evaluating Init failed: the first argument of Assert evaluated to FALSE.",
+        ),
+        (
+            "ErrorsInitDiv.cfg",
+            "Error: Evaluating Init failed: integer overflow or division by zero in 1 \\div 0.",
+        ),
+    ] {
+        let (out, v) = check(cfg);
+        assert_eq!(out.status.code(), Some(75), "{cfg}: {v}");
+        assert_eq!(v["result"], "error", "{cfg}: {v}");
+        assert_eq!(v["error"]["kind"], "init_evaluation", "{cfg}: {v}");
+        assert_eq!(v["error"]["message"], why, "{cfg}: {v}");
+    }
+}
+
+#[test]
+fn an_action_property_error_stops_with_its_trace() {
+    // a false Assert on the step to x = 2: TLC's exit 14
+    let (out, v) = check("ErrorsActionAssert.cfg");
+    assert_eq!(out.status.code(), Some(14), "{v}");
+    assert_eq!(v["error"]["kind"], "action_property_assert", "{v}");
+    assert_eq!(v["error"]["property"], "ActAssert", "{v}");
+    assert_eq!(xs(&v), [0, 1, 2]);
+
+    // a division by zero on the step from x = 1: TLC's exit 255
+    let (out, v) = check("ErrorsActionDiv.cfg");
+    assert_eq!(out.status.code(), Some(255), "{v}");
+    assert_eq!(v["error"]["kind"], "action_property_evaluation", "{v}");
+    assert_eq!(v["error"]["property"], "ActDiv", "{v}");
+    assert_eq!(xs(&v), [0, 1, 2]);
+}
+
+#[test]
+fn tlc_frames_the_errors_with_tlcs_codes() {
+    let frame_of = |cfg: &str, spec: &str| {
+        // TLC's command line takes no --cache-dir, so the cache comes from the environment
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args(["tlc", "-tool", "-config", cfg, spec])
+            .env("WARPSPEC_GEN", generator())
+            .env("WARPSPEC_CACHE_DIR", cache_dir())
+            .env("WARPSPEC_NO_GPU", "1")
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec tlc");
+        stdout(&out)
+    };
+    let frame = |cfg: &str| frame_of(cfg, "cli/tests/specs/tlc/Errors");
+    // the behavior up to a step to a successor the CONSTRAINT prunes ends in that successor,
+    // as TLC prints it
+    let pruned = frame_of(
+        "cli/tests/specs/tlc/PrunedAssert.cfg",
+        "cli/tests/specs/tlc/PrunedAssert",
+    );
+    assert!(
+        pruned.contains(
+            "@!@!@STARTMSG 2121:1 @!@!@\nThe behavior up to this point is:\n@!@!@ENDMSG 2121 @!@!@"
+        ),
+        "{pruned}"
+    );
+    for (i, x) in [(1, 0), (2, 1), (3, 2)] {
+        let action = if i == 1 { "Initial predicate" } else { "Next" };
+        let state = format!("@!@!@STARTMSG 2217:4 @!@!@\n{i}: <{action}>\nx = {x}\n");
+        assert!(pruned.contains(&state), "{state:?} in:\n{pruned}");
+    }
+    // TLC's EC.TLC_VALUE_ASSERT_FAILED, then the behavior
+    let next = frame("ErrorsNextAssert.cfg");
+    assert!(
+        next.contains(
+            "@!@!@STARTMSG 2132:1 @!@!@\nThe first argument of Assert evaluated to FALSE"
+        ),
+        "{next}"
+    );
+    assert!(next.contains("@!@!@STARTMSG 2121:1 @!@!@"), "{next}");
+    // TLC's EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED
+    let action = frame("ErrorsActionAssert.cfg");
+    assert!(
+        action.contains("@!@!@STARTMSG 2113:1 @!@!@\nEvaluating action property ActAssert failed.\n@!@!@STARTMSG 2132:0 @!@!@\nThe first argument of Assert evaluated to FALSE.\n@!@!@ENDMSG 2132 @!@!@\n@!@!@ENDMSG 2113 @!@!@"),
+        "{action}"
+    );
+    assert!(action.contains("@!@!@STARTMSG 2121:1 @!@!@"), "{action}");
+    // the totals TLC closes with, as it ends with them after any error
+    for frame in [
+        "@!@!@STARTMSG 2190:0 @!@!@\nFinished computing initial states: 1 distinct state generated",
+        "@!@!@STARTMSG 2199:0 @!@!@\n3 states generated, 3 distinct states found, 0 states left on queue.",
+        "@!@!@STARTMSG 2194:0 @!@!@\nThe depth of the complete state graph search is 3.",
+    ] {
+        assert!(action.contains(frame), "{frame:?} in:\n{action}");
+    }
+    let div = frame("ErrorsActionDiv.cfg");
+    assert!(
+        div.contains("@!@!@STARTMSG 2199:0 @!@!@\n3 states generated, 3 distinct states found, 0 states left on queue."),
+        "{div}"
+    );
+}

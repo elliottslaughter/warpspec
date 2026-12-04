@@ -388,6 +388,10 @@ pub struct Live<'a> {
     pub assume: Vec<Tf>,
 }
 
+/// A step atom's statements over `s` and `t`, its value, and its checks, each with the kind of
+/// error its failure raises
+pub type StepAtom = (Vec<String>, String, Vec<(String, Kind)>);
+
 /// The lowered liveness section of a model
 #[derive(Default)]
 pub struct LiveCode {
@@ -395,8 +399,8 @@ pub struct LiveCode {
     pub state_stmts: Vec<String>,
     /// each state atom's value and the checks that must hold for it to be defined
     pub state: Vec<(String, Vec<String>)>,
-    /// each step atom's statements over `s` and `t`, value and checks
-    pub step: Vec<(Vec<String>, String, Vec<String>)>,
+    /// each step atom
+    pub step: Vec<StepAtom>,
     /// labels of the state atoms, then the step atoms
     pub names: Vec<String>,
     pub fair: Vec<Fair>,
@@ -448,7 +452,7 @@ pub fn implied_step<'a>(
     base: Cx,
     out: &mut Cx,
     seen: &mut std::collections::HashSet<String>,
-) -> R<(String, Vec<String>)> {
+) -> R<(String, Vec<(String, Kind)>)> {
     match at.kind {
         AtomKind::Implied(v) => action(g, at, v, base, Form::Implied, out, seen),
         _ => Err(format!("{}: not a [][A]_v conjunct", at.label)),
@@ -457,8 +461,9 @@ pub fn implied_step<'a>(
 
 /// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
 /// go to `out` (`seen` holds those already there), and it returns the value and the checks
-/// that must hold for it to be defined. A branch's checks apply only where no earlier branch
-/// witnessed A, as TLC's search stops at the first witness
+/// that must hold for it to be defined, each with the kind of error its failure raises. A
+/// branch's checks apply only where no earlier branch witnessed A, as TLC's search stops at
+/// the first witness
 fn action<'a>(
     g: &Gen<'a>,
     at: &Atom<'a>,
@@ -467,7 +472,7 @@ fn action<'a>(
     form: Form,
     out: &mut Cx,
     seen: &mut std::collections::HashSet<String>,
-) -> R<(String, Vec<String>)> {
+) -> R<(String, Vec<(String, Kind)>)> {
     let unch = leak(Ast::Unchanged(Box::new(v.clone())));
     let mut merge = |out: &mut Cx, stmts: &[String]| {
         for st in stmts {
@@ -490,7 +495,7 @@ fn action<'a>(
             b.checks
                 .iter()
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
-                .map(|(ok, _)| format!("({ok})")),
+                .map(|(ok, k)| (format!("({ok})"), *k)),
         );
         moved = g.not(out, same.clone())?;
         if form == Form::Box {
@@ -510,7 +515,7 @@ fn action<'a>(
                 Ok(same) => changed = Some(g.not(&mut b, same)?),
                 // a branch that raises an error wherever its guards hold, such as a CASE with
                 // no arm true, never builds a step, so its subscript is never compared
-                Err(_) if b.checks[..n].iter().any(|(_, k)| *k == Kind::Error) => {
+                Err(_) if b.checks[..n].iter().any(|(_, k)| k.raises()) => {
                     b.checks.truncate(n);
                     b.err_at.truncate(ne);
                     error_only = true;
@@ -532,7 +537,7 @@ fn action<'a>(
         oks.extend(
             g.witness_checks(out, &b, &gd, &open)?
                 .into_iter()
-                .map(|(c, _)| format!("({c})")),
+                .map(|(c, k)| (format!("({c})"), k)),
         );
         if error_only {
             continue;
@@ -555,7 +560,7 @@ fn action<'a>(
             b.checks
                 .iter()
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
-                .map(|(ok, _)| format!("(!({open}) || ({ok}))")),
+                .map(|(ok, k)| (format!("(!({open}) || ({ok}))"), *k)),
         );
         acc = g.or(out, acc, same)?;
     }
@@ -1017,6 +1022,7 @@ impl<'a> Live<'a> {
                         seen.insert(st.clone());
                     }
                     action(g, at, v, base, Form::Enabled, &mut cx, &mut seen)
+                        .map(|(h, oks)| (h, oks.into_iter().map(|(c, _)| c).collect()))
                 }
                 _ => unreachable!("a step atom among the state atoms"),
             };
@@ -1063,7 +1069,7 @@ impl<'a> Live<'a> {
         let st_fold = fold(&state);
         let sp_vals: Vec<(String, Vec<String>)> = step
             .iter()
-            .map(|(_, h, o)| (h.clone(), o.clone()))
+            .map(|(_, h, o)| (h.clone(), o.iter().map(|(c, _)| c.clone()).collect()))
             .collect();
         let sp_fold = fold(&sp_vals);
         // identity numbering for now; the used atoms are compacted below

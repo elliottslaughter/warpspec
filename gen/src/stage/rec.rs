@@ -247,7 +247,7 @@ struct Step {
     stop: String,
     /// each component's next value
     next: Vec<V>,
-    /// for each kind of check the step raised, whether one failed
+    /// each check the step raised, in the order TLC evaluates them, with whether it failed
     fails: Vec<(Kind, String)>,
     /// the next state's words
     words: Vec<String>,
@@ -344,10 +344,11 @@ impl Outer {
     }
 }
 
-/// The check kinds a loop's flag word holds, by bit
-const FLAG_KINDS: [Kind; 3] = [Kind::Error, Kind::Overflow, Kind::Constrained];
+/// The check kinds a loop's flag word holds, by bit; a false Assert keeps its own, so the run
+/// reports TLC's exit for it rather than another error's
+const FLAG_KINDS: [Kind; 4] = [Kind::Error, Kind::Overflow, Kind::Constrained, Kind::Assert];
 /// The flag bit set when the loop runs past `MAX_ITERS`
-const DEEP_BIT: u32 = 3;
+const DEEP_BIT: u32 = 4;
 
 /// Moves every leaf id of `l` past the state's, so a value read from the state is never
 /// taken for one already stored in the loop's words
@@ -750,19 +751,11 @@ impl<'a> Gen<'a> {
             }
             words = Self::rec_words(lay.words, &out);
         }
-        let mut fails = Vec::new();
-        for kind in FLAG_KINDS {
-            let bad: Vec<V> = cx
-                .checks
-                .iter()
-                .filter(|(_, k)| *k == kind)
-                .map(|(code, _)| V::B(format!("!({code})")))
-                .collect();
-            if !bad.is_empty() {
-                let any = self.any(cx, bad)?;
-                fails.push((kind, bv(&any)?));
-            }
-        }
+        let fails = cx
+            .checks
+            .iter()
+            .map(|(code, kind)| (*kind, format!("!({code})")))
+            .collect();
         Ok(Some((stop_code, next, fails, words)))
     }
 
@@ -832,10 +825,15 @@ impl<'a> Gen<'a> {
             let n = self.fresh_n();
             let (fl, it) = (format!("rf{n}"), format!("ri{n}"));
             let res = format!("v{}", self.fresh_n());
+            // only the first check that fails sets its bit, so an Assert TLC meets before
+            // an error is the one reported, whichever kind comes first in the flag word
             let mut flags = String::new();
             for (kind, f) in &step.fails {
                 let bit = FLAG_KINDS.iter().position(|k| k == kind).unwrap();
-                flags.push_str(&format!("{fl} |= ({f} as u64) << {bit}; "));
+                flags.push_str(&format!("if {f} {{ {fl} |= 1 << {bit}; }} else "));
+            }
+            if !flags.is_empty() {
+                flags.push_str("{} ");
             }
             let words = |ws: &[String]| ws.join(", ");
             let outs: Vec<String> = (0..w)
@@ -864,9 +862,10 @@ impl<'a> Gen<'a> {
             cx.stmts
                 .push(format!("let {res}: [u64; {}] = {rhs};", w + 1));
             let fword = format!("{res}[{w}]");
-            for (kind, _) in &step.fails {
-                let bit = FLAG_KINDS.iter().position(|k| k == kind).unwrap();
-                self.check(cx, format!("(({fword} >> {bit}) & 1) == 0"), *kind);
+            for (bit, kind) in FLAG_KINDS.iter().enumerate() {
+                if step.fails.iter().any(|(k, _)| k == kind) {
+                    self.check(cx, format!("(({fword} >> {bit}) & 1) == 0"), *kind);
+                }
             }
             self.check(
                 cx,

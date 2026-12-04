@@ -34,7 +34,21 @@ fn int_code(v: &V) -> String {
 pub const CDOT: &str = "\\cdot";
 
 impl<'a> Gen<'a> {
-    fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
+    /// Records the action a branch is named for, in the order Next reaches it, so coverage
+    /// can list one no slot takes where TLC lists it
+    pub(crate) fn note_action(&self, br: &Cx) {
+        if let Some(n) = &br.act.name {
+            let base = n.split_once('(').map_or(n.as_str(), |(b, _)| b);
+            let mut seen = self.actions.borrow_mut();
+            if !seen.iter().any(|a| a == base) {
+                seen.push(base.to_string());
+            }
+        }
+    }
+
+    fn guard(&self, br: Cx, v: V) -> R<Option<Cx>> {
+        self.note_action(&br);
+        let mut br = br;
         Ok(match v {
             V::C(CV::Bool(true)) => Some(br),
             // errors raised and effects run before a guard that never holds are still TLC's
@@ -43,6 +57,12 @@ impl<'a> Gen<'a> {
                     && br.effects.run().is_empty()
                     && br.effects.start().is_empty() =>
             {
+                // the action the branch is named for when it ends here, which TLC lists at 0:0
+                // unless another branch of it builds a successor
+                if let Some(n) = &br.act.name {
+                    let base = n.split_once('(').map_or(n.as_str(), |(b, _)| b);
+                    self.dead_actions.borrow_mut().insert(base.to_string());
+                }
                 None
             }
             V::C(CV::Bool(false)) => {
@@ -156,13 +176,15 @@ impl<'a> Gen<'a> {
     /// checks and errors `mark` counts, as `ev_branch` does; any other error stays fatal
     fn fail_branch(&self, br: &mut Cx, mark: (usize, usize), m: String) -> R<()> {
         // under --tlc-ints an error of TLC's integer arithmetic in an action (an overflow,
-        // 0^0, a negative exponent) is TLC's error, never a gap in the staging; one in Init
-        // still stops generation, as TLC stops computing Init
+        // 0^0, a negative exponent) is TLC's error, never a gap in the staging
         let overflow = self.tlc_ints
             && !br.init
             && m.strip_prefix(EVAL_ERROR)
                 .is_some_and(crate::stage::is_int_error);
-        let guarded = br.witness || overflow || !(br.pre.is_empty() && br.post.is_empty());
+        // an Init branch that raises ends there, as TLC finds the states before it first
+        let in_init = br.when == crate::rt::When::Init;
+        let guarded =
+            br.witness || overflow || in_init || !(br.pre.is_empty() && br.post.is_empty());
         if !(m.starts_with(EVAL_ERROR) && guarded) {
             return Err(m);
         }
@@ -775,6 +797,7 @@ impl<'a> Gen<'a> {
                 } else {
                     b.act.enter(&format!("{n}({})", argl.join(",")));
                 }
+                self.note_action(&b);
                 b.label.push(format!("{n}({})", argl.join(", ")));
                 // a recursive operator's actions unroll only as deep as staging would
                 self.nested(n, || self.enumerate_in(body, &e2, b))
@@ -811,6 +834,7 @@ impl<'a> Gen<'a> {
                 let mut b = br;
                 b.label.push(n.to_string());
                 b.act.enter(n);
+                self.note_action(&b);
                 return self.nested(n, || self.enumerate(&d.body, &None, b));
             }
         }

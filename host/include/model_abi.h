@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 7, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 8, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -16,7 +16,9 @@
  * or ACTION_CONSTRAINT prunes. Version 6 appends invariant_failed, which checks one invariant
  * alone so --continue reports every invariant a state violates. Version 7 appends intern, for
  * a model whose states hold handles into an interned-value arena, so a checkpoint saves the
- * arena and a resumed run restores it; a runner reads all seven
+ * arena and a resumed run restores it. Version 8 appends overflow_fault and action_fault,
+ * which tell a false Assert and an evaluation error from an encoding overflow; a runner reads
+ * all eight
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -25,7 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 7u
+#define WS_ABI_VERSION 8u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -212,6 +214,15 @@ typedef struct {
     uint32_t (*invariant_failed)(void *ctx, const uint64_t *state, uint32_t k);
     /* version 7: for a model whose states hold interned handles, else NULL */
     const ws_model_intern *intern;
+    /* version 8, optional: what stopped the slot overflow_slot names from state, 1 an encoding
+       overflow, 2 an evaluation error, 3 a false Assert, or 0 when the model cannot tell */
+    uint32_t (*overflow_fault)(void *ctx, const uint64_t *state);
+    /* version 8, optional: the code, as overflow_fault's, of the first check that fails among
+       the PROPERTY's [][A]_v conjuncts on s -> t, or 0 when none does or the model cannot tell */
+    uint32_t (*action_fault)(void *ctx, const uint64_t *s, const uint64_t *t);
+    /* version 8: TLC's error the branch of Init after the last state init emits raises, which
+       stops the run once those states are checked; empty (len 0) when none does */
+    ws_str init_error;
 } ws_model_vtable;
 
 #endif

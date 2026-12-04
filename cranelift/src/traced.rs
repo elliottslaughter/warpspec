@@ -55,6 +55,8 @@ pub struct TracedModel {
     /// `pruned(s, k, it)` and the `CONSTRAINED` status, for a model lowered with its checks on
     /// the states CONSTRAINT or ACTION_CONSTRAINT prunes
     pruned: Option<(PrunedFn, u32, usize)>,
+    /// `fault`, `build`'s checks told apart, for a model that has it
+    fault: Option<Build>,
 }
 
 // SAFETY: as CompiledModel's: the code is immutable once finalized
@@ -111,13 +113,20 @@ impl TracedModel {
             0
         };
 
-        check_build(m, family, fam)?;
+        check_build(m, "build", family, fam)?;
+        let fault = m.func("fault").is_some();
+        if fault {
+            check_build(m, "fault", family, fam)?;
+        }
 
         let mut with = opt::optimize(m);
         with.funcs.push(enabled_word(m.meta.words, mask_words));
         let mut exports = vec![ENABLED_WORD, "build"];
         if family {
             exports.push("cursor_done");
+        }
+        if fault {
+            exports.push("fault");
         }
         let pruned = m.meta.pruned_lowered && m.func("pruned").is_some();
         // the lowering gives `pruned`'s cursor `FAM` words, or one for a model without them
@@ -144,6 +153,19 @@ impl TracedModel {
                 Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("build")))
             }
         };
+        // SAFETY: check_build fixed `fault`'s signature to `build`'s
+        let fault = fault.then(|| unsafe {
+            match build {
+                Build::Family { done, fam, .. } => Build::Family {
+                    build: std::mem::transmute::<*const u8, BuildFamFn>(jit.ptr("fault")),
+                    done,
+                    fam,
+                },
+                Build::Plain(_) => {
+                    Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("fault")))
+                }
+            }
+        });
         // SAFETY: as above
         let enabled_word =
             unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)) };
@@ -164,6 +186,7 @@ impl TracedModel {
         };
         Ok(TracedModel {
             pruned,
+            fault,
             _code: jit.code,
             words: m.meta.words as usize,
             mask_words,
@@ -194,6 +217,56 @@ impl TracedModel {
             ControlFlow::Break(())
         });
         first
+    }
+
+    /// The `FAULT_*` code of what stops the first slot `overflow_slot` finds from `s`: its
+    /// checks told apart by the model's `fault`; `None` for a model without it, or when no
+    /// slot overflows
+    pub fn overflow_fault(&self, s: &[u64]) -> Option<u32> {
+        let fault = self.fault?;
+        assert_eq!(s.len(), self.words, "a state of the model's width");
+        let mut t = vec![0u64; self.words];
+        let mut found = None;
+        let _ = self.slots(s, &mut |k| {
+            match (self.build, fault) {
+                (Build::Plain(build), Build::Plain(fault)) => {
+                    t.copy_from_slice(s);
+                    // SAFETY: `s` and `t` each hold one state and do not overlap
+                    let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
+                    if r & 3 == self.overflow && r >> 2 > 0 {
+                        t.copy_from_slice(s);
+                        // SAFETY: as above
+                        found = Some(unsafe { fault(s.as_ptr(), t.as_mut_ptr(), k) });
+                        return ControlFlow::Break(());
+                    }
+                }
+                (Build::Family { build, done, fam }, Build::Family { build: fault, .. }) => {
+                    let mut it = vec![0u64; fam.max(1)];
+                    loop {
+                        let from = it.clone();
+                        t.copy_from_slice(s);
+                        // SAFETY: as above, and `it` holds the cursor's words
+                        let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
+                        if r & 3 == self.overflow && r >> 2 > 0 {
+                            let mut at = from;
+                            t.copy_from_slice(s);
+                            // SAFETY: as above, and `at` holds the cursor's words
+                            found = Some(unsafe {
+                                fault(s.as_ptr(), t.as_mut_ptr(), k, at.as_mut_ptr())
+                            });
+                            return ControlFlow::Break(());
+                        }
+                        // SAFETY: `it` holds the cursor's words
+                        if unsafe { done(it.as_ptr()) } != 0 {
+                            break;
+                        }
+                    }
+                }
+                _ => unreachable!("`fault` is compiled with `build`'s cursor"),
+            }
+            ControlFlow::Continue(())
+        });
+        found
     }
 
     /// Calls `f` with the slot, the failure's code and the cursor of each successor of `s` the
@@ -329,8 +402,9 @@ fn copies(
     ControlFlow::Continue(())
 }
 
-/// Checks `enabled`, `build` and `cursor_done` take what `traced_successors` passes them
-fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
+/// Checks `enabled`, `build` (or `fault`, named `name`, which takes what `build` does) and
+/// `cursor_done` take what `traced_successors` passes them
+fn check_build(m: &Module, name: &str, family: bool, fam: usize) -> Result<(), Error> {
     let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
     let cursor = Ty::Array(Box::new(Ty::Int(Int::U64)), fam as u64);
     let sig = |f: &Func| -> Result<Vec<(Pass, Ty)>, Error> {
@@ -352,7 +426,7 @@ fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
             "not the signature traced successors call",
         ));
     }
-    let b = m.func("build").expect("checked by the caller");
+    let b = m.func(name).expect("checked by the caller");
     let mut want = vec![
         (Pass::Ref, state.clone()),
         (Pass::RefMut, state),
@@ -362,10 +436,7 @@ fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
         want.push((Pass::RefMut, cursor.clone()));
     }
     if sig(b)? != want || b.ret != Ty::Int(Int::U32) || b.sink {
-        return Err(Error::new(
-            "build",
-            "not the signature traced successors call",
-        ));
+        return Err(Error::new(name, "not the signature traced successors call"));
     }
     if family {
         let d = m.func("cursor_done").expect("checked by the caller");

@@ -100,11 +100,12 @@ pub fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &KernelStop) -> Option
     }
 }
 
-/// `verdict` with the action of an overflow in Next named as the trace `r` names it, as the
-/// CPU runner's trace names it (outcome.rs)
+/// `verdict` with an overflow in Next told apart as the trace `r` tells it: the action that
+/// overflowed named, or the false Assert or error TLC raises there, as the CPU runner's trace
+/// tells it (outcome.rs)
 pub fn name_overflow(verdict: &mut Verdict, r: &Rendered) {
-    if let Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) = verdict {
-        *action = r.json["violation"]["name"].as_str().map(str::to_string);
+    if let Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) = verdict {
+        *verdict = Verdict::Error(crate::outcome::next_failure(Some(&r.json)));
     }
 }
 
@@ -202,8 +203,34 @@ pub fn finish(
         End::Pruned(end) => Some(pruned_vals(layout, path, end, rs)?),
         End::Last | End::Overflow(_) => None,
     };
-    warpspec_trace::render(layout, path, failure, vals.as_deref())
-        .map_err(|e| NoTrace::Gpu(format!("{e}, a bug in the GPU trace")))
+    // the kernels leave the model's `fault` out, so the CPU tells a false Assert or an error
+    // TLC raises from a value outside the encoding
+    let raised = match (failure, &path.end, path.states.last()) {
+        (Failure::Overflow, End::Overflow(_), Some(last)) => match cpu_fault(rs, last) {
+            Some(warpspec_trace::FAULT_ASSERT) => Some(Failure::Raised { assert: true }),
+            Some(warpspec_trace::FAULT_EVAL) => Some(Failure::Raised { assert: false }),
+            _ => None,
+        },
+        _ => None,
+    };
+    warpspec_trace::render(
+        layout,
+        path,
+        raised.as_ref().unwrap_or(failure),
+        vals.as_deref(),
+    )
+    .map_err(|e| NoTrace::Gpu(format!("{e}, a bug in the GPU trace")))
+}
+
+/// The `FAULT_*` code of what stops the first slot that overflows from `s`, from the model's
+/// Rust at `src` compiled for the CPU, as the kernels leave the model's `fault` out; `None`
+/// when that cannot be had, which leaves the failure an overflow
+fn cpu_fault(src: &Path, s: &[u64]) -> Option<u32> {
+    let text = std::fs::read_to_string(src).ok()?;
+    let module = warpspec_lir::lower(&text).ok()?;
+    warpspec_cranelift::TracedModel::compile(&module)
+        .ok()?
+        .overflow_fault(s)
 }
 
 /// The stack decoding a pruned state runs on: lowering the model recurses as deeply as its

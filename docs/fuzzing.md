@@ -55,17 +55,20 @@ The adapter replaces any `CHECK_DEADLOCK` line with `CHECK_DEADLOCK FALSE`, beca
 | deadlock | 11 | `counterexample` |
 | invariant or `[]P` property violated | 12 | `counterexample` |
 | temporal, initial-state or action property violated | 13 | `counterexample` |
+| a false `Assert` in an action or a `[][A]_v` property | 14 | `fail` |
+| an action whose evaluation failed (`next_evaluation`), or an error evaluating Init | 75 | `fail` |
 | an invariant whose evaluation failed | 76, or 75 on an initial state | `fail` (spec_eval) |
+| another error evaluating a `[][A]_v` property | 255 | `fail` |
 | `view_evaluation`: the cfg's VIEW failed to evaluate on an initial state | 75 | `fail` |
 | `init_evaluation`: computing the initial states, or a constant-level INVARIANT or PROPERTY, raised an error TLC raises too | 75 | `fail` |
 | a spec SANY rejects, or a cfg TLC rejects (`error.kind` `spec` or `config`) | 150 or 151 | `fail` |
-| `encoding_overflow`: a successor value outside the state encoding, or an action whose evaluation failed; or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
+| `encoding_overflow`: a successor value outside the state encoding, or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
 | refused: generation error, full table | 1 | `crash`: never compared |
 | generator crash: a generation stop whose message is a Rust panic, or none (`no error message`, as after a signal) | 3 | `crash`: never compared, reported as a `fault` |
 | warpspec fault: build failure, runner crash, unreadable output, or an exit status other than the one its report names (such as a signal after a complete report) | 3 | `crash`: never compared |
 | ran past the adapter's limit | 4 | `crash`: never compared |
 
-warpspec raises `encoding_overflow` both for a successor value outside its state encoding and for an action whose evaluation failed, and it does not tell the two apart. So an encoding stop is never passed on as a TLC failure, which FuzzTLA would compare with TLC's evaluation errors. `fuzz report` sorts it out from the tag line. An initial value outside the encoding is the same stop in the first state: Init produced the value, so the range or shape warpspec inferred is wrong, and filing it as a refusal would hide a wrong encoding (such as a range tightened from an invariant that Init already violates). `fuzz report` also reads an older adapter's `refused unsupported: initial value … does not fit …` tag this way.
+warpspec raises `encoding_overflow` only for a successor value outside its state encoding; an action whose evaluation failed is reported as TLC reports it (`next_evaluation`, or `assert` for a false `Assert`), and the adapter passes that on with TLC's exit code. An encoding stop is never passed on as a TLC failure, which FuzzTLA would compare with TLC's evaluation errors. A report from an older warpspec, which raised `encoding_overflow` for a failed action too, is still filed as unconfirmed rather than as agreement. `fuzz report` sorts it out from the tag line. An initial value outside the encoding is the same stop in the first state: Init produced the value, so the range or shape warpspec inferred is wrong, and filing it as a refusal would hide a wrong encoding (such as a range tightened from an invariant that Init already violates). `fuzz report` also reads an older adapter's `refused unsupported: initial value … does not fit …` tag this way.
 
 FuzzTLA treats an exit status outside TLC's table as a crash and leaves that entry out of every comparison, so a refusal can never count as agreement. The adapter's first output line is a tag such as `warpspec-fuzz: refused unsupported: <message>` or `warpspec-fuzz: encoding: <message>`. FuzzTLA saves that line in the entry's `.stacktrace` file, and `fuzz report` reads it back.
 

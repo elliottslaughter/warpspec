@@ -405,6 +405,11 @@ fn run_into(
         for n in notes {
             note_to(report, opts, n);
         }
+        // the rerun stops on the same failure, so its counts stand for TLC's totals where the
+        // verdict carries none
+        if verdict.stats().is_none() {
+            report.stopped_bfs = parsed.stopped_bfs;
+        }
         return Ok(verdict);
     }
     report.timings.run_s = output.seconds;
@@ -421,6 +426,10 @@ fn run_into(
     report.stopped_dfid = parsed.stopped_dfid;
     report.stopped_bfs = parsed.stopped_bfs;
     report.diagnostics = Diagnostics::parse(report.runner.as_ref());
+    if let Some(c) = report.diagnostics.coverage.as_mut() {
+        c.list_untaken(&ready.actions);
+    }
+    crate::report::order_coverage(report);
     Ok(parsed.verdict)
 }
 
@@ -435,6 +444,8 @@ pub(crate) struct Ready {
     /// What a CUDA search found before the CPU runner reconstructs its trace
     pub cuda_found: Option<crate::cuda::Found>,
     pub cache: Cache,
+    /// Next's actions in the order TLC's coverage lists them (`Generated::actions`)
+    pub actions: Vec<String>,
     /// The generation's scratch space, where a `--no-cache` check keeps the model the runner
     /// reads, and an earlier generation whose record this one replayed: both live until the
     /// runner is done
@@ -806,6 +817,7 @@ pub(crate) fn prepare(
         gpu,
         cuda_found,
         cache,
+        actions: generated.actions.clone(),
         _files: files,
         _earlier: earlier,
     })))
@@ -1309,10 +1321,12 @@ fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
             );
         }
         Verdict::Violations { found, .. }
-            if found
-                .all()
-                .iter()
-                .any(|f| f.failure == Failure::EncodingOverflow(None)) =>
+            if found.all().iter().any(|f| {
+                matches!(
+                    f.failure,
+                    Failure::EncodingOverflow(None) | Failure::Next { .. }
+                )
+            }) =>
         {
             note_to(
                 report,
@@ -1563,6 +1577,7 @@ mod tests {
             effects: Vec::new(),
             seconds: 0.0,
             io_record: None,
+            actions: Vec::new(),
         }
     }
 

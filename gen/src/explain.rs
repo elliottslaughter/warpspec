@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::alias::{const_bool, model_values, parse_value};
 use crate::cv::{CV, EVAL_ERROR};
-use crate::stage::{Cx, Gen, Kind, V};
+use crate::stage::{Cx, Gen, V};
 use crate::{Args, CfgValues, Front, builtins_config, const_eval, front, new_gen, rt};
 use warpspec_syntax::lower::Ast;
 
@@ -200,7 +200,7 @@ fn next_error<'a>(
         }
         if b.checks
             .iter()
-            .any(|(c, k)| *k == Kind::Error && const_bool(c) == Some(false))
+            .any(|(c, k)| k.raises() && const_bool(c) == Some(false))
         {
             return Found::Refused(
                 "Next raises an error whose message the staging does not keep".into(),
@@ -258,7 +258,7 @@ fn invariant_error<'a>(
     match cx
         .checks
         .iter()
-        .find(|(c, k)| *k == Kind::Error && const_bool(c) != Some(true))
+        .find(|(c, k)| k.raises() && const_bool(c) != Some(true))
     {
         Some((c, _)) if const_bool(c).is_none() => {
             Found::Refused(format!("a check of the invariant is not constant: {c}"))

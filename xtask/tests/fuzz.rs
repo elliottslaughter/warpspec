@@ -110,12 +110,14 @@ fn adapter_gives_tlc_verdicts() {
     );
     assert_eq!(liveness.exit_code(), 13);
 
-    // TLC fails evaluating Next (its command line exits 255, FuzzTLA's in-process run 75).
-    // warpspec reports a failed action as encoding_overflow, which it also raises for a value
-    // outside its encoding, so the adapter keeps it out of FuzzTLA's comparison
+    // TLC fails evaluating Next (FuzzTLA's in-process run exits 75), and warpspec tells the
+    // failed action apart from a value outside its encoding, so FuzzTLA compares it
     let eval = check("specs", "EvalError");
-    assert!(matches!(eval, Outcome::EncodingStop { .. }), "{eval:?}");
-    assert_eq!(eval.exit_code(), adapter::EXIT_ENCODING);
+    assert!(
+        matches!(&eval, Outcome::EvalError { exit: 75, message } if message == "Error: Evaluating Next failed computing a successor."),
+        "{eval:?}"
+    );
+    assert_eq!(eval.exit_code(), 75);
 
     // TLC exits 76: an invariant whose evaluation fails is TLC's failure
     let inv = check("specs", "InvError");

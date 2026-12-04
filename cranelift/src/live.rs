@@ -16,6 +16,9 @@ pub type LiveStateFn = unsafe extern "C" fn(*const u64, bool, *mut u64) -> u32;
 /// `live_step(s, t, real, out)`: sets bit k of `out` when step atom k holds on `s -> t`, a
 /// transition Next generated when `real` is set; returns as [`LiveStateFn`]
 pub type LiveStepFn = unsafe extern "C" fn(*const u64, *const u64, bool, *mut u64) -> u32;
+/// `live_step_fault(s, t)`: the `FAULT_*` code of the first check that fails among the
+/// PROPERTY's `[][A]_v` conjuncts on `s -> t`, or 0
+pub type LiveStepFaultFn = unsafe extern "C" fn(*const u64, *const u64) -> u32;
 
 /// A model's liveness atoms, compiled to native code
 pub struct LiveModel {
@@ -25,6 +28,7 @@ pub struct LiveModel {
     step_words: usize,
     state: LiveStateFn,
     step: LiveStepFn,
+    step_fault: Option<LiveStepFaultFn>,
 }
 
 // SAFETY: as CompiledModel's: the code is immutable once finalized
@@ -101,6 +105,29 @@ impl LiveModel {
             }
         }
 
+        let fault = live.funcs.iter().find(|f| f.name == "live_step_fault");
+        if let Some(f) = fault {
+            let got: Vec<(Pass, Ty)> = f
+                .params
+                .iter()
+                .map(|p| Some((p.pass, f.locals.get(p.local.0 as usize)?.ty.clone())))
+                .collect::<Option<_>>()
+                .ok_or_else(|| Error::new("live_step_fault", "a parameter local undeclared"))?;
+            if f.sink
+                || f.ret != Ty::Int(Int::U32)
+                || got != [(Pass::Ref, state.clone()), (Pass::Ref, state.clone())]
+            {
+                return Err(Error::new(
+                    "live_step_fault",
+                    "not the signature the liveness pass calls",
+                ));
+            }
+        }
+        let mut exports = vec!["live_state", "live_step"];
+        if fault.is_some() {
+            exports.push("live_step_fault");
+        }
+
         // the atoms are ordinary functions of a module without a liveness pass of its own
         let mut with = m.clone();
         with.funcs.extend(live.funcs.iter().cloned());
@@ -110,7 +137,7 @@ impl LiveModel {
             runtime: None,
             arena: hosts.arena.clone(),
         };
-        let jit = Jit::new(&opt::optimize(&with), &["live_state", "live_step"], &hosts)?;
+        let jit = Jit::new(&opt::optimize(&with), &exports, &hosts)?;
         // SAFETY: the signatures checked above are the ones Jit::new compiled these functions
         // with: a reference is a pointer, a bool an i8, a u32 an i32
         let (state, step) = unsafe {
@@ -119,7 +146,12 @@ impl LiveModel {
                 std::mem::transmute::<*const u8, LiveStepFn>(jit.ptr("live_step")),
             )
         };
+        // SAFETY: as above, the signature checked
+        let step_fault = fault.is_some().then(|| unsafe {
+            std::mem::transmute::<*const u8, LiveStepFaultFn>(jit.ptr("live_step_fault"))
+        });
         Ok(Some(LiveModel {
+            step_fault,
             _code: jit.code,
             words: m.meta.words as usize,
             state_words: sw as usize,
@@ -127,6 +159,16 @@ impl LiveModel {
             state,
             step,
         }))
+    }
+
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on `s -> t`; 0 when none does or the model has no `step_fault`
+    pub fn step_fault(&self, s: &[u64], t: &[u64]) -> u32 {
+        assert_eq!(s.len(), self.words, "a state of the model's width");
+        assert_eq!(t.len(), self.words, "a state of the model's width");
+        // SAFETY: `s` and `t` each hold one state
+        self.step_fault
+            .map_or(0, |f| unsafe { f(s.as_ptr(), t.as_ptr()) })
     }
 
     /// u64 words of state atom bits `live_state` writes, one at least

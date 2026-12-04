@@ -152,11 +152,7 @@ fn eval_one(g: &stage::Gen, name: &str) -> Outcome {
     }
     // a POSTCONDITION is constant, so every guard folds away and an error check that is
     // simply false, such as `Assert(FALSE, msg)`'s, is one TLC raises evaluating it
-    if cx
-        .checks
-        .iter()
-        .any(|(c, k)| c == "false" && *k == stage::Kind::Error)
-    {
+    if cx.checks.iter().any(|(c, k)| c == "false" && k.raises()) {
         return Outcome::Error(
             "evaluating it fails (a false Assert or an evaluation error)".into(),
         );
