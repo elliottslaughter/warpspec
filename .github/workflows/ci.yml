@@ -1,18 +1,26 @@
-# Fast checks for every pull request to master and every push to it, on Linux only, as
-# three jobs that run side by side:
+# Fast checks for every pull request to master and every push to it, as jobs that run side
+# by side:
 #
-#   lint   formatting, clippy with warnings denied, and lockfiles that match the manifests
-#          (the workspace, xtask and the standalone host crate)
-#   test   cargo test for the workspace and for xtask, with the tlaplus/Examples corpus,
-#          CommunityModules and the TLAPS library the syntax tests parse, pinned to the
-#          commits the checked-in results were made with; xtask's TLC-backed suites
-#          (trace validation and fuzz diff) need java and tla2tools.jar and stay out
-#   host   the host's unit tests and its chaos-sizing suite: every thread count and
-#          capacity must give the same counts and verdicts
+#   lint     formatting, clippy with warnings denied, and lockfiles that match the manifests
+#            (the workspace, xtask and the standalone host crate), on Linux
+#   test     cargo test for the workspace and for xtask on Linux, with the tlaplus/Examples
+#            corpus, CommunityModules and the TLAPS library the syntax tests parse, pinned to
+#            the commits the checked-in results were made with; xtask's TLC-backed suites
+#            (trace validation and fuzz diff) need java and tla2tools.jar and stay out
+#   host     the host's unit tests and its chaos-sizing suite on Linux: every thread count and
+#            capacity must give the same counts and verdicts
+#   macos    on Apple silicon: the generator's tests, warpspec's unit tests and the CLI suites
+#            that need no corpus (CLI_TESTS below), then, when the runner's GPU is one the
+#            Metal backend accepts, the Metal crate's smoke tests and check.rs's Metal module
+#   windows  the generator's tests, warpspec's unit tests and the same CLI suites on Windows
+#   action   the repository's action.yml installs the released warpspec on Linux, macOS and
+#            Windows and checks the skill's example with it
 #
-# The slow passes stay out of pull requests: the forced-spill suite and the full stress
-# matrix (cargo xtask verify stress), the sanitizers (cargo xtask verify sanitizers), the
-# TLC sweeps, the differential fuzzing campaign (fuzztla-nightly.yml) and anything on a GPU.
+# macOS and Windows leave out check.rs's CPU suite (about 11 minutes on Linux, which runs
+# it) and every test that reads the corpus, so they need no fetch. The slow passes stay
+# out of pull requests: the forced-spill suite and the full stress matrix (cargo xtask
+# verify stress), the sanitizers (cargo xtask verify sanitizers), the TLC sweeps, the
+# differential fuzzing campaign (fuzztla-nightly.yml) and anything on an NVIDIA GPU.
 
 name: CI
 
@@ -36,6 +44,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # warpspec's integration suites that read only cli/tests/specs and specs/, not the corpus;
+  # tlc.rs skips its TLC comparisons without tla2tools.jar
+  CLI_TESTS: --test alias --test conform --test dfid --test metamorphic --test progress --test schema --test seq_errors --test tlc
 
 jobs:
   lint:
@@ -77,7 +88,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -147,3 +158,122 @@ jobs:
 
       - name: Host unit tests and chaos sizing
         run: cargo test --locked --release --manifest-path host/Cargo.toml --lib --bins --test chaos
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos
+
+      # the conditions Gpu::new (metal/src/runtime.rs) checks: macOS 15 or later and a GPU in
+      # the Apple7 family. A hosted runner's virtual GPU may fall short, and then the tests
+      # that need Metal are skipped rather than failed
+      - name: Probe the Metal device
+        id: metal
+        run: |
+          cat > "$RUNNER_TEMP/probe.swift" <<'EOF'
+          import Foundation
+          import Metal
+          let os = OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)
+          guard ProcessInfo.processInfo.isOperatingSystemAtLeast(os),
+                let device = MTLCreateSystemDefaultDevice() else {
+            print("no Metal device on macOS 15 or later")
+            exit(1)
+          }
+          print(device.name)
+          exit(device.supportsFamily(.apple7) ? 0 : 1)
+          EOF
+          if swift "$RUNNER_TEMP/probe.swift"; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::this runner's GPU is not one the Metal backend accepts; skipping the Metal tests"
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generator, unit and CLI tests
+        env:
+          # without a usable GPU, the CLI suites' tests that need Metal, each named for it,
+          # are skipped; the unit tests need no device
+          SKIP: ${{ steps.metal.outputs.supported != 'true' && '--skip metal' || '' }}
+        run: |
+          cargo test --locked -p tla-gpu-gen
+          cargo test --locked -p warpspec --bins
+          # shellcheck disable=SC2086 # the lists are words
+          cargo test --locked -p warpspec $CLI_TESTS -- $SKIP
+
+      - name: Metal tests
+        if: steps.metal.outputs.supported == 'true'
+        run: |
+          cargo test --locked -p warpspec-metal --test golden --test sim -- --test-threads 2
+          cargo test --locked -p warpspec-metal --test lowered every_model_lowers_and_compiles
+          cargo test --locked -p warpspec --test check metal:: -- --test-threads 2
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+
+      - name: Generator, unit and CLI tests
+        run: |
+          cargo test --locked -p tla-gpu-gen
+          # shellcheck disable=SC2086 # the list is words
+          cargo test --locked -p warpspec --bins $CLI_TESTS
+
+  # the action as a workflow uses it, from this checkout: it installs the release matching
+  # the workspace version (or the latest one before that version is released), and runs it
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - id: warpspec
+        uses: ./
+        with:
+          args: check Lock.tla --cpu
+          working-directory: skills/warpspec/examples
+
+      - name: Outputs and PATH
+        shell: bash
+        env:
+          VERSION: ${{ steps.warpspec.outputs.version }}
+          WARPSPEC: ${{ steps.warpspec.outputs.path }}
+        run: |
+          set -euo pipefail
+          echo "installed $VERSION at $WARPSPEC"
+          [[ "$VERSION" == v* ]]
+          "$WARPSPEC" --version
+          warpspec --version
+          command -v tla-gpu-gen

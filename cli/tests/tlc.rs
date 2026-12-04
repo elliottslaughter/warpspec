@@ -433,6 +433,88 @@ fn the_codes_are_tlcs() {
     });
 }
 
+/// A simulation that finds a failure closes with TLC's totals as one that passes does: under
+/// -tool its progress report, then the states generated and the seed
+#[test]
+fn a_failed_simulation_closes_with_tlcs_totals() {
+    let args = [
+        "-tool",
+        "-simulate",
+        "num=5",
+        "-depth",
+        "5",
+        "-seed",
+        "1",
+        "-config",
+        "CounterInvariant.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ];
+    let ours = tlc(&args);
+    assert_eq!(ours.status.code(), Some(12));
+    let f = frames(&stdout(&ours));
+    let tail = &codes(&f)[f.len() - 6..];
+    assert_eq!(tail, [2217, 2217, 2217, 2209, 2210, 2186], "{f:#?}");
+    let totals = |f: &[(u16, u8, String)]| {
+        f.iter()
+            .find(|(c, ..)| *c == 2210)
+            .map(|(.., t)| t.lines().nth(1).unwrap_or_default().to_string())
+    };
+    assert_eq!(
+        totals(&f).as_deref(),
+        Some("Simulation using seed 1 and aril 0")
+    );
+
+    let Some(jar) = tlc_jar() else {
+        eprintln!(
+            "skipped TLC's side: no TLC (set TLA2TOOLS_JAR, or put tla2tools.jar in tools/) or no java"
+        );
+        return;
+    };
+    let meta = tempfile::tempdir().expect("a temporary directory");
+    let out = Command::new("java")
+        .arg("-cp")
+        .arg(jar)
+        .args(["tlc2.TLC", "-noGenerateSpecTE", "-workers", "1", "-metadir"])
+        .arg(meta.path())
+        .args(args)
+        .current_dir(repo())
+        .output()
+        .expect("run TLC");
+    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    // TLC writes SANY's lines outside any frame, which only its own output may
+    let mut inside = false;
+    let framed: String = stdout(&out)
+        .lines()
+        .filter(|l| {
+            if l.starts_with("@!@!@STARTMSG ") {
+                inside = true;
+            }
+            let keep = inside;
+            if l.starts_with("@!@!@ENDMSG ") {
+                inside = false;
+            }
+            keep
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let theirs = frames(&framed);
+    // TLC's reporter thread may add one more progress report, so compare the totals in order
+    let closing = |f: &[(u16, u8, String)]| -> Vec<u16> {
+        codes(f)
+            .into_iter()
+            .skip_while(|c| *c != 2121)
+            .filter(|c| [2209, 2210, 2186].contains(c))
+            .collect()
+    };
+    let theirs_closing = closing(&theirs);
+    assert!(
+        theirs_closing.starts_with(&[2209, 2210]),
+        "TLC closed with {theirs_closing:?}"
+    );
+    assert_eq!(closing(&f), [2209, 2210, 2186]);
+    assert_eq!(totals(&theirs), totals(&f));
+}
+
 /// The frames of `-tool` output, as (code, class, text), checking each closes as it opened
 fn frames(out: &str) -> Vec<(u16, u8, String)> {
     let mut frames = Vec::new();
@@ -472,10 +554,12 @@ fn tool_frames_every_message_as_tlc_does() {
     assert_eq!(inv.status.code(), Some(12));
     let f = frames(&stdout(&inv));
     let codes: Vec<u16> = f.iter().map(|(c, ..)| *c).collect();
+    // TLC closes a search a failure stopped with its counts too
     assert_eq!(
         codes,
         [
-            2262, 2187, 2220, 2219, 2185, 2189, 2110, 2121, 2217, 2217, 2217, 2186
+            2262, 2187, 2220, 2219, 2185, 2189, 2190, 2110, 2121, 2217, 2217, 2217, 2200, 2199,
+            2194, 2186
         ],
         "{f:#?}"
     );
@@ -600,7 +684,9 @@ fn tool_frames_what_tlc_frames_past_the_verdict() {
         let f = frames(&stdout(&out));
         assert_eq!(
             codes(&f),
-            [2262, 2271, 2220, 2219, 2185, 2208, verdict, 2204, 2186],
+            [
+                2262, 2271, 2220, 2219, 2185, 2208, verdict, 2206, 2204, 2186
+            ],
             "-dfid {depth}: {f:#?}"
         );
     }
@@ -629,7 +715,7 @@ fn tool_frames_what_tlc_frames_past_the_verdict() {
     assert_eq!(
         codes(&f),
         [
-            2262, 2271, 2220, 2219, 2185, 2208, 2110, 2121, 2217, 2217, 2217, 2204, 2186
+            2262, 2271, 2220, 2219, 2185, 2208, 2110, 2121, 2217, 2217, 2217, 2206, 2204, 2186
         ],
         "{f:#?}"
     );
@@ -646,7 +732,7 @@ fn tool_frames_what_tlc_frames_past_the_verdict() {
     assert_eq!(
         codes(&f),
         [
-            2262, 2271, 2220, 2219, 2185, 2208, 2114, 2121, 2216, 2216, 2216, 2204, 2186
+            2262, 2271, 2220, 2219, 2185, 2208, 2114, 2121, 2216, 2216, 2216, 2206, 2204, 2186
         ],
         "{f:#?}"
     );
@@ -839,7 +925,7 @@ fn prints_what_print_and_printt_print_unframed_as_tlc_does() {
     assert_eq!(
         codes(&frames(&framed)),
         [
-            2262, 2187, 2220, 2219, 2185, 2189, 2190, 2193, 2199, 2194, 2186
+            2262, 2187, 2220, 2219, 2185, 2189, 2190, 2193, 2200, 2199, 2194, 2186
         ]
     );
 

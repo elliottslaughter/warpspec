@@ -1,0 +1,276 @@
+//! `warpspec check --json` against its published contract, docs/schema/check-v1.json: real
+//! reports of every kind of outcome must validate, so a field added, removed or retyped
+//! without the schema changing too fails here
+//!
+//! The published schema lets objects carry keys it does not list, since adding a field is a
+//! compatible change within a version. The tests validate against a closed copy, every
+//! object's keys limited to those it lists, so a field the producer adds still needs the
+//! schema to describe it
+
+#[path = "support/harness.rs"]
+mod harness;
+
+use serde_json::Value;
+
+use harness::{json, repo, run, target};
+
+/// The published schema
+fn schema() -> Value {
+    let path = repo().join("docs/schema/check-v1.json");
+    let text = std::fs::read_to_string(&path).expect("read the schema");
+    serde_json::from_str(&text).expect("the schema is JSON")
+}
+
+/// Limits every object schema that lists `properties` to those keys
+fn close(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            if map.contains_key("properties") && !map.contains_key("additionalProperties") {
+                map.insert("additionalProperties".into(), Value::Bool(false));
+            }
+            map.values_mut().for_each(close);
+        }
+        Value::Array(items) => items.iter_mut().for_each(close),
+        _ => {}
+    }
+}
+
+/// The closed schema, compiled
+fn validator() -> jsonschema::Validator {
+    let mut schema = schema();
+    close(&mut schema);
+    jsonschema::draft202012::new(&schema).expect("the schema compiles")
+}
+
+/// Runs `warpspec check ARGS --json`, checks its exit code and result, and validates the
+/// report
+fn check(v: &jsonschema::Validator, args: &[&str], exit: i32, result: &str) -> Value {
+    let out = run(&[&["check"], args, &["--json"]].concat());
+    let report = json(&out);
+    assert_eq!(out.status.code(), Some(exit), "{args:?}: {report:#}");
+    assert_eq!(report["result"], result, "{args:?}: {report:#}");
+    assert_eq!(report["exit_code"], exit, "{args:?}");
+    let errors: Vec<String> = v
+        .iter_errors(&report)
+        .map(|e| format!("{} at {}", e, e.instance_path()))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{args:?} does not match docs/schema/check-v1.json:\n{}\n{report:#}",
+        errors.join("\n")
+    );
+    report
+}
+
+#[test]
+fn every_kind_of_report_matches_the_schema() {
+    let v = validator();
+    let live = "specs/regress/LiveCounter.tla";
+    let inv = "cli/tests/specs/InvariantsInOrder.tla";
+    let dead = "cli/tests/specs/ContinueDeadlock.tla";
+
+    let pass = check(
+        &v,
+        &[live, "specs/regress/LiveCounter.cfg", "--cpu"],
+        0,
+        "ok",
+    );
+    assert_eq!(pass["schema_version"], 1);
+    assert!(pass["stats"]["distinct"].as_u64().is_some_and(|n| n > 0));
+
+    let violated = check(
+        &v,
+        &[inv, "cli/tests/specs/InvariantsInOrder.cfg", "--cpu"],
+        12,
+        "violation",
+    );
+    assert_eq!(violated["violation"]["property"], "First");
+    assert!(violated["trace"].as_array().is_some_and(|t| !t.is_empty()));
+
+    let deadlock = check(
+        &v,
+        &[dead, "cli/tests/specs/ContinueDeadlock.cfg", "--cpu"],
+        11,
+        "deadlock",
+    );
+    assert!(deadlock["trace"].is_array());
+
+    let lasso = check(
+        &v,
+        &[live, "specs/regress/LiveCounterUnfair.cfg", "--cpu"],
+        13,
+        "violation",
+    );
+    assert_eq!(lasso["violation"]["kind"], "temporal");
+    assert!(lasso["lasso_trace"]["back_to"].is_object());
+
+    let simulated = check(
+        &v,
+        &[
+            live,
+            "specs/regress/LiveCounter.cfg",
+            "--simulate",
+            "--seed",
+            "3",
+            "--skip-liveness",
+            "--cpu",
+        ],
+        0,
+        "ok",
+    );
+    assert!(
+        simulated["simulation"]["traces_completed"]
+            .as_u64()
+            .is_some()
+    );
+    let sim_violation = check(
+        &v,
+        &[
+            inv,
+            "cli/tests/specs/InvariantsInOrder.cfg",
+            "--simulate",
+            "--seed",
+            "3",
+            "--cpu",
+        ],
+        12,
+        "violation",
+    );
+    assert_eq!(sim_violation["simulation"]["failing_trace"], 0);
+
+    let continued = check(
+        &v,
+        &[
+            dead,
+            "cli/tests/specs/ContinueDeadlock.cfg",
+            "--cpu",
+            "--continue",
+        ],
+        12,
+        "violation",
+    );
+    assert!(
+        continued["violations"]
+            .as_array()
+            .is_some_and(|f| f.len() >= 2)
+    );
+
+    let dot = target().join("schema-test.dot");
+    let diagnosed = check(
+        &v,
+        &[
+            live,
+            "specs/regress/LiveCounter.cfg",
+            "--cpu",
+            "--coverage",
+            "--dump-dot",
+            dot.to_str().expect("utf-8"),
+        ],
+        0,
+        "ok",
+    );
+    assert!(diagnosed["coverage"].is_array() && diagnosed["dump_dot"].is_object());
+
+    let dfid = check(
+        &v,
+        &[
+            live,
+            "specs/regress/LiveCounter.cfg",
+            "--dfid",
+            "3",
+            "--skip-liveness",
+        ],
+        0,
+        "ok",
+    );
+    assert_eq!(dfid["stats"]["dfid"]["max_depth"], 3);
+
+    let aliased = check(
+        &v,
+        &[
+            "cli/tests/specs/AliasTrace.tla",
+            "cli/tests/specs/AliasTraceDerived.cfg",
+            "--cpu",
+        ],
+        12,
+        "violation",
+    );
+    assert_eq!(aliased["alias"]["name"], "Derived");
+
+    let eval = check(
+        &v,
+        &[
+            "cli/tests/specs/ActionFail.tla",
+            "cli/tests/specs/ActionFail.cfg",
+            "--cpu",
+        ],
+        76,
+        "error",
+    );
+    assert_eq!(eval["error"]["kind"], "evaluation");
+    let assume = check(
+        &v,
+        &[
+            "specs/regress/AssumeNonBool.tla",
+            "specs/regress/AssumeNonBool.cfg",
+            "--cpu",
+        ],
+        10,
+        "error",
+    );
+    assert_eq!(assume["error"]["kind"], "assumption");
+
+    let built = check(
+        &v,
+        &[
+            live,
+            "specs/regress/LiveCounter.cfg",
+            "--cpu",
+            "--build-only",
+        ],
+        0,
+        "built",
+    );
+    assert!(built["stats"].is_null());
+
+    let no_cfg = check(&v, &["missing/Nope.tla"], 151, "stopped");
+    assert_eq!(no_cfg["error"]["kind"], "config");
+    let usage = check(&v, &["--no-such-flag"], 1, "stopped");
+    assert_eq!(usage["error"]["kind"], "usage");
+}
+
+#[test]
+fn the_schema_requires_what_every_report_carries() {
+    let v = validator();
+    // a report with a field the schema does not know fails it, so a new field needs the
+    // schema too
+    let out = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    let mut report = json(&out);
+    assert!(v.is_valid(&report));
+    report["surprise"] = Value::Bool(true);
+    assert!(
+        !v.is_valid(&report),
+        "an unknown field passed the closed schema"
+    );
+    // the published one lets a reader of v1 take a report with a field added later
+    let published = jsonschema::draft202012::new(&schema()).expect("the schema compiles");
+    assert!(
+        published.is_valid(&report),
+        "the published schema refused an added field"
+    );
+    report
+        .as_object_mut()
+        .expect("an object")
+        .remove("surprise");
+    report.as_object_mut().expect("an object").remove("timings");
+    assert!(
+        !v.is_valid(&report),
+        "a report without timings passed the schema"
+    );
+}

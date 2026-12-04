@@ -43,7 +43,13 @@ pub struct Options {
     pub threads: usize,
     /// Per-level timings on stderr and in the report
     pub levels: bool,
+    /// Called as each level starts with the depth, the states generated and distinct so far,
+    /// and the states the level expands, for the live progress a long run shows
+    pub progress: Option<Progress>,
 }
+
+/// A live progress hook: `(depth, generated, distinct, queue)`
+pub type Progress = fn(u64, u64, u64, u64);
 
 /// `--spill` and the host memory it may fill before it writes files
 #[derive(Clone, Debug)]
@@ -454,6 +460,9 @@ fn plain(
         }
         tot.depth += 1;
         tot.widest = tot.widest.max(n);
+        if let Some(p) = opts.progress {
+            p(tot.depth, tot.gen_all, tot.distinct, n);
+        }
         std::mem::swap(&mut cur, &mut next);
         next_len.zero()?;
         let t_level = Instant::now();
@@ -623,6 +632,10 @@ fn compact(
         }
         tot.depth += 1;
         tot.widest = tot.widest.max(n_next);
+        if let Some(p) = opts.progress {
+            // f[2] counts every new state the filter passed, Init's included
+            p(tot.depth, st[0] + m.init_generated, f[2], n_next);
+        }
         std::mem::swap(&mut cur, &mut next);
         cand_len.zero()?;
         gpu.expand(

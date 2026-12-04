@@ -495,6 +495,7 @@ fn search(
     kernels: &warpspec_cuda::Kernels,
 ) -> Result<Result<Stage, Blocker>, Stop> {
     let search_opts = options(opts)?;
+    crate::progress::search_starts(report);
     let ran = match warpspec_cuda::search::run(kernels, &search_opts) {
         Ok(s) => Ran::of(&model.meta, tc, &search_opts, s),
         Err(SearchError::Device(e)) => {
@@ -691,6 +692,7 @@ fn options(opts: &CheckOptions) -> Result<Options, Stop> {
         spill,
         threads: opts.threads.count(),
         levels: false,
+        progress: crate::progress::gpu_hook(),
     })
 }
 

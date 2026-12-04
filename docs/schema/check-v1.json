@@ -1,0 +1,376 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/praveenperera/warpspec/blob/master/docs/schema/check-v1.json",
+  "title": "warpspec check --json, schema version 1",
+  "description": "The one JSON object `warpspec check --json` prints on stdout. Every key below `required` is always present, null when it does not apply; `alias`, `violations`, `coverage`, `coverage_constraint_pruned` and `dump_dot` appear only when the cfg or flags ask for them. A field added without bumping `schema_version` is a compatible change, so objects may carry keys this schema does not list and readers should ignore them; a field removed, renamed or retyped bumps it.",
+  "type": "object",
+  "required": [
+    "tool", "schema_version", "version", "result", "exit_code", "mode", "spec", "cfg",
+    "backend", "cpu_backend", "threads", "device", "stats", "simulation", "violation",
+    "trace", "lasso_trace", "error", "notes", "prints", "gpu_ineligible", "model", "cache",
+    "timings", "checkpoint", "runner_log", "runner"
+  ],
+  "properties": {
+    "tool": { "const": "warpspec" },
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this contract; it changes only when a field is removed, renamed or retyped"
+    },
+    "version": { "type": "string", "description": "warpspec's version" },
+    "result": {
+      "enum": ["ok", "violation", "deadlock", "error", "stopped", "built", "paused"],
+      "description": "ok: no error (or a simulation found none); violation: an invariant or PROPERTY failed; deadlock; error: evaluating an ASSUME, invariant or action failed; stopped: the check could not run (see `error.kind`); built: --build-only; paused: saved to a checkpoint"
+    },
+    "exit_code": {
+      "type": "integer",
+      "enum": [0, 1, 3, 10, 11, 12, 13, 75, 76, 150, 151],
+      "description": "The process's exit code, TLC's where TLC defines one"
+    },
+    "mode": { "enum": ["exhaustive", "dfid", "simulate"] },
+    "spec": { "type": ["string", "null"], "description": "The spec, absolute once it resolved" },
+    "cfg": { "type": ["string", "null"] },
+    "backend": { "enum": ["cpu", "gpu", "metal", null] },
+    "cpu_backend": {
+      "enum": ["jit", "c", "rustc", null],
+      "description": "What compiled the model a CPU check ran"
+    },
+    "threads": { "type": ["integer", "null"], "minimum": 1 },
+    "device": { "type": ["string", "null"], "description": "The GPU a GPU check ran on" },
+    "stats": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stats" }]
+    },
+    "simulation": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/simulation" }]
+    },
+    "violation": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/violation" }]
+    },
+    "trace": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/trace" }],
+      "description": "The counterexample of an invariant violation, deadlock, action property or evaluation error"
+    },
+    "lasso_trace": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/lasso_trace" }],
+      "description": "A liveness counterexample: a stem, a cycle, and the step that closes it"
+    },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/eval_error" },
+        { "$ref": "#/$defs/stop" }
+      ]
+    },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "prints": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "What Print and PrintT printed, one line each, in TLC's order"
+    },
+    "gpu_ineligible": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/gpu_ineligible" }]
+    },
+    "model": { "type": ["string", "null"], "description": "A one-line summary of the generated model" },
+    "cache": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["key", "inputs_hit", "hit", "dir"],
+          "properties": {
+            "key": { "type": "string" },
+            "inputs_hit": { "type": "boolean" },
+            "hit": { "type": "boolean" },
+            "dir": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "timings": {
+      "type": "object",
+      "required": ["generate_s", "build_s", "run_s", "search_s", "total_s"],
+      "properties": {
+        "generate_s": { "$ref": "#/$defs/seconds" },
+        "build_s": { "$ref": "#/$defs/seconds" },
+        "run_s": { "$ref": "#/$defs/seconds" },
+        "search_s": { "$ref": "#/$defs/seconds" },
+        "total_s": { "$ref": "#/$defs/seconds" }
+      }
+    },
+    "checkpoint": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/checkpoint" }]
+    },
+    "runner_log": { "type": "array", "items": { "type": "string" } },
+    "runner": {
+      "type": ["object", "null"],
+      "description": "The runner's own JSON summary, for debugging; its shape is not part of this contract"
+    },
+    "alias": {
+      "type": "object",
+      "required": ["name", "error", "warnings"],
+      "properties": {
+        "name": { "type": "string" },
+        "error": { "type": ["string", "null"] },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "violations": {
+      "type": ["array", "null"],
+      "description": "With --continue, every kind of failure found, the first as `violation` names it",
+      "items": { "$ref": "#/$defs/found" }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action", "distinct", "generated"],
+        "properties": {
+          "action": { "type": "string" },
+          "distinct": { "$ref": "#/$defs/count" },
+          "generated": { "$ref": "#/$defs/count" }
+        }
+      }
+    },
+    "coverage_constraint_pruned": { "$ref": "#/$defs/count" },
+    "dump_dot": {
+      "type": "object",
+      "required": ["path", "nodes", "edges"],
+      "properties": {
+        "path": { "type": "string" },
+        "nodes": { "$ref": "#/$defs/count" },
+        "edges": { "$ref": "#/$defs/count" }
+      }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "seconds": { "type": "number", "minimum": 0 },
+    "rate": { "type": ["number", "null"], "minimum": 0 },
+    "stats": {
+      "type": "object",
+      "required": ["distinct", "generated", "depth", "init", "widest_level", "seconds", "distinct_per_s", "generated_per_s"],
+      "properties": {
+        "distinct": { "$ref": "#/$defs/count" },
+        "generated": { "$ref": "#/$defs/count", "description": "TLC's states generated" },
+        "depth": { "$ref": "#/$defs/count" },
+        "init": { "$ref": "#/$defs/count" },
+        "widest_level": { "$ref": "#/$defs/count" },
+        "seconds": { "$ref": "#/$defs/seconds" },
+        "distinct_per_s": { "$ref": "#/$defs/rate" },
+        "generated_per_s": { "$ref": "#/$defs/rate" },
+        "dfid": {
+          "type": "object",
+          "required": ["max_depth", "complete", "deadlock"],
+          "properties": {
+            "max_depth": { "type": "integer", "minimum": 1 },
+            "complete": { "type": "boolean" },
+            "deadlock": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "simulation": {
+      "type": "object",
+      "required": ["seed", "traces", "depth"],
+      "properties": {
+        "seed": { "$ref": "#/$defs/count" },
+        "traces": { "$ref": "#/$defs/count" },
+        "depth": { "$ref": "#/$defs/count" },
+        "traces_completed": { "$ref": "#/$defs/count" },
+        "states_generated": { "$ref": "#/$defs/count" },
+        "max_depth_reached": { "$ref": "#/$defs/count" },
+        "mean_depth": { "type": "number", "minimum": 0 },
+        "failing_trace": { "type": ["integer", "null"], "minimum": 0 },
+        "seconds": { "$ref": "#/$defs/seconds" },
+        "states_per_s": { "$ref": "#/$defs/rate" }
+      },
+      "dependentRequired": {
+        "traces_completed": ["states_generated", "max_depth_reached", "mean_depth", "failing_trace", "seconds", "states_per_s"]
+      }
+    },
+    "violation": {
+      "oneOf": [
+        {
+          "description": "An invariant",
+          "type": "object",
+          "required": ["property"],
+          "properties": { "property": { "type": "string" } }
+        },
+        {
+          "description": "A PROPERTY that fails in an initial state or on a step",
+          "type": "object",
+          "required": ["kind", "property"],
+          "properties": {
+            "kind": { "type": "string", "not": { "const": "temporal" } },
+            "property": { "type": "string" }
+          }
+        },
+        {
+          "description": "A temporal PROPERTY, with its lasso's dimensions",
+          "type": "object",
+          "required": ["kind", "property", "lasso"],
+          "properties": {
+            "kind": { "const": "temporal" },
+            "property": { "type": "string" },
+            "lasso": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["stem", "cycle"],
+                  "properties": {
+                    "stem": { "$ref": "#/$defs/count" },
+                    "cycle": { "$ref": "#/$defs/count" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": ["state", "action"],
+      "properties": {
+        "state": { "type": "integer", "minimum": 1 },
+        "action": { "type": "string", "description": "The action's operator, or `Initial predicate`" },
+        "call": { "type": "string", "description": "The action's full call, when it has arguments" },
+        "slot": { "$ref": "#/$defs/count" },
+        "vars": { "type": "object", "description": "Each variable's value as JSON" },
+        "tla": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Each variable's value as TLC prints it"
+        },
+        "pruned": { "const": true, "description": "The CONSTRAINT prunes this state" },
+        "unaliased": {
+          "type": "object",
+          "description": "The step's own `vars` and `tla`, when the cfg's ALIAS rewrote them"
+        }
+      }
+    },
+    "trace": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+    "lasso_trace": {
+      "type": "object",
+      "required": ["stem", "cycle", "back_to"],
+      "properties": {
+        "stem": { "$ref": "#/$defs/trace" },
+        "cycle": { "$ref": "#/$defs/trace" },
+        "back_to": {
+          "type": "object",
+          "required": ["state", "action"],
+          "properties": {
+            "state": { "type": "integer", "minimum": 1 },
+            "action": { "type": "string", "description": "`Stuttering`, or the action that closes the cycle" },
+            "call": { "type": "string" },
+            "slot": { "$ref": "#/$defs/count" }
+          }
+        }
+      }
+    },
+    "eval_error": {
+      "description": "An error evaluating an ASSUME, an invariant, a successor or the VIEW",
+      "type": "object",
+      "required": ["kind", "invariant", "message", "hint"],
+      "properties": {
+        "kind": { "enum": ["assumption", "evaluation", "encoding_overflow", "view_evaluation"] },
+        "invariant": { "type": ["string", "null"] },
+        "action": { "type": ["string", "null"], "description": "The action whose successor overflowed, when known" },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] }
+      }
+    },
+    "stop": {
+      "description": "Why the check could not run",
+      "type": "object",
+      "required": ["kind", "message", "hint"],
+      "properties": {
+        "kind": {
+          "enum": ["usage", "spec", "config", "generation", "build", "gpu_unavailable", "capacity", "runner"]
+        },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] }
+      }
+    },
+    "gpu_ineligible": {
+      "type": "object",
+      "required": ["backend", "outcome", "blockers"],
+      "properties": {
+        "backend": { "enum": ["metal", "cuda"] },
+        "outcome": { "enum": ["cpu_fallback", "refused"] },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "subject", "location", "reason", "hint"],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "wide_integer", "unsupported_construct", "liveness", "mode", "device",
+                  "kernel_compile", "capacity", "cpu_only_builtin", "interned_handle", "pruned_checks"
+                ]
+              },
+              "bits": { "type": "integer", "description": "wide_integer only" },
+              "limit": { "type": "integer", "description": "wide_integer only" },
+              "subject": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "required": ["kind", "name"],
+                    "properties": {
+                      "kind": { "enum": ["variable", "operator", "property", "flag", "env"] },
+                      "name": { "type": "string" }
+                    }
+                  }
+                ]
+              },
+              "location": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "required": ["file", "line", "column"],
+                    "properties": {
+                      "file": { "type": "string" },
+                      "line": { "type": "integer", "minimum": 1 },
+                      "column": { "type": "integer", "minimum": 1 }
+                    }
+                  }
+                ]
+              },
+              "reason": { "type": "string" },
+              "hint": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "required": ["dir", "saves", "save_s", "depth", "mode", "recovered_from", "recovered_depth", "seconds_total"],
+      "properties": {
+        "dir": { "type": "string" },
+        "saves": { "$ref": "#/$defs/count" },
+        "save_s": { "$ref": "#/$defs/seconds" },
+        "depth": { "type": ["integer", "null"], "minimum": 0 },
+        "mode": { "type": "string" },
+        "recovered_from": { "type": ["string", "null"] },
+        "recovered_depth": { "type": ["integer", "null"], "minimum": 0 },
+        "seconds_total": { "$ref": "#/$defs/seconds" }
+      }
+    },
+    "found": {
+      "type": "object",
+      "required": ["kind", "name", "states", "depth", "trace", "trace_error"],
+      "properties": {
+        "kind": { "enum": ["invariant", "evaluation", "encoding_overflow", "deadlock"] },
+        "name": { "type": ["string", "null"] },
+        "states": { "$ref": "#/$defs/count", "description": "States that failed this way" },
+        "depth": { "$ref": "#/$defs/count", "description": "States in the shortest trace to one" },
+        "trace": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/trace" }] },
+        "trace_error": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

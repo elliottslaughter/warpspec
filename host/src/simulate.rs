@@ -338,6 +338,7 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
                             }
                         }
 
+                        crate::progress::simulated(out.tally.generated, out.tally.completed);
                         mine.push(out);
                     }
 
@@ -394,6 +395,8 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
 
     let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
     let start = Instant::now();
+    // the live counts start from Init's states, as the summary's do
+    crate::progress::simulated(P::meta().init_generated, 0);
     let summary = |t: &Tally, failing: Option<u64>| {
         let secs = start.elapsed().as_secs_f64();
         // Init's states count as generated once, as the search counts them

@@ -182,7 +182,9 @@ mod tests {
             assert_eq!(env(dir).as_deref(), Some("/c/target-oxide/sm_120"), "{dir}");
         }
         assert_eq!(env("CUDA_OXIDE_PTX_DIR").as_deref(), Some("/m/ptx-out"));
-        assert_eq!(env("CUDA_OXIDE_OPT").as_deref(), Some("/t/bin/opt"));
+        // opt sits beside llc, joined with the platform's separator
+        let opt = Path::new("/t/bin/llc").with_file_name("opt");
+        assert_eq!(env("CUDA_OXIDE_OPT").as_deref(), opt.to_str());
     }
 
     #[test]

@@ -37,6 +37,18 @@ cargo install --locked --git https://github.com/praveenperera/warpspec warpspec 
 
 `install.sh` takes `--to DIR` to pick the install directory and `--skill-dir DIR` (such as `~/.claude/skills`) to install the [agent skill](skills/warpspec/SKILL.md) too; `install.ps1` takes `-To` and `-SkillDir`.
 
+### GitHub Actions
+
+The repository is also an action that installs the release binaries on Linux, macOS and Windows runners, checks them against the release's SHA-256, and puts `warpspec` on `PATH`:
+
+```yaml
+- uses: praveenperera/warpspec@v0.3.0
+  with:
+    args: check specs/Spec.tla --cpu
+```
+
+Leave out `args` to only install, and run `warpspec` in later steps. See [docs/github-action.md](docs/github-action.md) for the inputs and outputs.
+
 ### What a check needs
 
 | Check | Needs |
@@ -65,13 +77,15 @@ The depth of the complete state graph search is 5.
 
 The cfg defaults to the `.cfg` beside the spec, so `warpspec check Spec.tla Other.cfg` picks another. `CommunityModules`, `TLCExt` and `Randomization` are built in, and `--lib DIR` adds a directory of extra modules. The front end is a pure-Rust port of SANY ([docs/syntax.md](docs/syntax.md)), so a spec SANY rejects is reported with SANY's message and location, and no Java is needed.
 
-Pass `--json` for one machine-readable object on stdout, or give a coding agent [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md). Without `--cpu` or `--gpu`, a check runs on the GPU when there is one and the model can run there, and on the CPU otherwise, with a note listing what kept it off the GPU.
+Pass `--json` for one machine-readable object on stdout, or give a coding agent [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md). The object carries a `schema_version`, and [docs/schema/check-v1.json](docs/schema/check-v1.json) is its JSON Schema: every field, its type and when it is null.
+
+A search that runs longer than 2 seconds shows its progress on stderr: the depth, the states generated and distinct, the states left on the queue and the rate, redrawn in place each second on a terminal and printed as a line every 10 seconds otherwise. `--json` and `--quiet` turn it off, and `WARPSPEC_PROGRESS_INTERVAL=SECS` changes how often it shows. Without `--cpu` or `--gpu`, a check runs on the GPU when there is one and the model can run there, and on the CPU otherwise, with a note listing what kept it off the GPU.
 
 Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, and liveness violations print the lasso's stem and cycle. Each state prints through the cfg's `ALIAS` when it names one, as TLC prints it. `VIEW` (fingerprints taken over the view, safety only) and `SYMMETRY` are supported. Liveness under `SYMMETRY` is checked over every state, so its verdict is that of the spec without the symmetry, with a note saying so.
 
 ### TLC's command line
 
-`warpspec tlc` takes TLC's own options, prints TLC's messages in TLC's order (framed with TLC's message codes under `-tool`, written when the check completes rather than streamed as it runs) and exits with TLC's codes, so scripts and tools written for `java tlc2.TLC` can run warpspec instead:
+`warpspec tlc` takes TLC's own options, prints TLC's messages in TLC's order (framed with TLC's message codes under `-tool`), with TLC's `Progress(...)` reports as a long search runs, 3 seconds in and then every minute as TLC prints them, and exits with TLC's codes, so scripts and tools written for `java tlc2.TLC` can run warpspec instead:
 
 ```bash
 warpspec tlc -workers auto -config MC.cfg MySpec.tla
@@ -98,7 +112,8 @@ warpspec tlc -help
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
-| `--json` | Print one JSON object on stdout |
+| `--json` | Print one JSON object on stdout ([schema](docs/schema/check-v1.json)) |
+| `--quiet`, `-q` | Print no notes and no live progress on stderr |
 | `--cache-dir DIR`, `--no-cache`, `--build-only` | Override the cache (`WARPSPEC_CACHE_DIR`; default `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows), skip it, or build without searching |
 
 `warpspec gen Spec.tla Spec.cfg Out.rs` writes only the generated Rust model, to see how a spec was lowered.

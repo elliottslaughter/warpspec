@@ -563,6 +563,7 @@ fn explore<P: Spec>(
         let hi = g.states.len();
         tot.depth += 1;
         tot.widest = tot.widest.max((hi - lo) as u64);
+        crate::progress::level(tot.depth, tot.gen_all, tot.distinct, (hi - lo) as u64);
         let parts = {
             let states = &g.states;
             let known = &index;

@@ -1,0 +1,583 @@
+//! Live progress while a long search runs
+//!
+//! The searches publish what they have counted into one meter for the process: the CPU
+//! runner as `warpspec-progress {...}` lines on its stderr ([`runner_line`], which
+//! `tla_gpu_host::progress` writes when [`RUNNER_ENV`] is set), and the in-process GPU searches
+//! through a plain function hook ([`gpu_hook`]). While a [`Reporter`] lives, a background
+//! thread reads the meter on its own schedule and hands the latest counts to a [`Render`]:
+//! [`Human`] lines on stderr for `warpspec check`, or TLC's progress messages for
+//! `warpspec tlc`. The searches only store counts once a level, so the hot loops pay nothing
+
+use std::io::{IsTerminal, Write};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::outcome::StoppedBfs;
+use crate::report::{Draft, Mode};
+
+/// The variable that asks the runner for progress lines
+pub const RUNNER_ENV: &str = "WARPSPEC_PROGRESS";
+/// What starts a progress line on the runner's stderr; the rest is a JSON object
+pub const RUNNER_PREFIX: &str = "warpspec-progress ";
+/// The variable that overrides how often progress is shown, in seconds
+pub const INTERVAL_ENV: &str = "WARPSPEC_PROGRESS_INTERVAL";
+
+/// What a search has counted so far
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Snapshot {
+    /// A breadth-first search starting level `depth`, with `queue` states to expand, and
+    /// `init` distinct initial states once it has seen level 1 start
+    Bfs {
+        depth: u64,
+        generated: u64,
+        distinct: u64,
+        queue: u64,
+        #[serde(default)]
+        init: Option<u64>,
+    },
+    /// A depth-first search iterating to behaviors of `depth` states, from `init` distinct
+    /// initial states
+    Dfid {
+        depth: u64,
+        generated: u64,
+        distinct: u64,
+        #[serde(default)]
+        init: Option<u64>,
+    },
+    /// A simulation after `traces` behaviors
+    Simulate { generated: u64, traces: u64 },
+}
+
+impl Snapshot {
+    pub fn generated(&self) -> u64 {
+        match *self {
+            Snapshot::Bfs { generated, .. }
+            | Snapshot::Dfid { generated, .. }
+            | Snapshot::Simulate { generated, .. } => generated,
+        }
+    }
+}
+
+/// What TLC's progress messages say about the check, taken from the draft when its search
+/// starts
+#[derive(Clone, Debug)]
+pub struct Header {
+    pub backend: Option<&'static str>,
+    pub threads: Option<usize>,
+    pub device: Option<String>,
+    pub mode: Mode,
+    /// What Print and PrintT printed before the search, as the ASSUMEs printed it
+    pub prints: Vec<String>,
+}
+
+impl Header {
+    /// Whether `other` runs on the same backend, device and threads
+    fn runs_where(&self, other: &Header) -> bool {
+        (self.backend, self.threads, &self.device) == (other.backend, other.threads, &other.device)
+    }
+
+    pub fn of(draft: &Draft) -> Self {
+        Self {
+            backend: draft.backend,
+            threads: draft.threads,
+            device: draft.device.clone(),
+            mode: draft.mode,
+            prints: draft.prints.clone(),
+        }
+    }
+}
+
+/// The process's meter
+#[derive(Default)]
+struct Meter {
+    /// A reporter is running, so the searches should publish
+    active: bool,
+    header: Option<Header>,
+    /// When the search started, which schedules the first report
+    started: Option<Instant>,
+    latest: Option<Snapshot>,
+    /// Distinct initial states, once a breadth-first search started level 1
+    init: Option<u64>,
+}
+
+static METER: Mutex<Meter> = Mutex::new(Meter {
+    active: false,
+    header: None,
+    started: None,
+    latest: None,
+    init: None,
+});
+
+fn meter() -> MutexGuard<'static, Meter> {
+    METER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a reporter wants counts, so the runner should be asked for its lines
+pub fn active() -> bool {
+    meter().active
+}
+
+/// Notes that a search starts, with what the check knows about itself then. A search that
+/// starts again where it ran (a counterexample's replay) keeps its clock; one that moved to
+/// another backend or device, such as the CPU after the GPU could not load the model, starts
+/// over, its counts and clock with it
+pub fn search_starts(draft: &Draft) {
+    let mut m = meter();
+    if !m.active {
+        return;
+    }
+    let header = Header::of(draft);
+    let same = m.header.as_ref().is_some_and(|h| h.runs_where(&header));
+    if !same {
+        m.header = Some(header);
+        m.started = Some(Instant::now());
+        m.latest = None;
+        m.init = None;
+    }
+}
+
+fn record(mut s: Snapshot) {
+    let mut m = meter();
+    if !m.active {
+        return;
+    }
+    m.started.get_or_insert_with(Instant::now);
+    if let Snapshot::Bfs {
+        depth,
+        distinct,
+        init,
+        ..
+    } = &mut s
+    {
+        // as level 1 starts, every distinct state is an initial one
+        if *depth == 1 {
+            m.init = Some(*distinct);
+        }
+        *init = init.or(m.init);
+    }
+    m.latest = Some(s);
+}
+
+fn record_bfs(depth: u64, generated: u64, distinct: u64, queue: u64) {
+    record(Snapshot::Bfs {
+        depth,
+        generated,
+        distinct,
+        queue,
+        init: None,
+    });
+}
+
+/// The counts of the last level a breadth-first search started, which an in-process GPU
+/// search that stops on a failure reports as where it stopped
+pub fn last_level() -> Option<StoppedBfs> {
+    match meter().latest {
+        Some(Snapshot::Bfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            init,
+        }) => Some(StoppedBfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            init,
+        }),
+        _ => None,
+    }
+}
+
+/// The hook an in-process GPU search calls as each level starts, when a reporter is running
+pub fn gpu_hook() -> Option<fn(u64, u64, u64, u64)> {
+    active().then_some(record_bfs as fn(u64, u64, u64, u64))
+}
+
+/// Takes a line of the runner's stderr: a progress line is recorded and consumed (true), and
+/// any other line is left for the runner's log (false)
+pub fn runner_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(RUNNER_PREFIX) else {
+        return false;
+    };
+    if let Ok(s) = serde_json::from_str::<Snapshot>(rest.trim_end()) {
+        record(s);
+    }
+    true
+}
+
+/// Shows the latest counts
+pub trait Render: Send {
+    /// Shows `snap`, `elapsed` into the search, `since` the previous call (the search's
+    /// start before the first) during which `prev` was the latest count
+    fn render(&mut self, header: &Header, snap: &Snapshot, tick: &Tick);
+    /// Tidies up once the search is over, before the report prints
+    fn finish(&mut self) {}
+}
+
+/// When a report is shown, relative to the one before it
+pub struct Tick {
+    /// Time since the search started
+    pub elapsed: Duration,
+    /// Time since the previous report, or since the search started
+    pub since: Duration,
+    /// States generated at the previous report, 0 before the first
+    pub prev_generated: u64,
+    pub prev_distinct: u64,
+}
+
+/// How often a reporter shows progress: first `first` into the search, then every `every`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cadence {
+    pub first: Duration,
+    pub every: Duration,
+}
+
+impl Cadence {
+    /// `default`, or both delays set to `WARPSPEC_PROGRESS_INTERVAL` seconds when it holds a
+    /// positive number
+    pub fn from_env(default: Cadence) -> Cadence {
+        Self::with_override(default, std::env::var(INTERVAL_ENV).ok().as_deref())
+    }
+
+    fn with_override(default: Cadence, var: Option<&str>) -> Cadence {
+        match var.and_then(|v| v.trim().parse::<f64>().ok()) {
+            Some(s) if s.is_finite() && s > 0.0 => {
+                let d = Duration::from_secs_f64(s);
+                Cadence { first: d, every: d }
+            }
+            _ => default,
+        }
+    }
+}
+
+/// Runs the background thread that shows progress, until it drops
+pub struct Reporter {
+    state: Arc<(Mutex<Thread>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// What the reporter and its thread tell each other
+#[derive(Default)]
+struct Thread {
+    /// The search is over; stop reporting
+    stop: bool,
+    /// The thread has finished, its last write done
+    done: bool,
+}
+
+/// How often the thread looks for a search that has started
+const POLL: Duration = Duration::from_millis(100);
+/// How long dropping a reporter waits for its thread's last write before leaving it behind
+const FINISH_WAIT: Duration = Duration::from_millis(500);
+
+impl Reporter {
+    pub fn start(mut render: Box<dyn Render>, cadence: Cadence) -> Self {
+        *meter() = Meter {
+            active: true,
+            ..Meter::default()
+        };
+        let state = Arc::new((Mutex::new(Thread::default()), Condvar::new()));
+        let flag = Arc::clone(&state);
+        let thread = std::thread::Builder::new()
+            .name("progress".into())
+            .spawn(move || {
+                let mut due: Option<Instant> = None;
+                let mut last: Option<(Instant, u64, u64)> = None;
+                loop {
+                    let wait = due.map_or(POLL, |d| d.saturating_duration_since(Instant::now()));
+                    let (lock, cv) = &*flag;
+                    let t = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    let (t, _) = cv
+                        .wait_timeout_while(t, wait, |t| !t.stop)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if t.stop {
+                        break;
+                    }
+                    drop(t);
+                    let (header, started, latest) = {
+                        let m = meter();
+                        (m.header.clone(), m.started, m.latest)
+                    };
+                    let Some(started) = started else { continue };
+                    let first = started + cadence.first;
+                    let now = Instant::now();
+                    match due {
+                        None if now < first => {
+                            due = Some(first);
+                            continue;
+                        }
+                        Some(d) if now < d => continue,
+                        _ => {}
+                    }
+                    let Some(snap) = latest else {
+                        due = Some(now + POLL);
+                        continue;
+                    };
+                    let header = header.unwrap_or_else(|| Header::of(&Draft::new(None)));
+                    let (since_at, prev_generated, prev_distinct) = last.unwrap_or((started, 0, 0));
+                    let distinct = match snap {
+                        Snapshot::Bfs { distinct, .. } | Snapshot::Dfid { distinct, .. } => {
+                            distinct
+                        }
+                        Snapshot::Simulate { .. } => 0,
+                    };
+                    render.render(
+                        &header,
+                        &snap,
+                        &Tick {
+                            elapsed: now - started,
+                            since: now - since_at,
+                            prev_generated,
+                            prev_distinct,
+                        },
+                    );
+                    last = Some((now, snap.generated(), distinct));
+                    due = Some(now + cadence.every);
+                }
+                render.finish();
+                let (lock, cv) = &*flag;
+                lock.lock().unwrap_or_else(PoisonError::into_inner).done = true;
+                cv.notify_all();
+            })
+            .ok();
+        Self { state, thread }
+    }
+}
+
+impl Drop for Reporter {
+    fn drop(&mut self) {
+        let Some(handle) = self.thread.take() else {
+            *meter() = Meter::default();
+            return;
+        };
+        let (lock, cv) = &*self.state;
+        let mut t = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        t.stop = true;
+        cv.notify_all();
+        // a write to a pipe no one drains blocks the thread for good, so the report must not
+        // wait on it: past the deadline the thread is left to the process's exit
+        let (t, _) = cv
+            .wait_timeout_while(t, FINISH_WAIT, |t| !t.done)
+            .unwrap_or_else(PoisonError::into_inner);
+        let done = t.done;
+        drop(t);
+        if done {
+            let _ = handle.join();
+        }
+        *meter() = Meter::default();
+    }
+}
+
+/// `warpspec check`'s progress on stderr: on a terminal one line redrawn in place and erased
+/// before the report, otherwise one line a report
+pub struct Human {
+    tty: bool,
+    drawn: bool,
+}
+
+impl Human {
+    /// The renderer and its cadence for this process's stderr
+    pub fn for_stderr() -> (Box<dyn Render>, Cadence) {
+        let tty = std::io::stderr().is_terminal();
+        let every = if tty {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(10)
+        };
+        let cadence = Cadence::from_env(Cadence {
+            first: Duration::from_secs(2),
+            every,
+        });
+        (Box::new(Human { tty, drawn: false }), cadence)
+    }
+}
+
+impl Render for Human {
+    fn render(&mut self, _: &Header, snap: &Snapshot, tick: &Tick) {
+        let line = human_line(snap, tick);
+        let mut err = std::io::stderr().lock();
+        let _ = if self.tty {
+            // \r and erase-line redraw the one line in place
+            write!(err, "\r\x1b[2K{line}")
+        } else {
+            writeln!(err, "{line}")
+        };
+        let _ = err.flush();
+        self.drawn = true;
+    }
+
+    fn finish(&mut self) {
+        if self.tty && self.drawn {
+            let mut err = std::io::stderr().lock();
+            let _ = write!(err, "\r\x1b[2K");
+            let _ = err.flush();
+        }
+    }
+}
+
+/// One line of progress for people
+pub fn human_line(snap: &Snapshot, tick: &Tick) -> String {
+    let per_s = |now: u64, prev: u64| {
+        let s = tick.since.as_secs_f64();
+        if s > 0.0 {
+            now.saturating_sub(prev) as f64 / s
+        } else {
+            0.0
+        }
+    };
+    let rate = per_s(snap.generated(), tick.prev_generated);
+    let elapsed = clock(tick.elapsed);
+    match *snap {
+        Snapshot::Bfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            ..
+        } => format!(
+            "progress: depth {depth}, {} states generated, {} distinct, {} on queue ({} states/s, {elapsed})",
+            grouped(generated),
+            grouped(distinct),
+            grouped(queue),
+            si(rate)
+        ),
+        Snapshot::Dfid {
+            depth,
+            generated,
+            distinct,
+            ..
+        } => format!(
+            "progress: behaviors of up to {depth} states, {} states generated, {} distinct ({} states/s, {elapsed})",
+            grouped(generated),
+            grouped(distinct),
+            si(rate)
+        ),
+        Snapshot::Simulate { generated, traces } => format!(
+            "progress: {} behaviors, {} states generated ({} states/s, {elapsed})",
+            grouped(traces),
+            grouped(generated),
+            si(rate)
+        ),
+    }
+}
+
+/// `n` with commas between groups of three digits, as TLC prints counts
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn si(r: f64) -> String {
+    match r {
+        r if r >= 1e9 => format!("{:.2}G", r / 1e9),
+        r if r >= 1e6 => format!("{:.1}M", r / 1e6),
+        r if r >= 1e3 => format!("{:.1}K", r / 1e3),
+        r => format!("{r:.0}"),
+    }
+}
+
+/// `elapsed` as `m:ss`, or `h:mm:ss` past an hour
+fn clock(elapsed: Duration) -> String {
+    let s = elapsed.as_secs();
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", (s / 60) % 60, s % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_lines_are_parsed_and_others_left_alone() {
+        assert!(!runner_line("checker error: table full"));
+        assert!(runner_line("warpspec-progress not json"));
+        let s: Snapshot = serde_json::from_str(
+            r#"{"kind":"bfs","depth":3,"generated":10,"distinct":7,"queue":2}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s,
+            Snapshot::Bfs {
+                depth: 3,
+                generated: 10,
+                distinct: 7,
+                queue: 2,
+                init: None
+            }
+        );
+        let s: Snapshot =
+            serde_json::from_str(r#"{"kind":"simulate","generated":5,"traces":1}"#).unwrap();
+        assert_eq!(
+            s,
+            Snapshot::Simulate {
+                generated: 5,
+                traces: 1
+            }
+        );
+    }
+
+    #[test]
+    fn counts_group_as_tlc_prints_them() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1,000");
+        assert_eq!(grouped(11_513_569), "11,513,569");
+    }
+
+    #[test]
+    fn the_interval_variable_overrides_both_delays() {
+        let d = Cadence {
+            first: Duration::from_secs(3),
+            every: Duration::from_secs(60),
+        };
+        assert_eq!(Cadence::with_override(d, None), d);
+        assert_eq!(Cadence::with_override(d, Some("nope")), d);
+        assert_eq!(Cadence::with_override(d, Some("0")), d);
+        let half = Duration::from_millis(500);
+        assert_eq!(
+            Cadence::with_override(d, Some("0.5")),
+            Cadence {
+                first: half,
+                every: half
+            }
+        );
+    }
+
+    #[test]
+    fn human_lines_name_the_counts_and_the_rate() {
+        let tick = Tick {
+            elapsed: Duration::from_secs(75),
+            since: Duration::from_secs(2),
+            prev_generated: 1000,
+            prev_distinct: 0,
+        };
+        let line = human_line(
+            &Snapshot::Bfs {
+                depth: 7,
+                generated: 5000,
+                distinct: 1234,
+                queue: 56,
+                init: Some(1),
+            },
+            &tick,
+        );
+        assert_eq!(
+            line,
+            "progress: depth 7, 5,000 states generated, 1,234 distinct, 56 on queue (2.0K states/s, 1:15)"
+        );
+    }
+}

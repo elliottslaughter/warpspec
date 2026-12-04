@@ -1338,6 +1338,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         tot.depth += 1;
         crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
+        crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width as u64);
         let sinks = par_over(&cur, threads, || LevelSink::<P>::new(&level), |sink, s| {
             if P::successors(s, inline, sink) == 0 && deadlock {
                 sink.err |= ERR_DEADLOCK;
@@ -1988,6 +1989,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if !seed {
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
+            crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width);
         }
         crate::rt::set_level(tot.depth);
 

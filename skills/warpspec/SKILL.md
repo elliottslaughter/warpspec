@@ -24,7 +24,7 @@ Some models still need the rustc runner and so a stable Rust toolchain from http
 ## Workflow
 
 1. Write `Spec.tla` and `Spec.cfg` in their own directory (template below).
-2. Run `warpspec check Spec.tla --json` with small constants first, such as 2–3 processes and messages bounded at 2–3.
+2. Run `warpspec check Spec.tla --json` with small constants first, such as 2–3 processes and messages bounded at 2–3. The report's fields are described by the JSON Schema in docs/schema/check-v1.json of the warpspec repository, versioned by the report's `schema_version`.
 3. Read `result` and `exit_code`:
 
 | exit | `result` | Meaning | What to do |

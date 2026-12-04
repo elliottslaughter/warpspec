@@ -368,6 +368,7 @@ fn safety(
             batch: bfs::BATCH,
             max_slots_log2: max_k,
             grow_load: 0.5,
+            progress: crate::progress::gpu_hook(),
         };
         let out = match bfs::run(model, &opts) {
             Ok(o) => o,
@@ -1097,6 +1098,7 @@ pub fn stage(
         describe(report, opts, &Backend::Cpu);
         Ok(Stage::Then(Backend::Cpu))
     };
+    crate::progress::search_starts(report);
     match &model.meta.liveness {
         // the generator's eligibility names each PROPERTY this blocks, so only metadata from
         // another generator gets here

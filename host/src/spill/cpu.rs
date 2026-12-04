@@ -50,6 +50,10 @@ impl<P: Spec> Engine for Cpu<P> {
         crate::rt::set_level(depth);
     }
 
+    fn progress(&self, depth: u64, generated: u64, distinct: u64, queue: u64) {
+        crate::progress::level(depth, generated, distinct, queue);
+    }
+
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded> {
         let states = [words.chunks_exact(P::W).map(P::load).collect::<Vec<P::St>>()];
         // a span of one state has nowhere smaller to go, so it may probe the whole table

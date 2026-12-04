@@ -2,7 +2,7 @@
 //! the two-word visited set of msl/bfs.metal, the same level structure as the CUDA driver
 //! (host/src/generated.rs)
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -33,7 +33,13 @@ pub struct Options {
     pub max_slots_log2: u32,
     /// The fraction of its slots a table fills before it grows
     pub grow_load: f64,
+    /// Called after each batch of levels with the depth, the states generated and distinct so
+    /// far, and the states the next level expands, for the live progress a long run shows
+    pub progress: Option<Progress>,
 }
+
+/// A live progress hook: `(depth, generated, distinct, queue)`
+pub type Progress = fn(u64, u64, u64, u64);
 
 impl Options {
     /// A fixed table of 2^slots_log2 slots and frontiers of `frontier` states
@@ -46,6 +52,7 @@ impl Options {
             batch: BATCH,
             max_slots_log2: slots_log2,
             grow_load: 0.5,
+            progress: None,
         }
     }
 }
@@ -133,6 +140,8 @@ pub(crate) const STATS_WORDS: usize = 8;
 /// level, whether the search stopped or paused, the depth and the widest level, and the
 /// generated counters before the level in `cur`
 pub(crate) const CTL_WORDS: usize = 8;
+/// How often a search with a progress hook drains its pipeline to read one batch's counters
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 pub(crate) const CTL_N: usize = 0;
 const CTL_STOPPED: usize = 1;
 const CTL_DEPTH: usize = 2;
@@ -333,6 +342,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
         encode(&mut b, first_level, per_batch);
         let mut queued: VecDeque<InFlight> = VecDeque::from([b.commit()]);
         let mut next_level = first_level + per_batch;
+        let mut progress_due = Instant::now();
         // two command buffers in flight, so the GPU never waits for the host between batches
         while let Some(front_cb) = queued.pop_front() {
             let t_level = Instant::now();
@@ -344,10 +354,31 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
                 eprintln!("level {} states {} ms {:.3}", c[CTL_DEPTH], c[CTL_N], ms);
                 per_level.push(json!([c[CTL_DEPTH], c[CTL_N], ms]));
             }
+            // the counters belong to one batch only while no other runs, so progress reads them
+            // only then, letting the pipeline drain once a report is due
+            if let Some(p) = opts.progress
+                && queued.is_empty()
+            {
+                // SAFETY: no command buffer is in flight, so nothing moves these words
+                let (c, st) =
+                    unsafe { (ctl.slice::<u32>(CTL_WORDS), stats.slice::<u32>(STATS_WORDS)) };
+                let pair = |i: usize| u64::from(st[i]) | (u64::from(st[i + 1]) << 32);
+                p(
+                    u64::from(c[CTL_DEPTH]),
+                    pair(0) + model.meta.init_generated,
+                    pair(4),
+                    u64::from(c[CTL_N]),
+                );
+                progress_due = Instant::now() + PROGRESS_EVERY;
+            }
             if stopped() {
                 continue;
             }
-            let depth = if opts.levels { 1 } else { 2 };
+            let depth = match (opts.levels, opts.progress) {
+                (true, _) => 1,
+                (false, Some(_)) if Instant::now() >= progress_due => 1,
+                (false, _) => 2,
+            };
             while queued.len() < depth {
                 let mut b = gpu.batch()?;
                 encode(&mut b, next_level, per_batch);

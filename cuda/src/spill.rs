@@ -53,6 +53,7 @@ struct Cuda<'a> {
     /// Level-table keys added since it was last cleared
     fill: u64,
     threads: usize,
+    progress: Option<crate::search::Progress>,
 }
 
 impl Cuda<'_> {
@@ -75,6 +76,12 @@ impl Cuda<'_> {
 impl Engine for Cuda<'_> {
     fn chunk(&self) -> usize {
         self.frontier as usize
+    }
+
+    fn progress(&self, depth: u64, generated: u64, distinct: u64, queue: u64) {
+        if let Some(p) = self.progress {
+            p(depth, generated, distinct, queue);
+        }
     }
 
     fn geo(&self) -> cset::Geo {
@@ -240,6 +247,7 @@ pub(crate) fn run(
         cands,
         fill: 0,
         threads,
+        progress: opts.progress,
     };
     for b in [
         &mut eng.set,

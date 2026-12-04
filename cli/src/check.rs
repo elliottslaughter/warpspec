@@ -299,6 +299,7 @@ fn run_into(
         };
         plan.threads = 1;
     }
+    crate::progress::search_starts(report);
     let output = match runner::run(exe, &plan) {
         Ok(o) => o,
         Err(e) => {
@@ -338,6 +339,7 @@ fn run_into(
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     report.stopped_dfid = parsed.stopped_dfid;
+    report.stopped_bfs = parsed.stopped_bfs;
     report.diagnostics = Diagnostics::parse(report.runner.as_ref());
     Ok(parsed.verdict)
 }

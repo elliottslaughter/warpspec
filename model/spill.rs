@@ -250,6 +250,9 @@ pub trait Engine {
     /// Starts expanding the level at `depth` (0 for Init's states put through the emit
     /// site), which a model that reads TLC's level needs to know
     fn begin_level(&mut self, _depth: u64) {}
+    /// Reports the search's counts as it starts expanding level `depth` of `queue` states, for
+    /// the live progress a long run shows
+    fn progress(&self, _depth: u64, _generated: u64, _distinct: u64, _queue: u64) {}
     /// Adds states the hot tier lacks, all distinct, to it; the number that found no entry
     fn insert(&mut self, words: &[u64], fps: &[u64]) -> Result<u64>;
     /// Calls `f` with every key in the hot tier, in pieces of at most `piece` keys, then
@@ -1204,6 +1207,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
 
             tot.depth += 1;
             tot.widest = tot.widest.max(cur.states);
+            self.eng.progress(tot.depth, tot.gen_all, tot.distinct, cur.states);
             let next = Frontier::new(self.w, self.chunk);
             let (c, next) = self.level(cur, next, Misses::default(), Counts::default(), false, tot.depth)?;
             tot.gen_all += c.gen_all;

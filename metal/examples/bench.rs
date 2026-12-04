@@ -20,6 +20,7 @@ fn main() {
         batch: arg(6, u64::from(bfs::BATCH)) as u32,
         max_slots_log2: arg(7, arg(1, 27)) as u32,
         grow_load: 0.5,
+        progress: None,
     };
     let runs = arg(4, 3);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));

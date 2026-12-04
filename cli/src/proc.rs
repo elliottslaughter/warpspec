@@ -145,15 +145,69 @@ pub fn output(cmd: &mut Command) -> io::Result<Output> {
 
 /// `output`, unless `cancel` stops the child first
 pub fn output_until(cmd: &mut Command, cancel: &Cancel) -> io::Result<Output> {
-    run(cmd, Some(cancel)).map(|(_, out)| out)
+    run(cmd, Some(cancel), None).map(|(_, out)| out)
 }
 
 /// `output`, with the child's process id
 pub fn output_with_id(cmd: &mut Command) -> io::Result<(u32, Output)> {
-    run(cmd, None)
+    run(cmd, None, None)
 }
 
-fn run(cmd: &mut Command, cancel: Option<&Cancel>) -> io::Result<(u32, Output)> {
+/// Takes a line of a child's stderr as it arrives, true when it consumed the line, which then
+/// stays out of the stderr the caller gets
+pub type LineFilter = fn(&str) -> bool;
+
+/// `output_with_id`, with each line of the child's stderr offered to `filter` as it arrives
+pub fn output_filtered(cmd: &mut Command, filter: LineFilter) -> io::Result<(u32, Output)> {
+    run(cmd, None, Some(filter))
+}
+
+/// Reads `err` to its end, keeping the lines `filter` does not consume
+pub fn read_stderr(mut err: impl Read, filter: Option<LineFilter>) -> io::Result<Vec<u8>> {
+    use std::io::BufRead;
+    let mut buf = Vec::new();
+    let Some(filter) = filter else {
+        err.read_to_end(&mut buf)?;
+        return Ok(buf);
+    };
+    let mut lines = io::BufReader::new(err);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if lines.read_until(b'\n', &mut line)? == 0 {
+            return Ok(buf);
+        }
+        let consumed =
+            std::str::from_utf8(&line).is_ok_and(|l| filter(l.trim_end_matches(['\n', '\r'])));
+        if !consumed {
+            buf.extend_from_slice(&line);
+        }
+    }
+}
+
+/// `child.wait_with_output()`, with each line of its stderr offered to `filter`
+pub fn wait_filtered(mut child: Child, filter: Option<LineFilter>) -> io::Result<Output> {
+    let mut out = child.stdout.take().expect("stdout is piped");
+    let err = child.stderr.take().expect("stderr is piped");
+    let stderr = std::thread::spawn(move || read_stderr(err, filter));
+    let mut stdout = Vec::new();
+    out.read_to_end(&mut stdout)?;
+    let stderr = stderr
+        .join()
+        .map_err(|_| io::Error::other("the stderr reader panicked"))??;
+    let status = child.wait()?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn run(
+    cmd: &mut Command,
+    cancel: Option<&Cancel>,
+    filter: Option<LineFilter>,
+) -> io::Result<(u32, Output)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -169,12 +223,9 @@ fn run(cmd: &mut Command, cancel: Option<&Cancel>) -> io::Result<(u32, Output)> 
         r.child = Some(Killer::of(&group.child));
     }
     let mut out = group.child.stdout.take().expect("stdout is piped");
-    let mut err = group.child.stderr.take().expect("stderr is piped");
+    let err = group.child.stderr.take().expect("stderr is piped");
     // both pipes drain at once, or a child that fills one blocks on it forever
-    let stderr = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        err.read_to_end(&mut buf).map(|_| buf)
-    });
+    let stderr = std::thread::spawn(move || read_stderr(err, filter));
     let mut stdout = Vec::new();
     out.read_to_end(&mut stdout)?;
     let stderr = stderr

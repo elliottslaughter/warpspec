@@ -538,6 +538,8 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
     let failed =
         |e: std::io::Error| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display()));
     let checkpointing = matches!(&plan.search, Search::Bfs(b) if b.checkpoint.is_some());
+    // the runner's progress lines go to the meter, and stay out of its log
+    let filter: crate::proc::LineFilter = crate::progress::runner_line;
     let spills = match &plan.search {
         Search::Bfs(bfs) => spill_dirs(bfs),
         _ => Vec::new(),
@@ -562,7 +564,7 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
         // Ctrl-Z stops the runner with this process
         let registered = crate::proc::Registered::new(child.id());
         let pid = child.id();
-        let out = child.wait_with_output().map_err(failed)?;
+        let out = crate::proc::wait_filtered(child, Some(filter)).map_err(failed)?;
         drop(registered);
         remove_spill_dirs(&spills, pid);
         drop(deferred);
@@ -571,12 +573,14 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
         // a signal kills the runner, which then cannot remove its spill directory as it does
         // when it ends, so this process removes it before it dies of the signal too
         let deferred = crate::proc::Deferred::start();
-        let (pid, out) = crate::proc::output_with_id(&mut cmd).map_err(failed)?;
+        let (pid, out) = crate::proc::output_filtered(&mut cmd, filter).map_err(failed)?;
         remove_spill_dirs(&spills, pid);
         drop(deferred);
         out
     } else {
-        crate::proc::output(&mut cmd).map_err(failed)?
+        crate::proc::output_filtered(&mut cmd, filter)
+            .map_err(failed)?
+            .1
     };
     Ok(RunOutput {
         success: out.status.success(),
@@ -786,6 +790,11 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
     }
     if plan.no_trace {
         cmd.arg("--no-trace");
+    }
+    if crate::progress::active() {
+        cmd.env(crate::progress::RUNNER_ENV, "1");
+    } else {
+        cmd.env_remove(crate::progress::RUNNER_ENV);
     }
     cmd.env("RUST_BACKTRACE", "0")
         .env_remove("TLAGPU_PTX")

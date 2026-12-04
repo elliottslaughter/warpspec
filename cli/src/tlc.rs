@@ -10,16 +10,19 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use crate::backend::BackendChoice;
 use crate::check::{self, CheckOptions, Threads};
 use crate::cpu_backend::{self, CpuBackendChoice};
 use crate::generator::GenFlags;
-use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict};
+use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, StoppedBfs, Verdict};
+use crate::progress;
 use crate::report::{self, Draft, Mode, Report};
 use crate::runner::{self, DumpFormat, StateDump};
 use crate::trace_dump::{ModuleName, SpecInfo, TraceDump, TraceFormat, TraceOutput};
@@ -176,7 +179,7 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 ];
 
 /// A TLC command line, parsed
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Invocation {
     pub spec: PathBuf,
     pub config: Option<PathBuf>,
@@ -706,8 +709,27 @@ pub fn main(args: &[OsString]) -> ExitCode {
         }
     };
     let env = std::env::var(cpu_backend::ENV).ok();
+    let live = Arc::new(Mutex::new(Live::default()));
     let report = match CpuBackendChoice::resolve(None, env.as_deref()) {
-        Ok(choice) => check::run(inv.check_options(choice, started)),
+        Ok(choice) => {
+            let _reporter = progress::Reporter::start(
+                Box::new(Progress {
+                    inv: inv.clone(),
+                    started,
+                    live: Arc::clone(&live),
+                }),
+                progress::Cadence::from_env(progress::Cadence {
+                    first: TLC_FIRST_PROGRESS,
+                    every: TLC_PROGRESS_INTERVAL,
+                }),
+            );
+            let mut report = check::run(inv.check_options(choice, started));
+            // an in-process GPU search counts its levels only through the progress hook
+            if report.draft.stopped_bfs.is_none() && report.verdict.stats().is_none() {
+                report.draft.stopped_bfs = progress::last_level();
+            }
+            report
+        }
         Err(e) => Report {
             draft: Draft::new(Some(&inv.spec)),
             verdict: Stop::new(StopKind::Usage, e).into(),
@@ -717,8 +739,205 @@ pub fn main(args: &[OsString]) -> ExitCode {
         started,
         finished: SystemTime::now(),
     };
-    print!("{}", render(&messages(&report, &inv, &clock), inv.tool));
+    let live = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    print!(
+        "{}",
+        render(&messages(&report, &inv, &clock, &live), inv.tool)
+    );
     ExitCode::from(report.verdict.exit_code())
+}
+
+/// How long TLC's search runs before its first progress report
+const TLC_FIRST_PROGRESS: Duration = Duration::from_secs(3);
+/// How often TLC reports progress after that, its default `progressInterval`
+const TLC_PROGRESS_INTERVAL: Duration = Duration::from_secs(60);
+
+/// What `warpspec tlc` printed while the search ran, which the closing messages leave out
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Live {
+    /// The messages up to the search's start, printed with the first progress report
+    pub head: bool,
+    /// How many of the draft's Print lines went with them
+    pub prints: usize,
+    /// The initial states' count went with them, as a breadth-first search had started its
+    /// first level or a depth-first one its first iteration
+    pub init: bool,
+}
+
+/// TLC's message that the initial states are computed
+fn init_done(init: u64, at: SystemTime) -> Msg {
+    Msg::new(
+        2190,
+        Class::Info,
+        format!(
+            "Finished computing initial states: {init} distinct state{} generated at {}.",
+            if init == 1 { "" } else { "s" },
+            timestamp(at, ' ')
+        ),
+    )
+}
+
+/// TLC's message that a depth-first search computed its initial states, which TLC prints
+/// without a time
+fn dfid_init_done(init: u64) -> Msg {
+    Msg::new(
+        2208,
+        Class::Info,
+        format!(
+            "Finished computing initial states: {init} distinct state{} generated.",
+            if init == 1 { "" } else { "s" },
+        ),
+    )
+}
+
+/// TLC's progress reports, on stdout as TLC prints them, with the messages before them on the
+/// first
+struct Progress {
+    inv: Invocation,
+    started: SystemTime,
+    live: Arc<Mutex<Live>>,
+}
+
+impl progress::Render for Progress {
+    fn render(
+        &mut self,
+        header: &progress::Header,
+        snap: &progress::Snapshot,
+        tick: &progress::Tick,
+    ) {
+        let mut out = Lines(Vec::new());
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if !live.head {
+            head(&mut out, header, &self.inv, self.started);
+            live.head = true;
+            live.prints = header.prints.len();
+        }
+        match (live.init, snap) {
+            (false, progress::Snapshot::Bfs { init: Some(n), .. }) => {
+                out.push(init_done(*n, SystemTime::now()));
+                live.init = true;
+            }
+            (false, progress::Snapshot::Dfid { init: Some(n), .. }) => {
+                out.push(dfid_init_done(*n));
+                live.init = true;
+            }
+            _ => {}
+        }
+        let now = timestamp(SystemTime::now(), ' ');
+        out.push(progress_msg(
+            snap,
+            &now,
+            tick.since,
+            (tick.prev_generated, tick.prev_distinct),
+            self.inv.tool,
+        ));
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(render(&out.0, self.inv.tool).as_bytes());
+        let _ = stdout.flush();
+    }
+}
+
+/// The messages TLC prints before its search, as the first progress report finds them: the
+/// version, how it searches, SANY's, its start and warnings, the ASSUMEs' prints, and for a
+/// breadth-first search that it computes the initial states
+fn head(out: &mut Lines, header: &progress::Header, inv: &Invocation, started: SystemTime) {
+    out.push(version());
+    searching(out, header, inv);
+    out.push(Msg::new(2220, Class::Info, "Starting SANY..."));
+    opening(out, header, inv, started);
+    if header.mode == Mode::Exhaustive {
+        out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
+    }
+}
+
+/// A TLC progress report of `snap` at `now`; a breadth-first search's rates are per minute
+/// over the `since` its counts were `prev` (generated, distinct)
+fn progress_msg(
+    snap: &progress::Snapshot,
+    now: &str,
+    since: Duration,
+    prev: (u64, u64),
+    tool: bool,
+) -> Msg {
+    use progress::Snapshot;
+    match *snap {
+        Snapshot::Bfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            ..
+        } => {
+            let minutes = since.as_secs_f64().max(1e-3) / 60.0;
+            let spm = (generated.saturating_sub(prev.0) as f64 / minutes) as u64;
+            let dspm = (distinct.saturating_sub(prev.1) as f64 / minutes) as u64;
+            bfs_progress(depth, generated, distinct, queue, (spm, dspm), now)
+        }
+        Snapshot::Dfid {
+            generated,
+            distinct,
+            ..
+        } => dfid_progress(generated, distinct, now, tool),
+        Snapshot::Simulate { generated, traces } => Msg::new(
+            2209,
+            Class::Info,
+            match tool {
+                true => sim_progress_tool(generated, traces, now),
+                // TLC writes these counts with String.valueOf, ungrouped
+                false => {
+                    format!("Progress: {generated} states checked, {traces} traces generated.")
+                }
+            },
+        ),
+    }
+}
+
+/// TLC's breadth-first progress report (`EC.TLC_PROGRESS_STATS`), counts grouped by commas
+fn bfs_progress(
+    depth: u64,
+    generated: u64,
+    distinct: u64,
+    queue: u64,
+    (spm, dspm): (u64, u64),
+    now: &str,
+) -> Msg {
+    use progress::grouped;
+    Msg::new(
+        2200,
+        Class::Info,
+        format!(
+            "Progress({depth}) at {now}: {} states generated ({} s/min), {} distinct states found ({} ds/min), {} states left on queue.",
+            grouped(generated),
+            grouped(spm),
+            grouped(distinct),
+            grouped(dspm),
+            grouped(queue)
+        ),
+    )
+}
+
+/// TLC's depth-first progress report (`EC.TLC_PROGRESS_STATS_DFID`), shaped under `-tool` as
+/// the breadth-first one with -1 for what it does not count
+fn dfid_progress(generated: u64, distinct: u64, now: &str, tool: bool) -> Msg {
+    Msg::new(
+        2206,
+        Class::Info,
+        match tool {
+            true => format!(
+                "Progress(-1) at {now}: {generated} states generated, {distinct} distinct states found, -1 states left on queue."
+            ),
+            false => {
+                format!("Progress: {generated} states generated, {distinct} distinct states found.")
+            }
+        },
+    )
+}
+
+/// TLC's simulation progress report under `-tool` (`EC.TLC_PROGRESS_SIMU`)
+fn sim_progress_tool(generated: u64, traces: u64, now: &str) -> String {
+    format!(
+        "Progress({traces}) at {now}: {generated} states generated, -1 distinct states found, -1 states left on queue."
+    )
 }
 
 /// A TLC message's class, the number after its code in a `-tool` frame
@@ -820,29 +1039,29 @@ pub struct Clock {
     pub finished: SystemTime,
 }
 
-/// TLC's messages for a finished check, in TLC's order
-pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Line> {
-    let mut out = Lines(vec![version().into()]);
-    lines(&mut out, report, inv, clock);
+/// TLC's messages for a finished check, in TLC's order, after the `live` ones printed while
+/// the search ran
+pub fn messages(report: &Report, inv: &Invocation, clock: &Clock, live: &Live) -> Vec<Line> {
+    let mut out = Lines(Vec::new());
+    lines(&mut out, report, inv, clock, live);
     out.0
 }
 
-fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
-    let draft = &report.draft;
-    let verdict = &report.verdict;
-    if draft.backend.is_some() {
-        let workers = draft.threads.unwrap_or(1);
-        let on = match &draft.device {
+/// The message naming how TLC searches and on how many workers
+fn searching(out: &mut Lines, header: &progress::Header, inv: &Invocation) {
+    if header.backend.is_some() {
+        let workers = header.threads.unwrap_or(1);
+        let on = match &header.device {
             Some(device) => format!("on {device}"),
             None => "on the CPU".to_string(),
         };
         let s = if workers == 1 { "" } else { "s" };
         // a GPU search has no workers to count
-        let workers = match &draft.device {
+        let workers = match &header.device {
             Some(_) => String::new(),
             None => format!(" with {workers} worker{s}"),
         };
-        out.push(match (draft.mode, &inv.simulate) {
+        out.push(match (header.mode, &inv.simulate) {
             (Mode::Simulate, Some(sim)) => Msg::new(
                 2188,
                 Class::Info,
@@ -863,6 +1082,39 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
             ),
         });
     }
+}
+
+/// SANY's end, the start of the check, the warnings for ignored options and the prints
+/// before the search
+fn opening(out: &mut Lines, header: &progress::Header, inv: &Invocation, started: SystemTime) {
+    out.push(Msg::new(2219, Class::Info, "SANY finished."));
+    out.push(Msg::new(
+        2185,
+        Class::Info,
+        format!("Starting... ({})", timestamp(started, ' ')),
+    ));
+    if !inv.no_warning {
+        for (flag, why) in &inv.ignored {
+            out.push(Msg::new(
+                CODE_GENERAL,
+                Class::Warning,
+                format!("{flag} is ignored: {why}."),
+            ));
+        }
+    }
+    // TLC prints the ASSUMEs' lines here, though the Init and Next lines it prints later, as
+    // it computes the states, which the draft does not tell apart
+    for line in &header.prints {
+        out.push(Line::Output(line.clone()));
+    }
+}
+
+/// The messages before the search, for a check whose head was not printed live: how it
+/// searches, SANY's and the start; false when a cfg or spec error ended the output there
+fn head_until_search(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) -> bool {
+    let verdict = &report.verdict;
+    let header = progress::Header::of(&report.draft);
+    searching(out, &header, inv);
     // TLC reads the cfg before SANY parses the spec, so a cfg it cannot read stops it first
     if let Verdict::Stopped(s) = verdict
         && s.kind == StopKind::Config
@@ -885,7 +1137,7 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
                 finish(out, clock);
             }
         }
-        return;
+        return false;
     }
     out.push(Msg::new(2220, Class::Info, "Starting SANY..."));
     if let Verdict::Stopped(s) = verdict
@@ -898,28 +1150,27 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
             "Parsing or semantic analysis failed.",
         ));
         finish(out, clock);
-        return;
+        return false;
     }
-    out.push(Msg::new(2219, Class::Info, "SANY finished."));
-    out.push(Msg::new(
-        2185,
-        Class::Info,
-        format!("Starting... ({})", timestamp(clock.started, ' ')),
-    ));
-    if !inv.no_warning {
-        for (flag, why) in &inv.ignored {
-            out.push(Msg::new(
-                CODE_GENERAL,
-                Class::Warning,
-                format!("{flag} is ignored: {why}."),
-            ));
+    opening(out, &header, inv, clock.started);
+    true
+}
+
+fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live: &Live) {
+    let draft = &report.draft;
+    let verdict = &report.verdict;
+    if live.head {
+        // the search's own prints, after the ones printed before it
+        for line in draft.prints.iter().skip(live.prints) {
+            out.push(Line::Output(line.clone()));
+        }
+    } else {
+        out.push(version());
+        if !head_until_search(out, report, inv, clock) {
+            return;
         }
     }
-    // TLC prints the ASSUMEs' lines here, though the Init and Next lines it prints later, as
-    // it computes the states, which the draft does not tell apart
-    for line in &draft.prints {
-        out.push(Line::Output(line.clone()));
-    }
+    let now = timestamp(clock.finished, ' ');
     // TLC checks the ASSUMEs before it computes any state
     let searched = !matches!(
         verdict,
@@ -933,30 +1184,18 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
     };
     if searched && dfid {
         // TLC's depth-first search announces Init only once it is done
-        if let Some(s) = counted {
-            out.push(Msg::new(
-                2208,
-                Class::Info,
-                format!(
-                    "Finished computing initial states: {} distinct state{} generated.",
-                    s.search.init,
-                    if s.search.init == 1 { "" } else { "s" },
-                ),
-            ));
+        if let (false, Some(s)) = (live.init, counted) {
+            out.push(dfid_init_done(s.search.init));
         }
     } else if searched && draft.mode != Mode::Simulate {
-        out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
-        if let Some(s) = verdict.stats() {
-            out.push(Msg::new(
-                2190,
-                Class::Info,
-                format!(
-                    "Finished computing initial states: {} distinct state{} generated at {}.",
-                    s.search.init,
-                    if s.search.init == 1 { "" } else { "s" },
-                    timestamp(clock.finished, ' ')
-                ),
-            ));
+        if !live.head {
+            out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
+        }
+        if let (false, Some(init)) = (
+            live.init,
+            closing(verdict, draft, searched).and_then(|s| s.init),
+        ) {
+            out.push(init_done(init, clock.finished));
         }
     }
     // the states of a trace the ALIAS could not rewrite print as they are; a condition on
@@ -1055,9 +1294,34 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
         });
     }
     coverage(out, draft, clock);
-    if let Some(s) = counted
+    if let Some(sim) = &draft.simulation
+        && let Some(run) = &sim.run
+    {
+        // TLC's simulator closes with its totals whether or not a behavior failed, under
+        // -tool after repeating its progress report, as the toolbox reads them from that
+        if inv.tool {
+            out.push(Msg::new(
+                2209,
+                Class::Info,
+                sim_progress_tool(run.states_generated, run.traces_completed, &now),
+            ));
+        }
+        out.push(Msg::new(
+            2210,
+            Class::Info,
+            format!(
+                "The number of states generated: {}\nSimulation using seed {} and aril 0",
+                run.states_generated, sim.plan.seed
+            ),
+        ));
+    } else if let Some(s) = counted
         && dfid
     {
+        // under -tool TLC repeats its progress report before its totals, as the toolbox reads
+        // them from that
+        if inv.tool {
+            out.push(dfid_progress(s.generated, s.distinct, &now, true));
+        }
         out.push(Msg::new(
             2204,
             Class::Info,
@@ -1066,13 +1330,32 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
                 s.generated, s.distinct
             ),
         ));
-    } else if let Some(s) = verdict.stats() {
+    } else if let Some(s) = closing(verdict, draft, searched) {
+        if inv.tool {
+            // TLC's final report counts its rates over the whole run
+            let minutes = clock
+                .finished
+                .duration_since(clock.started)
+                .unwrap_or_default()
+                .as_secs_f64()
+                .max(1e-3)
+                / 60.0;
+            let per_minute = |n: u64| (n as f64 / minutes) as u64;
+            out.push(bfs_progress(
+                s.depth,
+                s.generated,
+                s.distinct,
+                s.queue,
+                (per_minute(s.generated), per_minute(s.distinct)),
+                &now,
+            ));
+        }
         out.push(Msg::new(
             2199,
             Class::Info,
             format!(
-                "{} states generated, {} distinct states found, 0 states left on queue.",
-                s.generated, s.distinct
+                "{} states generated, {} distinct states found, {} states left on queue.",
+                s.generated, s.distinct, s.queue
             ),
         ));
         out.push(Msg::new(
@@ -1141,6 +1424,22 @@ fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
         ));
     }
     out.push(Msg::new(2202, Class::Info, "End of statistics."));
+}
+
+/// The breadth-first totals TLC closes with: the search's, or, when a failure stopped it,
+/// its counts as the failing level started
+fn closing(verdict: &Verdict, draft: &Draft, searched: bool) -> Option<StoppedBfs> {
+    match verdict.stats() {
+        Some(s) => Some(StoppedBfs {
+            depth: s.depth,
+            generated: s.generated,
+            distinct: s.distinct,
+            queue: 0,
+            init: Some(s.search.init),
+        }),
+        None if searched && draft.mode == Mode::Exhaustive => draft.stopped_bfs,
+        None => None,
+    }
 }
 
 /// A cfg TLC cannot read, which it reports before SANY parses the spec

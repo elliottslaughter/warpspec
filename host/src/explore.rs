@@ -592,6 +592,7 @@ fn search<P: Spec>(
     while !level.is_empty() && bound.levels.is_none_or(|b| tot.depth < b) {
         tot.depth += 1;
         tot.widest = tot.widest.max(level.len() as u64);
+        crate::progress::level(tot.depth, tot.gen_all, tot.distinct, level.len() as u64);
         let action_stop = bound.action && bound.levels == Some(tot.depth);
         let mut next = Vec::new();
         let mut pos = 0;

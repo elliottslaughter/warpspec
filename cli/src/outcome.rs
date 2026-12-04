@@ -516,8 +516,38 @@ pub struct RunnerOutcome {
     /// What a depth-first search counted before a failure stopped it; no other search
     /// reports its counts with a failure
     pub stopped_dfid: Option<Stats>,
+    /// Where a breadth-first search was when a failure stopped it
+    pub stopped_bfs: Option<StoppedBfs>,
     /// What Print and PrintT printed as the search ran, one line each
     pub prints: Vec<String>,
+}
+
+/// A breadth-first search's counts as the level a failure stopped it in started, which TLC
+/// reports as its totals after the failure
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoppedBfs {
+    /// The level being expanded
+    pub depth: u64,
+    pub generated: u64,
+    pub distinct: u64,
+    /// States left to expand
+    pub queue: u64,
+    /// Distinct initial states, once level 1 started
+    pub init: Option<u64>,
+}
+
+impl StoppedBfs {
+    /// The runner's `stopped_bfs` object
+    fn of(v: &Value) -> Option<Self> {
+        let u = |k: &str| v.get(k).and_then(Value::as_u64);
+        Some(Self {
+            depth: u("depth")?,
+            generated: u("generated")?,
+            distinct: u("distinct")?,
+            queue: u("queue")?,
+            init: u("init"),
+        })
+    }
 }
 
 /// The lines Print and PrintT printed, which the runner writes to stdout after `print: `
@@ -562,6 +592,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             log,
             simulation,
             stopped_dfid: None,
+            stopped_bfs: None,
             prints,
         };
     }
@@ -640,6 +671,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             log,
             simulation,
             stopped_dfid: None,
+            stopped_bfs: None,
             prints,
         };
     }
@@ -698,6 +730,10 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         ),
     };
     let stopped_dfid = raw.as_ref().and_then(stats_of).filter(|s| s.dfid.is_some());
+    let stopped_bfs = raw
+        .as_ref()
+        .and_then(|v| v.get("stopped_bfs"))
+        .and_then(StoppedBfs::of);
     RunnerOutcome {
         verdict,
         raw,
@@ -707,6 +743,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         log,
         simulation,
         stopped_dfid,
+        stopped_bfs,
         prints,
     }
 }
@@ -747,6 +784,7 @@ fn continued(
         log: log.clone(),
         simulation: None,
         stopped_dfid: None,
+        stopped_bfs: None,
         prints,
     };
     let Some(stats) = stats else {
@@ -781,6 +819,7 @@ fn continued(
         log,
         simulation: None,
         stopped_dfid: None,
+        stopped_bfs: None,
         prints,
     }
 }

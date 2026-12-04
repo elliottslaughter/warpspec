@@ -266,6 +266,12 @@ impl<P: Spec> Search<P> {
         Ok(())
     }
 
+    /// Reports the counts so far of iteration `k`, which explores behaviors of `k + 1` states
+    fn progress(&self, k: u32) {
+        let init = P::init().len() as u64;
+        crate::progress::publish(crate::progress::Snapshot::Dfid { depth: u64::from(k) + 1, generated: self.tot.gen_all, distinct: self.tot.distinct, init });
+    }
+
     /// Whether iteration `k` still has to enter the state at depth `depth` marked `m`
     fn open(m: Mark, depth: u32, k: u32) -> bool {
         !m.done && m.expanded != k && m.depth == depth
@@ -274,7 +280,13 @@ impl<P: Spec> Search<P> {
     /// Iteration `k` from the initial state `s`
     fn descend(&mut self, s: P::St, fp: u64, k: u32) -> Result<(), Failure<P::St>> {
         self.expand(s, fp, k)?;
+        let mut steps: u32 = 0;
         loop {
+            // a deep iteration can run for minutes, so it reports its counts as it goes
+            steps = steps.wrapping_add(1);
+            if steps.is_multiple_of(1 << 16) {
+                self.progress(k);
+            }
             // the depth of the top frame's successors
             let depth = self.stack.len() as u32;
             let Some(top) = self.stack.last_mut() else {
@@ -334,6 +346,7 @@ impl<P: Spec> Search<P> {
         }
 
         for k in 1..max_depth {
+            self.progress(k);
             self.found = false;
             for &(s, fp) in &roots {
                 if Self::open(self.marks[&fp], 0, k) {

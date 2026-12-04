@@ -38,6 +38,7 @@ mod outcome;
 mod pause;
 mod pcal;
 mod proc;
+mod progress;
 mod report;
 mod runner;
 mod runtime;
@@ -399,9 +400,15 @@ struct CheckArgs {
     /// the module is named after the file, so the file's name must be a TLA+ module name
     #[arg(long, value_name = "PATH", value_parser = trace_dump::module_path, conflicts_with_all = ["continue_search", "dfid"])]
     dump_trace_tla: Option<PathBuf>,
-    /// Print one JSON object on stdout instead of the human-readable summary
+    /// Print one JSON object on stdout instead of the human-readable summary; implies --quiet
     #[arg(long)]
     json: bool,
+    /// Print no notes and no live progress on stderr. Without it, a search that runs longer
+    /// than 2 seconds shows its depth, states and rate on stderr, redrawn in place each second
+    /// on a terminal and every 10 seconds otherwise (WARPSPEC_PROGRESS_INTERVAL=SECS changes
+    /// that)
+    #[arg(long, short = 'q')]
+    quiet: bool,
     /// Where generated models, compiled runners and the shared build directory live
     /// [default: $WARPSPEC_CACHE_DIR, else $XDG_CACHE_HOME/warpspec, else ~/.cache/warpspec,
     /// or %LOCALAPPDATA%\warpspec on Windows]
@@ -529,7 +536,15 @@ fn main() -> ExitCode {
             let json = args.json;
             let env = std::env::var(cpu_backend::ENV).ok();
             let report = match CpuBackendChoice::resolve(args.cpu_backend, env.as_deref()) {
-                Ok(choice) => check::run(check_options(*args, choice)),
+                Ok(choice) => {
+                    let opts = check_options(*args, choice);
+                    // the live line goes before the report prints
+                    let _live = opts.progress.then(|| {
+                        let (render, cadence) = progress::Human::for_stderr();
+                        progress::Reporter::start(render, cadence)
+                    });
+                    check::run(opts)
+                }
                 Err(e) => report::Report {
                     draft: report::Draft::new(Some(&args.spec)),
                     verdict: Stop::new(StopKind::Usage, e).into(),
@@ -852,7 +867,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         no_cache: args.no_cache,
         build_only: args.build_only,
         install_nvrtc: args.install_nvrtc,
-        progress: !args.json,
+        progress: !args.json && !args.quiet,
         diagnostics,
         trace_output: trace_dump::TraceOutput {
             diff: args.diff_trace,

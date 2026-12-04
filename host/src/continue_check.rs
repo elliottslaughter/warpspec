@@ -196,6 +196,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
         tot.depth += 1;
         crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
+        crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width as u64);
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
             sink.overflowed = false;

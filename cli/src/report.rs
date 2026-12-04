@@ -7,9 +7,13 @@ use serde_json::{Value, json};
 use crate::alias::AliasReport;
 use crate::eligibility::Ineligible;
 use crate::outcome::{
-    Diagnostics, EvalError, Failure, Found, OverflowSite, SimRun, Stats, Verdict,
+    Diagnostics, EvalError, Failure, Found, OverflowSite, SimRun, Stats, StoppedBfs, Verdict,
 };
 use crate::runner::Simulate;
+
+/// The version of the `--json` report's contract, `docs/schema/check-v<N>.json`; it changes
+/// only when a field is removed, renamed or retyped
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// The cache entry a check used
 #[derive(Debug)]
@@ -114,6 +118,8 @@ pub struct Draft {
     pub continue_search: bool,
     /// What a `--dfid` search counted before a failure stopped it, which TLC reports
     pub stopped_dfid: Option<Stats>,
+    /// Where a breadth-first search was when a failure stopped it, which TLC reports
+    pub stopped_bfs: Option<StoppedBfs>,
     /// What `--coverage` and `--dump-dot` reported
     pub diagnostics: Diagnostics,
     /// The cfg's ALIAS, which the traces are printed through
@@ -154,6 +160,7 @@ impl Draft {
             trace_text: None,
             continue_search: false,
             stopped_dfid: None,
+            stopped_bfs: None,
             diagnostics: Diagnostics::default(),
             alias: None,
             trace_dumps: Vec::new(),
@@ -217,6 +224,7 @@ impl Report {
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         let mut out = json!({
             "tool": "warpspec",
+            "schema_version": SCHEMA_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
             "result": self.verdict.label(),
             "exit_code": self.verdict.exit_code(),

@@ -37,6 +37,7 @@ pub mod generated;
 mod lamport;
 mod liveness;
 mod memory;
+pub mod progress;
 pub mod rt;
 mod simulate;
 #[cfg(feature = "dynamic")]
@@ -882,6 +883,13 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<()> {
                 let mut out = stop.summary.clone().unwrap_or_else(|| json!({}));
                 if let (Some(o), Some(Value::Object(t))) = (out.as_object_mut(), stop.trace.as_ref().map(|t| &t.json)) {
                     o.extend(t.clone());
+                }
+                // a breadth-first search reports no summary, so its counts as the failing
+                // level started stand in for TLC's totals at the stop
+                if stop.summary.is_none()
+                    && let (Some(o), Some(at)) = (out.as_object_mut(), progress::last_level())
+                {
+                    o.insert("stopped_bfs".into(), at);
                 }
                 if out.as_object().is_some_and(|o| !o.is_empty()) {
                     println!("{out}");

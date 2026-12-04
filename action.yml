@@ -1,0 +1,199 @@
+# Installs a prebuilt warpspec (and its generator, tla-gpu-gen) from this repository's GitHub
+# releases, checks the archive against the release's SHA-256 file, puts both on PATH, and
+# optionally runs warpspec. Inputs and outputs are documented in docs/github-action.md.
+#
+# Asset names follow .github/workflows/release.yml: warpspec-<tag>-<target>.tar.gz (.zip on
+# Windows), each with warpspec-<tag>-<target>.sha256 beside it.
+
+name: warpspec
+description: Install the warpspec TLA+ model checker and optionally run it
+author: Praveen Perera
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  version:
+    description: >-
+      Release to install: a tag such as v0.3.0 (or 0.3.0), or latest. Defaults to the
+      version of the action's own ref, falling back to the latest release when that version
+      has not been released
+    required: false
+    default: ""
+  args:
+    description: >-
+      Arguments to run warpspec with after installing it, such as "check Spec.tla". Each
+      non-empty line is one run, split on whitespace. Leave empty to only install
+    required: false
+    default: ""
+  working-directory:
+    description: Directory the runs start in
+    required: false
+    default: "."
+
+outputs:
+  version:
+    description: The installed release tag, such as v0.3.0
+    value: ${{ steps.install.outputs.version }}
+  path:
+    description: Absolute path of the warpspec binary
+    value: ${{ steps.install.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        REPO: praveenperera/warpspec
+      run: |
+        set -euo pipefail
+
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) target=x86_64-unknown-linux-gnu ;;
+          Linux/ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS/ARM64) target=aarch64-apple-darwin ;;
+          macOS/X64) target=x86_64-apple-darwin ;;
+          Windows/X64) target=x86_64-pc-windows-msvc ;;
+          *)
+            echo "::error::warpspec has no release binary for $RUNNER_OS/$RUNNER_ARCH"
+            exit 1
+            ;;
+        esac
+
+        latest() {
+          local url
+          url=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
+          case "$url" in
+            */releases/tag/*) printf '%s\n' "${url##*/}" ;;
+            *)
+              echo "::error::no published warpspec release found"
+              return 1
+              ;;
+          esac
+        }
+
+        # whether a tag's archive for this target is published: 0 when it is, 1 when GitHub
+        # answers 404, and the step fails on anything else (rate limit, network) rather than
+        # installing some other release
+        published() {
+          local status
+          status=$(curl -sIL --retry 3 -o /dev/null -w '%{http_code}' \
+            "https://github.com/$REPO/releases/download/$1/warpspec-$1-$target.sha256") || status=000
+          case "$status" in
+            2??) return 0 ;;
+            404) return 1 ;;
+            *)
+              echo "::error::could not look up warpspec $1 (HTTP $status)"
+              exit 1
+              ;;
+          esac
+        }
+
+        fallback=false
+        case "$INPUT_VERSION" in
+          latest) tag=$(latest) ;;
+          v*) tag=$INPUT_VERSION ;;
+          "")
+            # the workspace version of the commit this action runs from, which is the
+            # release's own version at a release tag
+            version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' \
+              "$GITHUB_ACTION_PATH/Cargo.toml" | head -n 1)
+            tag=v$version
+            fallback=true
+            ;;
+          *) tag=v$INPUT_VERSION ;;
+        esac
+
+        if ! published "$tag"; then
+          if [ "$fallback" = true ]; then
+            echo "::warning::warpspec $tag is not released; installing the latest release instead"
+            tag=$(latest)
+          else
+            echo "::error::warpspec $tag has no release archive for $target"
+            exit 1
+          fi
+        fi
+
+        base="warpspec-$tag-$target"
+        if [ "$RUNNER_OS" = Windows ]; then archive=$base.zip; exe=.exe; else archive=$base.tar.gz; exe=""; fi
+        download="https://github.com/$REPO/releases/download/$tag"
+        work=$(mktemp -d "$RUNNER_TEMP/warpspec-download.XXXXXX")
+        echo "Downloading $download/$archive"
+        curl -fsSL --retry 3 -o "$work/$archive" "$download/$archive"
+        curl -fsSL --retry 3 -o "$work/$base.sha256" "$download/$base.sha256"
+
+        # sha256sum output: "<hash>  <file>", or "<hash> *<file>" in binary mode
+        expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1 }' "$work/$base.sha256" | tr -d '\r')
+        # hash from stdin: Git Bash's sha256sum escapes a path holding backslashes with a
+        # leading backslash on the hash
+        if command -v sha256sum > /dev/null 2>&1; then
+          actual=$(sha256sum < "$work/$archive" | cut -d ' ' -f 1)
+        else
+          actual=$(shasum -a 256 < "$work/$archive" | cut -d ' ' -f 1)
+        fi
+        if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+          echo "::error::checksum mismatch for $archive: expected ${expected:-nothing}, got $actual"
+          exit 1
+        fi
+
+        dest="$RUNNER_TEMP/warpspec-$tag"
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        if [ "$RUNNER_OS" = Windows ]; then
+          if command -v unzip > /dev/null 2>&1; then
+            unzip -q "$work/$archive" -d "$dest"
+          else
+            # paths go through the environment: -Command treats trailing arguments as more
+            # command text, not as $args
+            # shellcheck disable=SC2016 # $env:... is PowerShell's, not the shell's
+            WARPSPEC_ARCHIVE=$(cygpath -w "$work/$archive") WARPSPEC_DEST=$(cygpath -w "$dest") \
+              pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:WARPSPEC_ARCHIVE -DestinationPath $env:WARPSPEC_DEST'
+          fi
+        else
+          tar -xzf "$work/$archive" -C "$dest"
+        fi
+        rm -rf "$work"
+
+        # warpspec runs the tla-gpu-gen beside it, so both must be there
+        for bin in warpspec tla-gpu-gen; do
+          if [ ! -f "$dest/$bin$exe" ]; then
+            echo "::error::$archive does not contain $bin$exe"
+            exit 1
+          fi
+        done
+
+        "$dest/warpspec$exe" --version
+        if [ "$RUNNER_OS" = Windows ]; then
+          cygpath -w "$dest" >> "$GITHUB_PATH"
+          # forward slashes, so the path works in bash, PowerShell and cmd alike
+          path=$(cygpath -m "$dest/warpspec$exe")
+        else
+          echo "$dest" >> "$GITHUB_PATH"
+          path=$dest/warpspec
+        fi
+        {
+          echo "version=$tag"
+          echo "path=$path"
+        } >> "$GITHUB_OUTPUT"
+
+    - if: inputs.args != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        while IFS= read -r line || [ -n "$line" ]; do
+          read -r -a argv <<< "$line"
+          if [ "${#argv[@]}" -eq 0 ]; then continue; fi
+          echo "::group::warpspec ${argv[*]}"
+          status=0
+          warpspec "${argv[@]}" || status=$?
+          echo "::endgroup::"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::warpspec ${argv[*]} exited with $status"
+            exit "$status"
+          fi
+        done <<< "$ARGS"
