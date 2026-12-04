@@ -626,6 +626,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
 
 /// The path of a failed behavior through `states` to its end, failing as `target` says
 fn failure_path<P: Spec>(target: Target, states: Vec<P::St>, end: End, regs: &[BTreeMap<i64, i64>]) -> Result<trace::Path<P::St>> {
+    crate::progress::pause();
     match end {
         End::Kept => trace::path_through_regs::<P>(target, states, regs),
         End::PrunedSuccessor(code) => trace::path_through_regs::<P>(target, states, regs).and_then(|p| trace::ends_pruned::<P>(p, code)),

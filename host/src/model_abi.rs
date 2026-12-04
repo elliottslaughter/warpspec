@@ -26,7 +26,9 @@
 //! resumed run restores it before the model first uses its own. Version 8 appends
 //! `overflow_fault` and `action_fault`, which tell a false Assert and an evaluation error from
 //! an encoding overflow, so the runner reports TLC's exit code for each, and `init_error`, the
-//! error a branch of Init raises after the states before it
+//! error a branch of Init raises after the states before it. Version 9 appends
+//! `successors_batch`, which hands over a state's successors in one call, its kept states back
+//! to back, rather than an `emit` call per event
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -60,12 +62,12 @@ use crate::generated::{Fault, GenSink, InitStop, LiveCheck, LiveMeta, ModelCode,
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
 /// version 3 is version 2's layout, version 4 is version 3 with `runtime`, version 5 is
 /// version 4 with `pruned`, version 6 is version 5 with `invariant_failed`, version 7 is version
-/// 6 with `intern`, and version 8 is version 7 with `overflow_fault`, `action_fault` and
-/// `init_error`
+/// 6 with `intern`, version 8 is version 7 with `overflow_fault`, `action_fault` and
+/// `init_error`, and version 9 is version 8 with `successors_batch`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -307,6 +309,13 @@ pub struct ModelVTable {
     /// Version 8: TLC's error that the branch of Init after the last state `init` emits
     /// raises, which stops the run once those states are checked, or empty when none does
     pub init_error: StrRef,
+    /// Version 9, optional: the events `successors` would emit for `state`, handed over at
+    /// once in `out`, so the runner takes a state's successors in one copy rather than a call
+    /// per event. `out` points into buffers of the model's own, which must stay as they are
+    /// until the model is next called on this thread. With it set, the runner calls it in
+    /// place of `successors`. A model with a `runtime` table leaves it null, as the runner
+    /// acts on each of its successors as Next generates it
+    pub successors_batch: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64, out: *mut SuccessorBatch) -> u32>,
 }
 
 /// Where `ModelIntern::export` writes the arena's snapshot, in one or more pieces
@@ -323,6 +332,25 @@ pub struct ModelIntern {
     /// Required: restores a snapshot `export` wrote, before the model first uses its arena;
     /// nonzero when it cannot, as once the model has used it
     pub install: Option<unsafe extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize) -> u32>,
+}
+
+/// The successors of one state, as `successors_batch` hands them over
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SuccessorBatch {
+    /// The kept successors, `n_kept` states of `words` words each, back to back
+    pub kept: *const u64,
+    pub n_kept: usize,
+    /// Every event in Next's order, its `SUCC_*` kind in the low 32 bits and a `SUCC_PRUNED`
+    /// event's code in the high 32; null, with `n_events` 0, when the events are the `n_kept`
+    /// kept successors alone, the usual case
+    pub events: *const u64,
+    pub n_events: usize,
+}
+
+impl SuccessorBatch {
+    /// A batch of no successors, which a model's `successors_batch` overwrites
+    pub const EMPTY: Self = SuccessorBatch { kept: std::ptr::null(), n_kept: 0, events: std::ptr::null(), n_events: 0 };
 }
 
 /// What a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes gives the runner
@@ -357,6 +385,7 @@ pub struct ModelRuntime {
 
 type InitFn = unsafe extern "C" fn(*mut c_void, EmitState, *mut c_void) -> u32;
 type SuccFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitSuccessor, *mut c_void) -> u32;
+type SuccBatchFn = unsafe extern "C" fn(*mut c_void, *const u64, *mut SuccessorBatch) -> u32;
 type TracedFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitTraced, *mut c_void) -> u32;
 type InvFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
 type InvFailedFn = unsafe extern "C" fn(*mut c_void, *const u64, u32) -> u32;
@@ -399,6 +428,8 @@ struct Loaded {
     ctx: *mut c_void,
     words: usize,
     successors: SuccFn,
+    /// Takes `successors`' place when the model has it
+    successors_batch: Option<SuccBatchFn>,
     traced: TracedFn,
     invariants: InvFn,
     /// Checks one invariant alone, for `--continue`
@@ -432,6 +463,7 @@ unsafe impl Sync for Loaded {}
 /// one model at a time
 static CURRENT: AtomicPtr<Loaded> = AtomicPtr::new(std::ptr::null_mut());
 
+#[inline]
 fn current() -> &'static Loaded {
     let p = CURRENT.load(Ordering::Acquire);
     assert!(!p.is_null(), "no model library is installed");
@@ -492,6 +524,7 @@ fn dynamic_start() {
 /// The installed model, for a driver that runs it at width `W`. The callbacks read `words`
 /// words from the runner's `W`-word states, so a model wider than `W` (one installed after
 /// the driver chose its width) stops here, before any call into it
+#[inline]
 fn model<const W: usize>() -> &'static Loaded {
     let l = current();
     assert!(l.words <= W, "model library {} has {}-word states, past the {W} words this driver runs", l.meta.name, l.words);
@@ -617,6 +650,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         5 => std::mem::offset_of!(ModelVTable, invariant_failed),
         6 => std::mem::offset_of!(ModelVTable, intern),
         7 => std::mem::offset_of!(ModelVTable, overflow_fault),
+        8 => std::mem::offset_of!(ModelVTable, successors_batch),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -636,6 +670,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     let invariants = vt.invariants_hold.ok_or_else(|| required("invariants_hold"))?;
     // its effects run only in `invariants_hold`, so the one-at-a-time check would skip them
     ensure!(vt.runtime.is_null() || vt.invariant_failed.is_none(), "a model with a runtime table sets invariant_failed");
+    // its successors are acted on one at a time, as Next generates them
+    ensure!(vt.runtime.is_null() || vt.successors_batch.is_none(), "a model with a runtime table sets successors_batch");
     let decode = vt.decode_var.ok_or_else(|| required("decode_var"))?;
     let overflow_slot = vt.overflow_slot;
     let overflow_fault = vt.overflow_fault;
@@ -736,6 +772,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         ctx: vt.ctx,
         words: m.words,
         successors,
+        successors_batch: vt.successors_batch,
         traced,
         invariants,
         invariant_failed: vt.invariant_failed,
@@ -868,6 +905,9 @@ struct Events {
     pruned: bool,
     tags: Vec<u32>,
     states: Vec<u64>,
+    /// Whether every event keeps a successor, one per state in `states`, with `tags` left
+    /// empty: a batch that names no other event
+    kept_only: bool,
     /// The first emit that broke the contract
     bad: Option<String>,
 }
@@ -891,9 +931,73 @@ impl Events {
     fn give_back(mut self) {
         self.tags.clear();
         self.states.clear();
+        self.kept_only = false;
         self.bad = None;
         self.pruned = false;
         SPARE.set(Some(self));
+    }
+
+    /// Records the events of `b`, a batch `successors_batch` handed over
+    ///
+    /// # Safety
+    /// `b`'s pointers must follow the ABI: `n_kept` states of `words` words at `kept`, and
+    /// `n_events` events at a non-null `events`
+    unsafe fn push_batch(&mut self, b: &SuccessorBatch) {
+        let Some(len) = b.n_kept.checked_mul(self.words) else {
+            self.bad.get_or_insert_with(|| format!("a batch of {} kept successors", b.n_kept));
+            return;
+        };
+        // SAFETY: the caller's contract
+        let kept = match unsafe { items(b.kept, len, "a batch's kept successors") } {
+            Ok(k) => k,
+            Err(e) => {
+                self.bad.get_or_insert(e.to_string());
+                return;
+            }
+        };
+        self.states.extend_from_slice(kept);
+        if b.events.is_null() && b.n_events == 0 {
+            self.kept_only = true;
+            return;
+        }
+        // SAFETY: the caller's contract
+        let events = match unsafe { items(b.events, b.n_events, "a batch's events") } {
+            Ok(e) => e,
+            Err(e) => {
+                self.bad.get_or_insert(e.to_string());
+                return;
+            }
+        };
+        let mut n_kept = 0usize;
+        for &ev in events {
+            let (kind, code) = (ev as u32, (ev >> 32) as u32);
+            let bad = match kind {
+                SUCC_KEPT | SUCC_CONSTRAINED | SUCC_OVERFLOW if code != 0 => Some(format!("successor event {kind} with code {code:#x}")),
+                SUCC_KEPT => {
+                    n_kept += 1;
+                    self.tags.push(kind);
+                    None
+                }
+                SUCC_CONSTRAINED | SUCC_OVERFLOW => {
+                    self.tags.push(kind);
+                    None
+                }
+                SUCC_PRUNED if !self.pruned => Some("a pruned successor's failure from a model without the pruned table".into()),
+                SUCC_PRUNED if code == 0 || code & PRUNED_TAG != 0 => Some(format!("a pruned successor's failure with code {code:#x}, which the model ABI does not define")),
+                SUCC_PRUNED => {
+                    self.tags.push(PRUNED_TAG | code);
+                    None
+                }
+                k => Some(format!("successor event {k}, which the model ABI does not define")),
+            };
+            if let Some(why) = bad {
+                self.bad.get_or_insert(why);
+                return;
+            }
+        }
+        if n_kept != b.n_kept {
+            self.bad.get_or_insert_with(|| format!("a batch of {} kept successors whose events name {n_kept}", b.n_kept));
+        }
     }
 
     /// Records an event with the `words` words at `state`
@@ -1125,6 +1229,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         model::<W>().words
     }
 
+    #[inline]
     fn meta() -> &'static SpecMeta {
         current().meta
     }
@@ -1156,19 +1261,43 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         }
         let mut e = Events::take(l.words);
         e.pruned = l.pruned.is_some();
-        // SAFETY: the ABI's successors contract; `e` outlives the call
-        let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), successor_emit, (&raw mut e).cast()) };
+        let status = match l.successors_batch {
+            Some(batch) => {
+                let mut out = SuccessorBatch::EMPTY;
+                // SAFETY: the ABI's successors_batch contract; `out` outlives the call
+                let status = unsafe { batch(l.ctx, s.as_ptr(), &mut out) };
+                if status == 0 {
+                    // SAFETY: the ABI's successors_batch contract, and nothing has called the
+                    // model on this thread since
+                    unsafe { e.push_batch(&out) };
+                }
+                status
+            }
+            // SAFETY: the ABI's successors contract; `e` outlives the call
+            None => unsafe { (l.successors)(l.ctx, s.as_ptr(), successor_emit, (&raw mut e).cast()) },
+        };
         if status != 0 {
             fault(l, format_args!("successors failed with status {status}"));
         }
         if let Some(why) = e.bad.take() {
             fault(l, why);
         }
+        let mut t = [0u64; W];
+        if e.kept_only {
+            // the usual batch: no event but the kept successors, so no tags to read
+            let n = u32::try_from(e.states.len() / l.words).unwrap_or_else(|_| fault(l, "a state with more than 2^32 successors"));
+            for w in e.states.chunks_exact(l.words) {
+                sink.generated();
+                t[..l.words].copy_from_slice(w);
+                sink.emit(&t);
+            }
+            e.give_back();
+            return n;
+        }
         // the events are the count, so a deadlock and the generated total cannot disagree; a
         // pruned successor's failure is not a successor
         let n = e.tags.iter().filter(|&&k| k & PRUNED_TAG == 0).count();
         let n = u32::try_from(n).unwrap_or_else(|_| fault(l, "a state with more than 2^32 successors"));
-        let mut t = [0u64; W];
         let mut words = e.states.chunks_exact(l.words);
         for &kind in &e.tags {
             if kind & PRUNED_TAG != 0 {
@@ -1189,6 +1318,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         n
     }
 
+    #[inline]
     fn invariants_hold(s: &[u64; W]) -> u32 {
         let l = model::<W>();
         // SAFETY: the ABI's invariants_hold contract
@@ -1218,6 +1348,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         }
     }
 
+    #[inline]
     fn fingerprint(s: &[u64; W]) -> u64 {
         let l = model::<W>();
         match l.fingerprint {
@@ -1490,6 +1621,30 @@ mod tests {
         out
     }
 
+    thread_local! {
+        /// The bridge's batch buffers: kept states and events
+        static BATCH: std::cell::RefCell<(Vec<u64>, Vec<u64>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    /// Records a `successors` event as a batch event, a kept state's words after it
+    unsafe extern "C" fn record(user: *mut c_void, kind: u32, state: *const u64) {
+        let events = unsafe { &mut *user.cast::<Vec<u64>>() };
+        match kind {
+            SUCC_PRUNED => events.push(u64::from(kind) | (unsafe { state.read() } << 32)),
+            _ => events.push(u64::from(kind)),
+        }
+        if kind == SUCC_KEPT {
+            // the bridge's states are W words, as the batch's are
+            let words = unsafe { std::slice::from_raw_parts(state, BRIDGE_WORDS.get()) };
+            events.extend_from_slice(words);
+        }
+    }
+
+    thread_local! {
+        /// The width of the states the bridge on this thread emits
+        static BRIDGE_WORDS: Cell<usize> = const { Cell::new(0) };
+    }
+
     /// Forwards a generated model's sink calls as ABI successor events
     struct Fwd {
         emit: EmitSuccessor,
@@ -1585,6 +1740,41 @@ mod tests {
                     MISCOUNTED.store(true, Ordering::Relaxed);
                 }
                 0
+            })
+        }
+
+        /// `successors`' events handed over as one batch, the events left out when every one
+        /// keeps a successor
+        unsafe extern "C" fn successors_batch(ctx: *mut c_void, s: *const u64, out: *mut SuccessorBatch) -> u32 {
+            BATCH.with_borrow_mut(|(kept, events)| {
+                kept.clear();
+                events.clear();
+                BRIDGE_WORDS.set(P::W);
+                let status = unsafe { Self::successors(ctx, s, record, (&raw mut *events).cast()) };
+                // `record` keeps a kept state's words after its event, so split them out
+                let mut tags = Vec::with_capacity(events.len());
+                let mut at = 0;
+                while at < events.len() {
+                    let ev = events[at];
+                    tags.push(ev);
+                    at += 1;
+                    if ev as u32 == SUCC_KEPT {
+                        kept.extend_from_slice(&events[at..at + P::W]);
+                        at += P::W;
+                    }
+                }
+                let n_kept = kept.len() / P::W;
+                *events = tags;
+                let plain = events.iter().all(|&e| e as u32 == SUCC_KEPT);
+                unsafe {
+                    out.write(SuccessorBatch {
+                        kept: kept.as_ptr(),
+                        n_kept,
+                        events: if plain { std::ptr::null() } else { events.as_ptr() },
+                        n_events: if plain { 0 } else { events.len() },
+                    })
+                };
+                status
             })
         }
 
@@ -1780,6 +1970,7 @@ mod tests {
                 },
                 invariant_failed: Some(Self::invariant_failed),
                 intern: std::ptr::null(),
+                successors_batch: None,
             }))
         }
     }
@@ -1858,18 +2049,22 @@ mod tests {
                 assert!(!r.starts_with("error"), "{name}: {r}");
             }
         }
-        for own_fp in [true, false] {
-            unsafe { install(Bridge::<P>::vtable(own_fp), None, P::meta().code) }.unwrap();
+        for (own_fp, batch) in [(true, false), (false, false), (true, true)] {
+            let vt = Bridge::<P>::vtable(own_fp).cast_mut();
+            if batch {
+                unsafe { (*vt).successors_batch = Some(Bridge::<P>::successors_batch) };
+            }
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
             assert_eq!(installed_width(), width_for(P::W).unwrap());
             let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
-            assert_eq!(got, want, "{name} through the ABI (own fingerprint: {own_fp})");
+            assert_eq!(got, want, "{name} through the ABI (own fingerprint: {own_fp}, batch: {batch})");
             if let Some((want_continue, want_dfid, want_sim)) = &others {
                 let got = outcome(with_dynamic!(D, crate::continue_check::run::<D>(false, 4, 1 << 23, t, D::meta().check_deadlock)));
-                assert_eq!(&got, want_continue, "{name} --continue through the ABI (own fingerprint: {own_fp})");
+                assert_eq!(&got, want_continue, "{name} --continue through the ABI (own fingerprint: {own_fp}, batch: {batch})");
                 let got = outcome(with_dynamic!(D, crate::dfid::run::<D>(false, 6, true, D::meta().check_deadlock)));
-                assert_eq!(&got, want_dfid, "{name} --dfid through the ABI (own fingerprint: {own_fp})");
+                assert_eq!(&got, want_dfid, "{name} --dfid through the ABI (own fingerprint: {own_fp}, batch: {batch})");
                 let got = outcome(with_dynamic!(D, crate::simulate::run::<D>(&safety, 1, &sim)));
-                assert_eq!(&got, want_sim, "{name} --simulate through the ABI (own fingerprint: {own_fp})");
+                assert_eq!(&got, want_sim, "{name} --simulate through the ABI (own fingerprint: {own_fp}, batch: {batch})");
             }
             if wide {
                 // a width past the model's own pads its states with zero words
@@ -2089,6 +2284,20 @@ mod tests {
         3
     }
 
+    /// A batch whose events name one kept successor more than it holds
+    unsafe extern "C" fn short_batch(_: *mut c_void, s: *const u64, out: *mut SuccessorBatch) -> u32 {
+        static EVENTS: [u64; 2] = [SUCC_KEPT as u64, SUCC_KEPT as u64];
+        unsafe { out.write(SuccessorBatch { kept: s, n_kept: 1, events: EVENTS.as_ptr(), n_events: 2 }) };
+        0
+    }
+
+    /// A batch with an event kind the ABI lacks
+    unsafe extern "C" fn undefined_batch_event(_: *mut c_void, _: *const u64, out: *mut SuccessorBatch) -> u32 {
+        static EVENTS: [u64; 1] = [7];
+        unsafe { out.write(SuccessorBatch { kept: std::ptr::null(), n_kept: 0, events: EVENTS.as_ptr(), n_events: 1 }) };
+        0
+    }
+
     unsafe extern "C" fn null_init(_: *mut c_void, emit: EmitState, user: *mut c_void) -> u32 {
         unsafe { emit(user, std::ptr::null()) };
         0
@@ -2158,6 +2367,18 @@ mod tests {
             D::successors(&D::init()[0], false, &mut Ignore);
         });
         assert!(msg.contains("successors failed with status 3"), "{msg}");
+
+        // a batch that disagrees with itself, or names an event the ABI lacks
+        with(&|v| v.successors_batch = Some(short_batch));
+        let msg = panic_of(|| {
+            D::successors(&D::init()[0], false, &mut Ignore);
+        });
+        assert!(msg.contains("a batch of 1 kept successors whose events name 2"), "{msg}");
+        with(&|v| v.successors_batch = Some(undefined_batch_event));
+        let msg = panic_of(|| {
+            D::successors(&D::init()[0], false, &mut Ignore);
+        });
+        assert!(msg.contains("successor event 7"), "{msg}");
 
         // a model installed after a driver chose a narrower width is never handed its states
         type Wide = generated::trace_values::Params;

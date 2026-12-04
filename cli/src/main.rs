@@ -158,17 +158,19 @@ enum CacheCmd {
     /// Show the cache's path, size by area, entry count and oldest and newest entries
     Status(CacheStatusArgs),
     /// Remove cached entries. With no area flag, everything warpspec writes except the
-    /// downloaded NVRTC: models/ and inputs/ (generated models and runners), targets/,
+    /// downloaded NVRTC: models/ and inputs/ (generated models and runners), code/ (the
+    /// native code Cranelift compiled for them), targets/,
     /// target-oxide/ and target/ (build directories), runtime/ and bundled/, ptx/ and cuda/
     /// (GPU kernels), and tmp/, spill/ and digests/. Area flags pick only those areas, and
     /// --all adds nvrtc/. Only entries named as warpspec names them are removed: lock files
     /// and anything else in those directories are kept, and a missing cache directory is not
     /// an error. Refuses, exiting 1, while any warpspec process is using the cache
     Clean(CacheCleanArgs),
-    /// Remove generated models (models/<key>/), least recently used first, until the rest are
-    /// within --max-age or --max-bytes. A model's last use is the newest modification time
-    /// under its directory, which every check that uses it updates. Refuses, exiting 1, while
-    /// any warpspec process is using the cache
+    /// Remove generated models (models/<key>/) and their compiled code (code/*.wscode), least
+    /// recently used first, until the rest are within --max-age or --max-bytes. A model's last
+    /// use is the newest modification time under its directory, which every check that uses it
+    /// updates; compiled code's is its file's, which a check that loads it touches hourly.
+    /// Refuses, exiting 1, while any warpspec process is using the cache
     #[command(group(ArgGroup::new("limit").required(true).args(["max_age", "max_bytes"])))]
     Prune(CachePruneArgs),
 }
@@ -196,6 +198,9 @@ struct CacheCleanArgs {
     /// Remove generated models and runners (models/, inputs/)
     #[arg(long)]
     models: bool,
+    /// Remove the native code Cranelift compiled for models (code/)
+    #[arg(long)]
+    code: bool,
     /// Remove the build directories (targets/, target-oxide/, target/)
     #[arg(long)]
     target: bool,
@@ -203,7 +208,7 @@ struct CacheCleanArgs {
     #[arg(long)]
     nvrtc: bool,
     /// Remove every area, NVRTC included
-    #[arg(long, conflicts_with_all = ["models", "target", "nvrtc"])]
+    #[arg(long, conflicts_with_all = ["models", "code", "target", "nvrtc"])]
     all: bool,
 }
 
@@ -242,6 +247,9 @@ struct RunnerArgs {
     /// layout), for the Cranelift JIT
     #[arg(long, value_name = "JSON", requires = "model")]
     description: Option<PathBuf>,
+    /// The warpspec cache whose code cache holds the model compiled, or files it once compiled
+    #[arg(long, value_name = "DIR", requires = "model")]
+    code_cache: Option<PathBuf>,
     /// The runner's command line
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<OsString>,
@@ -552,6 +560,8 @@ struct GenArgs {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: no other thread has started yet
+    unsafe { zero_rustc::inproc::take_runner_env() };
     let args = pcal::rewrite_java_options(std::env::args_os().collect());
     let is_pcal = pcal::is_pcal_command(&args);
     let cli = match Cli::try_parse_from(args) {
@@ -622,7 +632,10 @@ fn main() -> ExitCode {
             finish(&report, json)
         }
         Cmd::Conform(args) => run_conform(*args),
-        Cmd::Runner(args) => zero_rustc::runner_main(args.installed(), args.args),
+        Cmd::Runner(args) => {
+            let cache = args.code_cache.clone();
+            zero_rustc::runner_main(args.installed(), cache, args.args)
+        }
         Cmd::Tlc(args) => tlc::main(&args.args, &java::ModulePath::default()),
         // clap drops a `--`, which SANY's command line and java's pass on, so these two read
         // their arguments as given
@@ -723,6 +736,7 @@ fn cache_command(cmd: CacheCmd) -> ExitCode {
         CacheCmd::Clean(a) => {
             let selection = cache_cmd::CleanSelection {
                 models: a.models,
+                code: a.code,
                 target: a.target,
                 nvrtc: a.nvrtc,
                 all: a.all,

@@ -159,6 +159,11 @@ fn is_model(e: &Entry) -> bool {
     e.area == Area::Models && e.top == cache::MODELS
 }
 
+/// Whether `e` is a model's compiled code, `code/<build>-<model>.wscode`
+fn is_code(e: &Entry) -> bool {
+    e.area == Area::Code
+}
+
 /// A time as seconds since the epoch and in RFC 3339 UTC
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Stamp {
@@ -273,6 +278,9 @@ pub struct Status {
     pub total_files: u64,
     pub entries: u64,
     pub models: u64,
+    /// The budget `code/` keeps within (`WARPSPEC_CODE_CACHE_MAX`), None when the variable
+    /// does not parse
+    pub code_max_bytes: Option<u64>,
     pub oldest: Option<Stamp>,
     pub newest: Option<Stamp>,
     pub areas: Vec<AreaStatus>,
@@ -302,6 +310,7 @@ pub fn status(root: &Root) -> io::Result<Status> {
         total_files: entries.iter().map(|e| e.files).sum(),
         entries: entries.len() as u64,
         models: entries.iter().filter(|e| is_model(e)).count() as u64,
+        code_max_bytes: crate::zero_rustc::code_cache::max_bytes().ok(),
         oldest: times.clone().min().map(Stamp::of),
         newest: times.max().map(Stamp::of),
         areas: Area::ALL
@@ -334,6 +343,13 @@ pub fn print_status(s: &Status) {
         s.models
     );
     let stamp = |t: &Option<Stamp>| t.as_ref().map_or("-", |t| t.utc.as_str()).to_string();
+    match s.code_max_bytes {
+        Some(max) => println!("compiled code budget: {}", human_bytes(max)),
+        None => println!(
+            "compiled code budget: {} does not parse",
+            crate::zero_rustc::code_cache::ENV_MAX
+        ),
+    }
     println!("oldest entry: {}", stamp(&s.oldest));
     println!("newest entry: {}", stamp(&s.newest));
     for a in &s.areas {
@@ -351,18 +367,20 @@ pub fn print_status(s: &Status) {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CleanSelection {
     pub models: bool,
+    pub code: bool,
     pub target: bool,
     pub nvrtc: bool,
     pub all: bool,
 }
 
 impl CleanSelection {
-    /// With `--all`, every area warpspec writes; with any of `--models`, `--target` and
-    /// `--nvrtc`, only those; with none, every area but the downloaded NVRTC. Locks and
+    /// With `--all`, every area warpspec writes; with any of `--models`, `--code`, `--target`
+    /// and `--nvrtc`, only those; with none, every area but the downloaded NVRTC. Locks and
     /// `other` entries are in none
     pub fn areas(self) -> Vec<Area> {
         let everything = [
             Area::Models,
+            Area::Code,
             Area::Build,
             Area::Runtime,
             Area::Kernels,
@@ -372,9 +390,10 @@ impl CleanSelection {
         if self.all {
             return everything.to_vec();
         }
-        if self.models || self.target || self.nvrtc {
+        if self.models || self.code || self.target || self.nvrtc {
             return [
                 (self.models, Area::Models),
+                (self.code, Area::Code),
                 (self.target, Area::Build),
                 (self.nvrtc, Area::Nvrtc),
             ]
@@ -550,7 +569,7 @@ pub fn print_clean(c: &Clean) {
     );
 }
 
-/// Which model entries `warpspec cache prune` keeps
+/// Which model and compiled code entries `warpspec cache prune` keeps
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     /// Those used within this long
@@ -581,8 +600,8 @@ impl Prune {
     }
 }
 
-/// Removes model entries from the cache at `root`, least recently used first, until the rest
-/// are within `limit`; with `dry_run`, only says which
+/// Removes model and compiled code entries from the cache at `root`, least recently used
+/// first, until the rest are within `limit`; with `dry_run`, only says which
 pub fn prune(root: &Root, limit: Limit, dry_run: bool, now: SystemTime) -> io::Result<Prune> {
     let (max_age_days, max_bytes) = match limit {
         Limit::MaxAge(a) => (Some(a.days), None),
@@ -611,7 +630,10 @@ pub fn prune(root: &Root, limit: Limit, dry_run: bool, now: SystemTime) -> io::R
         },
         _ => None,
     };
-    let mut models: Vec<Entry> = scan(root)?.into_iter().filter(is_model).collect();
+    let mut models: Vec<Entry> = scan(root)?
+        .into_iter()
+        .filter(|e| is_model(e) || is_code(e))
+        .collect();
     // least recently used first; an entry with no readable time goes first
     models.sort_by_key(|e| (e.modified, e.path.clone()));
     let mut total: u64 = models.iter().map(|e| e.bytes).sum();
@@ -659,7 +681,7 @@ pub fn print_prune(p: &Prune) {
     }
     let freed = if p.dry_run { "would free" } else { "freed" };
     println!(
-        "{verb} {} models, {freed} {}; {} models ({}) remain",
+        "{verb} {} entries, {freed} {}; {} entries ({}) remain",
         p.removed_count,
         human_bytes(p.freed_bytes),
         p.remaining_count,

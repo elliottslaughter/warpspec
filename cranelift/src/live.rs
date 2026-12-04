@@ -8,17 +8,25 @@
 use warpspec_lir::ir::{Int, Liveness, Module, Pass, Ty};
 use warpspec_lir::opt;
 
-use crate::{Code, Error, Jit};
+use crate::Error;
+use std::ffi::c_void;
 
-/// `live_state(s, init, out)`: sets bit k of `out` when state atom k holds in `s`, an initial
-/// state when `init` is set; returns 0, or 1 + the index of an atom whose evaluation failed
-pub type LiveStateFn = unsafe extern "C" fn(*const u64, bool, *mut u64) -> u32;
-/// `live_step(s, t, real, out)`: sets bit k of `out` when step atom k holds on `s -> t`, a
+use crate::image::{Code, Export, Image};
+
+/// The optional export that tells the `[][A]_v` conjuncts' errors apart
+const FAULT: &str = "live_step_fault";
+
+/// `live_state(ctx, s, init, out)`: sets bit k of `out` when state atom k holds in `s`, an
+/// initial state when `init` is set; returns 0, or 1 + the index of an atom whose evaluation
+/// failed. `ctx` is ignored, so the code itself is the model ABI's table entry
+pub type LiveStateFn = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
+/// `live_step(ctx, s, t, real, out)`: sets bit k of `out` when step atom k holds on `s -> t`, a
 /// transition Next generated when `real` is set; returns as [`LiveStateFn`]
-pub type LiveStepFn = unsafe extern "C" fn(*const u64, *const u64, bool, *mut u64) -> u32;
-/// `live_step_fault(s, t)`: the `FAULT_*` code of the first check that fails among the
-/// PROPERTY's `[][A]_v` conjuncts on `s -> t`, or 0
-pub type LiveStepFaultFn = unsafe extern "C" fn(*const u64, *const u64) -> u32;
+pub type LiveStepFn =
+    unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
+/// `live_step_fault(ctx, s, t)`: the `FAULT_*` code of the first check that fails among the
+/// PROPERTY's `[][A]_v` conjuncts on `s -> t`, or 0; `ctx` is ignored, as [`LiveStateFn`]'s
+pub type LiveStepFaultFn = unsafe extern "C" fn(*mut c_void, *const u64, *const u64) -> u32;
 
 /// A model's liveness atoms, compiled to native code
 pub struct LiveModel {
@@ -35,25 +43,22 @@ pub struct LiveModel {
 unsafe impl Send for LiveModel {}
 unsafe impl Sync for LiveModel {}
 
-impl LiveModel {
+/// A model's liveness atoms compiled to relocatable native code and not yet loaded, as
+/// [`crate::ModelImage`] is the search's
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveImage {
+    image: Image,
+    words: usize,
+    state_words: usize,
+    step_words: usize,
+}
+
+impl LiveImage {
     /// Compiles `m`'s liveness atoms; `None` for a model whose PROPERTIES need no liveness
     /// pass, and an error for one whose atoms did not lower, so a caller never runs the
-    /// search without the checks the PROPERTIES ask for. A model with an interned-value
-    /// arena is refused, as only its search's arena reads its states' handles
-    /// ([`Self::compile_with`])
+    /// search without the checks the PROPERTIES ask for. The code of a model with an
+    /// interned-value arena loads only against its search's ([`Self::load_in`])
     pub fn compile(m: &Module) -> Result<Option<Self>, Error> {
-        if m.intern.is_some() {
-            return Err(Error::new(
-                "module",
-                "the model's states hold handles into its search's arena, which compile_with takes",
-            ));
-        }
-        Self::compile_with(m, &crate::Hosts::new(m, None))
-    }
-
-    /// [`Self::compile`] against the arena the model's search was compiled against, for a
-    /// model that has one
-    pub fn compile_with(m: &Module, hosts: &crate::Hosts) -> Result<Option<Self>, Error> {
         let live = match &m.live {
             Liveness::Off => return Ok(None),
             Liveness::Unsupported(why) => {
@@ -123,9 +128,9 @@ impl LiveModel {
                 ));
             }
         }
-        let mut exports = vec!["live_state", "live_step"];
+        let mut exports = vec![Export::abi("live_state"), Export::abi("live_step")];
         if fault.is_some() {
-            exports.push("live_step_fault");
+            exports.push(Export::abi(FAULT));
         }
 
         // the atoms are ordinary functions of a module without a liveness pass of its own
@@ -133,42 +138,82 @@ impl LiveModel {
         with.funcs.extend(live.funcs.iter().cloned());
         with.live = Liveness::Off;
         // a model that calls the runtime has no liveness pass, which the generator refuses
-        let hosts = crate::Hosts {
-            runtime: None,
-            arena: hosts.arena.clone(),
-        };
-        let jit = Jit::new(&opt::optimize(&with), &exports, &hosts)?;
-        // SAFETY: the signatures checked above are the ones Jit::new compiled these functions
-        // with: a reference is a pointer, a bool an i8, a u32 an i32
-        let (state, step) = unsafe {
-            (
-                std::mem::transmute::<*const u8, LiveStateFn>(jit.ptr("live_state")),
-                std::mem::transmute::<*const u8, LiveStepFn>(jit.ptr("live_step")),
-            )
-        };
-        // SAFETY: as above, the signature checked
-        let step_fault = fault.is_some().then(|| unsafe {
-            std::mem::transmute::<*const u8, LiveStepFaultFn>(jit.ptr("live_step_fault"))
-        });
-        Ok(Some(LiveModel {
-            step_fault,
-            _code: jit.code,
+        let image = Image::compile(&opt::optimize(&with), &exports, false)?;
+        Ok(Some(LiveImage {
+            image,
             words: m.meta.words as usize,
             state_words: sw as usize,
             step_words: ew as usize,
-            state,
-            step,
         }))
     }
 
-    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
-    /// conjuncts on `s -> t`; 0 when none does or the model has no `step_fault`
-    pub fn step_fault(&self, s: &[u64], t: &[u64]) -> u32 {
-        assert_eq!(s.len(), self.words, "a state of the model's width");
-        assert_eq!(t.len(), self.words, "a state of the model's width");
-        // SAFETY: `s` and `t` each hold one state
-        self.step_fault
-            .map_or(0, |f| unsafe { f(s.as_ptr(), t.as_ptr()) })
+    /// Maps the code executable, for a model without an interned-value arena
+    pub fn load(&self) -> Result<LiveModel, Error> {
+        self.load_in(&crate::Hosts::default())
+    }
+
+    /// Maps the code executable against `hosts`, whose arena, for a model that has one, must be
+    /// the one its search was loaded against, as only that arena reads its states' handles
+    pub fn load_in(&self, hosts: &crate::Hosts) -> Result<LiveModel, Error> {
+        let jit = self.image.load(hosts)?;
+        // SAFETY: the signatures `compile` checked are the ones the image compiled these
+        // functions with: a reference is a pointer, a bool an i8, a u32 an i32; an image read
+        // back from disk is this build's (`wscode`)
+        let (state, step) = unsafe {
+            (
+                std::mem::transmute::<*const u8, LiveStateFn>(jit.ptr("live_state")?),
+                std::mem::transmute::<*const u8, LiveStepFn>(jit.ptr("live_step")?),
+            )
+        };
+        // SAFETY: as above; the image exports it only when `compile` checked its signature
+        let step_fault = jit
+            .has(FAULT)
+            .then(|| jit.ptr(FAULT))
+            .transpose()?
+            .map(|p| unsafe { std::mem::transmute::<*const u8, LiveStepFaultFn>(p) });
+        Ok(LiveModel {
+            _code: jit.code,
+            words: self.words,
+            state_words: self.state_words,
+            step_words: self.step_words,
+            state,
+            step,
+            step_fault,
+        })
+    }
+
+    pub(crate) fn parts(&self) -> (&Image, [usize; 3]) {
+        (&self.image, [self.words, self.state_words, self.step_words])
+    }
+
+    pub(crate) fn from_parts(image: Image, [words, state_words, step_words]: [usize; 3]) -> Self {
+        LiveImage {
+            image,
+            words,
+            state_words,
+            step_words,
+        }
+    }
+}
+
+impl LiveModel {
+    /// Compiles `m`'s liveness atoms and loads them, as [`LiveImage::compile`] says. A model
+    /// with an interned-value arena is refused, as only its search's arena reads its states'
+    /// handles ([`Self::compile_with`])
+    pub fn compile(m: &Module) -> Result<Option<Self>, Error> {
+        if m.intern.is_some() {
+            return Err(Error::new(
+                "module",
+                "the model's states hold handles into its search's arena, which compile_with takes",
+            ));
+        }
+        Self::compile_with(m, &crate::Hosts::default())
+    }
+
+    /// [`Self::compile`] loaded against `hosts`, whose arena is the one the model's search was
+    /// loaded against, for a model that has one
+    pub fn compile_with(m: &Module, hosts: &crate::Hosts) -> Result<Option<Self>, Error> {
+        LiveImage::compile(m)?.map(|i| i.load_in(hosts)).transpose()
     }
 
     /// u64 words of state atom bits `live_state` writes, one at least
@@ -187,13 +232,30 @@ impl LiveModel {
         (self.state, self.step)
     }
 
+    /// The raw `live_step_fault`, valid while `self` lives, for a model whose PROPERTY's
+    /// `[][A]_v` conjuncts tell their errors apart
+    pub fn step_fault_entry(&self) -> Option<LiveStepFaultFn> {
+        self.step_fault
+    }
+
+    /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
+    /// conjuncts on `s -> t`; 0 when none does or the model has no `live_step_fault`
+    pub fn step_fault(&self, s: &[u64], t: &[u64]) -> u32 {
+        assert_eq!(s.len(), self.words, "a state of the model's width");
+        assert_eq!(t.len(), self.words, "a state of the model's width");
+        // SAFETY: `s` and `t` each hold one state
+        self.step_fault.map_or(0, |f| unsafe {
+            f(std::ptr::null_mut(), s.as_ptr(), t.as_ptr())
+        })
+    }
+
     /// Ors the state atoms that hold in `s` into `out`; 0, or 1 + the atom whose evaluation
     /// failed
     pub fn live_state(&self, s: &[u64], init: bool, out: &mut [u64]) -> u32 {
         assert_eq!(s.len(), self.words, "a state of the model's width");
         assert_eq!(out.len(), self.state_words, "a word per 64 state atoms");
         // SAFETY: `s` holds one state and `out` every state atom's bit
-        unsafe { (self.state)(s.as_ptr(), init, out.as_mut_ptr()) }
+        unsafe { (self.state)(std::ptr::null_mut(), s.as_ptr(), init, out.as_mut_ptr()) }
     }
 
     /// Ors the step atoms that hold on `s -> t` into `out`; as [`LiveModel::live_state`]
@@ -202,6 +264,14 @@ impl LiveModel {
         assert_eq!(t.len(), self.words, "a state of the model's width");
         assert_eq!(out.len(), self.step_words, "a word per 64 step atoms");
         // SAFETY: `s` and `t` hold one state each and `out` every step atom's bit
-        unsafe { (self.step)(s.as_ptr(), t.as_ptr(), real, out.as_mut_ptr()) }
+        unsafe {
+            (self.step)(
+                std::ptr::null_mut(),
+                s.as_ptr(),
+                t.as_ptr(),
+                real,
+                out.as_mut_ptr(),
+            )
+        }
     }
 }

@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 8, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 9, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -17,8 +17,9 @@
  * alone so --continue reports every invariant a state violates. Version 7 appends intern, for
  * a model whose states hold handles into an interned-value arena, so a checkpoint saves the
  * arena and a resumed run restores it. Version 8 appends overflow_fault and action_fault,
- * which tell a false Assert and an evaluation error from an encoding overflow; a runner reads
- * all eight
+ * which tell a false Assert and an evaluation error from an encoding overflow. Version 9
+ * appends successors_batch, which hands over a state's successors in one call; a runner reads
+ * all nine
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -27,7 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 8u
+#define WS_ABI_VERSION 9u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -187,6 +188,16 @@ typedef struct {
     uint32_t (*install_arena)(void *ctx, const uint8_t *bytes, size_t len);
 } ws_model_intern;
 
+/* version 9: one state's successors, as successors_batch hands them over */
+typedef struct {
+    const uint64_t *kept; /* the kept successors, n_kept states of words words back to back */
+    size_t n_kept;
+    /* every event in Next's order, its WS_SUCC_* kind in the low 32 bits and a WS_SUCC_PRUNED
+       event's code in the high 32; NULL with n_events 0 when every event keeps a successor */
+    const uint64_t *events;
+    size_t n_events;
+} ws_successor_batch;
+
 typedef struct {
     uint32_t abi_version; /* first in every version, so a runner reads it before the rest */
     const ws_model_meta *meta;
@@ -223,6 +234,10 @@ typedef struct {
     /* version 8: TLC's error the branch of Init after the last state init emits raises, which
        stops the run once those states are checked; empty (len 0) when none does */
     ws_str init_error;
+    /* version 9, optional: what successors would emit, in one call; out points into buffers of
+       the model's own, unchanged until it is next called on this thread. NULL with a runtime
+       table */
+    uint32_t (*successors_batch)(void *ctx, const uint64_t *state, ws_successor_batch *out);
 } ws_model_vtable;
 
 #endif

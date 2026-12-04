@@ -23,17 +23,19 @@ use cranelift_codegen::ir::{
     Type, Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
-use cranelift_jit::JITModule;
-use cranelift_module::{DataId, Module as _};
 use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
     ArenaFn, Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int,
     Intrinsic, Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
+use crate::image::{Import, Syms};
 use crate::sink_layout;
 
 type R<T> = Result<T, String>;
+
+/// The key of the import table among a function's symbols, which no constant's name is
+const IMPORTS_GV: &str = " imports";
 
 /// Elements times leaves up to which an array read through an unknown index stays in variables
 /// and is picked with selects
@@ -125,23 +127,24 @@ fn leaf_ints(t: &Ty, out: &mut Vec<Option<Int>>) {
 pub(crate) struct ModuleCx<'m> {
     funcs: HashMap<&'m str, &'m Func>,
     consts: HashMap<&'m str, &'m Const>,
-    data: HashMap<String, DataId>,
+    /// Each aggregate constant's index among the image's data
+    data: HashMap<String, u32>,
     /// Per function, per local: whether it lives in a stack slot
     mem: HashMap<&'m str, Vec<bool>>,
     /// Words per state, the width of every emitted state
     words: usize,
-    /// The checker's runtime, for a model that calls it
-    runtime: Option<crate::Runtime>,
-    /// The address of the model's arena, for a model that calls it
-    arena: Option<usize>,
+    /// Whether the code may call the checker's runtime, which a model that does needs
+    runtime: bool,
+    /// Whether the code may call the model's arena, which a model with one needs
+    arena: bool,
 }
 
 impl<'m> ModuleCx<'m> {
     /// Errors are (item, reason)
     pub(crate) fn new(
         m: &'m Module,
-        data: HashMap<String, DataId>,
-        hosts: &crate::Hosts,
+        data: HashMap<String, u32>,
+        runtime: bool,
     ) -> Result<Self, (String, String)> {
         let funcs: HashMap<&str, &Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
         let consts = m.consts.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -163,11 +166,8 @@ impl<'m> ModuleCx<'m> {
             mem,
             words: usize::try_from(m.meta.words)
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
-            runtime: hosts.runtime,
-            arena: hosts
-                .arena
-                .as_ref()
-                .map(|a| std::sync::Arc::as_ptr(a) as usize),
+            runtime,
+            arena: m.intern.is_some(),
         })
     }
 }
@@ -274,7 +274,7 @@ struct Frame<'m> {
 
 struct Tr<'a, 'b> {
     cx: &'a ModuleCx<'a>,
-    module: &'a mut JITModule,
+    syms: &'a mut Syms,
     b: FunctionBuilder<'b>,
     frames: Vec<Frame<'a>>,
     /// Whether the current block is reachable; when not, it is a fresh unreachable block
@@ -289,17 +289,19 @@ struct Tr<'a, 'b> {
     i128_sig: Option<ir::SigRef>,
 }
 
-/// Translates `f`, which `b` builds, every call inlined
+/// Translates `f`, which `b` builds, every call inlined; `ctx` says its signature starts with
+/// a context pointer it ignores
 pub(crate) fn translate<'a>(
     cx: &'a ModuleCx<'a>,
-    module: &'a mut JITModule,
+    syms: &'a mut Syms,
     b: FunctionBuilder<'_>,
     f: &'a Func,
+    ctx: bool,
 ) -> R<()> {
-    let config = module.isa().frontend_config();
+    let config = syms.isa().frontend_config();
     let mut t = Tr {
         cx,
-        module,
+        syms,
         b,
         frames: Vec::new(),
         live: true,
@@ -310,19 +312,19 @@ pub(crate) fn translate<'a>(
         grow_sig: None,
         i128_sig: None,
     };
-    t.entry(f)?;
+    t.entry(f, ctx)?;
     t.b.seal_all_blocks();
     t.b.finalize(config);
     Ok(())
 }
 
 impl<'a> Tr<'a, '_> {
-    fn entry(&mut self, f: &'a Func) -> R<()> {
+    fn entry(&mut self, f: &'a Func, ctx: bool) -> R<()> {
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);
         self.b.seal_block(entry);
-        let params = self.b.block_params(entry).to_vec();
+        let params = self.b.block_params(entry)[usize::from(ctx)..].to_vec();
         let ret = self.b.create_block();
         let ret_vars = self.declare_ret(&f.ret)?;
         self.push_frame(f, ret, ret_vars.clone())?;
@@ -704,7 +706,7 @@ impl<'a> Tr<'a, '_> {
                     .data
                     .get(name)
                     .ok_or_else(|| format!("constant {name} has no data"))?;
-                let gv = self.module.declare_data_in_func(id, self.b.func);
+                let gv = Syms::const_gv(self.b.func, id);
                 self.gvs.insert(name.to_string(), gv);
                 gv
             }
@@ -1567,7 +1569,7 @@ impl<'a> Tr<'a, '_> {
         let sig = match self.i128_sig {
             Some(s) => s,
             None => {
-                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                let mut sig = Signature::new(self.syms.call_conv());
                 sig.params.push(AbiParam::new(types::I32));
                 for _ in 0..5 {
                     sig.params.push(AbiParam::new(types::I64));
@@ -1584,10 +1586,7 @@ impl<'a> Tr<'a, '_> {
         let (yl, yh) = self.b.ins().isplit(y);
         let p = self.b.ins().stack_addr(types::I64, out, 0);
         let opv = self.b.ins().iconst(types::I32, i64::from(op));
-        let f = self
-            .b
-            .ins()
-            .iconst(types::I64, i128_op as *const () as usize as i64);
+        let f = self.import(Import::I128);
         self.b
             .ins()
             .call_indirect(sig, f, &[opv, xl, xh, yl, yh, p]);
@@ -1686,12 +1685,12 @@ impl<'a> Tr<'a, '_> {
                 f.name()
             ));
         }
-        let rt = self.cx.runtime.ok_or_else(|| {
-            format!(
+        if !self.cx.runtime {
+            return Err(format!(
                 "rt::{}: the model calls the checker's runtime, and was compiled without it",
                 f.name()
-            )
-        })?;
+            ));
+        }
         let (params, ret) = f.sig();
         if params.len() != args.len() {
             return Err(format!("rt::{}: argument count", f.name()));
@@ -1702,7 +1701,7 @@ impl<'a> Tr<'a, '_> {
             let a = AbiParam::new(ct);
             Ok(if ct.bits() < 32 { a.uext() } else { a })
         };
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
+        let mut sig = Signature::new(self.syms.call_conv());
         for p in &params {
             sig.params.push(abi(p)?);
         }
@@ -1712,32 +1711,33 @@ impl<'a> Tr<'a, '_> {
         for a in args {
             vals.push(self.eval_scalar(a)?);
         }
-        let callee = self.b.ins().iconst(types::I64, rt.addr(f) as i64);
+        let callee = self.import(Import::Host(f));
         let call = self.b.ins().call_indirect(sr, callee, &vals);
         Ok(Val::S(self.b.inst_results(call)[0]))
     }
 
-    /// A call into the model's arena, through its trampoline's address with the arena's: the
-    /// arguments widened to 64 bits, and a packed result split into the value and whether it
-    /// succeeded ([`ArenaFn`]'s calling convention)
+    /// A call into the model's arena, through its trampoline's address with the arena's, both
+    /// read from the import table: the arguments widened to 64 bits, and a packed result split
+    /// into the value and whether it succeeded ([`ArenaFn`]'s calling convention)
     fn arena(&mut self, f: ArenaFn, args: &'a [Expr]) -> R<Val> {
-        let ctx = self.cx.arena.ok_or_else(|| {
-            format!(
-                "gm::{}: the model calls its interned-value arena, and was compiled without it",
+        if !self.cx.arena {
+            return Err(format!(
+                "gm::{}: the model calls its interned-value arena, and has none",
                 f.name()
-            )
-        })?;
+            ));
+        }
         let (params, ret) = f.sig();
         if params.len() != args.len() || args.len() > 3 {
             return Err(format!("gm::{}: argument count", f.name()));
         }
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
+        let mut sig = Signature::new(self.syms.call_conv());
         for _ in 0..4 {
             sig.params.push(AbiParam::new(types::I64));
         }
         sig.returns.push(AbiParam::new(types::I64));
         let sr = self.b.import_signature(sig);
-        let mut vals = vec![self.b.ins().iconst(types::I64, ctx as i64)];
+        let ctx = self.import(Import::ArenaCtx);
+        let mut vals = vec![ctx];
         let mut handle = None;
         for (a, t) in args.iter().zip(&params) {
             let v = self.eval_scalar(a)?;
@@ -1752,10 +1752,7 @@ impl<'a> Tr<'a, '_> {
         while vals.len() < 4 {
             vals.push(self.b.ins().iconst(types::I64, 0));
         }
-        let callee = self
-            .b
-            .ins()
-            .iconst(types::I64, crate::Arena::addr(f) as i64);
+        let callee = self.import(Import::Arena(f));
         let call = self.b.ins().call_indirect(sr, callee, &vals);
         let r = self.b.inst_results(call)[0];
         // the low 32 bits as a value of type `t`
@@ -1918,7 +1915,7 @@ impl<'a> Tr<'a, '_> {
                 if !self.live {
                     return Ok(());
                 }
-                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                let mut sig = Signature::new(self.syms.call_conv());
                 sig.params.push(AbiParam::new(types::I64));
                 sig.params.push(AbiParam::new(types::I32));
                 let sig = self.b.import_signature(sig);
@@ -1958,8 +1955,8 @@ impl<'a> Tr<'a, '_> {
                 self.open(put);
                 // the runtime's grow may take the states out, so it can leave `len` changed
                 let len = match self.cx.runtime {
-                    Some(_) => self.b.ins().load(types::I64, fl, sink, sink_layout::LEN),
-                    None => len,
+                    true => self.b.ins().load(types::I64, fl, sink, sink_layout::LEN),
+                    false => len,
                 };
                 let states = self.b.ins().load(types::I64, fl, sink, sink_layout::STATES);
                 let off = self.b.ins().imul_imm_u(len, 8 * words.len() as i64);
@@ -1971,7 +1968,7 @@ impl<'a> Tr<'a, '_> {
                 self.b.ins().store(fl, len1, sink, sink_layout::LEN);
                 // TLC checks each successor as Next generates it, before the next one prints
                 // or sets anything, so the sink's owner sees it here
-                if self.cx.runtime.is_some() {
+                if self.cx.runtime {
                     self.call_grow(sink);
                 }
             }
@@ -1979,12 +1976,31 @@ impl<'a> Tr<'a, '_> {
         Ok(())
     }
 
+    /// The address of `import`, read from the image's import table
+    fn import(&mut self, import: Import) -> Value {
+        let slot = self.syms.import_slot(import);
+        let gv = match self.gvs.get(IMPORTS_GV) {
+            Some(gv) => *gv,
+            None => {
+                let gv = Syms::import_table(self.b.func);
+                self.gvs.insert(IMPORTS_GV.to_string(), gv);
+                gv
+            }
+        };
+        let table = self.b.ins().symbol_value(types::I64, gv);
+        // the loader writes the table before the code first runs, and never again
+        let fl = MemFlagsData::trusted()
+            .with_readonly(true)
+            .with_can_move(true);
+        self.b.ins().load(types::I64, fl, table, slot)
+    }
+
     /// Calls the sink's `grow`
     fn call_grow(&mut self, sink: Value) {
         let sig = match self.grow_sig {
             Some(s) => s,
             None => {
-                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                let mut sig = Signature::new(self.syms.call_conv());
                 sig.params.push(AbiParam::new(types::I64));
                 let s = self.b.import_signature(sig);
                 self.grow_sig = Some(s);
@@ -2053,7 +2069,7 @@ const I128_SREM_EUCLID: u32 = 5;
 
 /// 128-bit division for the compiled code, which Cranelift does not lower natively; it panics,
 /// and so aborts, where Rust's operators panic
-extern "C" fn i128_op(op: u32, xl: u64, xh: u64, yl: u64, yh: u64, out: *mut u64) {
+pub(crate) extern "C" fn i128_op(op: u32, xl: u64, xh: u64, yl: u64, yh: u64, out: *mut u64) {
     let x = (u128::from(xh) << 64) | u128::from(xl);
     let y = (u128::from(yh) << 64) | u128::from(yl);
     let (sx, sy) = (x as i128, y as i128);

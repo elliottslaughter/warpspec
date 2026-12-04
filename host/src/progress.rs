@@ -5,8 +5,12 @@
 //! boundary (and a simulation after each block of behaviors), and a background thread writes
 //! the latest counts to stderr, at most every [`TICK`], as one line starting with [`PREFIX`]
 //! and holding a JSON object. `warpspec` reads those lines off the runner's stderr and keeps
-//! them out of the rest of it. The search itself only stores a few numbers under a lock once a
-//! level, so a run without the variable, or with it, pays nothing measurable
+//! them out of the rest of it. A process that runs the drivers in itself sets a [`set_hook`]
+//! instead, which takes each count as it is published, and no line is written. While a
+//! counterexample is built the drivers [`pause`], which a line or the hook passes on at once,
+//! so no report shows the stopped search's counts as if it still ran. The search itself only
+//! stores a few numbers under a lock once a level, so a run without the variable, or with it,
+//! pays nothing measurable
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -47,6 +51,15 @@ impl Snapshot {
     }
 }
 
+/// What the drivers tell a process reporting their progress
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The latest counts of a running search
+    Count(Snapshot),
+    /// The search stands still while its counterexample is built, until the next count
+    Paused,
+}
+
 /// The latest counts, and whether the thread has written them
 struct Latest {
     snapshot: Option<Snapshot>,
@@ -56,6 +69,29 @@ struct Latest {
 }
 
 static LATEST: Mutex<Latest> = Mutex::new(Latest { snapshot: None, dirty: false, init: None });
+
+/// What takes the events in place of progress lines, while it is set
+static HOOK: Mutex<Option<fn(Event)>> = Mutex::new(None);
+
+/// Held while a progress line is written, so a pause is never written before a count that
+/// came ahead of it
+static WRITE: Mutex<()> = Mutex::new(());
+
+/// Hands each event the drivers publish to `hook`, on the publishing thread, in place of
+/// progress lines, until a later call sets another or `None`. The hook must not block: it
+/// runs where a level starts
+pub fn set_hook(hook: Option<fn(Event)>) {
+    *HOOK.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// Forgets the counts of an earlier search, for a process that runs the drivers more than once
+pub fn reset() {
+    *LATEST.lock().unwrap_or_else(PoisonError::into_inner) = Latest { snapshot: None, dirty: false, init: None };
+}
+
+fn hook() -> Option<fn(Event)> {
+    *HOOK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Whether this process writes progress lines; the first call starts the writer thread
 fn enabled() -> bool {
@@ -76,6 +112,7 @@ fn enabled() -> bool {
 }
 
 fn write_latest() {
+    let _writing = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let snapshot = {
         let mut l = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
         if !l.dirty {
@@ -89,8 +126,32 @@ fn write_latest() {
     }
 }
 
+/// Notes that the search stands still while its counterexample is built, which can take
+/// longer than a small search did when the code that traces it compiles first: a report would
+/// show the stopped search's counts as if it still ran. The next count ends the pause, as a
+/// search that goes on after a trace, such as `--continue`'s, publishes one
+pub fn pause() {
+    if let Some(h) = hook() {
+        LATEST.lock().unwrap_or_else(PoisonError::into_inner).dirty = false;
+        h(Event::Paused);
+        return;
+    }
+    if !enabled() {
+        return;
+    }
+    let _writing = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    // a count published before the pause goes unwritten rather than after it
+    LATEST.lock().unwrap_or_else(PoisonError::into_inner).dirty = false;
+    eprintln!("{PREFIX}{}", json!({"kind": "paused"}));
+}
+
 /// Records `snapshot` as the search's latest counts
 pub fn publish(snapshot: Snapshot) {
+    if let Some(h) = hook() {
+        LATEST.lock().unwrap_or_else(PoisonError::into_inner).snapshot = Some(snapshot);
+        h(Event::Count(snapshot));
+        return;
+    }
     if !enabled() {
         return;
     }
@@ -104,14 +165,22 @@ pub fn publish(snapshot: Snapshot) {
 /// The counts are kept with or without progress lines, since a search that stops on a
 /// violation reports them as where it stopped (see [`last_level`])
 pub fn level(depth: u64, generated: u64, distinct: u64, queue: u64) {
-    let on = enabled();
-    let mut l = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
-    // as level 1 starts, every distinct state is an initial one
-    if depth == 1 {
-        l.init = Some(distinct);
+    let hook = hook();
+    let on = hook.is_none() && enabled();
+    let snapshot = {
+        let mut l = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
+        // as level 1 starts, every distinct state is an initial one
+        if depth == 1 {
+            l.init = Some(distinct);
+        }
+        let s = Snapshot::Bfs { depth, generated, distinct, queue, init: l.init };
+        l.snapshot = Some(s);
+        l.dirty = on;
+        s
+    };
+    if let Some(h) = hook {
+        h(Event::Count(snapshot));
     }
-    l.snapshot = Some(Snapshot::Bfs { depth, generated, distinct, queue, init: l.init });
-    l.dirty = on;
 }
 
 /// The counts of the last level a breadth-first search started, as JSON: what TLC reports as
@@ -127,16 +196,24 @@ pub fn last_level() -> Option<Value> {
 
 /// Adds a block of simulated behaviors to the simulation's counts
 pub fn simulated(generated: u64, traces: u64) {
-    if !enabled() {
+    let hook = hook();
+    if hook.is_none() && !enabled() {
         return;
     }
-    let mut l = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
-    let (g, t) = match l.snapshot {
-        Some(Snapshot::Simulate { generated, traces }) => (generated, traces),
-        _ => (0, 0),
+    let snapshot = {
+        let mut l = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
+        let (g, t) = match l.snapshot {
+            Some(Snapshot::Simulate { generated, traces }) => (generated, traces),
+            _ => (0, 0),
+        };
+        let s = Snapshot::Simulate { generated: g + generated, traces: t + traces };
+        l.snapshot = Some(s);
+        l.dirty = hook.is_none();
+        s
     };
-    l.snapshot = Some(Snapshot::Simulate { generated: g + generated, traces: t + traces });
-    l.dirty = true;
+    if let Some(h) = hook {
+        h(Event::Count(snapshot));
+    }
 }
 
 #[cfg(test)]

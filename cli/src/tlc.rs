@@ -890,7 +890,8 @@ impl progress::Render for Progress {
             (tick.prev_generated, tick.prev_distinct),
             self.inv.tool,
         ));
-        let mut stdout = std::io::stdout().lock();
+        // drivers running in this process hold descriptor 1 meanwhile
+        let mut stdout = crate::zero_rustc::inproc::own_stdout();
         let _ = stdout.write_all(render(&out.0, self.inv.tool).as_bytes());
         let _ = stdout.flush();
     }

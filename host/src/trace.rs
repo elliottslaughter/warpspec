@@ -553,6 +553,8 @@ pub fn reconstruct<P: Spec>(target: Target, checks: PrunedChecks, threads: usize
 /// `reconstruct` for each of `targets` in one search, which runs to the depth of the
 /// deepest; a path per target, in order, or why that target has none
 pub fn reconstruct_all<P: Spec>(targets: &[Target], checks: PrunedChecks, threads: usize, limit: u64) -> Vec<Result<Path<P::St>>> {
+    // no progress report shows the stopped search as running while its trace is built
+    crate::progress::pause();
     let over = || eyre!("the trace search passed --trace-limit ({limit} states)");
     let cap = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut seen = FpSet::default();
@@ -799,6 +801,7 @@ pub fn path_through_regs<P: Spec>(target: Target, states: Vec<P::St>, regs: &[BT
 /// `writes`, `before` puts the registers back as the search had them at state `j`, and the
 /// slots write them as they are named
 fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>, writes: bool, mut before: impl FnMut(usize)) -> Result<Path<P::St>> {
+    crate::progress::pause();
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
     // naming a step's slot evaluates Next again, which prints nothing a second time; with the
     // registers put back for each step, a slot reads what a sibling before it wrote, as in the
@@ -1000,6 +1003,7 @@ fn overflow_from<P: Spec>(last: &P::St, n: usize) -> Option<OverflowAction> {
 /// How the successor of the last of `states` failed, for a behavior that stopped on an
 /// overflow and printed no trace naming it
 pub fn behavior_fault<P: Spec>(states: &[P::St]) -> Option<Fault> {
+    crate::progress::pause();
     match overflow_from::<P>(states.last()?, states.len())? {
         OverflowAction::Slot { fault, .. } => Some(fault),
         OverflowAction::Unnamed => None,
@@ -1042,6 +1046,7 @@ fn shown_of<P: Spec>(path: &Path<P::St>) -> Result<Vec<ShownStep<'_, P::St>>> {
 /// for an invariant target. An overflow's trace names the action that overflowed from its
 /// last state
 pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Rendered> {
+    crate::progress::pause();
     let (kind, name, head) = match (path.target, inv) {
         (Target::Deadlock, _) => ("deadlock", None, "Error: Deadlock reached.".to_string()),
         (Target::Overflow, _) => {
@@ -1221,6 +1226,7 @@ fn slot_name<P: Spec>(k: u32) -> &'static str {
 /// each state is shaped like a safety trace's and `back_to` is the step that closes the cycle,
 /// with `"action": "Stuttering"` and no slot when the last state stutters forever
 pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Rendered> {
+    crate::progress::pause();
     let mut text = format!("Error: Temporal property {property} was violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
     let all: Vec<&P::St> = lasso.stem.iter().chain(&lasso.cycle).collect();
     let (mut stem, mut cycle) = (Vec::new(), Vec::new());
@@ -1275,6 +1281,7 @@ pub fn render_action<P: Spec>(property: &str, path: &Path<P::St>) -> Result<Rend
 /// `path` as TLC prints the behavior up to a step that failed an action property, the
 /// trace's message `head` first; a step to a successor CONSTRAINT prunes ends in that state
 pub fn render_step_failure<P: Spec>(head: &str, path: &Path<P::St>) -> Result<Rendered> {
+    crate::progress::pause();
     let mut text = format!("{head}\nError: The behavior up to this point is:\n");
     let mut steps = Vec::new();
     for (i, (s, slot)) in shown_of::<P>(path)?.iter().enumerate() {
@@ -1291,6 +1298,7 @@ pub fn render_step_failure<P: Spec>(head: &str, path: &Path<P::St>) -> Result<Re
 /// The initial state `state` that falsifies the state-predicate conjunct of PROPERTY
 /// `property`, as TLC prints it inside its message, and its one-state trace
 pub fn render_initial_property<P: Spec>(property: &str, state: &P::St) -> Result<Rendered> {
+    crate::progress::pause();
     let shown = Shown::Kept(state);
     let text = format!(
         "Error: Property {property} is violated by the initial state:\n{}\n\n",

@@ -763,14 +763,14 @@ pub(crate) fn prepare(
         // from the zero-rustc runner like any CPU check's, so it needs no cargo either
         if matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering() {
             let stage = if zero {
-                zero_rustc_stage(opts, report, &generated, &files.cpu, &model_dir)
+                zero_rustc_stage(opts, report, &generated, &files.cpu, &model_dir, &cache)
             } else {
                 // a GPU check handed the model to the CPU, so its generation lowered it for
                 // the GPU only: lower it for the zero-rustc backend now
                 let dir = files.scratch.path().join("zero");
                 let zfiles = zero_rustc::ModelFiles::in_dir(&dir);
                 match lower_for_cpu(&plan, &zfiles, &generated) {
-                    Ok(g) => zero_rustc_stage(opts, report, &g, &zfiles, &model_dir),
+                    Ok(g) => zero_rustc_stage(opts, report, &g, &zfiles, &model_dir, &cache),
                     Err(why) => zero_unavailable(opts, report, why),
                 }
             };
@@ -1124,15 +1124,17 @@ fn zero_unavailable(
     }
 }
 
-/// The zero-rustc runner for a CPU check whose model the generator lowered for the CPU:
-/// Cranelift in the runner process. A model it cannot run goes to the rustc runner under
-/// `auto`, and stops the check under an explicit `--cpu-backend jit`
+/// The zero-rustc runner for a CPU check whose model the generator lowered for the CPU: the
+/// code Cranelift compiles, or the code cache holds, run by the host drivers in this process
+/// (or a child). A model it cannot run goes to the rustc runner under `auto`, and stops the
+/// check under an explicit `--cpu-backend jit`
 fn zero_rustc_stage(
     opts: &CheckOptions,
     report: &mut Draft,
     generated: &Generated,
     lowered: &zero_rustc::ModelFiles,
     model_dir: &Path,
+    cache: &Cache,
 ) -> Result<ZeroStage, Stop> {
     let explicit = opts.cpu_backend == CpuBackendChoice::Jit;
     let flag = if explicit {
@@ -1219,17 +1221,27 @@ fn zero_rustc_stage(
         Err(e) => return Err(build(format!("find the warpspec executable: {e}"))),
     };
 
-    match zero_rustc::jit::verify(files.lowering_dir(), &files) {
-        Ok(v) => Ok(ZeroStage::Run(Prepared {
+    // --no-cache compiles the model afresh and keeps nothing; a budget that does not parse
+    // stops the check, as a bad flag would
+    let code = if opts.no_cache {
+        None
+    } else {
+        let c = zero_rustc::code_cache::CodeCache::new(&cache.root)
+            .map_err(|e| Stop::new(StopKind::Usage, e))?;
+        Some(c)
+    };
+    match zero_rustc::jit::prepare(&files.rust, &files.description, code.as_ref()) {
+        Ok((cached, seconds)) => Ok(ZeroStage::Run(Prepared {
             exe: Exe::Zero {
                 warpspec,
                 model: runner::ZeroModel {
                     model: files.rust.clone(),
                     description: files.description.clone(),
                 },
+                cache: code.is_some().then(|| cache.root.clone()),
             },
-            cached: v.cached,
-            build_seconds: v.seconds,
+            cached,
+            build_seconds: seconds,
             cpu: Some(CpuBackend::Jit),
         })),
         Err(e) if explicit => Err(

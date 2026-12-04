@@ -4,7 +4,8 @@
 //! for one set of inputs, `digests/` the SHA-256 of the generator executable the input keys
 //! cover, and `targets/<hash>/` the cargo build directory every runner built from runtime
 //! `<hash>` shares, where the host library compiles once and a new model recompiles only the
-//! runner binary. `ptx/` and `cuda/` hold compiled GPU kernels, `target-oxide/` cuda-oxide's
+//! runner binary. `code/` holds the native code Cranelift compiled for each model, kept
+//! within a budget (`zero_rustc::code_cache`). `ptx/` and `cuda/` hold compiled GPU kernels, `target-oxide/` cuda-oxide's
 //! build directory, `nvrtc/` the NVRTC `warpspec install-nvrtc` downloads, `spill/` a search's
 //! spilled states and `tmp/` scratch space. [`Area`] and [`child_area`] sort these for
 //! `warpspec cache`, which deletes only entries named as warpspec names them
@@ -240,6 +241,7 @@ impl Cache {
 }
 
 pub const MODELS: &str = "models";
+pub const CODE: &str = "code";
 pub const INPUTS: &str = "inputs";
 pub const TARGETS: &str = "targets";
 pub const OXIDE_TARGETS: &str = "target-oxide";
@@ -268,6 +270,7 @@ const LOCK_SUFFIX: &str = ".lock";
 const LAYOUT: &[(&str, Area)] = &[
     (MODELS, Area::Models),
     (INPUTS, Area::Models),
+    (CODE, Area::Code),
     (TARGETS, Area::Build),
     (OXIDE_TARGETS, Area::Build),
     (LEGACY_TARGET, Area::Build),
@@ -288,6 +291,8 @@ pub enum Area {
     /// Generated models with their compiled runners and lowerings, and the generator
     /// records that point at them
     Models,
+    /// Native code Cranelift compiled for models, `.wscode` files within a budget
+    Code,
     /// Cargo build directories for rustc-built runners and cuda-oxide kernels
     Build,
     /// The embedded host sources and the generator's bundled modules
@@ -305,8 +310,9 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Models,
+        Self::Code,
         Self::Build,
         Self::Runtime,
         Self::Kernels,
@@ -345,6 +351,7 @@ impl Area {
     pub fn name(self) -> &'static str {
         match self {
             Self::Models => "models",
+            Self::Code => "code",
             Self::Build => "build",
             Self::Runtime => "runtime",
             Self::Kernels => "kernels",
@@ -376,6 +383,8 @@ pub fn child_area(top: &str, dir: &Path, name: &str, is_dir: bool) -> Area {
             !is_dir && (is_hex(&n, 64) || n.strip_suffix(".json").is_some_and(|k| is_hex(k, 64)))
         }
         DIGESTS => !is_dir && is_hex(&settled(name), 32),
+        CODE if name == crate::zero_rustc::code_cache::LOCK => return Area::Locks,
+        CODE => !is_dir && crate::zero_rustc::code_cache::is_cache_file(name),
         TARGETS | RUNTIME | BUNDLED => is_dir && is_hex(name, 16),
         OXIDE_TARGETS => is_dir && name.strip_prefix("sm_").is_some_and(is_digits),
         // a cargo target directory, which cargo tags; an untagged `target/` is not ours

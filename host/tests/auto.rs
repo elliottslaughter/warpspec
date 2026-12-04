@@ -1,5 +1,6 @@
 //! The plain CPU search's auto-sized table (`gen-cpu-bfs` without `--slots` or `--compact`):
-//! a small model keeps the first table, a bigger one doubles it many times from a tiny start,
+//! a small model's table grows from its 4,096 slots only as far as its states need, a bigger
+//! one doubles it many times from a tiny start,
 //! and a run whose table outgrows a tiny `--auto-ram` moves to the compact set and the spill
 //! tier partway through the search. Counts, verdicts and traces must match TLC's and the
 //! fixed-table search's, and the spill directory must be empty once the run ends
@@ -52,16 +53,18 @@ const LM: (u64, u64, u64) = (724_274, 2_729_079, 61);
 const KVS: (u64, u64, u64) = (3_409_605, 56_349_379, 23);
 
 #[test]
-fn small_models_keep_the_first_table() {
+fn a_small_model_grows_its_table_only_as_far_as_its_states_need() {
     let r = gen_cpu("ewd998big_n2", &[]);
     assert!(r.ok, "{}", r.stderr);
     assert_eq!(counts(&r.json), EWD);
     let x = &r.json["extra"];
-    assert_eq!(x["slots"].as_u64(), Some(1 << 20), "{x}");
-    assert_eq!(x["auto"]["grows"].as_u64(), Some(0), "{x}");
+    assert_eq!(x["auto"]["start_slots"].as_u64(), Some(tla_gpu_host::generated::AUTO_START), "{x}");
+    // 16,354 states, grown at half load: 4,096 slots doubled three times to 32,768 (256 KiB)
+    assert_eq!(x["slots"].as_u64(), Some(1 << 15), "{x}");
+    assert_eq!(x["auto"]["grows"].as_u64(), Some(3), "{x}");
     assert_eq!(x["auto"]["spilled"].as_bool(), Some(false), "{x}");
-    assert_eq!(grows(&r.stderr), 0, "{}", r.stderr);
-    // an 8 MiB table, not the 1 GiB a fixed default would touch a page of per state
+    assert_eq!(grows(&r.stderr), 3, "{}", r.stderr);
+    // a 256 KiB table, not the 1 GiB a fixed default would touch a page of per state
     // peak RSS comes from /proc, so other systems report none
     if cfg!(target_os = "linux") {
         let rss = x["peak_rss"].as_u64().expect("peak_rss on Linux");

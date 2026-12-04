@@ -14,7 +14,8 @@ use warpspec_lir::ir::{
 };
 use warpspec_lir::opt;
 
-use crate::{Code, Error, Jit};
+use crate::Error;
+use crate::image::Code;
 
 /// `ws_enabled_word(s, w)`: word `w` of `enabled(s)`, which returns an array the native
 /// signature cannot carry
@@ -139,36 +140,35 @@ impl TracedModel {
             check_pruned(m, pruned_fam)?;
             exports.push("pruned");
         }
-        let jit = Jit::new(&with, &exports, hosts)?;
-        // SAFETY: the signatures below are the ones Jit::new compiled these functions with: a
+        let jit = crate::jit(&with, &exports, hosts)?;
+        // SAFETY: the signatures below are the ones the image compiled these functions with: a
         // reference is a pointer, a u32 an i32, a bool an i8
         let build = unsafe {
             if family {
                 Build::Family {
-                    build: std::mem::transmute::<*const u8, BuildFamFn>(jit.ptr("build")),
-                    done: std::mem::transmute::<*const u8, CursorDoneFn>(jit.ptr("cursor_done")),
+                    build: std::mem::transmute::<*const u8, BuildFamFn>(jit.ptr("build")?),
+                    done: std::mem::transmute::<*const u8, CursorDoneFn>(jit.ptr("cursor_done")?),
                     fam,
                 }
             } else {
-                Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("build")))
+                Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("build")?))
             }
         };
+        let fault = fault.then(|| jit.ptr("fault")).transpose()?;
         // SAFETY: check_build fixed `fault`'s signature to `build`'s
-        let fault = fault.then(|| unsafe {
+        let fault = fault.map(|p| unsafe {
             match build {
                 Build::Family { done, fam, .. } => Build::Family {
-                    build: std::mem::transmute::<*const u8, BuildFamFn>(jit.ptr("fault")),
+                    build: std::mem::transmute::<*const u8, BuildFamFn>(p),
                     done,
                     fam,
                 },
-                Build::Plain(_) => {
-                    Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("fault")))
-                }
+                Build::Plain(_) => Build::Plain(std::mem::transmute::<*const u8, BuildFn>(p)),
             }
         });
         // SAFETY: as above
         let enabled_word =
-            unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)) };
+            unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)?) };
         let every = if m.meta.runtime {
             Some(
                 u64::try_from(int_const(m, "SLOTS")?)
@@ -178,8 +178,8 @@ impl TracedModel {
             None
         };
         let pruned = if pruned {
-            // SAFETY: check_pruned fixed the signature Jit::new compiled it with
-            let f = unsafe { std::mem::transmute::<*const u8, PrunedFn>(jit.ptr("pruned")) };
+            // SAFETY: check_pruned fixed the signature the image compiled it with
+            let f = unsafe { std::mem::transmute::<*const u8, PrunedFn>(jit.ptr("pruned")?) };
             Some((f, status("CONSTRAINED")?, pruned_fam))
         } else {
             None

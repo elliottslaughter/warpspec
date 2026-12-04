@@ -2,8 +2,10 @@
 //!
 //! The searches publish what they have counted into one meter for the process: the CPU
 //! runner as `warpspec-progress {...}` lines on its stderr ([`runner_line`], which
-//! `tla_gpu_host::progress` writes when [`RUNNER_ENV`] is set), and the in-process GPU searches
-//! through a plain function hook ([`gpu_hook`]). While a [`Reporter`] lives, a background
+//! `tla_gpu_host::progress` writes when [`RUNNER_ENV`] is set), the CPU drivers running in
+//! this process through `tla_gpu_host::progress`'s hook ([`from_drivers`]), and the in-process
+//! GPU searches through a plain function hook ([`gpu_hook`]). A search that stopped pauses the
+//! meter while its counterexample is built, so no report shows its counts as if it still ran. While a [`Reporter`] lives, a background
 //! thread reads the meter on its own schedule and hands the latest counts to a [`Render`]:
 //! [`Human`] lines on stderr for `warpspec check`, or TLC's progress messages for
 //! `warpspec tlc`. The searches only store counts once a level, so the hot loops pay nothing
@@ -108,6 +110,9 @@ struct Meter {
     latest: Option<Snapshot>,
     /// Distinct initial states, once a breadth-first search started level 1
     init: Option<u64>,
+    /// Since when the search has stood still while its counterexample is built, so no report
+    /// shows `latest` as if it still ran
+    paused: Option<Instant>,
 }
 
 static METER: Mutex<Meter> = Mutex::new(Meter {
@@ -116,6 +121,7 @@ static METER: Mutex<Meter> = Mutex::new(Meter {
     started: None,
     latest: None,
     init: None,
+    paused: None,
 });
 
 fn meter() -> MutexGuard<'static, Meter> {
@@ -143,6 +149,25 @@ pub fn search_starts(draft: &Draft) {
         m.started = Some(Instant::now());
         m.latest = None;
         m.init = None;
+        m.paused = None;
+    }
+}
+
+/// Moves the search's clock on by `d`, time the check spent on something other than the
+/// search after it started the clock, such as installing the model's code for drivers running
+/// in this process, so neither the first report's delay nor a rate counts it
+pub fn not_searching(d: Duration) {
+    let mut m = meter();
+    if let Some(s) = &mut m.started {
+        *s += d;
+    }
+}
+
+/// Notes that the search stands still while its counterexample is built
+fn pause() {
+    let mut m = meter();
+    if m.active {
+        m.paused.get_or_insert_with(Instant::now);
     }
 }
 
@@ -150,6 +175,12 @@ fn record(mut s: Snapshot) {
     let mut m = meter();
     if !m.active {
         return;
+    }
+    // a count after a pause is a search going on, whose clock leaves the pause out
+    if let Some(p) = m.paused.take()
+        && let Some(started) = &mut m.started
+    {
+        *started += p.elapsed();
     }
     m.started.get_or_insert_with(Instant::now);
     if let Snapshot::Bfs {
@@ -204,14 +235,54 @@ pub fn gpu_hook() -> Option<fn(u64, u64, u64, u64)> {
     active().then_some(record_bfs as fn(u64, u64, u64, u64))
 }
 
+/// Takes a count from drivers running in this process (`zero_rustc::inproc`), as
+/// [`runner_line`] takes one a runner child writes
+pub fn from_drivers(e: tla_gpu_host::progress::Event) {
+    use tla_gpu_host::progress::{Event, Snapshot as Host};
+    let s = match e {
+        Event::Paused => return pause(),
+        Event::Count(s) => s,
+    };
+    record(match s {
+        Host::Bfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            init,
+        } => Snapshot::Bfs {
+            depth,
+            generated,
+            distinct,
+            queue,
+            init,
+        },
+        Host::Dfid {
+            depth,
+            generated,
+            distinct,
+            init,
+        } => Snapshot::Dfid {
+            depth,
+            generated,
+            distinct,
+            init: Some(init),
+        },
+        Host::Simulate { generated, traces } => Snapshot::Simulate { generated, traces },
+    });
+}
+
 /// Takes a line of the runner's stderr: a progress line is recorded and consumed (true), and
 /// any other line is left for the runner's log (false)
 pub fn runner_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix(RUNNER_PREFIX) else {
         return false;
     };
-    if let Ok(s) = serde_json::from_str::<Snapshot>(rest.trim_end()) {
+    let rest = rest.trim_end();
+    if let Ok(s) = serde_json::from_str::<Snapshot>(rest) {
         record(s);
+    } else if serde_json::from_str::<serde_json::Value>(rest).is_ok_and(|v| v["kind"] == "paused") {
+        pause();
     }
     true
 }
@@ -305,20 +376,25 @@ impl Reporter {
                         break;
                     }
                     drop(t);
-                    let (header, started, latest) = {
+                    let (header, started, latest, paused) = {
                         let m = meter();
-                        (m.header.clone(), m.started, m.latest)
+                        (m.header.clone(), m.started, m.latest, m.paused.is_some())
                     };
                     let Some(started) = started else { continue };
+                    // the stopped search's counts are not progress while its trace is built
+                    if paused {
+                        due = Some(Instant::now() + POLL);
+                        continue;
+                    }
                     let first = started + cadence.first;
                     let now = Instant::now();
-                    match due {
-                        None if now < first => {
-                            due = Some(first);
-                            continue;
-                        }
-                        Some(d) if now < d => continue,
-                        _ => {}
+                    // the clock may have moved on since a wait was set (`not_searching`)
+                    if now < first {
+                        due = Some(first);
+                        continue;
+                    }
+                    if due.is_some_and(|d| now < d) {
+                        continue;
                     }
                     let Some(snap) = latest else {
                         due = Some(now + POLL);
@@ -406,7 +482,8 @@ impl Human {
 impl Render for Human {
     fn render(&mut self, _: &Header, snap: &Snapshot, tick: &Tick) {
         let line = human_line(snap, tick);
-        let mut err = std::io::stderr().lock();
+        // drivers running in this process hold descriptor 2 meanwhile
+        let mut err = crate::zero_rustc::inproc::own_stderr();
         let _ = if self.tty {
             // \r and erase-line redraw the one line in place
             write!(err, "\r\x1b[2K{line}")
@@ -419,7 +496,7 @@ impl Render for Human {
 
     fn finish(&mut self) {
         if self.tty && self.drawn {
-            let mut err = std::io::stderr().lock();
+            let mut err = crate::zero_rustc::inproc::own_stderr();
             let _ = write!(err, "\r\x1b[2K");
             let _ = err.flush();
         }

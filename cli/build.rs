@@ -82,9 +82,77 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
 
-    let dest = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
-        .join("runtime_files.rs");
-    std::fs::write(dest, out).expect("write runtime_files.rs");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    std::fs::write(out_dir.join("runtime_files.rs"), out).expect("write runtime_files.rs");
+    code_build(&root, &out_dir);
+}
+
+/// Names the build of everything that decides what a cached `.wscode` file's code means:
+/// the Cranelift backend and the IR it compiles, the arena whose seeded handles the code names
+/// as constants, the zero-rustc JIT's glue and the model ABI it fills, every dependency's version, and the compiler, target and profile, so a file
+/// another build wrote is never loaded. Hashed here so a check never hashes `warpspec` itself
+fn code_build(root: &Path, out_dir: &Path) {
+    let mut files = vec![
+        PathBuf::from("Cargo.lock"),
+        PathBuf::from("cranelift/Cargo.toml"),
+        PathBuf::from("lir/Cargo.toml"),
+        PathBuf::from("intern/Cargo.toml"),
+        PathBuf::from("cli/src/zero_rustc.rs"),
+        PathBuf::from("host/src/model_abi.rs"),
+        PathBuf::from("host/src/rt.rs"),
+    ];
+    files.extend(walk(root, "cranelift/src", true, "rs"));
+    files.extend(walk(root, "lir/src", true, "rs"));
+    files.extend(walk(root, "intern/src", true, "rs"));
+    files.extend(walk(root, "cli/src/zero_rustc", true, "rs"));
+    files.sort();
+    files.dedup();
+    let mut hash = Sha256::new();
+    for rel in &files {
+        let abs = root.join(rel);
+        println!("cargo:rerun-if-changed={}", abs.display());
+        let contents =
+            std::fs::read(&abs).unwrap_or_else(|e| panic!("read {}: {e}", abs.display()));
+        let rel = rel.to_str().expect("utf-8 path").replace('\\', "/");
+        for part in [rel.as_bytes(), contents.as_slice()] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+    }
+    for dir in [
+        "cranelift/src",
+        "lir/src",
+        "intern/src",
+        "cli/src/zero_rustc",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(dir).display());
+    }
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let version = std::process::Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    for part in [
+        version.as_slice(),
+        std::env::var("TARGET").unwrap_or_default().as_bytes(),
+        std::env::var("PROFILE").unwrap_or_default().as_bytes(),
+        std::env::var("CARGO_PKG_VERSION")
+            .unwrap_or_default()
+            .as_bytes(),
+    ] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(
+        out_dir.join("code_build.rs"),
+        format!(
+            "/// The first 16 hex digits of the SHA-256 naming this build's compiled code\npub const CODE_BUILD: &str = {:?};\n",
+            &digest[..16]
+        ),
+    )
+    .expect("write code_build.rs");
 }
 
 /// Paths relative to `root` of the files with extension `ext` under `root/dir`

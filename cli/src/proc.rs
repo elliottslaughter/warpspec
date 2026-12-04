@@ -262,6 +262,20 @@ impl Deferred {
         unix::defer(true);
         Self(())
     }
+
+    /// Whether a signal came during the hold, which ending it dies of
+    pub fn signalled(&self) -> bool {
+        #[cfg(unix)]
+        return unix::held();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Ends the hold now, from any thread: dies of the signal that came during it, if one did
+    pub fn end(&self) {
+        #[cfg(unix)]
+        unix::defer(false);
+    }
 }
 
 impl Drop for Deferred {
@@ -449,6 +463,10 @@ mod unix {
             libc::raise(libc::SIGSTOP);
         }
         signal_groups(libc::SIGCONT);
+    }
+
+    pub(super) fn held() -> bool {
+        HELD.load(Ordering::SeqCst) != 0
     }
 
     /// Starts or ends a hold; ending one dies of the signal it held off

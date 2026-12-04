@@ -186,10 +186,8 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`anstyle-parse`](https://crates.io/crates/anstyle-parse/1.0.0) | 1.0.0 | `MIT OR Apache-2.0` | All | Copyright (c) Individual contributors |
 | [`anstyle-query`](https://crates.io/crates/anstyle-query/1.1.5) | 1.1.5 | `MIT OR Apache-2.0` | All | Copyright (c) Individual contributors |
 | [`anstyle-wincon`](https://crates.io/crates/anstyle-wincon/3.0.11) | 3.0.11 | `MIT OR Apache-2.0` | Windows | Copyright (c) Individual contributors |
-| [`anyhow`](https://crates.io/crates/anyhow/1.0.105) | 1.0.105 | `MIT OR Apache-2.0` | All | No copyright line in the crate; authors: David Tolnay |
 | [`arbitrary`](https://crates.io/crates/arbitrary/1.5.0) | 1.5.0 | `MIT OR Apache-2.0` | All | Copyright (c) 2019 Manish Goregaokar |
 | [`backtrace`](https://crates.io/crates/backtrace/0.3.77) | 0.3.77 | `MIT OR Apache-2.0` | All | Copyright (c) 2014 Alex Crichton |
-| [`bitflags`](https://crates.io/crates/bitflags/1.3.2) | 1.3.2 | `MIT/Apache-2.0` | All | Copyright (c) 2014 The Rust Project Developers |
 | [`bitflags`](https://crates.io/crates/bitflags/2.13.2) | 2.13.2 | `MIT OR Apache-2.0` | macOS | Copyright (c) 2014 The Rust Project Developers |
 | [`block-buffer`](https://crates.io/crates/block-buffer/0.10.4) | 0.10.4 | `MIT OR Apache-2.0` | All | Copyright (c) 2018-2019 The RustCrypto Project Developers |
 | [`bumpalo`](https://crates.io/crates/bumpalo/3.20.4) | 3.20.4 | `MIT OR Apache-2.0` | All | Copyright (c) 2019 Nick Fitzgerald |
@@ -209,8 +207,6 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`cranelift-control`](https://crates.io/crates/cranelift-control/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
 | [`cranelift-entity`](https://crates.io/crates/cranelift-entity/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
 | [`cranelift-frontend`](https://crates.io/crates/cranelift-frontend/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
-| [`cranelift-jit`](https://crates.io/crates/cranelift-jit/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
-| [`cranelift-module`](https://crates.io/crates/cranelift-module/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
 | [`cranelift-native`](https://crates.io/crates/cranelift-native/0.138.0) | 0.138.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Cranelift Project Developers |
 | [`crypto-common`](https://crates.io/crates/crypto-common/0.1.7) | 0.1.7 | `MIT OR Apache-2.0` | All | Copyright (c) 2021 RustCrypto Developers |
 | [`digest`](https://crates.io/crates/digest/0.10.7) | 0.10.7 | `MIT OR Apache-2.0` | All | Copyright (c) 2017 Artyom Pavlov |
@@ -233,7 +229,6 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`libloading`](https://crates.io/crates/libloading/0.9.0) | 0.9.0 | `ISC` | All | Copyright © 2015, Simonas Kazlauskas |
 | [`libm`](https://crates.io/crates/libm/0.2.16) | 0.2.16 | `MIT` | All | Copyright (c) 2018 Jorge Aparicio, with portions from musl libc and CORE-MATH (see the libm notice below) |
 | [`log`](https://crates.io/crates/log/0.4.35) | 0.4.35 | `MIT OR Apache-2.0` | All | Copyright (c) 2014 The Rust Project Developers |
-| [`mach2`](https://crates.io/crates/mach2/0.4.3) | 0.4.3 | `BSD-2-Clause OR MIT OR Apache-2.0` | macOS | Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi |
 | [`mach2`](https://crates.io/crates/mach2/0.6.0) | 0.6.0 | `BSD-2-Clause OR MIT OR Apache-2.0` | macOS arm64 | Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi |
 | [`memchr`](https://crates.io/crates/memchr/2.8.3) | 2.8.3 | `Unlicense OR MIT` | All | Copyright (c) 2015 Andrew Gallant |
 | [`memmap2`](https://crates.io/crates/memmap2/0.9.12) | 0.9.12 | `MIT OR Apache-2.0` | All | Copyright (c) 2020 Yevhenii Reizner<br>Copyright (c) 2015 Dan Burkert |
@@ -251,7 +246,6 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`proc-macro2`](https://crates.io/crates/proc-macro2/1.0.107) | 1.0.107 | `MIT OR Apache-2.0` | All | No copyright line in the crate; authors: David Tolnay, Alex Crichton |
 | [`quote`](https://crates.io/crates/quote/1.0.47) | 1.0.47 | `MIT OR Apache-2.0` | All | No copyright line in the crate; authors: David Tolnay |
 | [`regalloc2`](https://crates.io/crates/regalloc2/0.15.3) | 0.15.3 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: Chris Fallin, Mozilla SpiderMonkey Developers |
-| [`region`](https://crates.io/crates/region/3.0.2) | 3.0.2 | `MIT` | All | Copyright (c) 2016 Elliott Linder |
 | [`rustc-demangle`](https://crates.io/crates/rustc-demangle/0.1.28) | 0.1.28 | `MIT/Apache-2.0` | All | Copyright (c) 2014 Alex Crichton |
 | [`rustc-hash`](https://crates.io/crates/rustc-hash/2.1.3) | 2.1.3 | `Apache-2.0 OR MIT` | All | No copyright line in the crate; authors: The Rust Project Developers |
 | [`serde`](https://crates.io/crates/serde/1.0.229) | 1.0.229 | `MIT OR Apache-2.0` | All | No copyright line in the crate; authors: Erick Tryzelaar, David Tolnay |
@@ -278,12 +272,8 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`unicode-ident`](https://crates.io/crates/unicode-ident/1.0.27) | 1.0.27 | `(MIT OR Apache-2.0) AND Unicode-3.0` | All | Copyright © 1991-2023 Unicode, Inc. |
 | [`utf8parse`](https://crates.io/crates/utf8parse/0.2.2) | 0.2.2 | `Apache-2.0 OR MIT` | All | Copyright (c) 2016 Joe Wilm |
 | [`wasmtime-internal-core`](https://crates.io/crates/wasmtime-internal-core/51.0.0) | 51.0.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Wasmtime Project Developers |
-| [`wasmtime-internal-jit-icache-coherence`](https://crates.io/crates/wasmtime-internal-jit-icache-coherence/51.0.0) | 51.0.0 | `Apache-2.0 WITH LLVM-exception` | All | No copyright line in the crate; authors: The Wasmtime Project Developers |
 | [`windows-link`](https://crates.io/crates/windows-link/0.2.1) | 0.2.1 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
-| [`windows-sys`](https://crates.io/crates/windows-sys/0.52.0) | 0.52.0 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
 | [`windows-sys`](https://crates.io/crates/windows-sys/0.61.2) | 0.61.2 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
-| [`windows-targets`](https://crates.io/crates/windows-targets/0.52.6) | 0.52.6 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
-| [`windows_x86_64_msvc`](https://crates.io/crates/windows_x86_64_msvc/0.52.6) | 0.52.6 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
 | [`winnow`](https://crates.io/crates/winnow/1.0.5) | 1.0.5 | `MIT` | All | No copyright line or authors in the crate; see its repository |
 | [`zmij`](https://crates.io/crates/zmij/1.0.23) | 1.0.23 | `MIT` | All | No copyright line in the crate; authors: David Tolnay |
 

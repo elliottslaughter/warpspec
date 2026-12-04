@@ -856,7 +856,7 @@ mod gpu {
 /// models `M` lists, and prints its JSON
 pub fn main<M: Registry>() -> Result<()> {
     color_eyre::install()?;
-    run_cli::<M>(Cli::parse())
+    exit_on(run_cli::<M>(Cli::parse())?)
 }
 
 /// [`main`] for a process that embeds the drivers, such as `warpspec` running a model it
@@ -867,15 +867,43 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    run_cli::<M>(Cli::parse_from(args))
+    exit_on(embedded::<M, I, T>(args)?)
 }
 
-fn run_cli<M: Registry>(cli: Cli) -> Result<()> {
+/// [`main_from`] for a process that runs the drivers in-process and carries on after them:
+/// the code a runner process would exit with, 0 when the run passed, 1 when it found a
+/// violation and 3 when it paused at a checkpoint, printed as a runner prints it but never
+/// exiting
+pub fn embedded<M: Registry, I, T>(args: I) -> Result<u8>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    match Cli::try_parse_from(args) {
+        Ok(cli) => run_cli::<M>(cli),
+        // a usage error, --help or --version prints as clap prints it and is the run's code,
+        // where `parse_from` would exit the process
+        Err(e) => {
+            let _ = e.print();
+            Ok(u8::try_from(e.exit_code()).unwrap_or(2))
+        }
+    }
+}
+
+/// Exits with `code` unless it is 0, as a runner process ends a run that did not pass
+fn exit_on(code: u8) -> Result<()> {
+    match code {
+        0 => Ok(()),
+        c => std::process::exit(i32::from(c)),
+    }
+}
+
+fn run_cli<M: Registry>(cli: Cli) -> Result<u8> {
     let cmd = cli.cmd;
     cmd.validate::<M>()?;
     // cargo xtask verify gpu-suite's dry pass: the command line is fine, and nothing else runs
     if std::env::var_os("TLAGPU_ARGS_ONLY").is_some() {
-        return Ok(());
+        return Ok(0);
     }
 
     let out = match run::<M>(cmd) {
@@ -918,13 +946,11 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<()> {
     println!("{out}");
     // a violated property is the run's verdict, printed above; the exit code tells it apart,
     // and tells a run paused at a checkpoint from both
-    match out.get("status").and_then(Value::as_str) {
-        Some("paused") => std::process::exit(3),
-        Some(s) if s != "ok" => std::process::exit(1),
-        _ => {}
-    }
-
-    Ok(())
+    Ok(match out.get("status").and_then(Value::as_str) {
+        Some("paused") => 3,
+        Some(s) if s != "ok" => 1,
+        _ => 0,
+    })
 }
 
 /// Runs one command; its JSON result

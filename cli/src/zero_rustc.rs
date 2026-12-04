@@ -2,12 +2,17 @@
 //! `dynamic` feature) run a model whose code Cranelift compiles in-process ([`jit`]) from the
 //! warpspec-lir lowering of the generated model
 //!
-//! `warpspec check` runs the drivers in a child process, `warpspec __runner`, exactly as it
-//! runs a runner rustc built: the same command line, JSON on stdout, exit codes and pausing
-//! at a checkpoint. It runs the liveness pass the PROPERTIES need, over atoms lowered from
-//! the generated model's `live` module. A model the JIT cannot lower or compile (constructs
-//! or liveness atoms the lowering refuses) falls back to that rustc runner
+//! `warpspec check` runs the drivers in its own process ([`inproc`]), reading their output
+//! as it reads a runner rustc built: the same command line, JSON on stdout and verdicts. A
+//! run that saves checkpoints, which pauses on Ctrl-C, runs them in a child process,
+//! `warpspec __runner`, as does every run off Unix. Either way the model's code comes from
+//! the code cache ([`code_cache`]) when an earlier check compiled it. It runs the liveness
+//! pass the PROPERTIES need, over atoms lowered from the generated model's `live` module. A
+//! model the JIT cannot lower or compile (constructs or liveness atoms the lowering refuses)
+//! falls back to that rustc runner
 
+pub mod code_cache;
+pub mod inproc;
 pub mod jit;
 
 use std::ffi::OsString;
@@ -38,10 +43,9 @@ struct RawDescription {
 }
 
 impl Description {
-    pub fn read(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .wrap_err_with(|| format!("read the model description {}", path.display()))?;
-        let raw: RawDescription = serde_json::from_str(&text)
+    /// The description `text`, read from `path`
+    pub fn parse(text: &str, path: &Path) -> Result<Self> {
+        let raw: RawDescription = serde_json::from_str(text)
             .wrap_err_with(|| format!("parse the model description {}", path.display()))?;
         let layout = match (raw.layout, raw.layout_error) {
             (Some(l), None) => l,
@@ -141,7 +145,7 @@ impl ModelFiles {
                 .is_ok_and(|h| h == lowered)
     }
 
-    /// The directory of the lowering, where the JIT's verification goes
+    /// The directory of the lowering
     pub fn lowering_dir(&self) -> &Path {
         self.description
             .parent()
@@ -160,16 +164,26 @@ impl tla_gpu_host::Registry for NoModels {
     }
 }
 
-/// `warpspec __runner [--model MODEL --description JSON] -- ARGS`: the host drivers in this
-/// process, run as a runner rustc built would be with ARGS, over the model the JIT compiles
-/// from the generated MODEL described by JSON. It is named by MODEL's source, so a checkpoint
-/// resumes under either CPU backend. Errors print as a runner's do, so `warpspec check` reads
-/// them the same way
-pub fn runner_main(installed: Option<ZeroModel>, args: Vec<OsString>) -> ExitCode {
+/// `warpspec __runner [--model MODEL --description JSON [--code-cache DIR]] -- ARGS`: the
+/// host drivers in this process, run as a runner rustc built would be with ARGS, over the
+/// model the JIT compiles from the generated MODEL described by JSON, or reads from the
+/// warpspec cache DIR's code cache. It is named by MODEL's source, so a checkpoint resumes
+/// under either CPU backend. Errors print as a runner's do, so `warpspec check` reads them the
+/// same way
+pub fn runner_main(
+    installed: Option<ZeroModel>,
+    cache: Option<PathBuf>,
+    args: Vec<OsString>,
+) -> ExitCode {
     let run = || -> Result<()> {
         color_eyre::install()?;
         if let Some(ZeroModel { model, description }) = &installed {
-            jit::install(model, description)?;
+            let code = cache
+                .as_deref()
+                .map(code_cache::CodeCache::new)
+                .transpose()
+                .map_err(|e| eyre!(e))?;
+            jit::install(model, description, code.as_ref())?;
         }
         let argv = std::iter::once(OsString::from("warpspec-runner")).chain(args);
         tla_gpu_host::main_from::<NoModels, _, _>(argv)

@@ -34,31 +34,44 @@
 //! seeded as the generated model seeds its own, which every compilation of the model shares
 //! through [`Hosts`] so the handles in its states mean the same values to each
 //!
+//! The code is compiled to a relocatable image ([`ModelImage`]): position-independent code,
+//! its constants and a table of what it calls outside itself (the runtime, the arena), which loads at any address
+//! with no linker. [`wscode`] keeps one on disk, so a later process loads the model in well
+//! under a millisecond rather than compiling it again
+//!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
 
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cranelift_codegen::Context;
-use cranelift_codegen::ir::{AbiParam, Function, Signature, UserFuncName, types};
-use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
-use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_names};
-use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
+use cranelift_codegen::ir::{AbiParam, Signature, types};
+use cranelift_codegen::isa::CallConv;
+use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Intern, Meta, Module, Pass, Ty};
+
+use crate::image::{Code, Export, Image, Loaded};
 
 pub mod bfs;
+mod exec;
+mod image;
 mod intern;
 mod live;
 mod lower;
 mod traced;
+pub mod wscode;
 
+pub use image::target_id;
+
+/// Whether this process may map compiled code executable, as loading any model needs: an error
+/// naming why not, so a caller can choose another backend before it compiles anything
+pub fn can_run_code() -> Result<(), Error> {
+    exec::probe().map_err(|e| Error::new("module", format!("map compiled code executable: {e}")))
+}
 pub use intern::Arena;
-pub use live::{LiveModel, LiveStateFn, LiveStepFn};
+pub use live::{LiveImage, LiveModel, LiveStateFn, LiveStepFaultFn, LiveStepFn};
 pub use traced::TracedModel;
 
 /// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, which compiled
@@ -461,12 +474,13 @@ unsafe extern "C" fn grow_state_buf(sink: *mut Sink) {
 
 /// `successors(s, sink)`
 pub type SuccessorsFn = unsafe extern "C" fn(*const u64, *mut Sink) -> u32;
-/// `invariants_hold(s)`
-pub type InvariantsFn = unsafe extern "C" fn(*const u64) -> u32;
-/// `fingerprint(s)`
-pub type FingerprintFn = unsafe extern "C" fn(*const u64) -> u64;
-/// `invariant_failed(s, k)`
-pub type InvariantFailedFn = unsafe extern "C" fn(*const u64, u32) -> u32;
+/// `invariants_hold(ctx, s)`. `ctx` is ignored: it is there so the code itself is the model
+/// ABI's table entry, with no call in between
+pub type InvariantsFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
+/// `fingerprint(ctx, s)`, `ctx` ignored as [`InvariantsFn`]'s
+pub type FingerprintFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u64;
+/// `invariant_failed(ctx, s, k)`, `ctx` ignored as [`InvariantsFn`]'s
+pub type InvariantFailedFn = unsafe extern "C" fn(*mut c_void, *const u64, u32) -> u32;
 
 /// The compiled entry points, for a host's function table
 ///
@@ -490,24 +504,6 @@ pub struct CompiledModel {
     entry: EntryPoints,
     meta: Meta,
     compile_time: Duration,
-}
-
-/// The JIT's code and data, with the arena the code calls, which must outlive it
-struct Code(Option<JITModule>, Option<Arc<Arena>>);
-
-// SAFETY: after finalize_definitions the module's code and data are immutable and the module is
-// not touched again until drop
-unsafe impl Send for Code {}
-unsafe impl Sync for Code {}
-
-impl Drop for Code {
-    fn drop(&mut self) {
-        if let Some(m) = self.0.take() {
-            // SAFETY: the compiled functions are reachable only through the owner this drops,
-            // or through nothing when a compilation failed part way
-            unsafe { m.free_memory() };
-        }
-    }
 }
 
 fn lower(src: &str) -> Result<Module, Error> {
@@ -566,43 +562,10 @@ impl CompiledModel {
     /// [`Self::compile_skipping_pruned_checks`] against the checker's runtime
     fn compile_skipping_pruned_checks_with(m: &Module, hosts: &Hosts) -> Result<Self, Error> {
         let start = Instant::now();
-        check_entry_points(m)?;
-        let optimized = warpspec_lir::opt::optimize(m);
-        let m = &optimized;
-        let mut exports = vec!["successors", "invariants_hold", "fingerprint"];
-        if m.meta.runtime {
-            exports.push("rt_start");
-        }
-        let one_by_one = !m.meta.runtime && m.func("invariant_failed").is_some();
-        if one_by_one {
-            exports.push("invariant_failed");
-        }
-        let jit = Jit::new(m, &exports, hosts)?;
-        let succ = jit.ptr("successors");
-        let inv = jit.ptr("invariants_hold");
-        let fp = jit.ptr("fingerprint");
-        // SAFETY: check_entry_points fixed these signatures, rt_start's included, which Jit::new
-        // compiled them with
-        let entry = unsafe {
-            EntryPoints {
-                successors: std::mem::transmute::<*const u8, SuccessorsFn>(succ),
-                invariants_hold: std::mem::transmute::<*const u8, InvariantsFn>(inv),
-                fingerprint: std::mem::transmute::<*const u8, FingerprintFn>(fp),
-                invariant_failed: one_by_one.then(|| {
-                    std::mem::transmute::<*const u8, InvariantFailedFn>(jit.ptr("invariant_failed"))
-                }),
-                rt_start: m
-                    .meta
-                    .runtime
-                    .then(|| std::mem::transmute::<*const u8, RtStartFn>(jit.ptr("rt_start"))),
-            }
-        };
-        Ok(CompiledModel {
-            code: jit.code,
-            entry,
-            meta: m.meta.clone(),
-            compile_time: start.elapsed(),
-        })
+        let image = ModelImage::compile_skipping_pruned_checks(m, hosts.runtime.is_some())?;
+        let mut model = image.load_in(hosts)?;
+        model.compile_time = start.elapsed();
+        Ok(model)
     }
 
     /// u64 words per state
@@ -618,10 +581,11 @@ impl CompiledModel {
     /// The arena the code calls, for a model that has one: its handles name the values in
     /// the states the code produces
     pub fn arena(&self) -> Option<&Arc<Arena>> {
-        self.code.1.as_ref()
+        self.code.arena()
     }
 
-    /// The time `compile` took, Cranelift's code generation included
+    /// The time `compile` took, Cranelift's code generation included, or
+    /// [`ModelImage::load`] the image
     pub fn compile_time(&self) -> Duration {
         self.compile_time
     }
@@ -651,13 +615,13 @@ impl CompiledModel {
     pub fn invariants_hold(&self, s: &[u64]) -> u32 {
         assert_eq!(s.len(), self.words(), "a state of the model's width");
         // SAFETY: `s` holds one state
-        unsafe { (self.entry.invariants_hold)(s.as_ptr()) }
+        unsafe { (self.entry.invariants_hold)(std::ptr::null_mut(), s.as_ptr()) }
     }
 
     pub fn fingerprint(&self, s: &[u64]) -> u64 {
         assert_eq!(s.len(), self.words(), "a state of the model's width");
         // SAFETY: `s` holds one state
-        unsafe { (self.entry.fingerprint)(s.as_ptr()) }
+        unsafe { (self.entry.fingerprint)(std::ptr::null_mut(), s.as_ptr()) }
     }
 
     /// The code of the invariant at the 1-based index `k` alone, 0 when it holds; `None` for a
@@ -666,7 +630,150 @@ impl CompiledModel {
         assert_eq!(s.len(), self.words(), "a state of the model's width");
         let f = self.entry.invariant_failed?;
         // SAFETY: `s` holds one state
-        Some(unsafe { f(s.as_ptr(), k) })
+        Some(unsafe { f(std::ptr::null_mut(), s.as_ptr(), k) })
+    }
+}
+
+/// A model compiled to relocatable native code and not yet loaded: what
+/// [`CompiledModel`] loads, and what [`wscode`] keeps on disk for another process to load
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelImage {
+    image: Image,
+    meta: Meta,
+    /// Whether the image has `invariant_failed`
+    one_by_one: bool,
+    /// What the model's arena starts from, for a model whose code calls one
+    intern: Option<Intern>,
+}
+
+impl ModelImage {
+    /// [`CompiledModel::compile`]'s compilation, against the checker's runtime when `runtime`
+    /// is set, which a model that calls it needs and must then be loaded with
+    pub fn compile(m: &Module, runtime: bool) -> Result<Self, Error> {
+        if m.meta.pruned_checks && !m.meta.pruned_lowered {
+            return Err(Error::new(
+                "module",
+                "the module was lowered without the checks TLC makes on the states CONSTRAINT or \
+                 ACTION_CONSTRAINT prunes; lower it with warpspec_lir::rust::lower_checking_pruned",
+            ));
+        }
+        Self::compile_skipping_pruned_checks(m, runtime)
+    }
+
+    /// [`CompiledModel::compile_skipping_pruned_checks`]'s compilation
+    pub fn compile_skipping_pruned_checks(m: &Module, runtime: bool) -> Result<Self, Error> {
+        check_entry_points(m)?;
+        let optimized = warpspec_lir::opt::optimize(m);
+        let m = &optimized;
+        let mut exports = vec![
+            Export::plain("successors"),
+            Export::abi("invariants_hold"),
+            Export::abi("fingerprint"),
+        ];
+        if m.meta.runtime {
+            exports.push(Export::plain("rt_start"));
+        }
+        let one_by_one = !m.meta.runtime && m.func("invariant_failed").is_some();
+        if one_by_one {
+            exports.push(Export::abi("invariant_failed"));
+        }
+        Ok(ModelImage {
+            image: Image::compile(m, &exports, runtime)?,
+            meta: m.meta.clone(),
+            one_by_one,
+            intern: m.intern.clone(),
+        })
+    }
+
+    /// What a load of the image calls: `runtime`, and a new arena seeded as the model seeds
+    /// its own, for a model that has one. Every compilation of the model that one search runs
+    /// (its traced successors, its liveness atoms) must load against the same
+    pub fn hosts(&self, runtime: Option<Runtime>) -> Hosts {
+        Hosts {
+            runtime,
+            arena: self.intern.as_ref().map(Arena::new),
+        }
+    }
+
+    /// Maps the code executable, calling `runtime`'s functions where the model calls the
+    /// checker's runtime, and a new arena for a model that has one
+    pub fn load(&self, runtime: Option<Runtime>) -> Result<CompiledModel, Error> {
+        self.load_in(&self.hosts(runtime))
+    }
+
+    /// Maps the code executable against `hosts`
+    pub fn load_in(&self, hosts: &Hosts) -> Result<CompiledModel, Error> {
+        let start = Instant::now();
+        if self.intern.is_some() && hosts.arena.is_none() {
+            return Err(Error::new(
+                "module",
+                "the model calls its interned-value arena, and was loaded without one",
+            ));
+        }
+        let jit = self.image.load(hosts)?;
+        let ptr = |n: &str| jit.ptr(n);
+        let (succ, inv, fp) = (
+            ptr("successors")?,
+            ptr("invariants_hold")?,
+            ptr("fingerprint")?,
+        );
+        let failed = self
+            .one_by_one
+            .then(|| ptr("invariant_failed"))
+            .transpose()?;
+        let rt_start = self.meta.runtime.then(|| ptr("rt_start")).transpose()?;
+        // SAFETY: check_entry_points fixed these signatures, rt_start's included, which the
+        // image compiled them with; an image read back from disk is one whose reader vouched
+        // it is this build's (`wscode::Artifact::decode`)
+        let entry = unsafe {
+            EntryPoints {
+                successors: std::mem::transmute::<*const u8, SuccessorsFn>(succ),
+                invariants_hold: std::mem::transmute::<*const u8, InvariantsFn>(inv),
+                fingerprint: std::mem::transmute::<*const u8, FingerprintFn>(fp),
+                invariant_failed: failed
+                    .map(|f| std::mem::transmute::<*const u8, InvariantFailedFn>(f)),
+                rt_start: rt_start.map(|f| std::mem::transmute::<*const u8, RtStartFn>(f)),
+            }
+        };
+        Ok(CompiledModel {
+            code: jit.code,
+            entry,
+            meta: self.meta.clone(),
+            compile_time: start.elapsed(),
+        })
+    }
+
+    /// What the host needs besides the code, as [`CompiledModel::meta`]
+    pub fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    /// The bytes the code, its constants and its import table map
+    pub fn code_size(&self) -> usize {
+        self.image.size()
+    }
+
+    pub(crate) fn parts(&self) -> (&Image, &Meta, bool, Option<&Intern>) {
+        (
+            &self.image,
+            &self.meta,
+            self.one_by_one,
+            self.intern.as_ref(),
+        )
+    }
+
+    pub(crate) fn from_parts(
+        image: Image,
+        meta: Meta,
+        one_by_one: bool,
+        intern: Option<Intern>,
+    ) -> Self {
+        ModelImage {
+            image,
+            meta,
+            one_by_one,
+            intern,
+        }
     }
 }
 
@@ -764,133 +871,24 @@ fn check_entry_points(m: &Module) -> Result<(), Error> {
     Ok(())
 }
 
-/// A finished JIT module and where its exported functions are
-pub(crate) struct Jit {
-    pub(crate) code: Code,
-    ptrs: HashMap<String, *const u8>,
-}
-
-impl Jit {
-    /// Compiles the functions `exports` of `m` (each with every call inlined), as functions
-    /// whose by-value parameters are scalars, references are pointers and the sink is a
-    /// [`Sink`] pointer last
-    pub(crate) fn new(m: &Module, exports: &[&str], hosts: &Hosts) -> Result<Self, Error> {
-        if m.intern.is_some() && hosts.arena.is_none() {
-            return Err(Error::new(
-                "module",
-                "the model calls its interned-value arena, and was compiled without one",
-            ));
-        }
-        let isa = host_isa()?;
-        let call_conv = isa.default_call_conv();
-        // owned by a Code from the start, so a failure part way frees what was mapped
-        let mut code = Code(
-            Some(JITModule::new(JITBuilder::with_isa(
-                isa,
-                default_libcall_names(),
-            ))),
-            hosts.arena.clone(),
-        );
-        let module = code.0.as_mut().expect("a module just made");
-        let data = define_consts(module, m)?;
-        let cx = lower::ModuleCx::new(m, data, hosts).map_err(|(item, e)| Error::new(item, e))?;
-
-        let mut ctx = module.make_context();
-        let mut fctx = FunctionBuilderContext::new();
-        let mut ids = Vec::new();
-        for &name in exports {
-            let f = m
-                .func(name)
-                .ok_or_else(|| Error::new(name, "the model has no such function"))?;
-            let sig = signature(f, call_conv).map_err(|e| Error::new(name, e))?;
-            let id = module
-                .declare_function(name, Linkage::Export, &sig)
-                .map_err(|e| Error::new(name, e.to_string()))?;
-            ctx.func = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
-            {
-                let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-                lower::translate(&cx, module, b, f).map_err(|e| Error::new(name, e))?;
-            }
-            module
-                .define_function(id, &mut ctx)
-                .map_err(|e| Error::new(name, codegen_error(&e, &ctx)))?;
-            module.clear_context(&mut ctx);
-            ids.push((name, id));
-        }
-        module
-            .finalize_definitions()
-            .map_err(|e| Error::new("module", e.to_string()))?;
-        let ptrs = ids
-            .into_iter()
-            .map(|(n, id)| (n.to_string(), module.get_finalized_function(id)))
-            .collect();
-        Ok(Jit { code, ptrs })
-    }
-
-    pub(crate) fn ptr(&self, name: &str) -> *const u8 {
-        self.ptrs[name]
-    }
-}
-
-fn codegen_error(e: &cranelift_module::ModuleError, ctx: &Context) -> String {
-    match e {
-        cranelift_module::ModuleError::Compilation(cranelift_codegen::CodegenError::Verifier(
-            errs,
-        )) => format!(
-            "Cranelift rejected the IR: {}",
-            cranelift_codegen::print_errors::pretty_verifier_error(&ctx.func, None, errs.clone())
-        ),
-        e => format!("Cranelift: {e}"),
-    }
+/// Compiles the functions `exports` of `m` and loads them against `hosts`
+pub(crate) fn jit(m: &Module, exports: &[&str], hosts: &Hosts) -> Result<Loaded, Error> {
+    let exports: Vec<Export<'_>> = exports.iter().map(|&n| Export::plain(n)).collect();
+    Image::compile(m, &exports, hosts.runtime.is_some())?.load(hosts)
 }
 
 /// The host target Cranelift compiles models for, such as `aarch64-apple-darwin`, or why it
 /// cannot compile for this host
 pub fn host_target() -> Result<String, Error> {
-    host_isa().map(|isa| isa.triple().to_string())
+    image::host_isa().map(|isa| isa.triple().to_string())
 }
 
-/// The host's ISA, optimizing for speed
-fn host_isa() -> Result<OwnedTargetIsa, Error> {
-    let err = |e: String| Error::new("module", format!("set up Cranelift for the host: {e}"));
-    let mut flags = settings::builder();
-    for (k, v) in [
-        ("opt_level", "speed"),
-        // as cranelift-jit's own default: x86_64 reaches symbols through a GOT, since the
-        // JIT maps code and data wherever it can, possibly over 2 GiB apart, beyond a
-        // RIP-relative reach
-        (
-            "is_pic",
-            if cfg!(target_arch = "x86_64") {
-                "true"
-            } else {
-                "false"
-            },
-        ),
-        (
-            "enable_verifier",
-            if cfg!(debug_assertions) {
-                "true"
-            } else {
-                "false"
-            },
-        ),
-    ] {
-        flags.set(k, v).map_err(|e| err(e.to_string()))?;
-    }
-    let isa = cranelift_native::builder()
-        .map_err(|e| err(e.to_string()))?
-        .finish(settings::Flags::new(flags))
-        .map_err(|e| err(e.to_string()))?;
-    if isa.pointer_type() != types::I64 {
-        return Err(err("a 64-bit host is required".into()));
-    }
-    Ok(isa)
-}
-
-/// The native signature of an exported function
-fn signature(f: &Func, call_conv: CallConv) -> Result<Signature, String> {
+/// The native signature of an exported function, after an ignored context pointer when `ctx`
+pub(crate) fn signature(f: &Func, call_conv: CallConv, ctx: bool) -> Result<Signature, String> {
     let mut sig = Signature::new(call_conv);
+    if ctx {
+        sig.params.push(AbiParam::new(types::I64));
+    }
     for p in &f.params {
         let ty = &f
             .locals
@@ -918,41 +916,8 @@ fn signature(f: &Func, call_conv: CallConv) -> Result<Signature, String> {
     Ok(sig)
 }
 
-/// Puts each aggregate constant in read-only data, laid out as the compiled code reads memory,
-/// for the indexing a constant index cannot fold
-fn define_consts(
-    module: &mut JITModule,
-    m: &Module,
-) -> Result<HashMap<String, cranelift_module::DataId>, Error> {
-    let mut out = HashMap::new();
-    for c in &m.consts {
-        if !matches!(c.ty, Ty::Array(..) | Ty::Tuple(_)) {
-            continue;
-        }
-        let (size, align) = lower::size_align(&c.ty).map_err(|e| Error::new(&c.name, e))?;
-        let mut bytes = vec![0u8; size as usize];
-        write_const(&c.value, &c.ty, &mut bytes, 0).map_err(|e| Error::new(&c.name, e))?;
-        let id = module
-            .declare_data(
-                &format!("ws_const_{}", c.name),
-                Linkage::Local,
-                false,
-                false,
-            )
-            .map_err(|e| Error::new(&c.name, e.to_string()))?;
-        let mut d = DataDescription::new();
-        d.define(bytes.into_boxed_slice());
-        d.set_align(u64::from(align.max(8)));
-        module
-            .define_data(id, &d)
-            .map_err(|e| Error::new(&c.name, e.to_string()))?;
-        out.insert(c.name.clone(), id);
-    }
-    Ok(out)
-}
-
 /// Writes `v`, of type `t`, at `off` in `out`, little-endian as on every supported host
-fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), String> {
+pub(crate) fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), String> {
     match (v, t) {
         (ConstVal::Int(x), Ty::Int(i)) => {
             let n = (i.bits() / 8) as usize;
@@ -980,15 +945,13 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(
+    let (code, ptrs) = jit(
         &warpspec_lir::opt::optimize(m),
         exports,
         &Hosts::new(m, None),
-    )?;
-    Ok(CompiledFunctions {
-        ptrs: jit.ptrs,
-        _code: jit.code,
-    })
+    )?
+    .into_ptrs();
+    Ok(CompiledFunctions { ptrs, _code: code })
 }
 
 #[doc(hidden)]

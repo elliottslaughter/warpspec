@@ -215,7 +215,7 @@ fn prune_by_bytes_evicts_least_recently_used_models() {
 
     let o = cache(&["cache", "prune", "--max-bytes", "5000"], t.path());
     ok(&o);
-    assert!(stdout(&o).contains("removed 2 models"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("removed 2 entries"), "{}", stdout(&o));
     assert!(!models.join(OLD).exists());
     assert!(!models.join(MID).exists());
     assert!(models.join(NEW).join("zero/abc/model.c").exists());
