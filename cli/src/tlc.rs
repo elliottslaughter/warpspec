@@ -98,6 +98,10 @@ warpspec's own options, which TLC does not have:
                       under the cfg's SYMMETRY, check temporal PROPERTIES over every state, as
                       `warpspec check` does, instead of over the symmetry-reduced graph as TLC
                       does (which can miss a violation, as TLC warns)
+  --max-code-mb MB, --max-temps N
+                      the generator's limits, as `warpspec check` takes them: the most
+                      generated code (default 16 MB) and the most staged temporaries (default
+                      4000000); 0 removes either
 
 Modules are looked up as TLC looks them up: in the working directory, then the spec's
 directory, then the CommunityModules, TLC and TLAPS modules built into warpspec.
@@ -239,6 +243,10 @@ pub struct Invocation {
     /// `--sound-symmetry-liveness`, warpspec's own: check temporal PROPERTIES under a SYMMETRY
     /// over every state rather than over the orbits as TLC does
     pub sound_symmetry_liveness: bool,
+    /// `--max-code-mb` and `--max-temps`, warpspec's own: the generator's limits, None for
+    /// its defaults
+    pub max_code_mb: Option<u64>,
+    pub max_temps: Option<u64>,
 }
 
 /// Why a command line cannot run
@@ -316,6 +324,8 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         lib_first: Vec::new(),
         libs: Vec::new(),
         sound_symmetry_liveness: false,
+        max_code_mb: None,
+        max_temps: None,
     };
     let (mut simulate, mut traces, mut depth, mut seed) = (false, None, None, None);
     // the arguments after -simulate that TLC reads as its options, such as `num=10`
@@ -373,6 +383,10 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
             "-nowarning" => inv.no_warning = true,
             // double-dashed, as no TLC option is, so it cannot collide with one TLC adds
             "--sound-symmetry-liveness" => inv.sound_symmetry_liveness = true,
+            "--max-code-mb" => {
+                inv.max_code_mb = Some(limit("--max-code-mb", &value("--max-code-mb")?)?)
+            }
+            "--max-temps" => inv.max_temps = Some(limit("--max-temps", &value("--max-temps")?)?),
             "-difftrace" => inv.trace_output.diff = true,
             "-coverage" => {
                 // TLC reports every MIN minutes and once more at the end; warpspec at the end
@@ -590,6 +604,12 @@ fn count(flag: &str, v: &str) -> Result<u64, ArgError> {
     check::parse_count(v).map_err(|why| bad(flag, v, why))
 }
 
+/// A generator limit, where 0 sets none
+fn limit(flag: &str, v: &str) -> Result<u64, ArgError> {
+    v.parse()
+        .map_err(|_| bad(flag, v, "expected a whole number, 0 for no limit".into()))
+}
+
 /// The options `warpspec check` refuses together, refused here before any check runs
 fn conflicts(inv: &Invocation) -> Result<(), ArgError> {
     let checkpointing = inv.checkpoint_minutes.is_some() || inv.recover.is_some();
@@ -689,6 +709,8 @@ impl Invocation {
                 ints: Ints::Tlc,
                 libs: self.libs.clone(),
                 lib_first: self.lib_first.clone(),
+                max_code_mb: self.max_code_mb,
+                max_temps: self.max_temps,
                 ..GenFlags::default()
             },
             dfid: self.dfid,
@@ -2022,6 +2044,19 @@ mod tests {
         assert_eq!(ignored, ["-cleanup", "-fpmem"]);
         assert!(!inv.coverage && inv.dump.is_none());
         assert!(parsed(&["-coverage", "1", "S"]).is_ok_and(|inv| inv.coverage));
+
+        // warpspec's generator limits, where 0 sets none, reach the check's generator flags
+        assert_eq!((inv.max_code_mb, inv.max_temps), (None, None));
+        let limits = parsed(&["--max-code-mb", "32", "--max-temps", "0", "S"])
+            .expect("the generator limits parse");
+        let flags = limits
+            .check_options(CpuBackendChoice::Auto, SystemTime::UNIX_EPOCH)
+            .generator;
+        assert_eq!((flags.max_code_mb, flags.max_temps), (Some(32), Some(0)));
+        assert!(matches!(
+            parsed(&["--max-code-mb", "-1", "S"]),
+            Err(ArgError::BadValue { .. })
+        ));
 
         // TLC adds the dump's extension when the file lacks it, and reads a format only from
         // an argument starting with `dot`

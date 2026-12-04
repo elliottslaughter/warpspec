@@ -129,6 +129,7 @@ warpspec java -cp tla2tools.jar pcal.trans -wf MySpec.tla
 | `--unsafe-symmetry-liveness` | Under `SYMMETRY`, check temporal `PROPERTIES` over the symmetry-reduced graph as TLC does, not over every state: faster, but it can miss a violation or report one no behavior has (CPU) |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
+| `--max-code-mb MB`, `--max-temps N` | The generator's limits: the most generated Rust (default 16 MB), past which the widest set variable is held as interned handles, and the most temporaries staging makes (default 4,000,000). 0 removes either; `warpspec tlc` takes both too. A model refused at the code limit says how large its code was and which `--max-code-mb` lets it through, and the staging limit's error names `--max-temps` |
 | `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
 | `--json` | Print one JSON object on stdout ([schema](docs/schema/check-v1.json)) |

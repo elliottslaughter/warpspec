@@ -44,6 +44,10 @@ pub struct GenFlags {
     /// working directory first; empty for `warpspec check`
     pub lib_first: Vec<PathBuf>,
     pub skip_liveness: bool,
+    /// The most generated Rust, in MB (`--max-code-mb`), or None for the generator's default
+    pub max_code_mb: Option<u64>,
+    /// The most temporaries staging makes (`--max-temps`), or None for the generator's default
+    pub max_temps: Option<u64>,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
     pub all_init: bool,
     /// Evaluate the constants without writing the files their CSV and Json operators write
@@ -251,6 +255,12 @@ fn run(
     if flags.all_init {
         cmd.arg("--all-init");
     }
+    if let Some(mb) = flags.max_code_mb {
+        cmd.arg("--max-code-mb").arg(mb.to_string());
+    }
+    if let Some(n) = flags.max_temps {
+        cmd.arg("--max-temps").arg(n.to_string());
+    }
     let record = flags.io_record.as_deref().filter(|_| !flags.no_effects);
     if flags.no_effects {
         cmd.arg("--no-effects");
@@ -432,10 +442,13 @@ impl AfterCheck {
             .current_dir(spec_dir(&self.spec))
             .env("RUST_BACKTRACE", "0")
             .env("RUST_LIB_BACKTRACE", "0");
-        // each evaluates as the generation that checked the model did: with its integers, and
-        // reading files and the environment
+        // each evaluates as the generation that checked the model did: with its integers, its
+        // staging limit, and reading files and the environment
         if self.flags.ints == Ints::Tlc {
             cmd.arg("--tlc-ints");
+        }
+        if let Some(n) = self.flags.max_temps {
+            cmd.arg("--max-temps").arg(n.to_string());
         }
         java_io_args(&mut cmd);
         for lib in absolute(&self.flags.lib_first) {
@@ -578,10 +591,11 @@ pub fn input_key(
     part(spec.as_os_str().as_encoded_bytes());
     part(cfg.as_os_str().as_encoded_bytes());
     part(&read(cfg)?);
+    // the limits decide whether a set is packed or interned, or the model refused
     part(
         format!(
-            "{:?} {} {}",
-            flags.ints, flags.skip_liveness, flags.all_init
+            "{:?} {} {} {:?} {:?}",
+            flags.ints, flags.skip_liveness, flags.all_init, flags.max_code_mb, flags.max_temps
         )
         .as_bytes(),
     );
