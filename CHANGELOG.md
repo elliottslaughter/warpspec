@@ -18,6 +18,7 @@
 
 ### CLI and tools
 
+- `--max-code-mb MB` and `--max-temps N`, on `warpspec check`, `gen`, `conform` and `tlc` and on `tla-gpu-gen`, set the generator's code size and staging limits (16 MB and 4,000,000 by default, 0 for none), and a model refused past the code limit says how large its code was and which limit lets it through.
 - `warpspec conform` checks that a JSON Lines log of a real system is a behavior of the spec. See [docs/conform.md](docs/conform.md).
 - `warpspec pcal` translates PlusCal as pcal.trans 1.12 does, byte for byte, with no Java. See [docs/pcal.md](docs/pcal.md).
 - `warpspec sany` checks specs as SANY does, and `warpspec java` stands in for `java` when scripts run `tlc2.TLC`, `tla2sany.SANY` or `pcal.trans`.

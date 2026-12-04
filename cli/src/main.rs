@@ -307,6 +307,16 @@ struct GeneratorFlags {
     /// them on the GPU)
     #[arg(long)]
     skip_liveness: bool,
+    /// The most generated Rust, in MB (default 16; 0 for no limit). Past it the generator
+    /// holds the widest set variable as interned handles and generates the model again, and
+    /// refuses a model still past it. The limit keeps rustc's build time down; the default
+    /// CPU backend's JIT compiles the model without rustc
+    #[arg(long, value_name = "MB")]
+    max_code_mb: Option<u64>,
+    /// The most temporaries the generator stages before it stops (default 4000000; 0 for no
+    /// limit), as staging unrolls runtime set operations per element
+    #[arg(long, value_name = "N")]
+    max_temps: Option<u64>,
 }
 
 impl GeneratorFlags {
@@ -674,6 +684,8 @@ fn main() -> ExitCode {
                 libs: args.generator.libs,
                 lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
+                max_code_mb: args.generator.max_code_mb,
+                max_temps: args.generator.max_temps,
                 all_init: false,
             };
             match check::gen_only(
@@ -971,6 +983,8 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             libs: args.generator.libs,
             lib_first: Vec::new(),
             skip_liveness: args.generator.skip_liveness,
+            max_code_mb: args.generator.max_code_mb,
+            max_temps: args.generator.max_temps,
             all_init: false,
         },
         dfid: args.dfid,
@@ -1015,6 +1029,8 @@ fn run_conform(args: ConformArgs) -> ExitCode {
                 libs: args.generator.libs,
                 lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
+                max_code_mb: args.generator.max_code_mb,
+                max_temps: args.generator.max_temps,
                 all_init: true,
             },
             cache_dir: args.cache_dir,

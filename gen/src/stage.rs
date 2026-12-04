@@ -786,6 +786,9 @@ pub struct Gen<'a> {
     /// reached, so one no guard precedes is checked as the model runs instead of stopping
     /// generation
     pub tlc_ints: bool,
+    /// The most `let` temporaries staging makes before it stops (`--max-temps`,
+    /// `DEFAULT_MAX_TEMPS` when not given, `usize::MAX` for no limit)
+    pub max_temps: usize,
 }
 
 /// TLC's text for an operation whose result leaves its 32-bit integers, as its
@@ -838,8 +841,9 @@ pub const RUNTIME_RECURSION: &str = "RECURSIVE over a runtime value";
 const MAX_H_RECURSION: u32 = 8;
 /// The most constant cases a recursive call's runtime arguments are split into
 const MAX_SPLIT: usize = 256;
-/// The most `let` temporaries one generation stages before it gives up
-pub const MAX_TEMPS: usize = 4_000_000;
+/// The most `let` temporaries one generation stages before it gives up, unless
+/// `--max-temps` says otherwise (`Gen::max_temps`)
+pub const DEFAULT_MAX_TEMPS: usize = 4_000_000;
 
 /// Whether a sequence type's elements fit a word each, as reading one into a u64 needs
 fn elem_fits_word(t: &Ty) -> bool {
@@ -12300,10 +12304,10 @@ impl<'a> Gen<'a> {
 
     // ---- the evaluator ------------------------------------------------------------
 
-    /// Whether staging has passed `MAX_TEMPS` temporaries, after which every `ev` fails, so
+    /// Whether staging has passed `--max-temps` temporaries, after which every `ev` fails, so
     /// staging a value another way fails too
     pub fn over_temps(&self) -> bool {
-        self.tmp.get() > MAX_TEMPS
+        self.tmp.get() > self.max_temps
     }
 
     pub fn ev(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
@@ -12322,7 +12326,8 @@ impl<'a> Gen<'a> {
         // sets can grow without end; stop it with an error instead
         if self.over_temps() {
             return Err(format!(
-                "staged code passed {MAX_TEMPS} temporaries: runtime set operations unroll per element"
+                "staged code passed {} temporaries: runtime set operations unroll per element (--max-temps raises the limit, 0 removes it)",
+                self.max_temps
             ));
         }
         if !memo_node(e) || !self.closed(env, e) {
