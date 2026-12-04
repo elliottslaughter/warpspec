@@ -163,7 +163,7 @@ Each check comes out in one of four ways:
 | `agree` | Everything compared matched |
 | `mismatch` | A candidate bug. Every warpspec fault (a crash, a build failure, a report its exit status contradicts) is a mismatch. That includes a fault of the rustc run that `jit`, `threads` and `compact` compare against, so a campaign of only those checks still reports it. So is a stop on an initial value outside the encoding warpspec inferred where TLC gave a verdict, because Init produced that value and the inference is wrong |
 | `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level. It stands only when TLC, run without the INVARIANTs, finds a deadlock at depth d too, which also shows that the cfg checks for deadlock |
-| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model the zero-rustc backend cannot lower, such as one whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC checks the invariants on, which its lowering skips. Not compared |
+| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model the zero-rustc backend cannot lower. Not compared |
 
 When TLC and warpspec name different invariants violated at the same depth, the name stands if TLC's `-continue` run finds warpspec's invariant violated at that depth too, as [architecture.md](architecture.md#errors-and-refusals) allows. TLC prints depth 1 for a search with no distinct state where warpspec prints 0, so the depth is not compared there.
 

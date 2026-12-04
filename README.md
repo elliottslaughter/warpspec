@@ -81,7 +81,7 @@ warpspec tlc -help
 | Flag | |
 |---|---|
 | `--cpu`, `--gpu` | Pick the CPU, or the GPU (Metal on macOS, otherwise NVIDIA GPU 0); `--gpu` stops with the reasons when the model cannot run there |
-| `--cpu-backend auto\|jit\|c\|rustc` | What compiles a CPU check's model (`WARPSPEC_CPU_BACKEND`); `auto` takes the Cranelift JIT and falls back, with a note, for a model it cannot run |
+| `--cpu-backend auto\|jit\|rustc` | What compiles a CPU check's model (`WARPSPEC_CPU_BACKEND`); `auto` takes the Cranelift JIT and falls back, with a note, for a model it cannot run |
 | `--threads N\|auto` | CPU threads (default: one per core) |
 | `--simulate` | Walk random behaviors instead of every state, as TLC's `-simulate` does, with `--num-traces N` (default 10000), `--depth N` (default 100) and `--seed N`; runs on the GPU when the model can, else on the CPU |
 | `--dfid MAX_DEPTH` | Depth-first iterative deepening over behaviors of at most `MAX_DEPTH` states, as TLC's `-dfid` does (CPU) |

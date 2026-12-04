@@ -78,8 +78,9 @@ struct Args {
     /// writes the IR to this .lir file (unless the model has a liveness pass, which the file
     /// does not hold, so the JIT lowers the Rust model itself) and its metadata and state
     /// layout beside it as .json, unless the lowering refuses the model, which
-    /// --gpu-eligibility then says why
-    #[arg(long)]
+    /// --gpu-eligibility then says why. The path must end in .lir, where the JIT looks for
+    /// the IR beside the .json
+    #[arg(long, value_parser = lir_path)]
     emit_lir: Option<PathBuf>,
     /// Write what keeps the model off the GPU here, as `{"blockers": [...]}` (warpspec-lir's
     /// `gpu::Blocker`s): PROPERTIES that need the liveness pass and, with one of --emit-msl,
@@ -3767,6 +3768,18 @@ fn dispatch() -> Result<()> {
     }
 }
 
+/// Parses `--emit-lir`'s path, which must end in .lir: the JIT finds the IR by swapping the
+/// description's .json for .lir, so IR written under another extension would never be read
+fn lir_path(s: &str) -> std::result::Result<PathBuf, String> {
+    let p = PathBuf::from(s);
+    match p.extension() {
+        Some(e) if e == "lir" => Ok(p),
+        _ => Err(format!(
+            "{s} does not end in .lir, where the JIT looks for the IR beside its .json description"
+        )),
+    }
+}
+
 /// What a lowering is for: a GPU backend's dialect, or the CPU runner's JIT
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -4520,6 +4533,23 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use warpspec_lir::Dialect;
+
+    /// --emit-lir takes only a .lir path, where the JIT looks for the IR beside the .json
+    #[test]
+    fn emit_lir_requires_the_lir_extension() {
+        let parse = |p: &str| {
+            Args::try_parse_from(["tla-gpu-gen", "S.tla", "S.cfg", "out.rs", "--emit-lir", p])
+        };
+        let args = parse("cpu.lir").expect("a .lir path parses");
+        assert_eq!(args.emit_lir, Some(std::path::PathBuf::from("cpu.lir")));
+        for bad in ["cpu.ir", "cpu", "cpu.lir.json"] {
+            let Err(err) = parse(bad) else {
+                panic!("{bad} parsed")
+            };
+            let err = err.to_string();
+            assert!(err.contains("does not end in .lir"), "{bad}: {err}");
+        }
+    }
 
     /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
     /// b can't copy bits between them; TLC counts 3/7/1 here, and copying gave 4/8/1
