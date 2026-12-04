@@ -149,6 +149,59 @@ impl PcalArgs {
         params.finish_fairness(self.nof);
         Ok(params)
     }
+
+    /// The command that rewrites `tla` with the translation options of this run, which
+    /// `--check` suggests when the translation is stale
+    fn repair_command(&self, tla: &std::path::Path) -> String {
+        let flags = [
+            (self.wf, "--wf"),
+            (self.sf, "--sf"),
+            (self.wf_next, "--wf-next"),
+            (self.nof, "--nof"),
+            (self.termination, "--termination"),
+            (self.nocfg, "--nocfg"),
+            (self.noold, "--noold"),
+            (self.label, "--label"),
+            (self.report_labels, "--report-labels"),
+            (self.no_done_disjunct, "--no-done-disjunct"),
+        ];
+        let mut words = vec!["warpspec".to_string(), "pcal".to_string()];
+        words.extend(
+            flags
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, f)| f.to_string()),
+        );
+        if let Some(root) = &self.label_root {
+            words.extend(["--label-root".to_string(), shell_word(root)]);
+        }
+        if let Some(width) = self.line_width {
+            words.extend(["--line-width".to_string(), width.to_string()]);
+        }
+        if let Some(version) = &self.pcal_version {
+            words.extend(["--pcal-version".to_string(), shell_word(version)]);
+        }
+        let file = tla.display().to_string();
+        // a file name that starts with `-` would read as an option
+        if file.starts_with('-') {
+            words.push("--".to_string());
+        }
+        words.push(shell_word(&file));
+        words.join(" ")
+    }
+}
+
+/// `word` quoted for a POSIX shell when it holds anything but plain path characters
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./+:,=@%".contains(c));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 /// Runs `warpspec pcal`
@@ -195,9 +248,9 @@ fn success(args: &PcalArgs, report: &FileReport) -> ExitCode {
         if args.check {
             if stale {
                 eprintln!(
-                    "{}: the PlusCal translation is out of date; run `warpspec pcal {}`",
+                    "{}: the PlusCal translation is out of date; run `{}`",
                     report.tla.display(),
-                    report.tla.display()
+                    args.repair_command(&report.tla)
                 );
             } else {
                 println!("{}: translation is up to date", report.tla.display());
@@ -310,6 +363,38 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(out, ["warpspec", "pcal", "--wf", "--", "-wf"]);
+    }
+
+    #[test]
+    fn stale_check_suggests_the_same_options() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrap {
+            #[command(flatten)]
+            args: PcalArgs,
+        }
+        let w = Wrap::try_parse_from([
+            "x",
+            "--check",
+            "--wf",
+            "--termination",
+            "--nocfg",
+            "--label-root",
+            "L 1",
+            "--line-width",
+            "70",
+            "S.tla",
+        ])
+        .unwrap();
+        assert_eq!(
+            w.args.repair_command(std::path::Path::new("dir/S.tla")),
+            "warpspec pcal --wf --termination --nocfg --label-root 'L 1' --line-width 70 dir/S.tla"
+        );
+        let w = Wrap::try_parse_from(["x", "--check", "--", "-it's.tla"]).unwrap();
+        assert_eq!(
+            w.args.repair_command(std::path::Path::new("-it's.tla")),
+            "warpspec pcal -- '-it'\\''s.tla'"
+        );
     }
 
     #[test]
