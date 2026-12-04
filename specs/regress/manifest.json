@@ -4230,6 +4230,114 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/RecTailLoop.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecTailLoop.cfg",
+          "result": "success",
+          "distinctStates": 1296,
+          "totalStates": 4321,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecAccumLoop.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecAccumLoop.cfg",
+          "result": "success",
+          "distinctStates": 32768,
+          "totalStates": 245761,
+          "stateDepth": 16
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecFunLoop.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecFunLoop.cfg",
+          "result": "success",
+          "distinctStates": 1296,
+          "totalStates": 4321,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecTreeSplit.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecTreeSplit.cfg",
+          "result": "success",
+          "distinctStates": 27,
+          "totalStates": 38,
+          "stateDepth": 16
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecRunaway.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecRunaway.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecCacheGuard.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecCacheGuard.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecGuardFork.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecGuardFork.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecLetShadow.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecLetShadow.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeIntervalPrint.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeIntervalPrint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecLetAppendInit.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecLetAppendInit.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

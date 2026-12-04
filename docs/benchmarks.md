@@ -111,6 +111,8 @@ The 38 models that do not generate, 29 refused and 9 over the 120 s generation l
 | Temporal inside action | 2 |
 | Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, SYMMETRY over a sparse set, recursion past 4,096 calls, among others) | 6 |
 
+Since this sweep, recursion on a runtime value runs as a loop in the generated model. `MCbtree` now generates in 0.3 s and `TLCSailfish1` in 0.8 s, and both match TLC's counts on the CPU and on Metal (2,820,091 generated, 374,727 distinct, depth 38; 314,144 generated, 109,604 distinct, depth 16). `TLCSailfish2` generates in 3.6 s (10.4 MB of Rust). `CoffeeCan3000Beans` stages in 93 s but its initial-state table of 4.5 million states makes 68 MB of Rust, over the 16 MB limit. `MCQuicksort` is refused for a liveness atom over 625 candidates, and with `--skip-liveness` its runtime `SUBSET SUBSET` and permutations would make over 7 GB of Rust. Neither of the last two is a recursion limit.
+
 ### TLC references
 
 A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `LOCAL_ORACLES` in `xtask/src/verify.rs`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `cargo xtask tlc examples-oracle` writes those logs.

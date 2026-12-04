@@ -600,12 +600,12 @@ impl Ty {
                 .iter_mut()
                 .find(|(d, _)| d == k)
                 .map(|(_, t)| t)
-                .ok_or(format!("{k} outside a function's domain"))?,
+                .ok_or_else(|| format!("{k} outside a function's domain"))?,
             (Ty::Rec(fs) | Ty::Var { fields: fs, .. }, Step::Field(f)) => fs
                 .iter_mut()
                 .find(|(n, _)| n == f)
                 .map(|(_, t)| t)
-                .ok_or(format!("no field {f}"))?,
+                .ok_or_else(|| format!("no field {f}"))?,
             (t, s) => return Err(format!("path step {s:?} into {t:?}")),
         };
         next.at_mut(rest)
@@ -719,7 +719,7 @@ impl Ty {
             CV::Fun(_) | CV::Tup(_) => {
                 // a function (or 1..n tuple) with the same domain in every initial state; all
                 // its values share one inferred type, so a value any key gets widens them all
-                let graphs: Vec<Vec<(CV, CV)>> = vals.iter().map(|v| v.graph().ok_or(format!("{path}: mixed initial values"))).collect::<R<_>>()?;
+                let graphs: Vec<Vec<(CV, CV)>> = vals.iter().map(|v| v.graph().ok_or_else(|| format!("{path}: mixed initial values"))).collect::<R<_>>()?;
                 let dom: Vec<CV> = graphs[0].iter().map(|(k, _)| k.clone()).collect();
                 if graphs.iter().any(|g| !g.iter().map(|(k, _)| k).eq(dom.iter())) {
                     // domains that differ between initial states, as a bag's or a zero-based

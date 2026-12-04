@@ -1,0 +1,27 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 31 and seed -7264650359741820659 with 1 worker on 14 cores with 10923MB heap and 64MB offheap memory [pid: 44978] (Mac OS X 27.2.1 aarch64, JetBrains s.r.o. 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/praveen/.t3/worktrees/warpspec/v03-runtime-recursion-r-cec4545849341a71/specs/regress/RecLetAppendInit.tla
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/Naturals.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/_TLCTrace.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/TLC.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/TLCExt.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/Sequences.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/FiniteSets.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-14888712464910150923/Integers.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module RecLetAppendInit
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module RecLetAppendInit
+Starting... (2026-12-03 20:26:20)
+Computing initial states...
+Error: Invariant Inv is violated by the initial state:
+x = 1
+
+Finished in 00s at (2026-12-03 20:26:20)

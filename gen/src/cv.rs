@@ -303,12 +303,12 @@ impl CV {
                 .iter()
                 .find(|(n, _)| n == k)
                 .map(|(_, v)| v.clone())
-                .ok_or(eval_error(format!("no field {k}"))),
+                .ok_or_else(|| eval_error(format!("no field {k}"))),
             (CV::Fun(kv), _) => kv
                 .iter()
                 .find(|(k, _)| k == arg)
                 .map(|(_, v)| v.clone())
-                .ok_or(eval_error(format!("{arg} not in the domain of {self}"))),
+                .ok_or_else(|| eval_error(format!("{arg} not in the domain of {self}"))),
             _ => Err(eval_error(format!("cannot apply {self} to {arg}"))),
         }
     }
@@ -319,7 +319,7 @@ impl CV {
                 .iter()
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
-                .ok_or(eval_error(format!("no field {f} in {self}"))),
+                .ok_or_else(|| eval_error(format!("no field {f} in {self}"))),
             // TLC's error, as selecting a field is applying the record to its name
             _ => Err(eval_error(format!("field {f} of a non-record {self}"))),
         }

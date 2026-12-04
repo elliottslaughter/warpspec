@@ -19,6 +19,7 @@ use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
 
 mod map;
+mod rec;
 use map::holds_map;
 mod rtfun;
 mod sparse;
@@ -340,6 +341,9 @@ pub struct Memo {
     read_state: bool,
     /// whether staging it read a primed variable
     used_prime: bool,
+    /// whether staging it emitted code that runs only where `conds` hold, such as a
+    /// recursion loop, whose value elsewhere is no evaluation's
+    reach: bool,
 }
 
 #[derive(Clone)]
@@ -464,6 +468,8 @@ pub struct Gen<'a> {
     pub depth: Cell<u32>,
     /// whether an operator (by name and body) calls itself
     pub rec_cache: RefCell<HashMap<(String, usize), bool>>,
+    /// The loops recursive operators called on runtime values are lowered to (`rec`)
+    pub rec: rec::Loops,
     /// Bounds known at generation time for runtime integer temps, by temp name
     pub ibounds: RefCell<HashMap<String, (i64, i64)>>,
     /// How many variable reads staging has made, so a named operator's value is memoized
@@ -516,6 +522,9 @@ type StopRows = Rc<Vec<(Vec<usize>, Vec<usize>)>>;
 /// this many nested calls means it recurses on a runtime value and never will. The
 /// generator thread's stack (`GEN_STACK` in main.rs) is sized to reach it
 const MAX_CALL_DEPTH: u32 = 4096;
+/// What the refusal of a RECURSIVE operator that neither lowers to a loop nor unrolls says
+/// after the operator's name, so the generator can add where the spec defines it
+pub const RUNTIME_RECURSION: &str = "RECURSIVE over a runtime value";
 /// The most constant cases a recursive call's runtime arguments are split into
 const MAX_SPLIT: usize = 256;
 /// The most `let` temporaries one generation stages before it gives up
@@ -6400,7 +6409,7 @@ impl<'a> Gen<'a> {
                     let i = *u
                         .idx
                         .get(&x)
-                        .ok_or(format!("{x} outside the set's universe"))?;
+                        .ok_or_else(|| format!("{x} outside the set's universe"))?;
                     let p = ps[i / 64];
                     words[p.w] |= 1 << (p.off + (i % 64) as u32);
                 }
@@ -6412,7 +6421,9 @@ impl<'a> Gen<'a> {
                     Lay::Fun(kv) => kv.iter().map(|(k, l)| (k.clone(), l)).collect(),
                     _ => unreachable!(),
                 };
-                let g = v.graph().ok_or(format!("{v} is not an aggregate"))?;
+                let g = v
+                    .graph()
+                    .ok_or_else(|| format!("{v} is not an aggregate"))?;
                 if g.len() != kl.len() || g.iter().zip(&kl).any(|((a, _), (b, _))| a != b) {
                     return Err(format!("{v} does not match its layout"));
                 }
@@ -6435,21 +6446,25 @@ impl<'a> Gen<'a> {
                 .assigns
                 .get(v)
                 .cloned()
-                .ok_or(format!("{v}' read before it is assigned"));
+                .ok_or_else(|| format!("{v}' read before it is assigned"));
         }
         if cx.init {
             return cx
                 .assigns
                 .get(v)
                 .cloned()
-                .ok_or(format!("{v} read before Init assigns it"));
+                .ok_or_else(|| format!("{v} read before Init assigns it"));
         }
         if let Some(o) = &cx.over {
-            return o.get(v).cloned().ok_or(format!(
-                "{v} read in the second action of \\cdot, which the first leaves unassigned"
-            ));
+            return o.get(v).cloned().ok_or_else(|| {
+                format!(
+                    "{v} read in the second action of \\cdot, which the first leaves unassigned"
+                )
+            });
         }
-        let src = cx.src.ok_or(format!("{v} read where there is no state"))?;
+        let src = cx
+            .src
+            .ok_or_else(|| format!("{v} read where there is no state"))?;
         let key = format!("{src}.{v}");
         if let Some(x) = cx.cache.get(&key) {
             return Ok(x.clone());
@@ -6785,7 +6800,13 @@ impl<'a> Gen<'a> {
             }
             None => format!("{key}/{}", cx.primed as u8),
         };
-        if let Some(m) = cx.memo.get(&key).cloned() {
+        // a value computed only where its staging's conds hold is no value where they may not
+        if let Some(m) = cx
+            .memo
+            .get(&key)
+            .filter(|m| !m.reach || cx.conds.starts_with(&m.conds))
+            .cloned()
+        {
             if m.read_state {
                 self.state_reads.set(self.state_reads.get() + 1);
             }
@@ -6806,12 +6827,13 @@ impl<'a> Gen<'a> {
             }
             return Ok(m.v);
         }
-        let (reads, raised, unlogged, prime, uncached) = (
+        let (reads, raised, unlogged, prime, uncached, guarded) = (
             self.state_reads.get(),
             cx.raised,
             cx.unlogged,
             cx.used_prime,
             self.builtins.uncached(),
+            self.rec.guarded.get(),
         );
         cx.used_prime = false;
         cx.logs.push(Log {
@@ -6838,6 +6860,7 @@ impl<'a> Gen<'a> {
                     conds: cx.conds.clone(),
                     read_state,
                     used_prime,
+                    reach: self.rec.guarded.get() != guarded,
                 },
             );
         }
@@ -6908,9 +6931,11 @@ impl<'a> Gen<'a> {
             // a read of the state the ENABLED is trying, which no memo may outlive
             self.state_reads.set(self.state_reads.get() + 1);
             cx.used_prime = true;
-            return cx.assigns.get(n).cloned().ok_or(format!(
-                "{n}' read under ENABLED before the action assigns it"
-            ));
+            return cx
+                .assigns
+                .get(n)
+                .cloned()
+                .ok_or_else(|| format!("{n}' read under ENABLED before the action assigns it"));
         }
         if let Some(r) = self.subst.get(n)
             && r != n
@@ -7023,7 +7048,7 @@ impl<'a> Gen<'a> {
                 let d = self
                     .defs
                     .get(n.as_str())
-                    .ok_or(format!("unknown operator {n}"))?;
+                    .ok_or_else(|| format!("unknown operator {n}"))?;
                 Ok(Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
             }
             _ => Err(format!("{a:?} passed as an operator")),
@@ -7061,37 +7086,54 @@ impl<'a> Gen<'a> {
     /// Whether `e` reads no primed variable and has no UNCHANGED, so every branch TLC
     /// forks it into yields the same successor; unknown names count as primeless
     pub fn is_primeless(&self, e: &'a Ast, env: &Env<'a>) -> bool {
-        fn walk<'a>(g: &Gen<'a>, a: &'a Ast, env: &Env<'a>, seen: &mut Vec<usize>) -> bool {
-            match a {
-                Ast::Prime(_) | Ast::Unchanged(_) => false,
-                Ast::Ident(n) | Ast::Apply(n, _) => {
-                    let body: Option<&'a Ast> = match lookup(env, n) {
-                        Some(Bind::Lazy(b, _)) | Some(Bind::Op(_, _, b, _)) => Some(*b),
-                        Some(Bind::Val(_)) => None,
-                        None => g
-                            .defs
-                            .get(g.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n))
-                            .map(|d| &d.body),
-                    };
-                    if let Some(b) = body {
-                        let k = b as *const Ast as usize;
-                        if !seen.contains(&k) {
-                            seen.push(k);
-                            if !walk(g, b, env, seen) {
-                                return false;
-                            }
+        !self.reaches(e, env, &|a| matches!(a, Ast::Prime(_) | Ast::Unchanged(_)))
+    }
+
+    /// Whether `e` has no `\/`, quantifier or `=>`, so TLC's successor walk evaluates it as
+    /// it evaluates a Boolean, walking no branch evaluation would skip; unknown names count
+    /// as forkless
+    pub fn is_forkless(&self, e: &'a Ast, env: &Env<'a>) -> bool {
+        !self.reaches(e, env, &|a| {
+            matches!(a, Ast::Or(_) | Ast::Quant(..) | Ast::Bin("=>", ..))
+        })
+    }
+
+    /// Whether `e`, or a definition it names, has a subterm that `bad` holds of
+    fn reaches(&self, e: &'a Ast, env: &Env<'a>, bad: &dyn Fn(&Ast) -> bool) -> bool {
+        fn walk<'a>(
+            g: &Gen<'a>,
+            a: &'a Ast,
+            env: &Env<'a>,
+            bad: &dyn Fn(&Ast) -> bool,
+            seen: &mut Vec<usize>,
+        ) -> bool {
+            if bad(a) {
+                return true;
+            }
+            if let Ast::Ident(n) | Ast::Apply(n, _) = a {
+                let body: Option<&'a Ast> = match lookup(env, n) {
+                    Some(Bind::Lazy(b, _)) | Some(Bind::Op(_, _, b, _)) => Some(*b),
+                    Some(Bind::Val(_)) => None,
+                    None => g
+                        .defs
+                        .get(g.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n))
+                        .map(|d| &d.body),
+                };
+                if let Some(b) = body {
+                    let k = b as *const Ast as usize;
+                    if !seen.contains(&k) {
+                        seen.push(k);
+                        if walk(g, b, env, bad, seen) {
+                            return true;
                         }
                     }
-                    warpspec_syntax::lower::children(a)
-                        .into_iter()
-                        .all(|c| walk(g, c, env, seen))
                 }
-                _ => warpspec_syntax::lower::children(a)
-                    .into_iter()
-                    .all(|c| walk(g, c, env, seen)),
             }
+            warpspec_syntax::lower::children(a)
+                .into_iter()
+                .any(|c| walk(g, c, env, bad, seen))
         }
-        walk(self, e, env, &mut Vec::new())
+        walk(self, e, env, bad, &mut Vec::new())
     }
 
     /// The number of branches TLC's successor walk forks a primeless `e` into: `\/`
@@ -7463,7 +7505,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Whether the body of operator `n` calls `n`
+    /// Whether the body of operator `n` calls `n`, itself or through other top-level
+    /// definitions
     fn is_recursive(&self, n: &str, body: &Ast) -> bool {
         fn mentions(a: &Ast, n: &str) -> bool {
             match a {
@@ -7477,7 +7520,11 @@ impl<'a> Gen<'a> {
         if let Some(&r) = self.rec_cache.borrow().get(&key) {
             return r;
         }
-        let r = mentions(body, n);
+        let top = self
+            .defs
+            .get(n)
+            .is_some_and(|d| std::ptr::eq(&d.body, body));
+        let r = mentions(body, n) || top && self.rec.mutual(&self.defs, n);
         self.rec_cache.borrow_mut().insert(key, r);
         r
     }
@@ -7538,7 +7585,17 @@ impl<'a> Gen<'a> {
         // the call is noted around `nested`, not in a closure of its own, so each level of
         // the recursion takes no more stack than `nested` does
         self.rt.enter(n);
-        let r = self.nested(n, || self.call_split(cx, &op, args));
+        // recursion over a runtime value that a loop computes runs as one
+        let looped = if args.iter().any(|v| !is_const(v)) {
+            self.nested(n, || self.rec_loop(cx, &op, n, &args))
+        } else {
+            Ok(None)
+        };
+        let r = match looped {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => self.nested(n, || self.call_split(cx, &op, args)),
+            Err(e) => Err(e),
+        };
         self.rt.leave();
         r
     }
@@ -7548,7 +7605,7 @@ impl<'a> Gen<'a> {
         let d = self.depth.get();
         if d >= MAX_CALL_DEPTH {
             return Err(format!(
-                "{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"
+                "{n}: calls nest past {MAX_CALL_DEPTH}; {RUNTIME_RECURSION} that is not a tail call or an accumulation does not lower to a loop, and has too many cases to unroll at generation time (TLC checks it)"
             ));
         }
         self.depth.set(d + 1);
@@ -8623,13 +8680,13 @@ impl<'a> Gen<'a> {
             // what applying one gives
             return Ok(acc.unwrap_or_else(|| V::E(Rc::new(Univ::new(vec![])), "0u64".into())));
         }
-        let g = graph(f).ok_or(format!("application of a non-function {f:?}"))?;
+        let g = graph(f).ok_or_else(|| format!("application of a non-function {f:?}"))?;
         if let V::C(kc) = k {
             return g
                 .into_iter()
                 .find(|(d, _)| d == kc)
                 .map(|(_, v)| v)
-                .ok_or(crate::cv::eval_error(format!("{kc} outside the domain")));
+                .ok_or_else(|| crate::cv::eval_error(format!("{kc} outside the domain")));
         }
         // runtime argument: a chain over the domain. An argument outside the domain is TLC's
         // error, checked for each value it can take outside it, or for every value when
@@ -8783,7 +8840,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
-                .ok_or(crate::cv::eval_error(format!("no field {f} in the record"))),
+                .ok_or_else(|| crate::cv::eval_error(format!("no field {f} in the record"))),
             V::C(c) => Ok(V::C(c.field(f)?)),
             V::E(..) | V::Map { .. } => self.apply(cx, r, &V::C(CV::Str(f.to_string()))),
             V::Var(u, c, fs) => {
@@ -8791,7 +8848,7 @@ impl<'a> Gen<'a> {
                     .iter()
                     .find(|(n, _)| n == f)
                     .map(|(_, v)| v.clone())
-                    .ok_or(format!("no field {f}"))?;
+                    .ok_or_else(|| format!("no field {f}"))?;
                 // a record without the field is TLC's error where it is read
                 let has = self.has_field(cx, &V::E(u.clone(), c.clone()), f)?;
                 if !matches!(has, V::C(CV::Bool(true))) {
@@ -9337,7 +9394,7 @@ impl<'a> Gen<'a> {
             V::E(..) => self.unpack_enum(cx, v)?,
             v => v,
         };
-        let g = graph(&v).ok_or(format!("EXCEPT on a non-function {v:?}"))?;
+        let g = graph(&v).ok_or_else(|| format!("EXCEPT on a non-function {v:?}"))?;
         let mut out = Vec::new();
         for (d, old) in g {
             let hit = self.eq(cx, &key, &V::C(d.clone()))?;
@@ -9434,7 +9491,7 @@ impl<'a> Gen<'a> {
                     cx.assigns
                         .get(v)
                         .cloned()
-                        .ok_or(format!("{v}' read before it is assigned"))?
+                        .ok_or_else(|| format!("{v}' read before it is assigned"))?
                 }
                 _ if cx.init => return Err(format!("prime of {x:?} in Init")),
                 // e' for an expression: e with every variable read primed
@@ -9461,7 +9518,7 @@ impl<'a> Gen<'a> {
                         .assigns
                         .get(&v)
                         .cloned()
-                        .ok_or(format!("{v}' read before it is assigned"))?;
+                        .ok_or_else(|| format!("{v}' read before it is assigned"))?;
                     let old = self.read_old(cx, &v)?;
                     let same = self.eq(cx, &new, &old)?;
                     acc = self.and(cx, acc, same)?;
@@ -10752,6 +10809,33 @@ impl<'a> Gen<'a> {
         {
             return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
         }
+        // an integer in a constant interval is two comparisons, not a test against every
+        // member, which a filter over many candidates would list again for each one
+        if matches!(op, "\\in" | "\\notin")
+            && let Ast::Bin("..", lo, hi) = b
+        {
+            // each bound is evaluated once, as TLC does, so what it prints is printed once
+            let x = self.ev(cx, env, a)?;
+            let lv = self.ev(cx, env, lo)?;
+            let hv = self.ev(cx, env, hi)?;
+            if matches!(x, C(CV::Int(_)) | V::I(_))
+                && let (C(CV::Int(l)), C(CV::Int(h))) = (&lv, &hv)
+            {
+                let (l, h) = (*l, *h);
+                // the test `mem` makes of a listed interval, without listing it
+                let r = match &x {
+                    C(CV::Int(i)) => C(CV::Bool(l <= *i && *i <= h)),
+                    V::I(c) if l <= h => {
+                        V::B(self.t(cx, "bool", format!("({c} >= {l}) & ({c} <= {h})")))
+                    }
+                    _ => C(CV::Bool(false)),
+                };
+                return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
+            }
+            let y = self.range(cx, &lv, &hv)?;
+            let r = self.mem(cx, &x, &y)?;
+            return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
+        }
         if op == "\\subseteq"
             && let Some(r) = self.subseteq_syntax(cx, env, a, b)?
         {
@@ -10783,21 +10867,7 @@ impl<'a> Gen<'a> {
             }
             "+" | "-" | "*" | "\\div" | "%" | "^" | "<" | "<=" | "=<" | ">" | ">=" | "\\leq"
             | "\\geq" => self.arith(cx, op, x, y),
-            ".." => {
-                for v in [&x, &y] {
-                    if let C(c) = v
-                        && !matches!(c, CV::Int(_))
-                    {
-                        return Err(crate::cv::eval_error(format!(
-                            "a range bound {c} is not an integer"
-                        )));
-                    }
-                }
-                if let (C(CV::Int(lo)), C(CV::Int(hi))) = (&x, &y) {
-                    return Ok(C(CV::set((*lo..=*hi).map(CV::Int).collect())));
-                }
-                self.runtime_range(cx, &x, &y)
-            }
+            ".." => self.range(cx, &x, &y),
             "\\cup" | "\\cap" | "\\" => self.set_op(cx, op, x, y),
             "\\subseteq" => self.subseteq(cx, &x, &y),
             "\\supseteq" => self.subseteq(cx, &y, &x),
@@ -10886,6 +10956,24 @@ impl<'a> Gen<'a> {
         }
         // an inferred universe Next has not widened yet holds no value, so neither does f's
         Ok(acc.unwrap_or_else(|| V::E(Rc::new(Univ::new(vec![])), "0u64".into())))
+    }
+
+    /// The interval `x..y` of two evaluated bounds
+    fn range(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        use V::C;
+        for v in [x, y] {
+            if let C(c) = v
+                && !matches!(c, CV::Int(_))
+            {
+                return Err(crate::cv::eval_error(format!(
+                    "a range bound {c} is not an integer"
+                )));
+            }
+        }
+        if let (C(CV::Int(lo)), C(CV::Int(hi))) = (x, y) {
+            return Ok(C(CV::set((*lo..=*hi).map(CV::Int).collect())));
+        }
+        self.runtime_range(cx, x, y)
     }
 
     /// a..b with a runtime bound: a bitset over every integer the bounds' ranges allow

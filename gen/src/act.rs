@@ -696,6 +696,18 @@ impl<'a> Gen<'a> {
                         _ => argl.push("_".into()),
                     }
                 }
+                // recursion on a runtime value never bottoms out as split actions, so a
+                // recursive predicate stays one guard; only one with no `\/`, quantifier or
+                // `=>`, whose successor walk is its Boolean evaluation, since `mult` takes a
+                // recursive call on a runtime value as a Boolean and would skip the branches
+                // TLC walks after one that holds, and their errors
+                if argl.iter().any(|a| a == "_")
+                    && self.is_recursive_name(env, n)
+                    && self.is_primeless(e, env)
+                    && self.is_forkless(e, env)
+                {
+                    return Ok(self.count_guard(b, env, e)?.into_iter().collect());
+                }
                 // TLC splits Next into a call only when its arguments are constants, and
                 // the slot is named `Op(a,b)` with their values, which a trace prints as
                 // the bare operator, as TLC 1.7 does, and reports as the step's call; a
@@ -1150,7 +1162,7 @@ impl<'a> Gen<'a> {
     pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast, Vec<&'a Ast>)> {
         let d = self
             .spec_def(spec)
-            .ok_or(format!("no definition {spec} without parameters"))?;
+            .ok_or_else(|| format!("no definition {spec} without parameters"))?;
         let mut inits = Vec::new();
         let mut next = None;
         let mut fair = Vec::new();
@@ -1230,6 +1242,12 @@ impl<'a> Gen<'a> {
         ))
     }
 
+    /// Whether every argument evaluates to a constant outside any state
+    fn const_args(&self, env: &Env<'a>, args: &'a [Ast]) -> bool {
+        args.iter()
+            .all(|a| matches!(self.ev(&mut Cx::default(), env, a), Ok(V::C(_))))
+    }
+
     /// Flattens a predicate into conjuncts, unrolling `\A` over constant domains and
     /// expanding operators; each conjunct comes with the scope it evaluates in
     pub fn conjuncts(&self, e: &'a Ast, env: &Env<'a>, out: &mut Vec<(&'a Ast, Env<'a>)>) -> R<()> {
@@ -1266,6 +1284,14 @@ impl<'a> Gen<'a> {
                         Ok(())
                     }
                 }
+            }
+            // a recursive call on a runtime value stages as one conjunct, since its own
+            // conjuncts would unroll without end
+            Ast::Apply(n, args)
+                if self.is_recursive_name(env, n) && !self.const_args(env, args) =>
+            {
+                out.push((e, env.clone()));
+                Ok(())
             }
             Ast::Apply(n, args) => match self.user_call(env, n, args)? {
                 // a recursive operator's conjuncts unroll only as deep as staging would

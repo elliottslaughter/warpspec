@@ -35,7 +35,7 @@ pub fn generators(vals: &[CV]) -> R<Vec<Perm>> {
 pub fn from_fun(f: &CV) -> R<Perm> {
     let g = f
         .graph()
-        .ok_or(format!("SYMMETRY: {f} is not a function"))?;
+        .ok_or_else(|| format!("SYMMETRY: {f} is not a function"))?;
     let mut p = Perm::new();
     for (k, v) in g {
         match (k, v) {
@@ -354,9 +354,9 @@ impl Emit<'_> {
                 }
                 for (i, (k, ft)) in kv.iter().enumerate() {
                     let k2 = apply(k, self.p);
-                    let j = kv.iter().position(|(k, _)| *k == k2).ok_or(format!(
-                        "{path}: domain holds {k} but not its symmetric image {k2}"
-                    ))?;
+                    let j = kv.iter().position(|(k, _)| *k == k2).ok_or_else(|| {
+                        format!("{path}: domain holds {k} but not its symmetric image {k2}")
+                    })?;
                     if encoding(ft) != encoding(&kv[j].1) {
                         return Err(format!(
                             "{path}[{k}]: its type differs from its symmetric image's ({ft:?} against {:?}), so SYMMETRY does not apply",
@@ -601,9 +601,9 @@ impl Emit<'_> {
                         .iter()
                         .find(|(k, _)| *k == k2)
                         .map(|(_, l)| l)
-                        .ok_or(format!(
-                            "{path}: domain holds {k} but not its symmetric image {k2}"
-                        ))?;
+                        .ok_or_else(|| {
+                            format!("{path}: domain holds {k} but not its symmetric image {k2}")
+                        })?;
                     self.mv(a, b, &format!("{path}[{k}]"))?;
                 }
             }

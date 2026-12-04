@@ -1073,6 +1073,18 @@ pub fn refused_call(msg: &str) -> Option<String> {
     })
 }
 
+/// The RECURSIVE operator a refusal names because it recurses on a runtime value
+pub fn refused_recursion(msg: &str) -> Option<String> {
+    let before = &msg[..msg.find(crate::stage::RUNTIME_RECURSION)?];
+    let name = before
+        .rsplit_once(": calls nest past")?
+        .0
+        .rsplit(": ")
+        .next()?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| name.to_string())
+}
+
 /// `Permutations(s)`: every bijection on a constant finite set, listed for at most
 /// `LISTED_PERMUTATIONS` elements and held as `Permutations(s)` past that, so membership and
 /// `Cardinality` need no listing

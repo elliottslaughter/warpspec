@@ -2193,6 +2193,7 @@ fn new_gen<'a>(
         reads: Default::default(),
         depth: Default::default(),
         rec_cache: Default::default(),
+        rec: Default::default(),
         ibounds: Default::default(),
         state_reads: Default::default(),
         resolving: Default::default(),
@@ -4036,8 +4037,16 @@ fn run(args: &Args) -> Result<()> {
         }
         // a refusal of an operator TLC evaluates for each state says where the spec calls it
         let msg = format!("{e}");
-        match const_eval::refused_call(&msg).and_then(|op| locate::call_site(&args.spec, &op)) {
-            Some(at) => eyre!("{msg} (at {at})"),
+        if let Some(at) =
+            const_eval::refused_call(&msg).and_then(|op| locate::call_site(&args.spec, &op))
+        {
+            return eyre!("{msg} (at {at})");
+        }
+        // recursion the generator cannot stage says where the operator is defined
+        match const_eval::refused_recursion(&msg)
+            .and_then(|op| locate::Source::read(&args.spec)?.definition(&op))
+        {
+            Some(at) => eyre!("{msg} (defined at {at})"),
             None => e,
         }
     })?;
@@ -7335,6 +7344,27 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
                 .unwrap();
             assert!(err.contains("R: calls nest past 4096"), "{body}: {err}");
         }
+    }
+
+    /// Recursion over a runtime value that neither lowers to a loop nor splits into few enough
+    /// cases is refused with the line that defines the operator
+    #[test]
+    fn runtime_recursion_refusal_names_the_definition() {
+        let body = "EXTENDS Integers\nVARIABLE x\nRECURSIVE Sum(_)\nSum(n) == IF n = 0 THEN 0 ELSE n + Sum(n - 1)\nInit == x = 0\nNext == x' = IF x >= 993 THEN x - 993 ELSE x + 7\nTypeOK == x \\in 0..999\nInv == Sum(x) >= 0";
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+        let err = std::thread::Builder::new()
+            .stack_size(crate::GEN_STACK)
+            .spawn(move || {
+                in_spec_dir("recrefuse", &[("Main", body)], cfg, &[], crate::run)
+                    .expect_err("Sum recurses on a runtime value with 1000 cases")
+                    .to_string()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(err.contains("Sum: calls nest past 4096"), "{err}");
+        // the module header line comes first, so `Sum` is defined on line 5
+        assert!(err.contains("Main.tla:5:1)"), "{err}");
     }
 
     /// Outputs that reach an input or each other through `..` are refused before anything is

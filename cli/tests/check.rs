@@ -7643,6 +7643,20 @@ mod runtime_builtins {
         }
     }
 
+    /// A runtime interval's bounds are evaluated once per membership test, so `Print` in a
+    /// bound prints once per state, as TLC prints it
+    #[test]
+    fn interval_bounds_print_once_on_every_cpu_backend() {
+        let tlc = ["\"lower\"  0", "\"lower\"  1", "\"lower\"  2"];
+        for backend in BACKENDS {
+            let one = ["--cpu", "--cpu-backend", backend, "--threads", "1"];
+            let (_, v) = check("RuntimeIntervalPrint", &one);
+            assert_eq!(v["result"], "ok", "{backend}: {v}");
+            assert_eq!(counts(&v), (3, 3, 3), "{backend}: {v}");
+            assert_eq!(prints(&v), tlc, "{backend}");
+        }
+    }
+
     /// EWD998ChanID's bound, `TLCGet("level") < 8`, fails at the 8th state of the behavior as
     /// an INVARIANT, with TLC's trace, and bounds the search as a CONSTRAINT
     #[test]

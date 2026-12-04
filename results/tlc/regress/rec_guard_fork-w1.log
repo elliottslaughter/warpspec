@@ -1,0 +1,42 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 118 and seed -411060970372452598 with 1 worker on 14 cores with 10923MB heap and 64MB offheap memory [pid: 22954] (Mac OS X 27.2.1 aarch64, JetBrains s.r.o. 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/praveen/.t3/worktrees/warpspec/v03-runtime-recursion-r-cec4545849341a71/specs/regress/RecGuardFork.tla
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/Naturals.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/_TLCTrace.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/TLC.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/TLCExt.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/Sequences.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/FiniteSets.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-11410036744152476999/Integers.tla (jar:file:/Users/praveen/.t3/worktrees/warpspec/v03-parity-builtins-ec02b8b6392e0069/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module RecGuardFork
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module RecGuardFork
+Starting... (2026-12-03 20:23:47)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-03 20:23:48.
+Error: The second argument of \div is 0.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 10, column 9 to line 10, column 26 in RecGuardFork
+1. Line 10, column 9 to line 10, column 12 in RecGuardFork
+2. Line 8, column 9 to line 8, column 67 in RecGuardFork
+3. Line 8, column 25 to line 8, column 52 in RecGuardFork
+4. Line 8, column 34 to line 8, column 51 in RecGuardFork
+5. Line 8, column 34 to line 8, column 47 in RecGuardFork
+
+
+2 states generated, 2 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-03 20:23:48)
