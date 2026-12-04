@@ -115,6 +115,11 @@ impl Packer {
         }
     }
 
+    /// Bytes packed so far, the block being built included
+    pub fn held(&self) -> u64 {
+        self.bytes + self.scratch.len() as u64
+    }
+
     /// Ends the block being built, if it holds a state
     pub fn seal(&mut self) {
         if self.n == 0 {

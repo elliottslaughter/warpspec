@@ -1688,6 +1688,8 @@ struct CpuSink<'a, P: Spec> {
     added: u64,
     /// `added` as the worker last reported it to the level's count
     told: u64,
+    /// `next.held()` as the worker last reported it to the level's count
+    told_bytes: u64,
     err: u64,
     inv: u32,
 }
@@ -1697,7 +1699,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
         // a successor left waiting for room has its invariants checked at the level's end, so
         // a model that writes registers probes on for room, as a fixed table does
         let probes = if keep && !writes_registers::<P>() { AUTO_PROBES } else { MAX_PROBE };
-        Self { table, probes, keep, next: Packer::new(P::W), pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0 }
+        Self { table, probes, keep, next: Packer::new(P::W), pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, told_bytes: 0, err: 0, inv: 0 }
     }
 
     /// Adds `s` to the table and, when it is new, to the next level
@@ -1805,13 +1807,15 @@ impl<St> Part<St> {
 
 /// Runs `work` on the states of `level.blocks[from..]` across `threads` workers inserting into
 /// `table`, each block taken out of the level, and so freed, by the worker that expands it. Once the
-/// states the workers add reach `trip`, or an insert finds no room, they stop at the end of
-/// their blocks. Returns the workers' sinks and the first block left; every block before it
-/// ran in full
-fn expand_packed<'t, P: Spec>(table: &'t FpTable, keep: bool, level: &packed::Level, from: usize, threads: usize, trip: u64, work: impl Fn(&mut CpuSink<'t, P>, &P::St) + Sync) -> (Vec<CpuSink<'t, P>>, usize) {
+/// states the workers add reach `trip`, the bytes they pack reach `trip_bytes`, or an insert
+/// finds no room, they stop at the end of their blocks. Returns the workers' sinks and the
+/// first block left; every block before it ran in full
+#[allow(clippy::too_many_arguments)]
+fn expand_packed<'t, P: Spec>(table: &'t FpTable, keep: bool, level: &packed::Level, from: usize, threads: usize, trip: u64, trip_bytes: u64, work: impl Fn(&mut CpuSink<'t, P>, &P::St) + Sync) -> (Vec<CpuSink<'t, P>>, usize) {
     let n = level.blocks.len();
     let idx = AtomicUsize::new(from);
     let added = AtomicU64::new(0);
+    let packed_bytes = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let workers = threads.min(n.saturating_sub(from)).max(1);
     let run = || {
@@ -1828,7 +1832,12 @@ fn expand_packed<'t, P: Spec>(table: &'t FpTable, keep: bool, level: &packed::Le
 
             let d = sink.added - sink.told;
             sink.told = sink.added;
-            if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
+            let held = sink.next.held();
+            let db = held - sink.told_bytes;
+            sink.told_bytes = held;
+            let states_over = added.fetch_add(d, Ordering::Relaxed) + d >= trip;
+            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed) + db >= trip_bytes;
+            if states_over || bytes_over || !sink.pending.is_empty() {
                 stop.store(true, Ordering::Relaxed);
             }
         }
@@ -2190,7 +2199,6 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
             break;
         }
-        let level_bytes = cur.bytes_from(0);
 
         // Init's level is not yet in the table, so the first boundary follows it
         if !seed
@@ -2242,7 +2250,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 }
             }
 
-            let mut trip = u64::MAX;
+            let (mut trip, mut trip_bytes) = (u64::MAX, u64::MAX);
             // a level whose errors already stop the run only runs on to rank them: what finds
             // no room in the table waits for the level's end, as it would before a growth, and
             // nothing goes to disk, where a failing write could take the failure's place
@@ -2261,17 +2269,24 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let over = cap * 8 + frontier >= a.ram;
                 let need = held >= fill || !part.pending.is_empty();
                 if over || (need && !can_grow) {
-                    let why = if over { "the fingerprint table and frontier reached" } else { "the fingerprint table can grow no further within" };
+                    let budget = human_bytes(a.ram);
+                    let why = if over {
+                        format!("the fingerprint table and frontier reached the {budget} memory budget")
+                    } else if cap * 2 > MAX_AUTO_SLOTS {
+                        format!("the fingerprint table is full at its most slots, {}, within the {budget} memory budget", pow2(cap))
+                    } else {
+                        format!("the fingerprint table can grow no further within the {budget} memory budget")
+                    };
                     // the compact set checks the invariants of states whose view it already
                     // holds, as `compact_view` says, so a VIEW run stops at the budget
                     if P::meta().view {
-                        bail!("{why} the {} memory budget at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", human_bytes(a.ram), tot.depth);
+                        bail!("{why} at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", tot.depth);
                     }
 
                     if writes_registers::<P>() {
-                        bail!("checker error: {why} the {} memory budget at depth {} with {held} states; {WRITES_REGISTERS}, which the compact set and spilling do not, so the search stops here", human_bytes(a.ram), tot.depth);
+                        bail!("checker error: {why} at depth {} with {held} states; {WRITES_REGISTERS}, which the compact set and spilling do not, so the search stops here", tot.depth);
                     }
-                    eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
+                    eprintln!("{why} at depth {} with {held} states; moving to the compact set and spilling to {}", tot.depth, a.dir.display());
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
                     let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, acc, deadlock };
                     let mut x = extra(&table, grows, grow_s, peak_front);
@@ -2297,10 +2312,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     continue;
                 }
 
-                // the workers stop once the table reaches its load or the frontier the budget; a
-                // new state is taken to pack to twice the level's bytes a state so far
-                let per = 2 * if part.added > 0 { part.next_bytes / part.added } else { level_bytes / width } + 16;
-                trip = (fill - held).min((a.ram - cap * 8 - frontier) / per);
+                // the workers stop once the table reaches its load or the bytes they pack the
+                // rest of the budget
+                trip = fill - held;
+                trip_bytes = a.ram - cap * 8 - frontier;
             }
 
             if from == nblocks {
@@ -2310,9 +2325,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             let (sinks, at) = if seed {
                 // Init's states go in on one thread, in the order Init lists them, so under a
                 // SYMMETRY the member of an orbit the search keeps is the one TLC keeps, the first
-                expand_packed::<P>(&table, keep, &cur, from, 1, trip, |sink, s| sink.emit(s))
+                expand_packed::<P>(&table, keep, &cur, from, 1, trip, trip_bytes, |sink, s| sink.emit(s))
             } else {
-                expand_packed::<P>(&table, keep, &cur, from, threads, trip, |sink, s| {
+                expand_packed::<P>(&table, keep, &cur, from, threads, trip, trip_bytes, |sink, s| {
                     if P::successors(s, inline, sink) == 0 && deadlock {
                         sink.fail(ERR_DEADLOCK);
                     }
