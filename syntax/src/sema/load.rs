@@ -19,10 +19,10 @@ use std::rc::Rc;
 
 use crate::ast::{self, DefKind, Unit};
 use crate::diag::{Diagnostic, Phase};
-use crate::{Library, parser};
+use crate::{Library, SearchDir, parser};
 
 /// The standard modules of `tla2tools.jar`, which SANY finds when no directory has them
-const STANDARD_MODULES: &[(&str, &str)] = &[
+pub(crate) const STANDARD_MODULES: &[(&str, &str)] = &[
     ("Bags", include_str!("../../stdlib/Bags.tla")),
     ("FiniteSets", include_str!("../../stdlib/FiniteSets.tla")),
     ("Integers", include_str!("../../stdlib/Integers.tla")),
@@ -113,16 +113,24 @@ fn load_with(
         .unwrap_or_default();
     let root_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let Some(root_src) = read_source(path) else {
-        return Err(vec![Diagnostic::new(
-            Phase::Load,
-            stem,
-            None,
-            format!("cannot read {}", path.display()),
-        )]);
+        return Err(vec![
+            Diagnostic::new(
+                Phase::Load,
+                stem,
+                None,
+                format!("cannot read {}", path.display()),
+            )
+            .in_file(Some(path.to_path_buf())),
+        ]);
     };
     let mut spec = Spec {
-        dirs: std::iter::once(root_dir)
-            .chain(library.dirs().iter().cloned())
+        dirs: library
+            .path()
+            .iter()
+            .map(|dir| match dir {
+                SearchDir::RootDir => root_dir.clone(),
+                SearchDir::Dir(d) => d.clone(),
+            })
             .collect(),
         root_src: root_src.clone(),
         root_path: path.to_path_buf(),
@@ -294,6 +302,7 @@ impl Spec {
         };
         let importer_name = self.mods[importer].name.clone();
         let Some((src, standard, path)) = found else {
+            let importer_file = self.units[self.mods[importer].unit].file.path.clone();
             return Err(Diagnostic::new(
                 Phase::Load,
                 importer_name.to_string(),
@@ -301,7 +310,8 @@ impl Spec {
                 format!(
                     "cannot find source file for module {name} imported in module {importer_name}"
                 ),
-            ));
+            )
+            .in_file(importer_file));
         };
         self.parse_unit(name, src, standard, path)
     }
@@ -320,8 +330,10 @@ impl Spec {
         } else {
             parser::parse_tree(&src).map(|parsed| Rc::new(parsed.module))
         };
-        let module = parsed
-            .map_err(|err| Diagnostic::new(err.phase, name.to_string(), err.range, err.message))?;
+        let module = parsed.map_err(|err| {
+            Diagnostic::new(err.phase, name.to_string(), err.range, err.message)
+                .in_file(path.clone())
+        })?;
         if *module.name.name != *name {
             return Err(Diagnostic::new(
                 Phase::Load,
@@ -331,7 +343,8 @@ impl Spec {
                     "file name '{name}' does not match the name '{}' of the top level module it contains",
                     module.name.name
                 ),
-            ));
+            )
+            .in_file(path));
         }
         let unit = self.units.len();
         let root = self.mods.len();
@@ -557,7 +570,8 @@ impl Spec {
                         "circular dependency among .tla files; dependency cycle is: {}",
                         cycle.join(", ")
                     ),
-                ));
+                )
+                .in_file(self.units[target].file.path.clone()));
             }
             path.push(referencee);
             self.non_circularity_from(target, referencee, visited, path)?;

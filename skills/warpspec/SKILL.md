@@ -112,6 +112,7 @@ INVARIANTS TypeOK MutualExclusion
 - `--coverage` lists, per action, the states it generated and how many were new (`coverage` in `--json`); an action at 0 generated never fired (or, when the run reports successors the CONSTRAINT pruned, fired only into pruned states), which usually means a guard is too strict or a constant too small. `--dump-dot PATH` writes the state graph as Graphviz DOT for small models. Both run on the CPU.
 - `--gpu` runs on the GPU: Metal on an Apple silicon Mac (macOS 15 or later), otherwise an NVIDIA GPU, number 0 unless `--gpu-device N` picks another. On large models it is many times faster than the CPU, and the kernels compile in-process, usually in about a second. When the model or the flags cannot run on the GPU, `--gpu` stops and lists each reason (`gpu_ineligible` in `--json`) with how to fix it. Without `--cpu` or `--gpu`, the checker uses the GPU when one is usable and the model can run there, and the CPU otherwise, with a note saying why.
 - `warpspec tlc [-option] Spec[.tla]` takes TLC's own command line (`-config`, `-workers`, `-deadlock`, `-continue`, `-dfid`, `-simulate`, `-checkpoint`, `-recover`, `-tool`, ...), prints TLC's messages and exits with TLC's codes, for scripts and tools written for `java tlc2.TLC`. `warpspec tlc -help` lists the options. Prefer `warpspec check --json` when reading results yourself.
+- `warpspec sany [--lib DIR]... [--json] Spec.tla...` only parses and checks specs, as SANY does, in milliseconds and with no Java. It exits 0 when every spec is accepted, 4 for a semantic or level error and 255 for a parse error, printing each error and warning as `FILE:LINE:COL` and stopping at the first spec rejected. Use it to check an edit before running a model. `warpspec java [JVM options] tlc2.TLC|tla2sany.SANY ...` runs a `java` command line written for the TLA+ tools.
 
 ## Useful flags
 
@@ -126,6 +127,8 @@ warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|rustc] 
               [--coverage] [--dump-dot PATH]
               [--json] [--cache-dir DIR] [--no-cache] [--build-only]
 warpspec tlc [-option] Spec[.tla]          # TLC's command line, messages and exit codes
+warpspec sany [--lib DIR]... [--json] Spec.tla...   # parse and check only, as SANY does
+warpspec java [JVM options] MAIN_CLASS ...  # a java command line for tlc2.TLC, tla2sany.SANY or pcal.trans
 warpspec install-nvrtc                     # download NVRTC for NVIDIA checks that need it
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 warpspec doctor [--json]                   # what this machine can check on, and what to fix

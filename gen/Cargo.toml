@@ -22,6 +22,8 @@ pkg-fmt = "zip"
 
 [dependencies]
 warpspec-syntax = { path = "../syntax" }
+# the built-in modules, which the spec resolves through
+warpspec-modules = { path = "modules" }
 color-eyre = "0.6"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"

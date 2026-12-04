@@ -11,7 +11,9 @@
 //! (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
 //!
 //! `warpspec tlc` takes TLC's own command line (`-config`, `-workers`, `-tool`, ...) and prints
-//! TLC's messages; see `tlc.rs`
+//! TLC's messages; see `tlc.rs`. `warpspec sany` parses and checks specs as SANY does, in
+//! process with no Java (`sany.rs`), and `warpspec java` takes a `java` command line that runs
+//! `tlc2.TLC` or `tla2sany.SANY` and runs `warpspec tlc` or `warpspec sany` (`java.rs`)
 //!
 //! On macOS the GPU is Metal: the generator also lowers the model to MSL, which the CLI
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
@@ -32,6 +34,7 @@ mod explain;
 mod generator;
 mod gpu_build;
 mod gpu_sim;
+mod java;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
 mod nvrtc_install;
@@ -44,6 +47,7 @@ mod progress;
 mod report;
 mod runner;
 mod runtime;
+mod sany;
 mod tlc;
 mod trace_dump;
 mod zero_rustc;
@@ -78,12 +82,23 @@ enum Cmd {
     /// TLC's options, prints TLC's messages (framed for tools with -tool) and exits with TLC's
     /// exit codes; `warpspec tlc -help` lists the options
     #[command(disable_help_flag = true)]
-    Tlc(TlcArgs),
+    Tlc(PassedArgs),
     /// Check that a log of a system's states is a behavior of the spec: each line of the
     /// JSON Lines log a full or partial state, with the action that reached it if known. Exits
     /// 0 when it conforms, 20 when its first line matches no initial state, 21 when a later
     /// line matches no state the spec reaches, 22 when an invariant or PROPERTY fails along it
     Conform(Box<ConformArgs>),
+    /// Parse and check TLA+ modules as SANY does, with no Java: `warpspec sany [--lib DIR]
+    /// [--json] SPEC[.tla]...` prints each error as FILE:LINE:COL and exits with SANY's codes
+    /// (0 accepted, 4 a semantic or level error, 255 a parse error); `warpspec sany --help`
+    /// lists the options
+    #[command(disable_help_flag = true)]
+    Sany(PassedArgs),
+    /// Run a `java` command line for the TLA+ tools with warpspec: `warpspec java [JVM
+    /// options] tlc2.TLC ...` runs `warpspec tlc` and `... tla2sany.SANY ...` runs `warpspec
+    /// sany`, skipping JVM options but keeping -DTLA-Library; `warpspec java -help` says more
+    #[command(disable_help_flag = true)]
+    Java(PassedArgs),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
     /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, for the NVIDIA GPU
@@ -111,9 +126,11 @@ enum Cmd {
     Runner(RunnerArgs),
 }
 
+/// A command line passed on whole to a command that parses it itself, as the tool it stands
+/// in for does: TLC's for `tlc`, SANY's for `sany`, java's for `java`
 #[derive(Args)]
-struct TlcArgs {
-    /// TLC's options and the spec, as `java tlc2.TLC` takes them
+struct PassedArgs {
+    /// The tool's options and arguments, as it takes them
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<OsString>,
 }
@@ -589,11 +606,16 @@ fn main() -> ExitCode {
         }
         Cmd::Conform(args) => run_conform(*args),
         Cmd::Runner(args) => zero_rustc::runner_main(args.installed(), args.args),
-        Cmd::Tlc(args) => tlc::main(&args.args),
+        Cmd::Tlc(args) => tlc::main(&args.args, &java::ModulePath::default()),
+        // clap drops a `--`, which SANY's command line and java's pass on, so these two read
+        // their arguments as given
+        Cmd::Sany(_) => sany::main(&passed_args(), sany::Search::Warpspec),
+        Cmd::Java(_) => java::main(&passed_args()),
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
                 ints: args.generator.ints(),
                 libs: args.generator.libs,
+                lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
                 all_init: false,
                 no_effects: false,
@@ -889,6 +911,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         generator: generator::GenFlags {
             ints: args.generator.ints(),
             libs: args.generator.libs,
+            lib_first: Vec::new(),
             skip_liveness: args.generator.skip_liveness,
             all_init: false,
             no_effects: false,
@@ -931,6 +954,7 @@ fn run_conform(args: ConformArgs) -> ExitCode {
             generator: generator::GenFlags {
                 ints: args.generator.ints(),
                 libs: args.generator.libs,
+                lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
                 all_init: true,
                 no_effects: false,
@@ -976,6 +1000,11 @@ fn flag_given(flag: &str) -> bool {
             a.strip_prefix(flag)
                 .is_some_and(|v| v.is_empty() || v.starts_with('='))
         })
+}
+
+/// The arguments after the subcommand, exactly as given: `warpspec` takes no option before it
+fn passed_args() -> Vec<OsString> {
+    std::env::args_os().skip(2).collect()
 }
 
 /// clap's error without its `error: ` prefix and closing `--help` advice

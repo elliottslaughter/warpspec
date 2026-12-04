@@ -92,6 +92,19 @@ warpspec tlc -workers auto -config MC.cfg MySpec.tla
 warpspec tlc -help
 ```
 
+### SANY and `java` command lines
+
+`warpspec sany` parses and checks specs as SANY does, in-process with no Java: syntax, module resolution, names, arities and levels. Modules resolve as they do for `warpspec check`, from the spec's directory, then `--lib DIR` directories, then the directories in `TLA_PATH` (read by `warpspec sany` only, not by `warpspec check` or `warpspec java`). Specs are checked in order, stopping at the first one rejected. Errors and warnings go to stderr as `FILE:LINE:COL`, so an accepted spec prints nothing unless it has warnings; `--json` prints one object on stdout instead. The exit codes are SANY's `-error-codes` codes: 0 when every spec is accepted, 4 for a semantic or level error, and 255 for a missing spec or a parse error.
+
+`warpspec java` stands in for `java` when a script or editor runs the TLA+ tools. It skips JVM options such as `-XX:+UseParallelGC`, and looks up specs and modules as the Java tools do: in the working directory, then (TLC only) the spec's directory, then the last `-DTLA-Library=DIRS`, then `tla2sany/StandardModules` under each `-cp` directory. It runs `tlc2.TLC` as `warpspec tlc`, `tla2sany.SANY` as `warpspec sany`, which also prints SANY's banner and progress lines there, and `pcal.trans` as `warpspec pcal`. An unknown JVM option, or any other main class, exits 1 with an error:
+
+```bash
+warpspec sany --lib modules/ MySpec.tla
+warpspec java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -config MC.cfg MySpec.tla
+warpspec java -cp tla2tools.jar tla2sany.SANY MySpec.tla
+warpspec java -cp tla2tools.jar pcal.trans -wf MySpec.tla
+```
+
 ### `warpspec check` options
 
 | Flag | |

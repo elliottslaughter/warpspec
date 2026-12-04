@@ -1,6 +1,7 @@
 //! Errors with the module and source range they belong to
 
 use std::fmt;
+use std::path::PathBuf;
 
 /// The checking phase that found an error, matching SANY's split between parse errors (its
 /// exit code 2) and semantic or level errors (its exit code 4)
@@ -64,6 +65,10 @@ pub struct Diagnostic {
     pub phase: Phase,
     /// The module (or file, for load errors) it is in
     pub module: String,
+    /// The file holding that module, when it was read from disk (a standard or in-memory
+    /// module has none); [`check_file`](crate::check_file) fills it in, and the text it
+    /// renders to leaves it out, as SANY's messages do
+    pub file: Option<PathBuf>,
     /// Where in that module, when known
     pub range: Option<Range>,
     /// What is wrong
@@ -76,9 +81,16 @@ impl Diagnostic {
         Self {
             phase,
             module,
+            file: None,
             range,
             message,
         }
+    }
+
+    /// This error, in `file`
+    pub fn in_file(mut self, file: Option<PathBuf>) -> Self {
+        self.file = file;
+        self
     }
 }
 

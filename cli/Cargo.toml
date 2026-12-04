@@ -46,6 +46,9 @@ warpspec-lir = { path = "../lir" }
 # reads the cfg's ALIAS, which the traces are printed through, and the cfg's syntax before
 # the spec, as TLC does, when the spec is missing
 warpspec-syntax = { path = "../syntax" }
+# the built-in CommunityModules, TLC and TLAPS modules `warpspec sany` resolves, as the
+# generator does
+warpspec-modules = { path = "../gen/modules" }
 warpspec-trace = { path = "../trace" }
 # `warpspec pcal`: the PlusCal translator
 warpspec-pcal = { path = "../pcal" }

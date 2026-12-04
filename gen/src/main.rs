@@ -40,9 +40,10 @@ use std::rc::Rc;
 use ty::{Edge, Layout, Promotion, Reach, Step, Ty};
 use warpspec_lir::gpu::{Blocker, Kind};
 use warpspec_lir::{Dialect, LiveOff};
+use warpspec_modules::Standard;
 use warpspec_syntax::lower::{Assume, Ast, Def, Module};
 use warpspec_syntax::resolved::Level;
-use warpspec_syntax::{Library, check_file};
+use warpspec_syntax::{Library, SearchDir, check_file};
 
 #[derive(Clone, clap::Parser)]
 #[command(version)]
@@ -66,6 +67,10 @@ struct Args {
     /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
     #[arg(long)]
     lib: Vec<PathBuf>,
+    /// Directories to look for EXTENDS modules in before the spec's own directory, as TLC
+    /// looks in its working directory first
+    #[arg(long, value_name = "DIR")]
+    lib_first: Vec<PathBuf>,
     /// Check safety only: PROPERTY entries other than `[]P` are left unchecked instead of
     /// lowered for the liveness pass; the model's header and the generator's output name them
     #[arg(long)]
@@ -375,9 +380,18 @@ struct Sources {
 fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     // the spec's directory, then each --lib directory, then the built-in modules, so a spec
     // or --lib copy wins over a built-in one
-    let library = bundled::all().fold(Library::new(args.lib.clone()), |lib, (name, src)| {
-        lib.with_module(name, src)
-    });
+    let library = warpspec_modules::add_to(
+        Library::with_path(
+            args.lib_first
+                .iter()
+                .cloned()
+                .map(SearchDir::Dir)
+                .chain([SearchDir::RootDir])
+                .chain(args.lib.iter().cloned().map(SearchDir::Dir))
+                .collect(),
+        ),
+        Standard::Generator,
+    );
     let checked = check_file(&args.spec, &library);
     if !checked.accepted() {
         let errors: Vec<String> = checked.errors().iter().map(ToString::to_string).collect();

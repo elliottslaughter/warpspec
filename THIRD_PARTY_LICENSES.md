@@ -48,7 +48,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### TLA+ modules and the SANY port (MIT, BSD-2-Clause)
 
-The generator compiles these module sources into its binary (`gen/src/bundled.rs`), so specs that extend them need no `--lib`. Their licenses and copyright notices are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md), [`gen/modules/CommunityModules/LICENSE`](gen/modules/CommunityModules/LICENSE) and [`gen/modules/tlapm/LICENSE`](gen/modules/tlapm/LICENSE), and are reproduced in full below.
+The `warpspec-modules` crate (`gen/modules/lib.rs`) compiles these module sources into the generator and into `warpspec`, which resolves them for `warpspec sany`, so specs that extend them need no `--lib`. Their licenses and copyright notices are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md), [`gen/modules/CommunityModules/LICENSE`](gen/modules/CommunityModules/LICENSE) and [`gen/modules/tlapm/LICENSE`](gen/modules/tlapm/LICENSE), and are reproduced in full below.
 
 - `gen/modules/Bags.tla` is the standard module from the [TLA+ tools](https://github.com/tlaplus/tlaplus), with `EXTENDS TLC` added, as vendored by tla-mc 0.2.2.
 - `gen/modules/tla2tools/{TLCExt,Randomization}.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`) from the TLA+ tools.
@@ -62,10 +62,10 @@ Which binary carries what:
 | Material | `tla-gpu-gen` | `warpspec` |
 | --- | --- | --- |
 | SANY port (`syntax/src`) and `syntax/stdlib/*.tla` | Embedded | Embedded |
-| `gen/modules/Bags.tla` | Embedded | Embedded (among the runtime sources `warpspec check` builds models against) |
-| `gen/modules/tla2tools/*.tla` | Embedded | Not embedded |
-| `gen/modules/CommunityModules/*.tla` | Embedded | Not embedded |
-| `gen/modules/tlapm/*.tla` | Embedded | Not embedded |
+| `gen/modules/Bags.tla` | Embedded | Embedded (for `warpspec sany`, and among the runtime sources `warpspec check` builds models against) |
+| `gen/modules/tla2tools/*.tla` | Embedded | Embedded (for `warpspec sany`) |
+| `gen/modules/CommunityModules/*.tla` | Embedded | Embedded (for `warpspec sany`) |
+| `gen/modules/tlapm/*.tla` | Embedded | Embedded (for `warpspec sany`) |
 
 #### TLA+ tools (MIT)
 
@@ -99,7 +99,7 @@ SOFTWARE.
 
 #### CommunityModules (MIT)
 
-Covers `gen/modules/CommunityModules/*.tla`. Embedded in `tla-gpu-gen`.
+Covers `gen/modules/CommunityModules/*.tla`. Embedded in `tla-gpu-gen` and `warpspec`.
 
 ```
 MIT License
@@ -127,7 +127,7 @@ SOFTWARE.
 
 #### tlapm library modules (BSD-2-Clause)
 
-Covers `gen/modules/tlapm/*.tla`. Embedded in `tla-gpu-gen`.
+Covers `gen/modules/tlapm/*.tla`. Embedded in `tla-gpu-gen` and `warpspec`.
 
 ```
 Copyright (c) 2008 INRIA and Microsoft Corporation

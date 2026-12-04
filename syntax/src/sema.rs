@@ -91,6 +91,13 @@ pub fn check(path: &Path, library: &Library) -> Checked {
             level::check_module(&mut graph, module, &mut report);
         }
     }
+    // a location names the outermost module of its file, as SANY records it
+    for d in report.errors.iter_mut().chain(&mut report.warnings) {
+        d.file = files
+            .iter()
+            .find(|f| *f.name == *d.module)
+            .and_then(|f| f.path.clone());
+    }
     let accepted = report.is_success();
     let dump = accepted.then(|| dump::dump(&graph, &modules, &root));
     Checked {

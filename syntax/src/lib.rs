@@ -373,20 +373,45 @@ fn file_names(src: &str) -> (Vec<String>, Vec<String>) {
     (tokens, strings)
 }
 
-/// Where modules named by EXTENDS and INSTANCE are looked up: the root module's own
-/// directory, then the library's directories in order, then its in-memory modules, then the
-/// standard modules built into this crate
-#[derive(Clone, Debug, Default)]
+/// One place on a [`Library`]'s search path
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchDir {
+    /// The directory of the root module's file
+    RootDir,
+    /// A directory of its own; a relative one is relative to the working directory
+    Dir(PathBuf),
+}
+
+/// Where modules named by EXTENDS and INSTANCE are looked up: each place on its search path in
+/// order, then its in-memory modules, then the standard modules built into this crate
+#[derive(Clone, Debug)]
 pub struct Library {
-    dirs: Vec<PathBuf>,
+    path: Vec<SearchDir>,
     modules: Vec<(String, Cow<'static, str>)>,
 }
 
+impl Default for Library {
+    /// The root module's own directory alone
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
 impl Library {
-    /// A search path of these directories, tried in order
+    /// The root module's own directory, then these directories, tried in order
     pub fn new(dirs: Vec<PathBuf>) -> Self {
+        Self::with_path(
+            std::iter::once(SearchDir::RootDir)
+                .chain(dirs.into_iter().map(SearchDir::Dir))
+                .collect(),
+        )
+    }
+
+    /// Exactly this search path, tried in order, such as SANY's, which starts at the working
+    /// directory and never looks in the root module's own
+    pub fn with_path(path: Vec<SearchDir>) -> Self {
         Self {
-            dirs,
+            path,
             modules: Vec::new(),
         }
     }
@@ -403,9 +428,9 @@ impl Library {
         self
     }
 
-    /// The directories, in search order
-    pub fn dirs(&self) -> &[PathBuf] {
-        &self.dirs
+    /// The search path, in order
+    pub fn path(&self) -> &[SearchDir] {
+        &self.path
     }
 
     /// The in-memory modules' names and texts, in the order added
@@ -414,6 +439,12 @@ impl Library {
             .iter()
             .map(|(name, src)| (name.as_str(), src.as_ref()))
     }
+}
+
+/// Whether `name` is one of the standard modules built into this crate, the ones
+/// `tla2tools.jar` ships under `tla2sany/StandardModules`
+pub fn is_standard_module(name: &str) -> bool {
+    sema::load::STANDARD_MODULES.iter().any(|(n, _)| *n == name)
 }
 
 /// The result of checking one root module

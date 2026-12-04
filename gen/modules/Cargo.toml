@@ -1,0 +1,15 @@
+[package]
+name = "warpspec-modules"
+description = "The TLA+ modules warpspec builds in: CommunityModules, TLC's extra modules and the TLAPS proof modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# the module sources sit beside this manifest, where the CLI embeds Bags.tla for the generator
+[lib]
+path = "lib.rs"
+
+[dependencies]
+warpspec-syntax = { path = "../../syntax" }

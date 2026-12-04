@@ -40,6 +40,9 @@ pub enum Lowering {
 pub struct GenFlags {
     pub libs: Vec<PathBuf>,
     pub ints: Ints,
+    /// Directories searched before the spec's own (`--lib-first`), as TLC searches its
+    /// working directory first; empty for `warpspec check`
+    pub lib_first: Vec<PathBuf>,
     pub skip_liveness: bool,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
     pub all_init: bool,
@@ -261,6 +264,9 @@ fn run(
         };
         cmd.arg(flag).arg(p);
     }
+    for lib in absolute(&flags.lib_first) {
+        cmd.arg("--lib-first").arg(lib);
+    }
     for lib in lib_dirs(flags, bundled) {
         cmd.arg("--lib").arg(lib);
     }
@@ -412,6 +418,9 @@ impl AfterCheck {
             cmd.arg("--tlc-ints");
         }
         java_io_args(&mut cmd);
+        for lib in absolute(&self.flags.lib_first) {
+            cmd.arg("--lib-first").arg(lib);
+        }
         for lib in lib_dirs(&self.flags, &self.bundled) {
             cmd.arg("--lib").arg(lib);
         }
@@ -464,11 +473,13 @@ fn spec_dir(spec: &Path) -> &Path {
 /// directory: `flags.libs`, then `bundled`. It runs in the spec's directory, so a relative
 /// one is made absolute here
 fn lib_dirs<'a>(flags: &'a GenFlags, bundled: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
-    flags
-        .libs
-        .iter()
-        .map(PathBuf::as_path)
-        .chain([bundled])
+    absolute(&flags.libs).chain(absolute(&[bundled]).collect::<Vec<_>>())
+}
+
+/// `dirs`, each made absolute, as the generator runs in the spec's directory
+fn absolute<P: AsRef<Path>>(dirs: &[P]) -> impl Iterator<Item = PathBuf> + '_ {
+    dirs.iter()
+        .map(AsRef::as_ref)
         .map(|lib| std::path::absolute(lib).unwrap_or_else(|_| lib.to_path_buf()))
 }
 
@@ -498,7 +509,7 @@ impl InputKey {
 /// What the generator reads for `spec` and `cfg`, or `None` when some of it cannot be read or
 /// `bin` is a script that launches the generator. The generator reads the cfg,
 /// `<dir>/<Module>.tla` for each module the spec extends or instances in each directory it
-/// searches (the spec's, then `lib_dirs`), and the modules built into its executable. The
+/// searches (`lib_first`, the spec's, then `lib_dirs`), and the modules built into its executable. The
 /// key covers the executable (`InputKey::key`), the flags, the cfg and every `.tla` file
 /// directly in those directories, so editing, adding or removing any module the spec could
 /// load changes it. The executable's bytes are not read here: hashing them took longer than
@@ -552,7 +563,10 @@ pub fn input_key(
     );
     // a generation that lowered the model records that lowering's blockers
     part(format!("lowering {lowering:?}").as_bytes());
-    let dirs = std::iter::once(spec_dir(spec).to_path_buf()).chain(lib_dirs(flags, bundled));
+    // in the generator's search order: `--lib-first`, the spec's directory, then `--lib`
+    let dirs = absolute(&flags.lib_first)
+        .chain([spec_dir(spec).to_path_buf()])
+        .chain(lib_dirs(flags, bundled));
     for dir in dirs {
         part(dir.as_os_str().as_encoded_bytes());
         // a directory that is not there holds no module, and creating it changes the key;
