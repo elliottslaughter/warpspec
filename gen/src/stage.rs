@@ -727,6 +727,9 @@ pub struct Gen<'a> {
     /// The most members a runtime bitset can hold, by the codes of its words, where that is
     /// fewer than its universe allows: a set map has no more members than the bindings it maps
     pub card_bounds: RefCell<HashMap<String, i64>>,
+    /// The operands of each sparse union, by the temp holding its member count, so storing
+    /// it into a sparse set of another member type rekeys them rather than its slots
+    pub sp_parts: RefCell<HashMap<String, Vec<V>>>,
     /// The runtime bitsets that always hold a run of consecutive integers, such as `a..b`
     /// with a runtime bound, by the codes of their words, with the bounds of where a run that
     /// is not empty starts

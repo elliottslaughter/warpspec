@@ -1175,6 +1175,47 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
     }
 }
 
+/// A union stored into a sparse set of a narrower member type rekeys its operands into the
+/// set's type, and still stops the run as an encoding overflow where TLC finds TypeOK violated:
+/// past the set's slots, or with a record the type cannot hold. A union the variable's type
+/// does not list matches TLC's counts (specs/regress/SparseStoreWide.tla)
+#[test]
+fn sparse_store_of_a_wider_union_matches_tlc_or_overflows() {
+    for backend in ["jit", "rustc"] {
+        let (spec, cfg, result, want) = regress_verdict("SparseStoreWide");
+        let check = |spec: &str, cfg: &str| {
+            let out = run(&[
+                "check",
+                spec,
+                cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            (out, v)
+        };
+        let (out, v) = check(&spec, &cfg);
+        assert!(
+            !v["notes"].to_string().contains("held as handles"),
+            "{backend}: {v}"
+        );
+        assert_tlc_verdict(backend, &out, &v, &result, want);
+        for cfg in ["SparseStoreOverflow", "SparseStoreOutside"] {
+            let (out, v) = check(
+                "cli/tests/specs/SparseStoreOverflow.tla",
+                &format!("cli/tests/specs/{cfg}.cfg"),
+            );
+            assert_eq!(out.status.code(), Some(75), "{cfg} {backend}: {v}");
+            assert_eq!(
+                v["error"]["kind"], "encoding_overflow",
+                "{cfg} {backend}: {v}"
+            );
+        }
+    }
+}
+
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
 /// past even that is checked against the invariants on the values its action built, all its
 /// members kept, and then pruned, as TLC does. The JIT checks those pruned states as the rustc
