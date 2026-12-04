@@ -108,6 +108,7 @@ impl Engine for Cuda<'_> {
             &self.table,
             self.slots,
             &self.stats,
+            None,
         )?;
         let st = self.stats.download_prefix(5)?;
         let n_cand = self.cand_len.download_prefix(1)?[0];

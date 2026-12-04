@@ -58,6 +58,7 @@ struct RecArgs {
     uint cap_states;  // states the buffers hold, and the index of the first real edge
     uint cap_edges;   // real edges they hold
     uint n_action;    // `[][A]_v` conjuncts, whose step atoms are in `act`
+    uint deadlock;    // nonzero when a state with no successor is a deadlock
 };
 
 #define LV_REC_PARAMS \
@@ -315,7 +316,7 @@ kernel void lv_expand(
         sink.cur_id = id;
         sink.cur = s;
         sink.stutter();
-        if (successors(s, sink) == 0 && CHECK_DEADLOCK) {
+        if (successors(s, sink) == 0 && a.deadlock != 0) {
             sink.err |= ERR_DEADLOCK;
         }
     }

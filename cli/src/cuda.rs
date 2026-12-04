@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use warpspec_cuda::search::{Options, SearchError, Searched, SpillConfig};
 use warpspec_cuda::sim::{CHUNK, Options as SimOptions, Simulator};
 use warpspec_cuda::{CompileError, Model, ModelMeta, Program};
@@ -31,10 +31,20 @@ use crate::outcome::{
 use crate::report::{CacheInfo, Draft};
 use crate::runner::Simulate;
 
-/// The table a search uses when `--slots` leaves it out, as the runner's default
+/// The level table a `--compact` search uses when `--slots` leaves it out, as the runner's
+/// default
 const DEFAULT_SLOTS: u64 = 1 << 27;
-/// The frontier a search uses when `--frontier` leaves it out, as the runner's default
+/// The frontier and candidate buffers a `--compact` search uses when `--frontier` leaves
+/// them out, as the runner's default
 const DEFAULT_FRONTIER: u64 = 1 << 24;
+/// The table the plain search starts with when `--slots` leaves it out, 32 MiB, which grows
+/// whenever it is half full, so a small model never allocates or clears more than it needs
+const START_SLOTS: u64 = 1 << 22;
+/// The frontiers the plain search starts with when `--frontier` leaves them out, which grow
+/// once a level fills a quarter of one
+const START_FRONTIER: u64 = 1 << 20;
+/// The most states a growing frontier holds; device memory usually stops it first
+const MAX_FRONTIER: u64 = 1 << 32;
 
 /// What the NVRTC search leaves for the rest of a check
 pub enum Stage {
@@ -496,10 +506,10 @@ fn search(
     model: &Model,
     kernels: &warpspec_cuda::Kernels,
 ) -> Result<Result<Stage, Blocker>, Stop> {
-    let search_opts = options(opts)?;
+    let search_opts = options(opts, &model.meta)?;
     crate::progress::search_starts(report);
     let ran = match warpspec_cuda::search::run(kernels, &search_opts) {
-        Ok(s) => Ran::of(&model.meta, tc, &search_opts, s),
+        Ok(s) => Ran::of(&model.meta, &tc.arch, &search_opts, s),
         Err(SearchError::Device(e)) => {
             let b = Blocker::new(
                 Kind::Device,
@@ -534,6 +544,7 @@ fn search(
             stdout: String::new(),
             stderr: format!("Error: {msg}"),
             seconds: 0.0,
+            stopped: None,
         },
     };
     report.timings.run_s = ran.seconds;
@@ -542,7 +553,7 @@ fn search(
         report.timings.search_s = stats.search.seconds;
     }
     report.runner_log = parsed.log;
-    report.runner = parsed.raw;
+    report.runner = parsed.raw.or(ran.stopped);
     let violation = matches!(
         parsed.verdict,
         Verdict::Violated { .. }
@@ -578,7 +589,7 @@ fn simulate(
     if let Some(stop) = gpu_sim::liveness(opts, &model.meta) {
         return Err(stop);
     }
-    let sim = match Simulator::open(kernels) {
+    let sim = match Simulator::open(kernels, opts.device()) {
         Ok(s) => s,
         Err(e) => return sim_off_gpu(opts, report, e),
     };
@@ -669,8 +680,10 @@ fn simulate(
     )
 }
 
-/// The search's options from the check's flags, with the runner's defaults
-fn options(opts: &CheckOptions) -> Result<Options, Stop> {
+/// The search's options from the check's flags and the model's cfg. Without `--slots` or
+/// `--frontier` the plain search starts small and grows them; `--compact` and `--spill`
+/// keep the runner's fixed defaults
+fn options(opts: &CheckOptions, meta: &ModelMeta) -> Result<Options, Stop> {
     let spill = match &opts.spill {
         None => None,
         Some(s) => Some(SpillConfig {
@@ -689,9 +702,25 @@ fn options(opts: &CheckOptions) -> Result<Options, Stop> {
             },
         }),
     };
+    let grows = opts.compact.is_none();
+    let (slots, max_slots) = match opts.slots {
+        Some(s) => (s, s),
+        None if grows => (START_SLOTS, warpspec_cuda::search::MAX_SLOTS),
+        None => (DEFAULT_SLOTS, DEFAULT_SLOTS),
+    };
+    let (frontier, max_frontier) = match opts.frontier {
+        Some(f) => (f, f),
+        None if grows => (START_FRONTIER, MAX_FRONTIER),
+        None => (DEFAULT_FRONTIER, DEFAULT_FRONTIER),
+    };
     Ok(Options {
-        slots: opts.slots.unwrap_or(DEFAULT_SLOTS),
-        frontier: opts.frontier.unwrap_or(DEFAULT_FRONTIER),
+        device: opts.device(),
+        slots,
+        max_slots,
+        frontier,
+        max_frontier,
+        batch: warpspec_cuda::search::BATCH,
+        deadlock: gpu_sim::deadlock(opts, meta),
         compact: opts.compact,
         spill,
         threads: opts.threads.count(),
@@ -717,26 +746,35 @@ struct Ran {
     /// `Error: checker error: ...` when it stopped
     stderr: String,
     seconds: f64,
+    /// The report of a search that stopped, `{"extra": ...}`, so that `--json`'s `runner`
+    /// keeps how far its table and frontiers grew
+    stopped: Option<Value>,
 }
 
 impl Ran {
-    fn of(meta: &ModelMeta, tc: &GpuToolchain, o: &Options, s: Searched) -> Self {
+    fn of(meta: &ModelMeta, arch: &str, o: &Options, s: Searched) -> Self {
         let seconds = s.setup_s + s.seconds;
+        let mut extra = s.extra;
+        extra["device"] = json!(format!("{} ({arch})", s.device));
+        // the plain search reports the sizes its table and frontiers grew to
+        if extra.get("slots").is_none() {
+            extra["slots"] = json!(o.slots);
+        }
+        if extra.get("frontier").is_none() {
+            extra["frontier"] = json!(o.frontier);
+        }
+        extra["setup_s"] = json!(s.setup_s);
         if let Some(stop) = s.stop {
             return Self {
                 success: false,
                 stdout: String::new(),
                 stderr: format!("Error: {}", meta.stop_message(&stop)),
                 seconds,
+                stopped: Some(json!({ "extra": extra })),
             };
         }
         let t = s.totals;
         let secs = s.seconds.max(1e-9);
-        let mut extra = s.extra;
-        extra["device"] = json!(format!("{} ({})", s.device, tc.arch));
-        extra["slots"] = json!(o.slots);
-        extra["frontier"] = json!(o.frontier);
-        extra["setup_s"] = json!(s.setup_s);
         let summary = json!({
             "spec": meta.name, "mode": "gpu", "generated_model": true,
             "state_bytes": meta.words * 8, "init": meta.init_states(), "distinct": t.distinct,
@@ -750,6 +788,7 @@ impl Ran {
             stdout: summary.to_string(),
             stderr: String::new(),
             seconds,
+            stopped: None,
         }
     }
 }
@@ -781,6 +820,86 @@ mod tests {
             panic!("a check")
         };
         crate::check_options(*args, crate::cpu_backend::CpuBackendChoice::Auto)
+    }
+
+    fn meta(check_deadlock: bool) -> ModelMeta {
+        ModelMeta::parse(json!({
+            "name": "M", "words": 1, "init": [0], "init_generated": 1,
+            "check_deadlock": check_deadlock, "invariant_names": [],
+            "inv_eval_error": 1u32 << 31, "inv_overflow": 1u32 << 30, "liveness": null,
+            "symmetry": false,
+        }))
+        .expect("metadata")
+    }
+
+    /// A search that grew its table and then stopped on a full one keeps its growth in
+    /// `--json`'s `runner.extra`, beside the stop
+    #[test]
+    fn a_stopped_search_keeps_how_far_it_grew() {
+        let grows = json!([[1u64 << 22, 1u64 << 24, 1.5, false]]);
+        let searched = |stop| Searched {
+            totals: Default::default(),
+            stop,
+            device: "GPU".into(),
+            setup_s: 0.25,
+            seconds: 1.0,
+            extra: json!({ "slots": 1u64 << 24, "frontier": 1u64 << 20, "table_grows": grows }),
+        };
+        let o = options(&check(&[]), &meta(true)).expect("options");
+        let full = warpspec_cuda::Stop {
+            err: warpspec_cuda::search::ERR_TABLE_FULL,
+            inv: 0,
+        };
+        let ran = Ran::of(&meta(true), "sm_90", &o, searched(Some(full)));
+        assert!(!ran.success);
+        assert!(ran.stderr.contains("table"), "{}", ran.stderr);
+        let extra = &ran.stopped.expect("the stopped search's report")["extra"];
+        assert_eq!(extra["table_grows"], grows);
+        assert_eq!(extra["slots"], json!(1u64 << 24));
+        assert_eq!(extra["device"], json!("GPU (sm_90)"));
+
+        let ran = Ran::of(&meta(true), "sm_90", &o, searched(None));
+        assert!(ran.success && ran.stopped.is_none());
+        let summary: Value = serde_json::from_str(&ran.stdout).expect("a JSON summary");
+        assert_eq!(summary["extra"]["table_grows"], grows);
+    }
+
+    /// `--no-deadlock` reaches the GPU kernels as their runtime flag, the cfg's
+    /// CHECK_DEADLOCK otherwise, and `--gpu-device` picks the device
+    #[test]
+    fn search_options_carry_deadlock_and_the_device() {
+        let o = options(&check(&[]), &meta(true)).expect("options");
+        assert!(o.deadlock);
+        assert_eq!(o.device, 0);
+        let o = options(&check(&["--no-deadlock"]), &meta(true)).expect("options");
+        assert!(!o.deadlock);
+        let o = options(&check(&[]), &meta(false)).expect("options");
+        assert!(!o.deadlock);
+        let o = options(&check(&["--gpu-device", "3"]), &meta(true)).expect("options");
+        assert_eq!(o.device, 3);
+    }
+
+    /// Unsized, the plain search starts small and may grow to the largest table and
+    /// frontier; `--slots` and `--frontier` fix theirs, and `--compact` keeps the runner's
+    /// fixed sizes
+    #[test]
+    fn unsized_searches_grow_and_sized_ones_stay() {
+        let o = options(&check(&[]), &meta(true)).expect("options");
+        assert_eq!((o.slots, o.max_slots), (START_SLOTS, 1 << 32));
+        assert_eq!((o.frontier, o.max_frontier), (START_FRONTIER, MAX_FRONTIER));
+        let o = options(
+            &check(&["--slots", "2^20", "--frontier", "1000"]),
+            &meta(true),
+        )
+        .expect("options");
+        assert_eq!((o.slots, o.max_slots), (1 << 20, 1 << 20));
+        assert_eq!((o.frontier, o.max_frontier), (1000, 1000));
+        let o = options(&check(&["--compact", "2^20"]), &meta(true)).expect("options");
+        assert_eq!((o.slots, o.max_slots), (DEFAULT_SLOTS, DEFAULT_SLOTS));
+        assert_eq!(
+            (o.frontier, o.max_frontier),
+            (DEFAULT_FRONTIER, DEFAULT_FRONTIER)
+        );
     }
 
     /// Walks whose buffers do not fit on the GPU go to the CPU with a capacity blocker under

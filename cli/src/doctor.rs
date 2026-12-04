@@ -362,7 +362,7 @@ fn gpu(cache_root: Option<&Path>, hints: &mut Vec<String>) -> Gpu {
     #[cfg(not(target_os = "macos"))]
     {
         use crate::backend::NoGpu;
-        let (device, arch) = match crate::backend::probe_gpu() {
+        let (device, arch) = match crate::backend::probe_gpu(0) {
             Ok(found) => found,
             Err(NoGpu::Absent(b)) => return none(b.reason),
             Err(NoGpu::Unusable(b)) => {

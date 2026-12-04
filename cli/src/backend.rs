@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use warpspec_cuda::driver::{DeviceInfo, Driver, DriverError};
 use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
@@ -156,6 +157,9 @@ pub struct GpuSetup<'a> {
     pub progress: bool,
     /// A `--simulate` check, which cuda-oxide's runner has no kernels for
     pub simulate: bool,
+    /// `--gpu-device`: the CUDA device to check on, numbered as the driver numbers them
+    /// after CUDA_VISIBLE_DEVICES
+    pub device: usize,
 }
 
 impl Backend {
@@ -170,7 +174,9 @@ impl Backend {
         {
             // Metal compiles models itself, with no NVRTC to find or install. A Mac whose GPU
             // Metal cannot use, an Intel Mac's among them, has no GPU for warpspec at all
-            let _ = setup;
+            if setup.device != 0 {
+                return Err((Gpu::Metal, NoGpu::Unusable(metal_device(setup.device))));
+            }
             return crate::metal::detect()
                 .map(Self::Metal)
                 .map_err(|b| (Gpu::Metal, NoGpu::Absent(b)));
@@ -205,6 +211,17 @@ impl Backend {
             Self::Metal(_) => "metal",
         }
     }
+}
+
+/// The blocker of a `--gpu-device` other than 0 on Metal, which checks on the system's one
+/// GPU
+#[cfg_attr(not(all(feature = "metal", target_os = "macos")), allow(dead_code))]
+fn metal_device(device: usize) -> Blocker {
+    missing(
+        format!("--gpu-device {device}: Metal checks on the system's GPU, device 0"),
+        "drop --gpu-device, which picks among NVIDIA GPUs",
+    )
+    .about(SubjectKind::Flag, "--gpu-device")
 }
 
 /// Why this machine's GPU backend cannot run a check
@@ -303,10 +320,19 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, NoGpu> {
             }
             ("GPU not probed (WARPSPEC_ARCH)".to_string(), arch)
         }
-        None => probe_gpu()?,
+        None => probe_gpu(setup.device)?,
     };
 
     let build = match compiler {
+        // the per-spec runner opens CUDA device 0
+        Compiler::Oxide if setup.device != 0 => {
+            return Err(missing(
+                format!("--gpu-device {}: cuda-oxide's runner checks on CUDA device 0", setup.device),
+                "unset WARPSPEC_CUDA_BACKEND to write the kernels as PTX, which runs on any device, or set CUDA_VISIBLE_DEVICES to list this GPU first",
+            )
+            .about(SubjectKind::Flag, "--gpu-device")
+            .into());
+        }
         Compiler::Oxide => CudaBuild::Oxide(detect_oxide()?),
         Compiler::Ptx => CudaBuild::Ptx(DirectPtx::Chosen),
         Compiler::Default => CudaBuild::Ptx(DirectPtx::Default(NvrtcFallback {
@@ -417,40 +443,96 @@ fn detect_oxide() -> Result<Oxide, Blocker> {
     })
 }
 
-/// The GPU's PTX target, such as `sm_120`, from WARPSPEC_ARCH or nvidia-smi, when either
-/// names one
-pub fn gpu_arch() -> Option<String> {
+/// The PTX target of CUDA device `device`, such as `sm_120`, from WARPSPEC_ARCH or a probe of
+/// the GPU, when either names one
+pub fn gpu_arch(device: usize) -> Option<String> {
     std::env::var("WARPSPEC_ARCH")
         .ok()
         .filter(|v| !v.is_empty())
-        .or_else(|| probe_gpu().ok().map(|(_, arch)| arch))
+        .or_else(|| probe_gpu(device).ok().map(|(_, arch)| arch))
 }
 
-/// The GPU's name and PTX target, from nvidia-smi
-pub fn probe_gpu() -> Result<(String, String), NoGpu> {
-    let no_driver = || {
-        NoGpu::Absent(missing(
-            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
+/// The name and PTX target of CUDA device `device`: asked of the CUDA driver library, which
+/// numbers devices after CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER exactly as the search
+/// will, and costs no subprocess; from nvidia-smi only where the library does not load
+pub fn probe_gpu(device: usize) -> Result<(String, String), NoGpu> {
+    // neither probe can find a GPU without the kernel driver, which Linux shows under /proc
+    // and /dev, or WSL's GPU device; loading the library and nvidia-smi both took longer to
+    // fail than a small check takes
+    if cfg!(target_os = "linux") && driver_absent(Path::new("/")) {
+        return Err(NoGpu::Absent(missing(
+            "no NVIDIA GPU found (no NVIDIA kernel driver is loaded)",
             "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
-        ))
-    };
-    // nvidia-smi took longer to fail on a machine without the driver than a small check
-    // takes, and needs the kernel driver, which Linux shows under /proc and /dev, or WSL's
-    // GPU device
-    if cfg!(target_os = "linux") && driver_absent(Path::new("/")) && which("nvidia-smi").is_some() {
-        return Err(no_driver());
+        )));
     }
+    match Driver::load() {
+        Ok(driver) => match driver.devices() {
+            Ok(devices) => pick_device(&devices, device).map_err(NoGpu::from),
+            Err(e) => Err(NoGpu::Absent(driver_failed(&e))),
+        },
+        Err(_) => probe_smi(device),
+    }
+}
+
+/// Why a CUDA driver that loaded finds no GPU to check on: none visible, or a driver that
+/// fails, as one whose library and kernel module disagree does
+fn driver_failed(e: &DriverError) -> Blocker {
+    if e.is_no_device() {
+        missing(
+            "no NVIDIA GPU found (the CUDA driver sees none)",
+            "check that CUDA_VISIBLE_DEVICES leaves a GPU visible and `nvidia-smi` lists it",
+        )
+        .about(SubjectKind::Env, "CUDA_VISIBLE_DEVICES")
+    } else {
+        missing(
+            format!("the CUDA driver cannot list the GPUs: {e}"),
+            "check the NVIDIA driver: `nvidia-smi` should list the GPU, and its library should match the loaded kernel module",
+        )
+    }
+}
+
+/// Device `device` of the GPUs the CUDA driver lists, as its name and PTX target
+fn pick_device(devices: &[DeviceInfo], device: usize) -> Result<(String, String), Blocker> {
+    match devices.get(device) {
+        Some(d) => Ok((d.name.clone(), d.arch())),
+        None if devices.is_empty() => Err(missing(
+            "no NVIDIA GPU found (the CUDA driver lists none)",
+            "check that CUDA_VISIBLE_DEVICES leaves a GPU visible and `nvidia-smi` lists it",
+        )
+        .about(SubjectKind::Env, "CUDA_VISIBLE_DEVICES")),
+        None => Err(no_such_device(device, devices.len())),
+    }
+}
+
+/// The blocker of a `--gpu-device` past the `count` GPUs there are
+fn no_such_device(device: usize, count: usize) -> Blocker {
+    missing(
+        format!(
+            "--gpu-device {device}: the CUDA driver sees {count} GPU{}, numbered from 0",
+            if count == 1 { "" } else { "s" }
+        ),
+        "pass a --gpu-device below the number of GPUs, which CUDA_VISIBLE_DEVICES narrows and renumbers; `nvidia-smi -L` lists them",
+    )
+    .about(SubjectKind::Flag, "--gpu-device")
+}
+
+/// The name and PTX target of GPU `device` from nvidia-smi, for a machine whose CUDA driver
+/// library does not load
+fn probe_smi(device: usize) -> Result<(String, String), NoGpu> {
     let smi = crate::proc::output(
         Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
     );
     match smi {
         Ok(o) if o.status.success() => {
-            gpu_target(&String::from_utf8_lossy(&o.stdout)).map_err(NoGpu::Unusable)
+            gpu_target(&String::from_utf8_lossy(&o.stdout), device).map_err(NoGpu::Unusable)
         }
-        Ok(_) => Err(no_driver()),
+        Ok(_) => Err(NoGpu::Absent(missing(
+            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
+            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
+        ))),
         Err(_) => Err(NoGpu::Absent(missing(
-            "no NVIDIA GPU found (nvidia-smi is not installed)",
-            "install the NVIDIA driver, which provides nvidia-smi",
+            "no NVIDIA GPU found (neither the CUDA driver library nor nvidia-smi is installed)",
+            "install the NVIDIA driver, which provides both, or set WARPSPEC_LIBCUDA to the library's path",
         ))),
     }
 }
@@ -471,10 +553,11 @@ fn driver_absent(root: &Path) -> bool {
     .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
 }
 
-/// The device and PTX target from nvidia-smi's `name, compute_cap` rows. The runner uses
-/// CUDA device 0, whose nvidia-smi row depends on CUDA_VISIBLE_DEVICES and
-/// CUDA_DEVICE_ORDER, so GPUs of different architectures need WARPSPEC_ARCH
-fn gpu_target(rows: &str) -> Result<(String, String), Blocker> {
+/// GPU `device`'s name and PTX target from nvidia-smi's `name, compute_cap` rows. nvidia-smi
+/// numbers every GPU, ignoring CUDA_VISIBLE_DEVICES, so a row is CUDA device `device` only
+/// when all are alike or nothing hides any: GPUs of different architectures need
+/// WARPSPEC_ARCH here
+fn gpu_target(rows: &str, device: usize) -> Result<(String, String), Blocker> {
     let gpus = rows
         .lines()
         .map(str::trim)
@@ -495,21 +578,24 @@ fn gpu_target(rows: &str) -> Result<(String, String), Blocker> {
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let Some((device, arch)) = gpus.first().cloned() else {
+    if gpus.is_empty() {
         return Err(missing(
             "no NVIDIA GPU found (nvidia-smi lists none)",
             "check that CUDA_VISIBLE_DEVICES leaves a GPU visible and `nvidia-smi` lists it",
         ));
+    }
+    let Some((name, arch)) = gpus.get(device).cloned() else {
+        return Err(no_such_device(device, gpus.len()));
     };
     if let Some((_, other)) = gpus.iter().find(|(_, a)| *a != arch) {
         return Err(missing(
             format!("GPUs of different architectures ({arch}, {other})"),
-            "set WARPSPEC_ARCH to the architecture of CUDA device 0, such as sm_120",
+            "set WARPSPEC_ARCH to the architecture of the GPU --gpu-device picks, such as sm_120, or install the driver's CUDA library, which tells them apart",
         )
         .about(SubjectKind::Env, "WARPSPEC_ARCH"));
     }
 
-    Ok((device, arch))
+    Ok((name, arch))
 }
 
 /// The `CARGO_HOME` scripts/install-oxide.sh installs cargo-oxide into, when its stamp
@@ -571,15 +657,95 @@ mod tests {
 
     #[test]
     fn gpu_target_needs_one_architecture() {
+        let alike = "NVIDIA GeForce RTX 5090, 12.0\nNVIDIA GeForce RTX 5090, 12.0\n";
         assert_eq!(
-            gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA GeForce RTX 5090, 12.0\n"),
+            gpu_target(alike, 1),
             Ok(("NVIDIA GeForce RTX 5090".to_string(), "sm_120".to_string()))
         );
-        let mixed = gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA A100-SXM4-80GB, 8.0\n")
-            .expect_err("mixed architectures are ambiguous");
+        let past = gpu_target(alike, 2).expect_err("two GPUs");
+        assert!(past.reason.contains("sees 2 GPUs"), "{past}");
+        assert_eq!(
+            past.subject.as_ref().map(|s| s.name.as_str()),
+            Some("--gpu-device")
+        );
+        let mixed = gpu_target(
+            "NVIDIA GeForce RTX 5090, 12.0\nNVIDIA A100-SXM4-80GB, 8.0\n",
+            0,
+        )
+        .expect_err("mixed architectures are ambiguous");
         assert!(mixed.reason.contains("sm_120, sm_80"), "{mixed}");
         assert!(mixed.hint.contains("WARPSPEC_ARCH"), "{mixed}");
-        assert!(gpu_target("").is_err());
+        assert!(gpu_target("", 0).is_err());
+    }
+
+    fn gpu(ordinal: usize, name: &str, cc: (i32, i32)) -> DeviceInfo {
+        DeviceInfo {
+            ordinal,
+            name: name.into(),
+            cc,
+            multiprocessors: 170,
+            total_mem: 32 << 30,
+        }
+    }
+
+    /// The driver's own list tells a mixed workstation's GPUs apart, so each device gets
+    /// its architecture where nvidia-smi's rows could not
+    #[test]
+    fn the_driver_picks_each_device_of_a_mixed_workstation() {
+        let gpus = [
+            gpu(0, "NVIDIA GeForce RTX 5090", (12, 0)),
+            gpu(1, "NVIDIA A100-SXM4-80GB", (8, 0)),
+        ];
+        assert_eq!(
+            pick_device(&gpus, 0),
+            Ok(("NVIDIA GeForce RTX 5090".to_string(), "sm_120".to_string()))
+        );
+        assert_eq!(
+            pick_device(&gpus, 1),
+            Ok(("NVIDIA A100-SXM4-80GB".to_string(), "sm_80".to_string()))
+        );
+        let past = pick_device(&gpus, 2).expect_err("two GPUs");
+        assert_eq!(past.kind, Kind::Device);
+        assert!(past.reason.contains("--gpu-device 2"), "{past}");
+        assert!(past.reason.contains("sees 2 GPUs"), "{past}");
+        assert!(past.hint.contains("CUDA_VISIBLE_DEVICES"), "{past}");
+        let one = pick_device(&gpus[..1], 3).expect_err("one GPU");
+        assert!(one.reason.contains("sees 1 GPU,"), "{one}");
+        let none = pick_device(&[], 0).expect_err("no GPU");
+        assert_eq!(
+            none.subject.as_ref().map(|s| s.name.as_str()),
+            Some("CUDA_VISIBLE_DEVICES")
+        );
+    }
+
+    /// cuInit's CUDA_ERROR_NO_DEVICE is a machine with no visible GPU; any other failure
+    /// names the driver's error
+    #[test]
+    fn driver_failures_say_whether_any_gpu_is_visible() {
+        let call = |code, name: &str| DriverError::Call {
+            call: "cuInit",
+            code,
+            name: name.into(),
+            text: "text".into(),
+        };
+        let none = driver_failed(&call(100, "CUDA_ERROR_NO_DEVICE"));
+        assert!(none.reason.contains("sees none"), "{none}");
+        let broken = driver_failed(&call(803, "CUDA_ERROR_SYSTEM_DRIVER_MISMATCH"));
+        assert!(
+            broken.reason.contains("CUDA_ERROR_SYSTEM_DRIVER_MISMATCH"),
+            "{broken}"
+        );
+        assert!(broken.subject.is_none());
+    }
+
+    #[test]
+    fn metal_checks_on_device_zero_only() {
+        let b = metal_device(1);
+        assert_eq!(b.kind, Kind::Device);
+        assert_eq!(
+            b.subject.as_ref().map(|s| s.name.as_str()),
+            Some("--gpu-device")
+        );
     }
 
     /// A simulation under WARPSPEC_CUDA_BACKEND=oxide or ptx is a mode blocker that points at

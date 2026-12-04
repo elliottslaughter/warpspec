@@ -75,6 +75,14 @@ pub fn parse_slots(s: &str) -> Result<u64, String> {
     Ok(n)
 }
 
+/// `--gpu-device`'s CUDA device number: 0, 1, ..., as the driver numbers the GPUs after
+/// CUDA_VISIBLE_DEVICES; whether the machine has that many is the probe's to say
+pub fn parse_gpu_device(s: &str) -> Result<usize, String> {
+    s.parse::<u16>()
+        .map(usize::from)
+        .map_err(|_| format!("expected a CUDA device number such as 0 or 1, not {s:?}"))
+}
+
 /// `--dfid`'s bound: the most states a behavior may have, at least 1. TLC's `-dfid 0` checks
 /// the initial states as `-dfid 1` does, so 0 is refused rather than given a meaning of its own
 pub fn parse_depth(s: &str) -> Result<NonZeroU32, String> {
@@ -127,6 +135,8 @@ pub struct CheckOptions {
     pub compact: Option<u64>,
     /// GPU frontier buffer capacity in states; the runner's default when `None`
     pub frontier: Option<u64>,
+    /// `--gpu-device`, kept apart from device 0 so that a hint can name the flag it was given
+    pub gpu_device: Option<usize>,
     /// `--spill`, which needs `compact`
     pub spill: Option<runner::Spill>,
     /// `--checkpoint` and `--recover`, which run on the CPU
@@ -151,6 +161,13 @@ pub struct CheckOptions {
     pub diagnostics: runner::Diagnostics,
     /// `--diff-trace` and `--dump-trace-json`/`--dump-trace-tla`
     pub trace_output: crate::trace_dump::TraceOutput,
+}
+
+impl CheckOptions {
+    /// The CUDA device the check runs on: `--gpu-device`, or 0
+    pub fn device(&self) -> usize {
+        self.gpu_device.unwrap_or(0)
+    }
 }
 
 /// The spec and cfg, absolute and checked to exist
@@ -469,6 +486,7 @@ pub(crate) fn prepare(
         ),
         progress: opts.progress,
         simulate: opts.simulate.is_some(),
+        device: opts.device(),
     };
     let backend = match Backend::resolve(choice, setup) {
         Ok(b) => b,
@@ -481,7 +499,6 @@ pub(crate) fn prepare(
             Backend::Cpu
         }
     };
-    let backend = eligibility::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
         let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();

@@ -30,6 +30,7 @@ type CuDevicePtr = u64;
 
 const CUDA_SUCCESS: CuResult = 0;
 const CUDA_ERROR_OUT_OF_MEMORY: CuResult = 2;
+const CUDA_ERROR_NO_DEVICE: CuResult = 100;
 // CUdevice_attribute values from cuda.h
 const ATTR_MULTIPROCESSOR_COUNT: c_int = 16;
 const ATTR_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
@@ -123,6 +124,18 @@ impl DriverError {
             }
         )
     }
+
+    /// Whether the driver sees no CUDA device at all, as `cuInit` reports on a machine whose
+    /// GPUs are hidden or absent
+    pub fn is_no_device(&self) -> bool {
+        matches!(
+            self,
+            Self::Call {
+                code: CUDA_ERROR_NO_DEVICE,
+                ..
+            }
+        )
+    }
 }
 
 /// The library names to try: an explicit WARPSPEC_LIBCUDA alone, else the driver's names on
@@ -162,6 +175,7 @@ type MemAllocFn = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult
 type MemFreeFn = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
 type MemcpyHtoDFn = unsafe extern "system" fn(CuDevicePtr, *const c_void, usize) -> CuResult;
 type MemcpyDtoHFn = unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize) -> CuResult;
+type MemcpyDtoDFn = unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize) -> CuResult;
 type MemsetD8Fn = unsafe extern "system" fn(CuDevicePtr, u8, usize) -> CuResult;
 type LaunchKernelFn = unsafe extern "system" fn(
     CuFunction,
@@ -199,6 +213,7 @@ struct Api {
     mem_free: MemFreeFn,
     memcpy_htod: MemcpyHtoDFn,
     memcpy_dtoh: MemcpyDtoHFn,
+    memcpy_dtod: MemcpyDtoDFn,
     memset_d8: MemsetD8Fn,
     launch_kernel: LaunchKernelFn,
     get_error_name: ErrorTextFn,
@@ -244,6 +259,7 @@ impl Api {
             mem_free: sym!("cuMemFree_v2"),
             memcpy_htod: sym!("cuMemcpyHtoD_v2"),
             memcpy_dtoh: sym!("cuMemcpyDtoH_v2"),
+            memcpy_dtod: sym!("cuMemcpyDtoD_v2"),
             memset_d8: sym!("cuMemsetD8_v2"),
             launch_kernel: sym!("cuLaunchKernel"),
             get_error_name: sym!("cuGetErrorName"),
@@ -348,8 +364,18 @@ impl Driver {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    /// Device `ordinal` with its primary context retained and current on this thread
-    pub fn device(&self, ordinal: usize) -> Result<Device, DriverError> {
+    /// What the driver reports of device `ordinal`, which CUDA_VISIBLE_DEVICES and
+    /// CUDA_DEVICE_ORDER number, without creating a context on it
+    pub fn info(&self, ordinal: usize) -> Result<DeviceInfo, DriverError> {
+        self.info_of(ordinal).map(|(info, _)| info)
+    }
+
+    /// [`Driver::info`] for every device the driver sees, in ordinal order
+    pub fn devices(&self) -> Result<Vec<DeviceInfo>, DriverError> {
+        (0..self.device_count()?).map(|i| self.info(i)).collect()
+    }
+
+    fn info_of(&self, ordinal: usize) -> Result<(DeviceInfo, CuDevice), DriverError> {
         let count = self.device_count()?;
         if ordinal >= count {
             return Err(DriverError::NoDevice { ordinal, count });
@@ -388,7 +414,20 @@ impl Driver {
         api.check("cuDeviceTotalMem_v2", unsafe {
             (api.device_total_mem)(&mut total_mem, dev)
         })?;
+        let info = DeviceInfo {
+            ordinal,
+            name,
+            cc,
+            multiprocessors,
+            total_mem,
+        };
+        Ok((info, dev))
+    }
 
+    /// Device `ordinal` with its primary context retained and current on this thread
+    pub fn device(&self, ordinal: usize) -> Result<Device, DriverError> {
+        let (info, dev) = self.info_of(ordinal)?;
+        let api = &self.api;
         let mut ctx: CuContext = std::ptr::null_mut();
         // SAFETY: ctx is a valid out pointer; the retain is released when DeviceCtx drops
         api.check("cuDevicePrimaryCtxRetain", unsafe {
@@ -400,14 +439,29 @@ impl Driver {
             ctx,
         });
         ctx.bind()?;
-        Ok(Device {
-            ctx,
-            ordinal,
-            name,
-            cc,
-            multiprocessors,
-            total_mem,
-        })
+        Ok(Device { ctx, info })
+    }
+}
+
+/// A device as the driver describes it, read with no context on it
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// The ordinal the driver numbers it by, after CUDA_VISIBLE_DEVICES
+    pub ordinal: usize,
+    /// The marketing name, such as `NVIDIA GeForce RTX 5090`
+    pub name: String,
+    /// The compute capability, major and minor
+    pub cc: (i32, i32),
+    /// Streaming multiprocessors
+    pub multiprocessors: i32,
+    /// Device memory in bytes
+    pub total_mem: usize,
+}
+
+impl DeviceInfo {
+    /// The real architecture of the compute capability, such as `sm_120`
+    pub fn arch(&self) -> String {
+        format!("sm_{}{}", self.cc.0, self.cc.1)
     }
 }
 
@@ -444,18 +498,14 @@ impl Drop for DeviceCtx {
 /// A CUDA device with its primary context
 pub struct Device {
     ctx: Rc<DeviceCtx>,
-    ordinal: usize,
-    name: String,
-    cc: (i32, i32),
-    multiprocessors: i32,
-    total_mem: usize,
+    info: DeviceInfo,
 }
 
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
-            .field("ordinal", &self.ordinal)
-            .field("name", &self.name)
+            .field("ordinal", &self.info.ordinal)
+            .field("name", &self.info.name)
             .field("arch", &self.arch())
             .finish()
     }
@@ -772,6 +822,27 @@ impl Buffer {
         Ok(out)
     }
 
+    /// Copies `src`'s first `words` words to the start of this buffer, on the device and in
+    /// stream order with the kernels around it
+    pub fn copy_from(&mut self, src: &Buffer, words: usize) -> Result<(), DriverError> {
+        src.range("Buffer::copy_from", 0, words)?;
+        self.range("Buffer::copy_from", 0, words)?;
+        if !Rc::ptr_eq(&src.ctx, &self.ctx) {
+            return Err(DriverError::Invalid {
+                call: "Buffer::copy_from",
+                why: "the source is a buffer of another device handle".into(),
+            });
+        }
+        if words == 0 {
+            return Ok(());
+        }
+        self.ctx.bind()?;
+        // SAFETY: both ranges lie inside their allocations, in this context
+        self.ctx.call("cuMemcpyDtoD_v2", unsafe {
+            (self.ctx.api.memcpy_dtod)(self.ptr, src.ptr, words * 8)
+        })
+    }
+
     /// Sets every word to zero
     pub fn zero(&mut self) -> Result<(), DriverError> {
         if self.words == 0 {
@@ -797,32 +868,32 @@ pub enum Arg<'a> {
 impl Device {
     /// The ordinal the device was opened with
     pub fn ordinal(&self) -> usize {
-        self.ordinal
+        self.info.ordinal
     }
 
     /// The device's marketing name, such as `NVIDIA GeForce RTX 5090`
     pub fn name(&self) -> &str {
-        &self.name
+        &self.info.name
     }
 
     /// The compute capability, major and minor
     pub fn compute_capability(&self) -> (i32, i32) {
-        self.cc
+        self.info.cc
     }
 
     /// The real architecture NVRTC targets for this device, such as `sm_120`
     pub fn arch(&self) -> String {
-        format!("sm_{}{}", self.cc.0, self.cc.1)
+        self.info.arch()
     }
 
     /// The number of streaming multiprocessors
     pub fn multiprocessors(&self) -> i32 {
-        self.multiprocessors
+        self.info.multiprocessors
     }
 
     /// The device's memory in bytes
     pub fn total_mem(&self) -> usize {
-        self.total_mem
+        self.info.total_mem
     }
 
     /// The free and total device memory in bytes now

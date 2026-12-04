@@ -83,7 +83,7 @@ fn simulator_of(nvrtc: &Nvrtc, model: Model) -> Option<(Model, Simulator)> {
     };
     let kernels = compile_program(nvrtc, &model, Program::Simulate, &arch, None)
         .unwrap_or_else(|e| panic!("{e}"));
-    match Simulator::open(&kernels) {
+    match Simulator::open(&kernels, 0) {
         Ok(s) => Some((model, s)),
         Err(SearchError::Device(e)) => {
             eprintln!("skipped: {e}");

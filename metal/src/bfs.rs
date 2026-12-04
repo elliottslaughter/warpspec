@@ -124,12 +124,13 @@ pub(crate) struct Args {
     pub n: u64,
     pub next_cap: u64,
     pub k: u32,
-    pub pad: u32,
+    /// Nonzero when a state with no successor is a deadlock: the model's `check_deadlock`
+    pub deadlock: u32,
 }
 
 impl Args {
     pub(crate) fn bytes(&self) -> &[u8] {
-        // SAFETY: Args is repr(C) plain data with no padding bytes beyond `pad`
+        // SAFETY: Args is repr(C) plain data with no padding bytes
         unsafe { std::slice::from_raw_parts((self as *const Self).cast(), size_of::<Self>()) }
     }
 }
@@ -285,7 +286,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
             n: n_init,
             next_cap: opts.frontier,
             k,
-            pad: 0,
+            deadlock: u32::from(model.meta.check_deadlock),
         };
         let step_args = StepArgs {
             grow_at: if k < opts.max_slots_log2 {

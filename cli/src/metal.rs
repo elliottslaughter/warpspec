@@ -1093,6 +1093,9 @@ pub fn stage(
     }
     let (mut model, layout) = load(msl)?;
     model.pipeline_cache = pipelines;
+    // the kernels take deadlock at run time, so --no-deadlock turns the cfg's check off in
+    // the model the searches, the walks and the tracer all read it from
+    model.meta.check_deadlock = gpu_sim::deadlock(opts, &model.meta);
     if let Some(plan) = &opts.simulate {
         return simulate(opts, plan, &model, &layout, report);
     }

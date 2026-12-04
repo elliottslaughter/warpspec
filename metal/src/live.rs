@@ -194,6 +194,8 @@ struct RecArgs {
     cap_states: u32,
     cap_edges: u32,
     n_action: u32,
+    /// Nonzero when a state with no successor is a deadlock: the model's `check_deadlock`
+    deadlock: u32,
 }
 
 /// msl/live.metal's `ProdArgs`
@@ -779,6 +781,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
             cap_states: cap_states as u32,
             cap_edges: opts.edges as u32,
             n_action: act.len() as u32,
+            deadlock: u32::from(model.meta.check_deadlock),
         },
         prod: prod.try_into().map_err(|_| eyre!("seven product arrays"))?,
         pctl: gpu.buffer(P_WORDS * 4, "liveness product control")?,

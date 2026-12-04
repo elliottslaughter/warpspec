@@ -15,7 +15,7 @@ use warpspec_lir::ir::{Int, Module};
 
 use crate::Target;
 use crate::isa::{Body, Class, Function, Inst, It, Kind, Module as Ptx, Reg, Src};
-use crate::kernels::{ERR_DEADLOCK, ERR_INVARIANT};
+use crate::kernels::{ERR_DEADLOCK, ERR_INVARIANT, ERR_TABLE_FULL, abi};
 use crate::lower::{DataSet, ModuleCx, Val, reg_bits, translate};
 use crate::test_support::{Machine, Stop};
 use crate::wide;
@@ -233,7 +233,7 @@ fn interp_outcome(m: &Module, it: &Interp, s: &[u64]) -> Outcome {
     }
 }
 
-fn ptx_outcome(p: &Ptx, w: u64, s: &[u64]) -> Outcome {
+fn ptx_outcome(p: &Ptx, w: u64, flags: u64, s: &[u64]) -> Outcome {
     let emitted = RefCell::new(Vec::new());
     let mut mc = Machine::new(p);
     mc.hook(
@@ -256,7 +256,7 @@ fn ptx_outcome(p: &Ptx, w: u64, s: &[u64]) -> Outcome {
     );
     let ran = sim(mc.launch(
         "ws_expand",
-        &[cur, 1, next, next_len, 0, table, 1, stats],
+        &[cur, 1, next, next_len, 0, table, 1, stats, 0, flags],
         1,
     ));
     let successors = ran.map(|()| {
@@ -280,7 +280,12 @@ fn entry_points_match_the_interpreter() {
         for s in sample(&m, &it, 60) {
             let (want, got) = (
                 interp_outcome(&m, &it, &s),
-                ptx_outcome(&p, m.meta.words, &s),
+                ptx_outcome(
+                    &p,
+                    m.meta.words,
+                    u64::from(m.meta.check_deadlock) * abi::FLAG_DEADLOCK,
+                    &s,
+                ),
             );
             checked += 1;
             if want != got {
@@ -301,7 +306,7 @@ type Level = ([u64; 5], Vec<u64>);
 /// A search as the kernels run it, on the interpreter: the level table and its counters as
 /// the expand kernel keeps them, level by level, until a level reports an error, a panic stops
 /// it (`None`), the frontier empties or `limit` states are found
-fn interp_search(m: &Module, it: &Interp, limit: u64) -> Vec<Option<Level>> {
+fn interp_search(m: &Module, it: &Interp, limit: u64, deadlock: bool) -> Vec<Option<Level>> {
     let w = m.meta.words as usize;
     let mut table = HashSet::new();
     let mut st = [0u64; 5];
@@ -349,7 +354,7 @@ fn interp_search(m: &Module, it: &Interp, limit: u64) -> Vec<Option<Level>> {
             if rec.overflow {
                 st[3] |= ERR_ENCODING;
             }
-            if scalar(&n) == 0 && m.meta.check_deadlock {
+            if scalar(&n) == 0 && deadlock {
                 st[3] |= ERR_DEADLOCK;
             }
             for t in rec.emitted {
@@ -375,8 +380,9 @@ fn interp_search(m: &Module, it: &Interp, limit: u64) -> Vec<Option<Level>> {
     }
 }
 
-/// The same search through the PTX kernels on the simulator
-fn ptx_search(m: &Module, p: &Ptx, limit: u64) -> Vec<Option<Level>> {
+/// The same search through the PTX kernels on the simulator, each level on at most
+/// `threads` threads, which then loop over the level grid-stride
+fn ptx_search(m: &Module, p: &Ptx, limit: u64, flags: u64, threads: u64) -> Vec<Option<Level>> {
     let w = m.meta.words;
     let (frontier, slots) = (4 * limit, 8 * limit);
     let mut mc = Machine::new(p);
@@ -392,8 +398,10 @@ fn ptx_search(m: &Module, p: &Ptx, limit: u64) -> Vec<Option<Level>> {
         mc.mem.zero(next_len, 1);
         let ran = mc.launch(
             kernel,
-            &[cur, n, next, next_len, frontier, table, slots, stats],
-            n,
+            &[
+                cur, n, next, next_len, frontier, table, slots, stats, 0, flags,
+            ],
+            n.min(threads).max(1),
         );
         if sim(ran).is_none() {
             levels.push(None);
@@ -428,7 +436,9 @@ fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>
     let init = &m.meta.init;
     let n_init = init.len() as u64 / w;
     mc.mem.write_words(cur, init);
-    let level = [cur, n_init, cand, cand_len, frontier, table, slots, stats];
+    let level = [
+        cur, n_init, cand, cand_len, frontier, table, slots, stats, 0, 0,
+    ];
     sim(mc.launch("ws_seed", &level, n_init)).expect("the seed runs");
     let mut levels = Vec::new();
     loop {
@@ -453,7 +463,9 @@ fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>
         mc.mem.zero(table, slots);
         mc.mem.zero(cand_len, 1);
         mc.mem.write_words(cur, &states);
-        let level = [cur, n_next, cand, cand_len, frontier, table, slots, stats];
+        let level = [
+            cur, n_next, cand, cand_len, frontier, table, slots, stats, 0, 0,
+        ];
         sim(mc.launch("ws_expand", &level, n_next)).expect("the expand runs");
     }
 }
@@ -466,8 +478,9 @@ fn searches_match_the_interpreter() {
     for (name, m) in models() {
         let it = Interp::new(&m).expect("an interpreter");
         let p = ptx(&m);
-        let want = interp_search(&m, &it, LIMIT);
-        let got = ptx_search(&m, &p, LIMIT);
+        let dl = m.meta.check_deadlock;
+        let want = interp_search(&m, &it, LIMIT, dl);
+        let got = ptx_search(&m, &p, LIMIT, u64::from(dl) * abi::FLAG_DEADLOCK, u64::MAX);
         if want != got {
             let at = want.iter().zip(&got).position(|(a, b)| a != b);
             failed.push(format!(
@@ -500,6 +513,260 @@ fn searches_match_the_interpreter() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert!(compared >= 30, "{compared} models");
+}
+
+/// The totals of a finished search: stats words, depth and widest level
+type Totals = ([u64; 5], u64, u64);
+
+/// What the level-by-level search found, when it ran to its end clean before `limit`
+fn finished_clean(levels: &[Option<Level>], w: u64, limit: u64) -> Option<Totals> {
+    let mut depth = 0;
+    let mut widest = 0;
+    for l in levels {
+        let (st, next) = l.as_ref()?;
+        if st[3] != 0 {
+            return None;
+        }
+        let n = next.len() as u64 / w;
+        if n > 0 {
+            depth += 1;
+            widest = widest.max(n);
+        }
+    }
+    let (st, next) = levels.last()?.as_ref()?;
+    (next.is_empty() && st[2] < limit).then_some((*st, depth, widest))
+}
+
+/// The batched search as warpspec-cuda's host drives it, on the simulator: levels queued
+/// `batch` at a time, each an expand that reads its size from the control words and a
+/// `ws_step`, every expand on 3 threads; between batches a table that paused the search (at
+/// `grow_at(slots)` states) or filled mid-level doubles through `ws_rehash`, and a filled
+/// level runs again from its snapshot. The totals and how many times the table grew
+fn ptx_batched_search(
+    m: &Module,
+    p: &Ptx,
+    limit: u64,
+    start_slots: u64,
+    grow_at: impl Fn(u64) -> u64,
+) -> (Totals, u32) {
+    const BATCH: u64 = 4;
+    let w = m.meta.words;
+    let frontier = 4 * limit;
+    let mut mc = Machine::new(p);
+    let front = [mc.mem.buffer(frontier * w), mc.mem.buffer(frontier * w)];
+    let (next_len, stats) = (mc.mem.buffer(1), mc.mem.buffer(5));
+    let ctl = mc.mem.buffer(abi::CTL_WORDS as u64);
+    let mut slots = start_slots;
+    let mut table = mc.mem.buffer(slots);
+    let init = &m.meta.init;
+    let n_init = init.len() as u64 / w;
+    mc.mem.write_words(front[0], init);
+    let mut level = 0u64;
+    let mut grows = 0;
+    loop {
+        for _ in 0..BATCH {
+            let (cur, next) = (
+                front[(level % 2) as usize],
+                front[((level + 1) % 2) as usize],
+            );
+            let (kernel, n, c, threads) = if level == 0 {
+                ("ws_seed", n_init, 0, n_init)
+            } else {
+                ("ws_expand", 0, ctl, 3)
+            };
+            let args = [cur, n, next, next_len, frontier, table, slots, stats, c, 0];
+            sim(mc.launch(kernel, &args, threads)).expect("the level runs");
+            let step = [next_len, stats, ctl, grow_at(slots), u64::MAX];
+            sim(mc.launch("ws_step", &step, 1)).expect("the step runs");
+            level += 1;
+        }
+        let c = mc.mem.words(ctl, abi::CTL_WORDS as u64);
+        if c[abi::CTL_STOPPED] == 0 {
+            continue;
+        }
+        let st = mc.mem.words(stats, 5);
+        let paused = c[abi::CTL_STOPPED] == abi::STOP_PAUSE;
+        let refill = st[3] == ERR_TABLE_FULL;
+        if !(paused || refill) {
+            assert_eq!(st[3], 0, "a clean search stopped on an error");
+            let st: [u64; 5] = st.try_into().expect("5 words");
+            return ((st, c[abi::CTL_DEPTH], c[abi::CTL_WIDEST]), grows);
+        }
+        let grown = mc.mem.buffer(2 * slots);
+        let moved = mc.mem.buffer(4);
+        let args = [table, slots, grown, 2 * slots, moved];
+        sim(mc.launch("ws_rehash", &args, 5)).expect("the rehash runs");
+        assert_eq!(mc.mem.words(moved, 4), [st[2], 0, 0, 0], "the rehash");
+        (table, slots) = (grown, 2 * slots);
+        grows += 1;
+        if refill {
+            let snap = &c[abi::CTL_SNAP..abi::CTL_SNAP + 2];
+            mc.mem.write_words(stats, snap);
+            mc.mem.write_words(stats + 24, &[0]);
+        }
+        mc.mem.write_words(ctl + 8 * abi::CTL_STOPPED as u64, &[0]);
+        level = c[abi::CTL_DEPTH];
+    }
+}
+
+/// Levels queued with no host round trip, sized by `ws_step`, find what the level-by-level
+/// search finds, with a table that grows from 4 slots both before a level, once half full,
+/// and after a level that filled it, which then runs again
+#[test]
+fn batched_searches_grow_the_table_and_match_the_interpreter() {
+    const LIMIT: u64 = 300;
+    let mut compared = 0;
+    for (name, m) in models() {
+        let it = Interp::new(&m).expect("an interpreter");
+        let Some(want) = finished_clean(&interp_search(&m, &it, LIMIT, false), m.meta.words, LIMIT)
+        else {
+            continue;
+        };
+        let p = ptx(&m);
+        let (got, grows) = ptx_batched_search(&m, &p, LIMIT, 4, |slots| slots / 2);
+        assert_eq!(got, want, "{name}: paused growth");
+        assert!(want.0[2] <= 2 || grows > 0, "{name}: the table never grew");
+        let (got, _) = ptx_batched_search(&m, &p, LIMIT, 4, |_| u64::MAX);
+        assert_eq!(got, want, "{name}: refilled levels");
+        compared += 1;
+    }
+    assert!(compared >= 10, "{compared} models");
+}
+
+/// `p_flags` decides deadlock at run time, the same kernels reporting one with
+/// FLAG_DEADLOCK and none without it, and an expand on fewer threads than its level covers
+/// every state grid-stride
+#[test]
+fn deadlock_is_a_runtime_flag_and_levels_loop_grid_stride() {
+    // the frontier, 4 * LIMIT states, holds every model's Init
+    const LIMIT: u64 = 300;
+    let (mut dead, mut compared) = (0, 0);
+    for (name, m) in models() {
+        let it = Interp::new(&m).expect("an interpreter");
+        let p = ptx(&m);
+        for deadlock in [false, true] {
+            let want = interp_search(&m, &it, LIMIT, deadlock);
+            let flags = if deadlock { abi::FLAG_DEADLOCK } else { 0 };
+            // three threads take a level's states in another order than one at a time, and
+            // under SYMMETRY the order picks which member of an orbit a level keeps
+            let sorted = |ls: Vec<Option<Level>>| {
+                let w = m.meta.words as usize;
+                ls.into_iter()
+                    .map(|l| {
+                        l.map(|(st, next)| {
+                            if m.meta.symmetry {
+                                return (st, vec![next.len() as u64]);
+                            }
+                            let mut states: Vec<&[u64]> = next.chunks(w).collect();
+                            states.sort_unstable();
+                            (st, states.concat())
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (got, exp) = (
+                sorted(ptx_search(&m, &p, LIMIT, flags, 3)),
+                sorted(want.clone()),
+            );
+            let at = got.iter().zip(&exp).position(|(a, b)| a != b);
+            assert!(
+                got == exp,
+                "{name}: deadlock {deadlock}: {} vs {} levels, first difference at {at:?}: {:?} vs {:?}",
+                got.len(),
+                exp.len(),
+                at.map(|i| got[i].as_ref().map(|l| l.0)),
+                at.map(|i| exp[i].as_ref().map(|l| l.0)),
+            );
+            let last = want.last().and_then(|l| l.as_ref()).map(|(st, _)| st[3]);
+            if deadlock && last.is_some_and(|e| e & ERR_DEADLOCK != 0) {
+                dead += 1;
+                let off = interp_search(&m, &it, LIMIT, false);
+                assert!(
+                    off.iter()
+                        .flatten()
+                        .all(|(st, _)| st[3] & ERR_DEADLOCK == 0),
+                    "{name}: a deadlock without the flag"
+                );
+            }
+        }
+        compared += 1;
+    }
+    assert!(dead >= 1, "no model deadlocks");
+    assert!(compared >= 30, "{compared} models");
+}
+
+/// The emitted PTX names `%nctaid.x` for the grid-stride loops and never the cfg's
+/// CHECK_DEADLOCK, which the kernels take at run time
+#[test]
+fn level_kernels_take_their_size_and_deadlock_at_run_time() {
+    let (_, m) = models()
+        .into_iter()
+        .find(|(n, _)| n == "kvs_small")
+        .expect("kvs_small");
+    let text = crate::emit(&m, Target::parse("sm_80").expect("sm_80")).expect("PTX");
+    for k in ["ws_seed", "ws_expand", "ws_step", "ws_rehash"] {
+        assert!(text.contains(&format!(".entry {k}(")), "{k}");
+    }
+    assert!(text.contains("%nctaid.x"));
+    assert!(text.contains("p_flags") && text.contains("p_ctl"));
+}
+
+/// A warp with no state of its level leaves before the warp reduction and the stats atomics:
+/// the levels a batch queues after the search stopped, and the warps past a narrow level,
+/// touch nothing. The simulator's threads are each lane 0 of their own block, so thread t
+/// stands for a warp whose first index is t
+#[test]
+fn idle_warps_skip_the_stats_atomics() {
+    let (_, m) = models()
+        .into_iter()
+        .find(|(n, _)| n == "kvs_small")
+        .expect("kvs_small");
+    let p = ptx(&m);
+    let w = m.meta.words;
+    let frontier = 64u64;
+    let mut mc = Machine::new(&p);
+    let (cur, next) = (mc.mem.buffer(frontier * w), mc.mem.buffer(frontier * w));
+    let (next_len, stats, table) = (mc.mem.buffer(1), mc.mem.buffer(5), mc.mem.buffer(1 << 10));
+    let ctl = mc.mem.buffer(abi::CTL_WORDS as u64);
+    mc.mem.write_words(cur, &m.meta.init[..w as usize]);
+    let mut c = vec![0; abi::CTL_WORDS];
+    (c[abi::CTL_STOPPED], c[abi::CTL_N]) = (abi::STOP_DONE, 1);
+    mc.mem.write_words(ctl, &c);
+    let args = |kernel_ctl| {
+        [
+            cur,
+            frontier,
+            next,
+            next_len,
+            frontier,
+            table,
+            1 << 10,
+            stats,
+            kernel_ctl,
+            0,
+        ]
+    };
+    for k in ["ws_seed", "ws_expand"] {
+        sim(mc.launch(k, &args(ctl), 64)).expect("the level runs");
+    }
+    sim(mc.launch("ws_rehash", &[table, 0, table, 1 << 10, stats], 64)).expect("the rehash runs");
+    assert_eq!(
+        mc.atomics, 0,
+        "a stopped search's levels and an empty rehash flush nothing"
+    );
+    assert_eq!(mc.mem.words(stats, 5), [0; 5]);
+
+    // one state on 64 threads: thread 0 inserts it, appends it and flushes its four counters
+    let mut seed = args(0);
+    seed[1] = 1;
+    sim(mc.launch("ws_seed", &seed, 64)).expect("the seed runs");
+    let st = mc.mem.words(stats, 5);
+    assert_eq!(st[2], 1, "the seed adds its state");
+    assert!(
+        mc.atomics <= 8,
+        "{} atomics from one busy thread",
+        mc.atomics
+    );
 }
 
 #[test]

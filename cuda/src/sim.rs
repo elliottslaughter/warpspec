@@ -141,8 +141,9 @@ pub struct Simulator {
 }
 
 impl Simulator {
-    /// Loads `kernels`, which must be the simulation's ([`Program::Simulate`])
-    pub fn open(kernels: &Kernels) -> R<Self> {
+    /// Loads `kernels`, which must be the simulation's ([`Program::Simulate`]), on CUDA
+    /// device `device`
+    pub fn open(kernels: &Kernels, device: usize) -> R<Self> {
         if kernels.program() != Program::Simulate {
             return Err(SearchError::Load(
                 "the simulation needs the simulation kernels, not the search's".into(),
@@ -152,7 +153,7 @@ impl Simulator {
         let model: &Model = kernels.model();
         let drv = Driver::load().map_err(|e| SearchError::Device(e.to_string()))?;
         let dev = drv
-            .device(0)
+            .device(device)
             .map_err(|e| SearchError::Device(e.to_string()))?;
         let image = match (kernels.cubin(), kernels.ptx()) {
             (Some(c), _) => Image::cubin(c),

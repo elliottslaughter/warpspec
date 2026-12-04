@@ -643,6 +643,7 @@ impl Invocation {
             slots: None,
             compact: None,
             frontier: None,
+            gpu_device: None,
             spill: None,
             checkpoint,
             // TLC's integers are 32-bit, and an overflow is its error

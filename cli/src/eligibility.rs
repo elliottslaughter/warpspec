@@ -9,9 +9,9 @@
 use std::path::Path;
 
 use serde::Serialize;
-use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+use warpspec_lir::gpu::{Blocker, Kind};
 
-use crate::backend::{Backend, BackendChoice, CudaBuild};
+use crate::backend::BackendChoice;
 use crate::check::CheckOptions;
 use crate::outcome::{Stop, StopKind};
 use crate::report::Draft;
@@ -115,60 +115,6 @@ fn fall_back(
     Ok(())
 }
 
-/// `backend`, or the CPU when a flag asks a GPU backend for what it does not support yet;
-/// `--gpu` refuses the flag instead. A simulation walks on the lowered kernels, which take
-/// `--no-deadlock` at run time; cuda-oxide, which has none, is refused it when the backend
-/// is resolved (`backend::detect_gpu`)
-pub fn unless_unsupported(
-    opts: &CheckOptions,
-    report: &mut Draft,
-    backend: Backend,
-) -> Result<Backend, Stop> {
-    if opts.simulate.is_some() {
-        return Ok(backend);
-    }
-    Ok(match lowered(&backend) {
-        Some(gpu) if leaves_gpu(opts, report, gpu)? => Backend::Cpu,
-        _ => backend,
-    })
-}
-
-/// The GPU backend `backend` searches with kernels lowered from the model, which bake in the
-/// cfg's CHECK_DEADLOCK: Metal, or CUDA through NVRTC or the direct PTX emitter. The per-spec
-/// runners, cuda-oxide's among them, read `--no-deadlock` at run time
-pub fn lowered(backend: &Backend) -> Option<Gpu> {
-    match backend {
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        Backend::Metal(_) => Some(Gpu::Metal),
-        Backend::Gpu(tc) if matches!(tc.build, CudaBuild::Nvrtc(_) | CudaBuild::Ptx(_)) => {
-            Some(Gpu::Cuda)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a check on `gpu`'s lowered kernels goes to the CPU, as a flag asks for what they
-/// do not support yet; `--gpu` refuses the flag instead
-pub fn leaves_gpu(opts: &CheckOptions, report: &mut Draft, gpu: Gpu) -> Result<bool, Stop> {
-    if !opts.no_deadlock {
-        return Ok(false);
-    }
-    let b = Blocker::new(
-        Kind::Mode,
-        format!(
-            "the {} backend does not support --no-deadlock yet",
-            gpu.name()
-        ),
-        format!(
-            "drop --no-deadlock, or set CHECK_DEADLOCK FALSE in the cfg, which {} honours",
-            gpu.name()
-        ),
-    )
-    .about(SubjectKind::Flag, "--no-deadlock");
-    off_gpu(opts, report, gpu, vec![b])?;
-    Ok(true)
-}
-
 /// The stop under `--gpu` for what keeps `gpu` from the check
 pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<Blocker>) -> Stop {
     // the stop names a lone blocker with its place and every hint, so only several blockers,
@@ -179,12 +125,7 @@ pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<B
         }
     }
     let message = format!("--gpu: {}", summary(gpu, &blockers));
-    // --frontier sizes the GPU's frontier alone, so clap refuses it beside --cpu
-    let cpu = if opts.frontier.is_some() {
-        "rerun with --cpu in place of --gpu and without --frontier"
-    } else {
-        "rerun with --cpu"
-    };
+    let cpu = cpu_rerun(opts);
     let hint = format!("{}, or {cpu}", hints(&blockers).join("; "));
     let kind = stop_kind(&blockers[0]);
     report.gpu_ineligible = Some(Ineligible {
@@ -193,6 +134,26 @@ pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<B
         blockers,
     });
     Stop::new(kind, message).with_hint(hint)
+}
+
+/// How to rerun a refused `--gpu` check on the CPU: clap refuses the flags only the GPU
+/// takes beside `--cpu`, so the rerun drops those the check was given
+fn cpu_rerun(opts: &CheckOptions) -> String {
+    let gpu_only: Vec<&str> = [
+        (opts.frontier.is_some(), "--frontier"),
+        (opts.gpu_device.is_some(), "--gpu-device"),
+    ]
+    .into_iter()
+    .filter_map(|(given, flag)| given.then_some(flag))
+    .collect();
+    if gpu_only.is_empty() {
+        "rerun with --cpu".to_string()
+    } else {
+        format!(
+            "rerun with --cpu in place of --gpu and without {}",
+            gpu_only.join(" or ")
+        )
+    }
 }
 
 /// The blockers on stderr, after `lead`, when the check shows progress
@@ -293,7 +254,7 @@ pub fn read(path: &Path) -> Result<Vec<Blocker>, Stop> {
 
 #[cfg(test)]
 mod tests {
-    use warpspec_lir::gpu::Location;
+    use warpspec_lir::gpu::{Location, SubjectKind};
 
     use super::*;
 
@@ -309,6 +270,35 @@ mod tests {
             line,
             column: 1,
         }))
+    }
+
+    /// The `--cpu` rerun a refused `--gpu` check suggests parses: it drops each GPU-only flag
+    /// the check was given, which clap refuses beside `--cpu`
+    #[test]
+    fn the_cpu_rerun_drops_the_gpu_only_flags() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| {
+            let args = [&["warpspec", "check", "S.tla"], extra].concat();
+            crate::Cli::try_parse_from(args).map(|cli| {
+                let crate::Cmd::Check(args) = cli.cmd else {
+                    panic!("a check")
+                };
+                crate::check_options(*args, crate::cpu_backend::CpuBackendChoice::Auto)
+            })
+        };
+        let rerun = |extra: &[&str]| cpu_rerun(&parse(extra).expect("parses"));
+        assert_eq!(rerun(&["--gpu"]), "rerun with --cpu");
+        assert_eq!(
+            rerun(&["--gpu", "--gpu-device", "1"]),
+            "rerun with --cpu in place of --gpu and without --gpu-device"
+        );
+        assert_eq!(
+            rerun(&["--gpu", "--frontier", "64", "--gpu-device", "0"]),
+            "rerun with --cpu in place of --gpu and without --frontier or --gpu-device"
+        );
+        // what the hint warns of: clap takes neither beside --cpu
+        assert!(parse(&["--cpu", "--gpu-device", "0"]).is_err());
+        assert!(parse(&["--cpu", "--frontier", "64"]).is_err());
     }
 
     #[test]

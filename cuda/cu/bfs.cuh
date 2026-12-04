@@ -1,6 +1,5 @@
 // The BFS kernels, compiled after the prelude and the model. The model provides
 //
-//   CHECK_DEADLOCK                                       a bool constant
 //   template <typename S> ws_u32 successors(const State& s, S& sink);
 //   ws_u32 invariants_hold(const State& s);   // 0, or the code of the first that fails
 //   ws_u64 fingerprint(const State& s);       // never 0
@@ -12,6 +11,12 @@
 //
 // stats words: [generated, generated in model, added, error bits, u32::MAX - lowest failed
 // invariant code], all only ever touched atomically
+//
+// The level kernels loop over their states grid-stride, so a launch of any grid covers the
+// level, and read the level's size from the control words `ctl` when the host passes them
+// (ws_step writes them between levels), which lets it queue many levels with no round trip.
+// Deadlock is a runtime flag, so the model's CHECK_DEADLOCK goes unused and --no-deadlock
+// keeps the compiled kernels
 
 #define WS_KERNEL extern "C" __global__ void
 
@@ -24,6 +29,19 @@
 #define WS_ERR_TABLE_FULL 8ull
 #define WS_ERR_DEADLOCK 16ull
 #define WS_ERR_SET_FULL 32ull
+
+// the control words, warpspec_ptx::abi: the states in the level, whether the search stopped
+// (1) or paused for the host to grow a buffer (2), the depth and widest level so far, and the
+// generated counters as they stood before the level
+#define WS_CTL_N 0
+#define WS_CTL_STOPPED 1
+#define WS_CTL_DEPTH 2
+#define WS_CTL_WIDEST 3
+#define WS_CTL_SNAP 4
+#define WS_STOP_DONE 1ull
+#define WS_STOP_PAUSE 2ull
+// the level kernels' flags: a state with no successor is a deadlock
+#define WS_FLAG_DEADLOCK 1ull
 
 // a relaxed atomic read of a word other threads change with atomicCAS while this runs: a
 // plain or volatile read of it would race under CUDA C++'s memory model. Before Volta, PTX has
@@ -44,7 +62,9 @@ WS_FN ws_u64 ws_slot_of(ws_u64 fp, ws_u64 cap) { return ((fp >> 32) * cap) >> 32
 /// 0 = the key was present, 1 = this call added it, 2 = the probe window is full
 WS_FN ws_u32 ws_insert(ws_u64* table, ws_u64 cap, ws_u64 fp) {
     ws_u64 i = ws_slot_of(fp, cap);
-    for (ws_u32 probes = 0; probes < WS_MAX_PROBE; probes++) {
+    // past every slot of a small table the window holds nothing more
+    ws_u64 window = cap < WS_MAX_PROBE ? cap : WS_MAX_PROBE;
+    for (ws_u64 probes = 0; probes < window; probes++) {
         ws_u64 cur = ws_load_relaxed(table + i);
         if (cur == fp) {
             return 0;
@@ -155,6 +175,20 @@ WS_FN DevSink ws_sink(ws_u64* table, ws_u64 cap, ws_u64* next, ws_u64* next_len,
 }
 
 WS_FN ws_u64 ws_tid() { return (ws_u64)blockIdx.x * blockDim.x + threadIdx.x; }
+WS_FN ws_u64 ws_nthreads() { return (ws_u64)gridDim.x * blockDim.x; }
+
+/// Whether no lane of this thread's warp has an index below `n`: such a warp leaves before
+/// ws_flush's warp reduction and atomics rather than add zeros, and as every lane shares the
+/// warp's base, all of them leave together
+WS_FN bool ws_warp_idle(ws_u64 n) { return ws_tid() - (threadIdx.x & 31u) >= n; }
+
+/// The states in a level: `n`, or with control words theirs, 0 once the search stopped
+WS_FN ws_u64 ws_level_n(ws_u64 n, const ws_u64* ctl) {
+    if (ctl == 0) {
+        return n;
+    }
+    return ctl[WS_CTL_STOPPED] != 0 ? 0 : ctl[WS_CTL_N];
+}
 
 // a model compiles one seed kernel, named ws_seed either way: each inlines the whole emit
 // path, invariants included, so a second one would double the seed's compile time for nothing
@@ -164,10 +198,15 @@ WS_FN ws_u64 ws_tid() { return (ws_u64)blockIdx.x * blockDim.x + threadIdx.x; }
 /// expands, and its successors, and so the generated count, can differ from another
 /// member's; TLC keeps the first Init lists, which parallel threads would race for
 WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
-                  ws_u64* table, ws_u64 cap, ws_u64* stats) {
+                  ws_u64* table, ws_u64 cap, ws_u64* stats, const ws_u64* ctl, ws_u64 flags) {
     DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
+    ws_u64 n = ws_level_n(n_cur, ctl);
+    // only thread 0 works, so only its warp, and only for a level that has states
+    if (ws_warp_idle(n < 1 ? n : 1)) {
+        return;
+    }
     if (ws_tid() == 0) {
-        for (ws_u64 i = 0; i < n_cur; i++) {
+        for (ws_u64 i = 0; i < n; i++) {
             State s = ws_load(cur + i * WS_W);
             sink.emit(s);
         }
@@ -176,13 +215,16 @@ WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_le
     ws_flush_inv(stats, sink.inv);
 }
 #else
-/// Inserts the initial states in `cur` and appends the new ones to `next`
+/// Inserts the initial states in `cur`, grid-stride, and appends the new ones to `next`
 WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
-                  ws_u64* table, ws_u64 cap, ws_u64* stats) {
+                  ws_u64* table, ws_u64 cap, ws_u64* stats, const ws_u64* ctl, ws_u64 flags) {
     DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
-    ws_u64 tid = ws_tid();
-    if (tid < n_cur) {
-        State s = ws_load(cur + tid * WS_W);
+    ws_u64 n = ws_level_n(n_cur, ctl);
+    if (ws_warp_idle(n)) {
+        return;
+    }
+    for (ws_u64 i = ws_tid(); i < n; i += ws_nthreads()) {
+        State s = ws_load(cur + i * WS_W);
         sink.emit(s);
     }
     ws_flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err);
@@ -190,19 +232,72 @@ WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_le
 }
 #endif
 
-/// Expands every state of `cur` (one BFS level) into `next`
+/// Expands every state of `cur` (one BFS level) into `next`, grid-stride; a state with no
+/// successor is a deadlock under WS_FLAG_DEADLOCK
 WS_KERNEL ws_expand(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
-                    ws_u64* table, ws_u64 cap, ws_u64* stats) {
+                    ws_u64* table, ws_u64 cap, ws_u64* stats, const ws_u64* ctl, ws_u64 flags) {
     DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
-    ws_u64 tid = ws_tid();
-    if (tid < n_cur) {
-        State s = ws_load(cur + tid * WS_W);
-        if (successors(s, sink) == 0 && CHECK_DEADLOCK) {
+    ws_u64 n = ws_level_n(n_cur, ctl);
+    if (ws_warp_idle(n)) {
+        return;
+    }
+    bool deadlock = (flags & WS_FLAG_DEADLOCK) != 0;
+    for (ws_u64 i = ws_tid(); i < n; i += ws_nthreads()) {
+        State s = ws_load(cur + i * WS_W);
+        if (successors(s, sink) == 0 && deadlock) {
             sink.err |= WS_ERR_DEADLOCK;
         }
     }
     ws_flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err);
     ws_flush_inv(stats, sink.inv);
+}
+
+/// Between two levels, on one thread: takes the level `next_len` counted as the next one's,
+/// unless an error or an empty level stops the search, and pauses before it once the table
+/// holds `grow_at` states or the level `front_at`, for the host to grow them. A stop leaves
+/// the control words as the last level left them, so that the host can grow a table that
+/// filled and run the level again
+WS_KERNEL ws_step(ws_u64* next_len, const ws_u64* stats, ws_u64* ctl, ws_u64 grow_at, ws_u64 front_at) {
+    if (ws_tid() != 0 || ctl[WS_CTL_STOPPED] != 0) {
+        return;
+    }
+    ws_u64 n = *next_len;
+    if (stats[3] != 0 || n == 0) {
+        ctl[WS_CTL_STOPPED] = WS_STOP_DONE;
+        return;
+    }
+    ctl[WS_CTL_N] = n;
+    ctl[WS_CTL_DEPTH] += 1;
+    ctl[WS_CTL_WIDEST] = ctl[WS_CTL_WIDEST] > n ? ctl[WS_CTL_WIDEST] : n;
+    ctl[WS_CTL_SNAP] = stats[0];
+    ctl[WS_CTL_SNAP + 1] = stats[1];
+    *next_len = 0;
+    if (stats[2] >= grow_at || n >= front_at) {
+        ctl[WS_CTL_STOPPED] = WS_STOP_PAUSE;
+    }
+}
+
+/// Inserts every fingerprint of the table `old` into `table`, grid-stride, counting in stats
+/// [moved, already there, 0, error bits]; a key `table` has no room for sets WS_ERR_TABLE_FULL
+WS_KERNEL ws_rehash(const ws_u64* old, ws_u64 old_cap, ws_u64* table, ws_u64 cap, ws_u64* stats) {
+    if (ws_warp_idle(old_cap)) {
+        return;
+    }
+    ws_u64 moved = 0, dup = 0, err = 0;
+    for (ws_u64 i = ws_tid(); i < old_cap; i += ws_nthreads()) {
+        ws_u64 fp = old[i];
+        if (fp != 0) {
+            ws_u32 r = ws_insert(table, cap, fp);
+            if (r == 1) {
+                moved += 1;
+            } else if (r == 0) {
+                dup += 1;
+            } else {
+                err |= WS_ERR_TABLE_FULL;
+            }
+        }
+    }
+    ws_flush(stats, moved, dup, 0, err);
 }
 
 /// Each state's fingerprint, for a host that keeps the visited set itself (--spill)

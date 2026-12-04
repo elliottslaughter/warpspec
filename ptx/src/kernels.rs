@@ -2,8 +2,8 @@
 //!
 //! These are the kernels of the CUDA backend's cu/bfs.cuh, with the same names, parameters,
 //! counters, error bits and table layouts, so warpspec-cuda's search drives either the same
-//! way: `ws_seed`, `ws_expand`, `ws_fingerprints`, and `ws_filter` and `ws_vinsert` over the
-//! compact visited set. Where bfs.cuh inlines the emit path at its one call site, here it is
+//! way: `ws_seed`, `ws_expand`, `ws_step` and `ws_rehash` of the batched search,
+//! `ws_fingerprints`, and `ws_filter` and `ws_vinsert` over the compact visited set. Where bfs.cuh inlines the emit path at its one call site, here it is
 //! a device function, `ws_emit`, which the seed and the expand call: it inserts the state's
 //! fingerprint, checks the invariants of a new state and appends it to the next frontier, and
 //! returns what it did packed in a u64 ([`crate::lower::emit_result`] unpacks it). The model's
@@ -12,8 +12,13 @@
 //!
 //! stats words: [generated, generated in model, added, error bits, u32::MAX - lowest failed
 //! invariant code], all only ever touched atomically
+//!
+//! The level kernels loop over their states grid-stride, so a launch of any grid covers the
+//! level, and take the level's size from the control words ([`abi`]) when the host passes
+//! them, which lets it queue many levels with no round trip between them; the deadlock check
+//! is a runtime flag, so `--no-deadlock` reuses the cached kernels
 
-use warpspec_lir::ir::{ConstVal, Int, Module, Pass, Ty};
+use warpspec_lir::ir::{Int, Module, Pass, Ty};
 
 use crate::Target;
 use crate::isa::{
@@ -31,6 +36,25 @@ pub(crate) const ERR_SET_FULL: u64 = 32;
 
 /// A probe sequence this long means the table is effectively full
 const MAX_PROBE: u64 = 1 << 16;
+
+/// The words and flags the batched search's kernels share with the host, as cu/bfs.cuh
+/// defines them too
+pub mod abi {
+    /// The control words a level kernel reads its size from and `ws_step` writes between
+    /// levels: the states in the level, whether the search stopped ([`STOP_DONE`]) or paused
+    /// for the host to grow a buffer ([`STOP_PAUSE`]), the depth and widest level so far, and
+    /// the generated counters (stats words 0 and 1) as they stood before the level
+    pub const CTL_N: usize = 0;
+    pub const CTL_STOPPED: usize = 1;
+    pub const CTL_DEPTH: usize = 2;
+    pub const CTL_WIDEST: usize = 3;
+    pub const CTL_SNAP: usize = 4;
+    pub const CTL_WORDS: usize = 6;
+    pub const STOP_DONE: u64 = 1;
+    pub const STOP_PAUSE: u64 = 2;
+    /// The level kernels' flags: report a state with no successor as a deadlock
+    pub const FLAG_DEADLOCK: u64 = 1;
+}
 
 const FINGERPRINT_FN: &str = "ws_fingerprint";
 const INVARIANTS_FN: &str = "ws_invariants";
@@ -56,18 +80,8 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
     if w == 0 {
         return Err("a model of no words".into());
     }
-    let check_deadlock = m
-        .consts
-        .iter()
-        .find(|c| c.name == "CHECK_DEADLOCK")
-        .map(|c| c.value == ConstVal::Bool(true))
-        .ok_or("the model has no CHECK_DEADLOCK")?;
     let mut data = DataSet::default();
-    let k = Kernels {
-        cx: &cx,
-        w,
-        check_deadlock,
-    };
+    let k = Kernels { cx: &cx, w };
     let funcs = vec![
         k.state_fn(&mut data, FINGERPRINT_FN, "fingerprint", Class::B64)?,
         k.state_fn(&mut data, INVARIANTS_FN, "invariants_hold", Class::B32)?,
@@ -80,6 +94,8 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
             k.seed()
         },
         k.expand(&mut data)?,
+        k.step(),
+        k.rehash(),
         k.fingerprints(),
         k.filter(),
         k.vinsert(),
@@ -122,7 +138,6 @@ struct Kernels<'a, 'm> {
     cx: &'a ModuleCx<'m>,
     /// Words per state
     w: u64,
-    check_deadlock: bool,
 }
 
 /// A kernel's u64 parameters, loaded, pointers converted to global addresses
@@ -180,6 +195,109 @@ fn tid(b: &mut Body) -> Reg {
     });
     let t64 = b.cvt(It::U64, It::U32, t);
     b.op2(Op2::Add, It::U64, base, t64)
+}
+
+/// `gridDim.x * blockDim.x`, the stride of a grid-stride loop, as a u64
+fn nthreads(b: &mut Body) -> Reg {
+    let (g, n) = (b.reg(Class::B32), b.reg(Class::B32));
+    b.push(Inst::Sreg {
+        d: g,
+        s: Sreg::NctaidX,
+    });
+    b.push(Inst::Sreg {
+        d: n,
+        s: Sreg::NtidX,
+    });
+    let d = b.reg(Class::B64);
+    b.push(Inst::MulWide { d, a: g, b: n });
+    d
+}
+
+/// A grid-stride loop over `0..n`: the index register, and the labels of its test and its
+/// end. The body ends with [`next_index`]
+fn stride_loop(b: &mut Body, n: Reg) -> (Reg, u32, u32) {
+    let t = tid(b);
+    let i = b.copy(t);
+    let (top, end) = (b.label(), b.label());
+    b.place(top);
+    let out = b.setp(Cmp::Ge, It::U64, i, n);
+    b.branch(out, true, end);
+    (i, top, end)
+}
+
+/// Goes to `skip` when no lane of this thread's warp has an index below `n`, so that a warp
+/// of a narrow or stopped level leaves before the warp reduction and the stats atomics
+/// rather than add zeros to them; every lane of a warp shares the base, so all of them leave
+fn skip_idle_warp(b: &mut Body, n: Reg, skip: u32) {
+    let t = tid(b);
+    let x = b.reg(Class::B32);
+    b.push(Inst::Sreg {
+        d: x,
+        s: Sreg::TidX,
+    });
+    let lane = b.op2(Op2::And, It::U32, x, 31);
+    let lane = b.cvt(It::U64, It::U32, lane);
+    let base = b.op2(Op2::Sub, It::U64, t, lane);
+    let idle = b.setp(Cmp::Ge, It::U64, base, n);
+    b.branch(idle, true, skip);
+}
+
+/// Steps `i` of a [`stride_loop`] by the grid's threads and goes back to its test
+fn next_index(b: &mut Body, i: Reg, top: u32) {
+    let stride = nthreads(b);
+    update(b, Op2::Add, It::U64, i, stride);
+    b.goto(top);
+}
+
+/// Probes the table at `table` of `cap` slots for `fp` as bfs.cuh's ws_insert, going to
+/// `present` when it holds `fp`, `added` when this call put it there and `full` when the
+/// probe window is
+fn insert(b: &mut Body, table: Reg, cap: Reg, fp: Reg, present: u32, added: u32, full: u32) {
+    let i = slot_of(b, fp, cap);
+    let i = b.copy(i);
+    // past every slot of a small table the window holds nothing more
+    let window = b.op2(Op2::Min, It::U64, cap, MAX_PROBE);
+    let probes = b.imm(Class::B64, 0);
+    let (top, next_slot) = (b.label(), b.label());
+    b.place(top);
+    let out = b.setp(Cmp::Ge, It::U64, probes, window);
+    b.branch(out, true, full);
+    let at = entry_addr(b, table, i, 1);
+    let cur = b.reg(Class::B64);
+    b.push(Inst::LdRelaxed {
+        d: cur,
+        a: at,
+        off: 0,
+    });
+    let same = b.setp(Cmp::Eq, It::U64, cur, fp);
+    b.branch(same, true, present);
+    let taken = b.setp(Cmp::Ne, It::U64, cur, 0);
+    b.branch(taken, true, next_slot);
+    let seen = b.reg(Class::B64);
+    b.push(Inst::Atom {
+        op: Atom::Cas,
+        d: seen,
+        a: at,
+        off: 0,
+        b: Src::Imm(0),
+        c: Some(Src::Reg(fp)),
+    });
+    let won = b.setp(Cmp::Eq, It::U64, seen, 0);
+    b.branch(won, true, added);
+    let same = b.setp(Cmp::Eq, It::U64, seen, fp);
+    b.branch(same, true, present);
+    b.place(next_slot);
+    update(b, Op2::Add, It::U64, i, 1);
+    let wrap = b.setp(Cmp::Eq, It::U64, i, cap);
+    b.push(Inst::Selp {
+        t: It::U64,
+        d: i,
+        a: Src::Imm(0),
+        b: Src::Reg(i),
+        p: wrap,
+    });
+    update(b, Op2::Add, It::U64, probes, 1);
+    b.goto(top);
 }
 
 /// The address of entry `i` of `words`-word entries at `base`
@@ -432,50 +550,8 @@ impl Kernels<'_, '_> {
             .expect("a return register");
 
         // insert, as bfs.cuh's ws_insert
-        let i = slot_of(b, fp, cap);
-        let i = b.copy(i);
-        let probes = b.imm(Class::B32, 0);
-        let (top, next_slot, full, present, added) =
-            (b.label(), b.label(), b.label(), b.label(), b.label());
-        b.place(top);
-        let out = b.setp(Cmp::Ge, It::U32, probes, MAX_PROBE);
-        b.branch(out, true, full);
-        let at = entry_addr(b, table, i, 1);
-        let cur = b.reg(Class::B64);
-        b.push(Inst::LdRelaxed {
-            d: cur,
-            a: at,
-            off: 0,
-        });
-        let same = b.setp(Cmp::Eq, It::U64, cur, fp);
-        b.branch(same, true, present);
-        let taken = b.setp(Cmp::Ne, It::U64, cur, 0);
-        b.branch(taken, true, next_slot);
-        let seen = b.reg(Class::B64);
-        b.push(Inst::Atom {
-            op: Atom::Cas,
-            d: seen,
-            a: at,
-            off: 0,
-            b: Src::Imm(0),
-            c: Some(Src::Reg(fp)),
-        });
-        let won = b.setp(Cmp::Eq, It::U64, seen, 0);
-        b.branch(won, true, added);
-        let same = b.setp(Cmp::Eq, It::U64, seen, fp);
-        b.branch(same, true, present);
-        b.place(next_slot);
-        update(b, Op2::Add, It::U64, i, 1);
-        let wrap = b.setp(Cmp::Eq, It::U64, i, cap);
-        b.push(Inst::Selp {
-            t: It::U64,
-            d: i,
-            a: Src::Imm(0),
-            b: Src::Reg(i),
-            p: wrap,
-        });
-        update(b, Op2::Add, It::U32, probes, 1);
-        b.goto(top);
+        let (full, present, added) = (b.label(), b.label(), b.label());
+        insert(b, table, cap, fp, present, added, full);
         b.place(full);
         ret_with(b, ret, ERR_TABLE_FULL << 8);
         b.place(present);
@@ -515,8 +591,9 @@ impl Kernels<'_, '_> {
         f
     }
 
-    /// The seed and expand kernels' parameters
-    const LEVEL: [&'static str; 8] = [
+    /// The seed and expand kernels' parameters. `p_ctl` is the control words ([`abi`]),
+    /// or 0 for a level of `p_n` states; `p_flags` holds [`abi::FLAG_DEADLOCK`]
+    const LEVEL: [&'static str; 10] = [
         "p_cur",
         "p_n",
         "p_next",
@@ -525,21 +602,51 @@ impl Kernels<'_, '_> {
         "p_table",
         "p_cap",
         "p_stats",
+        "p_ctl",
+        "p_flags",
     ];
-    const LEVEL_PTRS: [bool; 8] = [true, false, true, true, false, true, false, true];
+    // p_ctl may be 0, so it is converted only once it is known not to be
+    const LEVEL_PTRS: [bool; 10] = [
+        true, false, true, true, false, true, false, true, false, false,
+    ];
 
-    /// The sink and the level kernels' parameters: (cur, n, sink, stats)
-    fn level_prologue(b: &mut Body) -> (Reg, Reg, SinkRegs, Reg) {
+    /// The sink and the level kernels' parameters: (cur, states in the level, sink, stats,
+    /// flags). With control words the level's size is theirs, and 0 once the search stopped
+    fn level_prologue(b: &mut Body) -> (Reg, Reg, SinkRegs, Reg, Reg) {
         let p = params(b, &Self::LEVEL, &Self::LEVEL_PTRS);
-        let [cur, n, next, next_len, next_cap, table, cap, stats] =
-            [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]];
+        let [
+            cur,
+            n,
+            next,
+            next_len,
+            next_cap,
+            table,
+            cap,
+            stats,
+            ctl,
+            flags,
+        ] = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]];
         let sink = sink_regs(b, vec![table, cap, next, next_len, next_cap]);
-        (cur, n, sink, stats)
+        let count = b.copy(n);
+        let given = b.label();
+        let none = b.setp(Cmp::Eq, It::U64, ctl, 0);
+        b.branch(none, true, given);
+        let g = b.reg(Class::B64);
+        b.push(Inst::CvtaGlobal { d: g, a: ctl });
+        let stopped = b.ld(Space::Global, Mt::U64, g, 8 * abi::CTL_STOPPED as i64);
+        let len = b.ld(Space::Global, Mt::U64, g, 8 * abi::CTL_N as i64);
+        let halted = b.setp(Cmp::Ne, It::U64, stopped, 0);
+        let v = b.selp(It::U64, 0, len, halted);
+        mov(b, count, v);
+        b.place(given);
+        (cur, count, sink, stats, flags)
     }
 
-    fn level_epilogue(b: &mut Body, sink: &SinkRegs, stats: Reg) {
+    /// Flushes the sink's counters, then `skip`, where an idle warp leaves
+    fn level_epilogue(b: &mut Body, sink: &SinkRegs, stats: Reg, skip: u32) {
         flush(b, stats, [sink.gen_all, sink.gen_in, sink.added, sink.err]);
         flush_inv(b, stats, sink.inv);
+        b.place(skip);
         b.push(Inst::Ret);
     }
 
@@ -554,19 +661,19 @@ impl Kernels<'_, '_> {
         emit_result(b, sink, r);
     }
 
-    /// `ws_seed`: inserts the initial states in `cur`, one a thread, and appends the new ones
+    /// `ws_seed`: inserts the initial states in `cur`, grid-stride, and appends the new ones
     /// to `next`
     fn seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats) = Self::level_prologue(&mut b);
-        let t = tid(&mut b);
-        let done = b.label();
-        let out = b.setp(Cmp::Ge, It::U64, t, n);
-        b.branch(out, true, done);
-        let a = entry_addr(&mut b, cur, t, self.w);
+        let (cur, n, sink, stats, _) = Self::level_prologue(&mut b);
+        let skip = b.label();
+        skip_idle_warp(&mut b, n, skip);
+        let (i, top, done) = stride_loop(&mut b, n);
+        let a = entry_addr(&mut b, cur, i, self.w);
         self.emit_at(&mut b, &sink, a);
+        next_index(&mut b, i, top);
         b.place(done);
-        Self::level_epilogue(&mut b, &sink, stats);
+        Self::level_epilogue(&mut b, &sink, stats, skip);
         entry("ws_seed", &Self::LEVEL, b)
     }
 
@@ -574,7 +681,11 @@ impl Kernels<'_, '_> {
     /// TLC keeps the first state Init lists for an orbit
     fn ordered_seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats) = Self::level_prologue(&mut b);
+        let (cur, n, sink, stats, _) = Self::level_prologue(&mut b);
+        // only thread 0 works, so only its warp, and only for a level that has states
+        let skip = b.label();
+        let busy = b.op2(Op2::Min, It::U64, n, 1);
+        skip_idle_warp(&mut b, busy, skip);
         let t = tid(&mut b);
         let done = b.label();
         let other = b.setp(Cmp::Ne, It::U64, t, 0);
@@ -589,35 +700,140 @@ impl Kernels<'_, '_> {
         update(&mut b, Op2::Add, It::U64, i, 1);
         b.goto(top);
         b.place(done);
-        Self::level_epilogue(&mut b, &sink, stats);
+        Self::level_epilogue(&mut b, &sink, stats, skip);
         entry("ws_seed", &Self::LEVEL, b)
     }
 
-    /// `ws_expand`: expands every state of `cur` (one BFS level) into `next`, the model's
-    /// `successors` inlined
+    /// `ws_expand`: expands every state of `cur` (one BFS level) into `next`, grid-stride,
+    /// the model's `successors` inlined; a state with none is a deadlock under
+    /// [`abi::FLAG_DEADLOCK`]
     fn expand(&self, data: &mut DataSet) -> R<Function> {
         let mut b = Body::default();
-        let (cur, n, sink, stats) = Self::level_prologue(&mut b);
-        let t = tid(&mut b);
-        let done = b.label();
-        let out = b.setp(Cmp::Ge, It::U64, t, n);
-        b.branch(out, true, done);
-        let a = entry_addr(&mut b, cur, t, self.w);
+        let (cur, n, sink, stats, flags) = Self::level_prologue(&mut b);
+        let dl = b.op2(Op2::And, It::U64, flags, abi::FLAG_DEADLOCK);
+        let check = b.setp(Cmp::Ne, It::U64, dl, 0);
+        let skip = b.label();
+        skip_idle_warp(&mut b, n, skip);
+        let (i, top, done) = stride_loop(&mut b, n);
+        let a = entry_addr(&mut b, cur, i, self.w);
         let s = load_state(&mut b, a, self.w);
         let state = Val::Agg(s.iter().map(|&r| Val::S(r)).collect());
         let f = self.cx.func("successors")?;
         let count = translate(self.cx, data, &mut b, f, vec![state], Some(&sink))?;
-        if self.check_deadlock {
-            let Val::S(count) = count else {
-                return Err("successors returns no count".into());
-            };
-            let none = b.setp(Cmp::Eq, It::U32, count, 0);
-            let flag = b.selp(It::U64, ERR_DEADLOCK, 0, none);
-            update(&mut b, Op2::Or, It::U64, sink.err, flag);
-        }
+        let Val::S(count) = count else {
+            return Err("successors returns no count".into());
+        };
+        let none = b.setp(Cmp::Eq, It::U32, count, 0);
+        let dead = b.plogic(PLogic::And, none, check);
+        let flag = b.selp(It::U64, ERR_DEADLOCK, 0, dead);
+        update(&mut b, Op2::Or, It::U64, sink.err, flag);
+        next_index(&mut b, i, top);
         b.place(done);
-        Self::level_epilogue(&mut b, &sink, stats);
+        Self::level_epilogue(&mut b, &sink, stats, skip);
         Ok(entry("ws_expand", &Self::LEVEL, b))
+    }
+
+    /// `ws_step(next_len, stats, ctl, grow_at, front_at)`, on one thread between two levels:
+    /// takes the level `next_len` counted as the next one, unless an error or an empty level
+    /// stops the search, and pauses before it once the table holds `grow_at` states or the
+    /// level `front_at`, for the host to grow them. A stop leaves the control words as the
+    /// last level left them, so that the host can grow a table that filled and run the level
+    /// again
+    fn step(&self) -> Function {
+        const P: [&str; 5] = ["p_next_len", "p_stats", "p_ctl", "p_grow_at", "p_front_at"];
+        let mut b = Body::default();
+        let p = params(&mut b, &P, &[true, true, true, false, false]);
+        let [next_len, stats, ctl, grow_at, front_at] = [p[0], p[1], p[2], p[3], p[4]];
+        let off = |i: usize| 8 * i as i64;
+        let t = tid(&mut b);
+        let (done, stop) = (b.label(), b.label());
+        let other = b.setp(Cmp::Ne, It::U64, t, 0);
+        b.branch(other, true, done);
+        let stopped = b.ld(Space::Global, Mt::U64, ctl, off(abi::CTL_STOPPED));
+        let halted = b.setp(Cmp::Ne, It::U64, stopped, 0);
+        b.branch(halted, true, done);
+        let n = b.ld(Space::Global, Mt::U64, next_len, 0);
+        let err = b.ld(Space::Global, Mt::U64, stats, 24);
+        let failed = b.setp(Cmp::Ne, It::U64, err, 0);
+        b.branch(failed, true, stop);
+        let empty = b.setp(Cmp::Eq, It::U64, n, 0);
+        b.branch(empty, true, stop);
+        let st = |b: &mut Body, a: Reg, o: i64, v: Src| {
+            b.push(Inst::St {
+                sp: Space::Global,
+                mt: Mt::U64,
+                a,
+                off: o,
+                v,
+            })
+        };
+        st(&mut b, ctl, off(abi::CTL_N), Src::Reg(n));
+        let depth = b.ld(Space::Global, Mt::U64, ctl, off(abi::CTL_DEPTH));
+        let depth = b.op2(Op2::Add, It::U64, depth, 1);
+        st(&mut b, ctl, off(abi::CTL_DEPTH), Src::Reg(depth));
+        let widest = b.ld(Space::Global, Mt::U64, ctl, off(abi::CTL_WIDEST));
+        let widest = b.op2(Op2::Max, It::U64, widest, n);
+        st(&mut b, ctl, off(abi::CTL_WIDEST), Src::Reg(widest));
+        for k in 0..2 {
+            let v = b.ld(Space::Global, Mt::U64, stats, off(k));
+            st(&mut b, ctl, off(abi::CTL_SNAP + k), Src::Reg(v));
+        }
+        st(&mut b, next_len, 0, Src::Imm(0));
+        let added = b.ld(Space::Global, Mt::U64, stats, 16);
+        let full = b.setp(Cmp::Ge, It::U64, added, grow_at);
+        let wide = b.setp(Cmp::Ge, It::U64, n, front_at);
+        let pause = b.plogic(PLogic::Or, full, wide);
+        b.branch(pause, false, done);
+        st(
+            &mut b,
+            ctl,
+            off(abi::CTL_STOPPED),
+            Src::Imm(abi::STOP_PAUSE),
+        );
+        b.goto(done);
+        b.place(stop);
+        st(&mut b, ctl, off(abi::CTL_STOPPED), Src::Imm(abi::STOP_DONE));
+        b.place(done);
+        b.push(Inst::Ret);
+        entry("ws_step", &P, b)
+    }
+
+    /// `ws_rehash(old, old_cap, table, cap, stats)`: inserts every fingerprint of the table
+    /// `old` into `table`, grid-stride, counting in stats [moved, already there, 0, error
+    /// bits]; a key `table` has no room for sets [`ERR_TABLE_FULL`]
+    fn rehash(&self) -> Function {
+        const P: [&str; 5] = ["p_old", "p_old_cap", "p_table", "p_cap", "p_stats"];
+        let mut b = Body::default();
+        let p = params(&mut b, &P, &[true, false, true, false, true]);
+        let [old, old_cap, table, cap, stats] = [p[0], p[1], p[2], p[3], p[4]];
+        let moved = b.imm(Class::B64, 0);
+        let dup = b.imm(Class::B64, 0);
+        let zero = b.imm(Class::B64, 0);
+        let err = b.imm(Class::B64, 0);
+        let skip = b.label();
+        skip_idle_warp(&mut b, old_cap, skip);
+        let (i, top, done) = stride_loop(&mut b, old_cap);
+        let at = entry_addr(&mut b, old, i, 1);
+        let fp = b.ld(Space::GlobalNc, Mt::U64, at, 0);
+        let (next, present, added, full) = (b.label(), b.label(), b.label(), b.label());
+        let empty = b.setp(Cmp::Eq, It::U64, fp, 0);
+        b.branch(empty, true, next);
+        insert(&mut b, table, cap, fp, present, added, full);
+        b.place(present);
+        update(&mut b, Op2::Add, It::U64, dup, 1);
+        b.goto(next);
+        b.place(added);
+        update(&mut b, Op2::Add, It::U64, moved, 1);
+        b.goto(next);
+        b.place(full);
+        update(&mut b, Op2::Or, It::U64, err, ERR_TABLE_FULL);
+        b.place(next);
+        next_index(&mut b, i, top);
+        b.place(done);
+        flush(&mut b, stats, [moved, dup, zero, err]);
+        b.place(skip);
+        b.push(Inst::Ret);
+        entry("ws_rehash", &P, b)
     }
 
     /// `ws_fingerprints`: each state's fingerprint, for a host that keeps the visited set

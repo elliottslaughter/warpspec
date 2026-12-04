@@ -219,6 +219,8 @@ pub(crate) enum Sreg {
     TidX,
     NtidX,
     CtaidX,
+    /// Blocks in the grid, which a grid-stride loop steps by
+    NctaidX,
 }
 
 /// An atomic read-modify-write on a global u64
@@ -1007,6 +1009,7 @@ impl<'a> Printer<'a> {
                     Sreg::TidX => "%tid.x",
                     Sreg::NtidX => "%ntid.x",
                     Sreg::CtaidX => "%ctaid.x",
+                    Sreg::NctaidX => "%nctaid.x",
                 };
                 format!("mov.u32 {}, {s};", self.reg(*d))
             }

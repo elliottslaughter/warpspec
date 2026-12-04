@@ -24,6 +24,7 @@ mod tests;
 
 use std::fmt;
 
+pub use kernels::abi;
 use warpspec_lir::gpu::Blocker;
 use warpspec_lir::ir::Module;
 

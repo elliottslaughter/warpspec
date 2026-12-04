@@ -323,6 +323,7 @@ fn check_options(opts: &ConformOptions) -> CheckOptions {
         slots: None,
         compact: None,
         frontier: None,
+        gpu_device: None,
         spill: None,
         checkpoint: None,
         generator: opts.generator.clone(),

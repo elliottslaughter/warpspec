@@ -308,18 +308,24 @@ struct CheckArgs {
     /// Fingerprint-table slots, 8 bytes each (a number or 2^k): a fixed table that stops with
     /// `table full` once full; with --compact, the per-level table's. Without it, CPU runs
     /// start with 2^20 slots, double the table as it fills, and past half the memory available
-    /// keep checking with the compact set, spilling to files under the cache directory
+    /// keep checking with the compact set, spilling to files under the cache directory; GPU
+    /// runs start with 2^22 slots and grow the table as far as GPU memory allows
     #[arg(long, value_name = "N", value_parser = check::parse_slots)]
     slots: Option<u64>,
     /// Keep the visited set in a compact table of this many 64-byte buckets (a number or
     /// 2^k), about 6 bytes a state, instead of 8-byte slots
     #[arg(long, value_name = "BUCKETS", value_parser = check::parse_count)]
     compact: Option<u64>,
-    /// GPU runs: capacity of each of the two frontier buffers, in states (a number or 2^k;
-    /// default 2^24); with --compact it also sizes the candidate buffer, and on Metal a
-    /// frontier chunk is an eighth of it
+    /// GPU runs: a fixed capacity of each of the two frontier buffers, in states (a number or
+    /// 2^k). Without it the frontiers grow as levels widen (with --compact on CUDA, 2^24);
+    /// with --compact it also sizes the candidate buffer, and on Metal a frontier chunk is an
+    /// eighth of it
     #[arg(long, value_name = "N", value_parser = check::parse_count, conflicts_with = "cpu")]
     frontier: Option<u64>,
+    /// NVIDIA GPUs: the CUDA device to check on, numbered from 0 as the driver numbers them
+    /// after CUDA_VISIBLE_DEVICES (`nvidia-smi -L` lists the GPUs) [default: 0]
+    #[arg(long, value_name = "N", value_parser = check::parse_gpu_device, conflicts_with = "cpu")]
+    gpu_device: Option<usize>,
     /// With --compact: once the visited set or the frontier outgrows the compact set (on the
     /// GPU, device memory), keep the rest in host memory and then in files under DIR
     #[arg(long, value_name = "DIR", requires = "compact")]
@@ -724,7 +730,7 @@ fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(format!("{e:#}")),
     };
-    let arch = backend::gpu_arch();
+    let arch = backend::gpu_arch(0);
     let version = |n: &warpspec_cuda::nvrtc::Nvrtc| format!("{}.{}", n.version.0, n.version.1);
     let done = match nvrtc_install::install_command(&cache.root, arch.as_deref(), args.force) {
         Ok(nvrtc_install::InstallOutcome::Installed(d)) => d,
@@ -860,6 +866,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         slots: args.slots,
         compact: args.compact,
         frontier: args.frontier,
+        gpu_device: args.gpu_device,
         spill: args.spill.map(|dir| runner::Spill {
             dir,
             ram: args.spill_ram,
@@ -1168,77 +1175,26 @@ mod tests {
         assert!(stop.message.contains("70-word states"), "{}", stop.message);
     }
 
+    /// `--gpu-device` takes a CUDA device number, refuses what is none, and sits beside
+    /// `--gpu` but not `--cpu`
     #[test]
-    fn no_deadlock_takes_lowered_gpu_checks_to_the_cpu() {
-        use crate::backend::{Backend, CudaBuild, GpuToolchain, Oxide};
-        use crate::eligibility::{Gpu, Outcome, leaves_gpu, lowered, unless_unsupported};
-        use crate::report::Draft;
-        use warpspec_lir::gpu::{Kind, SubjectKind};
-
-        let opts = |extra: &[&str]| {
-            let cli = Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat())
-                .expect("the arguments parse");
-            let Cmd::Check(args) = cli.cmd else {
-                panic!("a check")
-            };
-            check_options(*args, CpuBackendChoice::Auto)
+    fn gpu_device_parses_a_device_number() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat()).map(|cli| {
+                let Cmd::Check(args) = cli.cmd else {
+                    panic!("a check")
+                };
+                check_options(*args, CpuBackendChoice::Auto).device()
+            })
         };
-
-        let mut report = Draft::new(None);
-        assert!(
-            leaves_gpu(&opts(&["--no-deadlock"]), &mut report, Gpu::Cuda)
-                .expect("the auto choice goes on")
-        );
-        let off = report.gpu_ineligible.expect("the blocker is reported");
-        assert_eq!(
-            (off.backend, off.outcome),
-            (Gpu::Cuda, Outcome::CpuFallback)
-        );
-        let b = &off.blockers[0];
-        assert_eq!(b.kind, Kind::Mode);
-        let subject = b.subject.as_ref().expect("the flag is named");
-        assert_eq!(
-            (subject.kind, subject.name.as_str()),
-            (SubjectKind::Flag, "--no-deadlock")
-        );
-        assert_eq!(
-            b.reason,
-            "the CUDA backend does not support --no-deadlock yet"
-        );
-
-        let stop = leaves_gpu(
-            &opts(&["--no-deadlock", "--gpu"]),
-            &mut Draft::new(None),
-            Gpu::Metal,
-        )
-        .expect_err("--gpu refuses it");
-        assert!(stop.message.contains("--no-deadlock"), "{}", stop.message);
-
-        let mut report = Draft::new(None);
-        assert!(!leaves_gpu(&opts(&[]), &mut report, Gpu::Cuda).expect("nothing to refuse"));
-        assert!(report.gpu_ineligible.is_none());
-
-        // the cuda-oxide runner and the CPU read the flag at run time
-        let oxide = Backend::Gpu(GpuToolchain {
-            device: "GPU".into(),
-            arch: "sm_120".into(),
-            build: CudaBuild::Oxide(Oxide {
-                cargo_home: None,
-                llc: PathBuf::new(),
-                cuda_home: PathBuf::new(),
-            }),
-        });
-        assert_eq!(lowered(&oxide), None);
-        assert_eq!(lowered(&Backend::Cpu), None);
-
-        // a simulation takes --no-deadlock on the lowered kernels; cuda-oxide never gets
-        // here, as resolving the backend refuses it a simulation (backend::oxide_choice)
-        let sim = opts(&["--simulate", "--no-deadlock"]);
-        let mut report = Draft::new(None);
-        assert!(matches!(
-            unless_unsupported(&sim, &mut report, Backend::Cpu),
-            Ok(Backend::Cpu)
-        ));
-        assert!(report.gpu_ineligible.is_none());
+        assert_eq!(parse(&[]).expect("parses"), 0);
+        assert_eq!(parse(&["--gpu-device", "1"]).expect("parses"), 1);
+        assert_eq!(parse(&["--gpu", "--gpu-device", "7"]).expect("parses"), 7);
+        for bad in ["-1", "one", "1.5", "70000", ""] {
+            // the `=` form reaches the parser even for `-1`, which clap would read as a flag
+            let e = parse(&[&format!("--gpu-device={bad}")]).expect_err(bad);
+            assert!(e.to_string().contains("CUDA device number"), "{bad}: {e}");
+        }
+        assert!(parse(&["--cpu", "--gpu-device", "1"]).is_err());
     }
 }

@@ -103,9 +103,10 @@ warpspec tlc -help
 | `--dfid MAX_DEPTH` | Depth-first iterative deepening over behaviors of at most `MAX_DEPTH` states, as TLC's `-dfid` does (CPU) |
 | `--continue` | Keep searching past violations, then report each failure with a shortest trace, as TLC's `-continue` does (CPU) |
 | `--checkpoint DIR`, `--recover DIR` | Save the CPU search every `--checkpoint-interval` seconds (default 300) and on Ctrl-C or SIGTERM (exit 3); resume it with `--recover DIR` |
-| `--slots N`, `--compact BUCKETS` | A fixed fingerprint table (8 bytes a slot), or a compact visited set (about 6 bytes a state); without either, the CPU table grows as needed and spills to disk past half the available memory |
+| `--slots N`, `--compact BUCKETS` | A fixed fingerprint table (8 bytes a slot), or a compact visited set (about 6 bytes a state); without either, the table grows as needed (on the CPU it also spills to disk past half the available memory) |
 | `--compact BUCKETS --spill DIR` | Move the visited set and frontier into host memory and then files under `DIR` once they outgrow the compact set or GPU memory (`--spill-ram BYTES` caps the host memory) |
-| `--frontier N` | GPU frontier buffer size, in states |
+| `--frontier N` | A fixed GPU frontier buffer size, in states; without it the frontiers grow as levels widen |
+| `--gpu-device N` | The NVIDIA GPU to check on, numbered as CUDA numbers them after `CUDA_VISIBLE_DEVICES` (default 0) |
 | `--coverage`, `--dump-dot PATH`, `--dump-states PATH` | Per-action generated and new state counts, as TLC's `-coverage` reports them, the state graph as Graphviz DOT, or every state as TLC's `-dump` writes them (CPU) |
 | `--dump-trace-json PATH`, `--dump-trace-tla PATH`, `--diff-trace` | Write the counterexample as TLC's `-dumpTrace json` or `tla` does, or print each trace state with only what changed, as `-difftrace` does |
 | `--skip-liveness`, `--no-deadlock` | Skip liveness, initial-state and `[][A]_v` `PROPERTY` checks, or turn deadlock checking off at run time |

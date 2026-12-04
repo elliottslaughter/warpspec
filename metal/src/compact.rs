@@ -134,6 +134,8 @@ struct Metal<'g> {
     group: usize,
     /// Seed Init's states on one thread, in order, as under SYMMETRY
     ordered: bool,
+    /// A state with no successor is a deadlock: the model's `check_deadlock`
+    deadlock: bool,
     /// Level-table keys added since it was last cleared
     fill: u64,
     threads: usize,
@@ -220,6 +222,7 @@ impl<'g> Metal<'g> {
             cands: opts.cands,
             group,
             ordered: model.meta.symmetry,
+            deadlock: model.meta.check_deadlock,
             fill: 0,
             threads,
             gpu_s: 0.0,
@@ -295,7 +298,7 @@ impl Engine for Metal<'_> {
             n,
             next_cap: self.cands,
             k: self.k,
-            pad: 0,
+            deadlock: u32::from(self.deadlock),
         };
         let cap_group = [self.cands as u32, self.group as u32];
         let mut b = self.gpu.batch()?;

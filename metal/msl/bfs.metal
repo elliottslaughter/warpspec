@@ -1,12 +1,13 @@
 // The BFS kernels, compiled after the prelude and the model. The model provides
 //
-//   constant bool CHECK_DEADLOCK;
 //   template <typename S> uint successors(thread const State& s, thread S& sink);
 //   uint invariants_hold(thread const State& s);   // 0, or the code of the first that fails
 //   ulong fingerprint(thread const State& s);
 //
 // and `successors` calls sink.generated(), sink.emit(t) and sink.overflow(), the Sink of the
-// Rust models. One thread expands one frontier state
+// Rust models. One thread expands one frontier state. Whether a state with no successor is a
+// deadlock is the dispatch's `Args::deadlock`, not the model's CHECK_DEADLOCK, so
+// --no-deadlock needs no other kernels
 //
 // Visited set: a power-of-two table of 2^k slots, each two write-once uints (hi, lo) that
 // start at 0. Apple GPUs have no 64-bit compare-and-swap, so a 64-bit fingerprint is split
@@ -38,7 +39,7 @@ struct Args {
     ulong n;         // states in `cur`
     ulong next_cap;  // states `next` holds
     uint k;          // log2 of the table's slots
-    uint pad;
+    uint deadlock;   // nonzero when a state with no successor is a deadlock
 };
 
 /// 0 = the key was present, 1 = this call added it, 2 = the probe window is full; `at` is
@@ -270,7 +271,7 @@ kernel void ws_expand(
         & (ERR_TABLE_FULL | ERR_FRONTIER_FULL);
     if (tid < ctl[CTL_N] && full == 0) {
         State s = ws_load(cur + ulong(tid) * WS_W);
-        if (successors(s, sink) == 0 && CHECK_DEADLOCK) {
+        if (successors(s, sink) == 0 && a.deadlock != 0) {
             sink.err |= ERR_DEADLOCK;
         }
     }
