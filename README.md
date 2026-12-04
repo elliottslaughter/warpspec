@@ -136,7 +136,7 @@ The last two models don't fit the CPU checker's table on this machine, and their
 
 ## tlaplus/Examples
 
-Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 160 generate. 141 of those match TLC's distinct states, generated states and depth exactly, 14 stop on the same invariant or property TLC reports violated, and 5 have no comparable TLC result. None gives a count or verdict that differs from TLC's. Of the other 31, 26 are refused at generation, naming the construct, and 5 time out in the generator. Per-model results are in `results/gen/sweep-check.tsv`, and [docs/benchmarks.md](docs/benchmarks.md#tlaplusexamples-coverage) has the breakdown.
+Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 153 generate. 136 of those match TLC's distinct states, generated states and depth exactly, 13 stop on the same invariant or property TLC reports violated, and 4 have no comparable TLC result. None gives a count or verdict that differs from TLC's. Of the other 38, 29 are refused at generation, naming the construct, and 9 time out in the generator. Per-model results are in `results/gen/sweep-check.tsv`, and [docs/benchmarks.md](docs/benchmarks.md#tlaplusexamples-coverage) has the breakdown.
 
 ## Limitations
 

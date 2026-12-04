@@ -75,38 +75,41 @@ Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 141 |
-| Stops on the invariant or property TLC reports violated | 14 |
-| Not compared (below) | 5 |
-| **Generated** | **160** |
-| Refused at generation | 31 |
+| Same distinct, generated and depth as TLC | 136 |
+| Stops on the invariant or property TLC reports violated | 13 |
+| Not compared (below) | 4 |
+| **Generated** | **153** |
+| Refused at generation | 29 |
+| Generation over 120 s | 9 |
 
-`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses or whose liveness graph passes the checker's memory budget. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 160 generated configurations, 152 run with liveness enabled and 8 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache, AllocatorImplementation and EWD998Chan (over 16 MB of generated Rust), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), Barrier (its action property stages past 4,000,000 temporaries), and EWD998 (a state graph over the liveness memory budget).
+`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses or whose liveness graph passes the checker's memory budget. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 153 generated configurations, 146 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), Barrier (its action property stages past 4,000,000 temporaries), and EWD998 (a state graph over the liveness memory budget).
 
-The 14 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 42 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 29 trace fixtures) match TLC (41 with identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
+The 13 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), Tower of Hanoi's `Model_1` (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 42 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 29 trace fixtures) match TLC (41 with identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
 
-The 5 not compared:
+The 4 not compared:
 
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
-- `c1cs`, `CarTalkPuzzle/Model_3` and diskpaxos's `MC_HDiskSynod` have no TLC result to compare with.
+- `c1cs` and diskpaxos's `MC_HDiskSynod` have no TLC result to compare with.
 - `SpanTreeRandom` draws its graph with `RandomElement`, and warpspec's seeded draw is not TLC's. With the graph warpspec draws substituted into `SpanTree.tla`, TLC gives the same 66,078 distinct and 1,065,839 generated states at depth 6.
 
-No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. Of the 353 regression fixtures in `specs/regress/`, 349 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), CONSTRAINT-pruned checks (`Pruned*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
+No generated model gives a count or verdict that differs from TLC's. Of the 353 regression fixtures in `specs/regress/`, 349 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), CONSTRAINT-pruned checks (`Pruned*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
 ### What the refused models need
 
+The 38 models that do not generate, 29 refused and 9 over the 120 s generation limit:
+
 | Cause | Models |
 |---|---:|
-| Missing/unbounded type shape (a sequence's elements with no known range, types still widening after 64 rounds) | 3 |
-| Java overrides for each state or POSTCONDITION (`IOEnvExec`, `POSTCONDITION`) | 2 |
-| Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`, and `EWD998PCal`, whose staging limit refuses it after about 4.5 minutes) | 6 |
+| Generation over 120 s (`CarTalkPuzzle/Model_3`, `CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1`, `EWD998PCal`, and all three NanoBlockchain models) | 9 |
+| Type shapes the generator cannot pick or bound (a sequence's elements with no known range, a tuple of records whose shapes it cannot select between) | 5 |
+| `TLCGet("level")` in an `ALIAS` (`DiningPhilosophers_anim`, `Hanoi_anim`, `EWD998ChanID_shiviz`) | 3 |
+| Generated code over 16 MB (`EWD998Chan`, `MCDistributedReplicatedLog`), or an invariant on a pruned successor staging past 4,000,000 temporaries (`Huang`) | 3 |
 | Infinite sets or huge ranges (`Seq(S)`, `Int`, a runtime set of over 65,536 candidates) | 3 |
-| Sets of sets over more than 4,096 values (`SlidingPuzzles`), or `SUBSET` of one (`BPConProof`) | 3 |
-| Temporal inside action or non-SPECIFICATION fairness | 2 |
-| Definition overrides scoped to a module (`NoHash = [Nano]NoHashVal`, all three NanoBlockchain models) | 3 |
-| Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, among others) | 6 |
-
-The 31 refused models also include 3 that the sweep refused for VIEW (2) and for `TLCGet("level")` in an invariant (1). warpspec supports both now, and those models have not been swept again.
+| Sets of sets over more than 4,096 values (both SlidingPuzzles models), or `SUBSET` of one (`BPConProof`) | 3 |
+| An ASSUME on a TLC JVM option, `TLCGet("-D...")`, which is false outside TLC (`MCCRDT`, `MCReplicatedLog`) | 2 |
+| Java overrides or POSTCONDITION (`IOEnvExec`, `POSTCONDITION`) | 2 |
+| Temporal inside action | 2 |
+| Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, SYMMETRY over a sparse set, recursion past 4,096 calls, among others) | 6 |
 
 ### TLC references
 
