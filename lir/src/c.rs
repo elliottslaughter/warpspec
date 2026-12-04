@@ -835,6 +835,13 @@ impl<'a> FnEmitter<'a> {
                 }
                 format!("m_{func}({})", cs.join(", "))
             }
+            // the generator refuses such a model with an InternedHandle blocker before lowering
+            ExprKind::Arena(f, _) => {
+                return Err(format!(
+                    "gm::{} calls the model's interned-value arena, which only the CPU keeps",
+                    f.name()
+                ));
+            }
             // the generator refuses such a model with a CpuOnlyBuiltin blocker before lowering
             ExprKind::Host(f, _) => {
                 return Err(format!(
@@ -1185,7 +1192,8 @@ impl Touch {
             ExprKind::Intrinsic(_, xs)
             | ExprKind::Array(xs)
             | ExprKind::Tuple(xs)
-            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(m, x)),
+            | ExprKind::Host(_, xs)
+            | ExprKind::Arena(_, xs) => xs.iter().for_each(|x| self.expr(m, x)),
             ExprKind::Call { func, args, sink } => {
                 self.sink |= *sink;
                 let params = m.func(func).map(|f| f.params.as_slice()).unwrap_or(&[]);

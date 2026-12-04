@@ -1,7 +1,8 @@
 //! The state layout descriptor (`warpspec_trace::Layout`) the generator writes beside its MSL
 //! lowering, so a backend that compiles no Rust decodes and prints counterexample states
 //! exactly as the generated model's `trace` module does (`emit.rs`, `trace_module`): each
-//! choice below mirrors one of that module's decoders
+//! choice below mirrors one of that module's decoders. A value held as a handle into the
+//! interned arena is a `Ty::Handle`, which the backend decodes from its own arena
 
 use std::rc::Rc;
 
@@ -31,16 +32,6 @@ impl Univs {
 
 /// How `m`'s states decode
 pub fn describe(m: &Model) -> Result<desc::Layout, String> {
-    if let Some((name, _)) = m.layout.vars.iter().find(|(_, l)| l.holds_dyn()) {
-        return Err(format!(
-            "variable `{name}` holds handles into the interned arena, which only the rustc runner decodes"
-        ));
-    }
-    if let Some(why) = &m.layout.arena_temps {
-        return Err(format!(
-            "the model computes values in the interned arena, which only the rustc runner links: {why}"
-        ));
-    }
     let mut us = Univs::default();
     let vars = m
         .layout
@@ -115,7 +106,8 @@ fn width(t: &Ty) -> u32 {
 /// How a value of type `t` decodes from its bits (`emit.rs`, `ty_calls`)
 fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
     match t {
-        Ty::Dyn => unreachable!("`describe` refuses a layout with interned values"),
+        // the decoder reads the value from the model's arena, as `dyn_visit` does
+        Ty::Dyn => desc::Ty::Handle,
         Ty::Int { lo, .. } => desc::Ty::Int {
             lo: lo.unwrap_or(0),
         },

@@ -21,7 +21,9 @@
 //! counterexample trace ending in a pruned state is printed through. Version 6 appends
 //! `invariant_failed`, which checks one invariant alone, so `--continue` reports every
 //! invariant a state violates, as TLC's `-continue` does; without it the runner reports the
-//! first, as `invariants_hold` gives it
+//! first, as `invariants_hold` gives it. Version 7 appends `intern`, which a model whose states
+//! hold handles into an interned-value arena sets, so a checkpoint saves that arena and a
+//! resumed run restores it before the model first uses its own
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -55,10 +57,11 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
 /// version 3 is version 2's layout, version 4 is version 3 with `runtime`, version 5 is
-/// version 4 with `pruned`, and version 6 is version 5 with `invariant_failed`
+/// version 4 with `pruned`, version 6 is version 5 with `invariant_failed`, and version 7 is
+/// version 6 with `intern`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -285,6 +288,25 @@ pub struct ModelVTable {
     /// `k` into `invariant_names` alone, 0 when it holds. A model with a `runtime` table leaves
     /// it null, as each invariant's effects run only as `invariants_hold` runs them
     pub invariant_failed: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64, k: u32) -> u32>,
+    /// Version 7: for a model whose states hold handles into an interned-value arena, else
+    /// null
+    pub intern: *const ModelIntern,
+}
+
+/// Where `ModelIntern::export` writes the arena's snapshot, in one or more pieces
+pub type WriteBytes = unsafe extern "C" fn(user: *mut c_void, bytes: *const u8, len: usize);
+
+/// What a model whose states hold handles into an interned-value arena gives the runner, so a
+/// checkpoint keeps what each handle names
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModelIntern {
+    /// Required: writes the arena's snapshot through `write`, which preserves every handle;
+    /// returns 0
+    pub export: Option<unsafe extern "C" fn(ctx: *mut c_void, write: WriteBytes, user: *mut c_void) -> u32>,
+    /// Required: restores a snapshot `export` wrote, before the model first uses its arena;
+    /// nonzero when it cannot, as once the model has used it
+    pub install: Option<unsafe extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize) -> u32>,
 }
 
 /// What a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes gives the runner
@@ -372,6 +394,8 @@ struct Loaded {
     rt_start: Option<unsafe extern "C" fn(*mut c_void)>,
     /// For a model that checks pruned states
     pruned: Option<PrunedFns>,
+    /// For a model whose states hold handles into an interned-value arena
+    intern: Option<InternFns>,
     meta: &'static SpecMeta,
     /// Init's states, `words` words each
     init: Vec<u64>,
@@ -394,6 +418,47 @@ fn current() -> &'static Loaded {
     assert!(!p.is_null(), "no model library is installed");
     // SAFETY: an installed `Loaded` is leaked, so it lives for the rest of the process
     unsafe { &*p }
+}
+
+/// The callbacks of a model's `intern` table
+#[derive(Clone, Copy)]
+struct InternFns {
+    export: unsafe extern "C" fn(*mut c_void, WriteBytes, *mut c_void) -> u32,
+    install: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32,
+}
+
+/// `InternHooks::export` of an installed model whose states hold interned handles
+fn dynamic_export() -> Vec<u8> {
+    unsafe extern "C" fn write(user: *mut c_void, bytes: *const u8, len: usize) {
+        if len == 0 {
+            return;
+        }
+        // SAFETY: `user` is the Vec below, and the ABI's export contract makes `bytes` `len`
+        // readable bytes
+        unsafe { (*user.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+    }
+    let l = current();
+    let i = l.intern.unwrap_or_else(|| fault(l, "a checkpoint asked for the arena of a model without one"));
+    let mut out = Vec::new();
+    // SAFETY: the ABI's export contract; `out` outlives the call
+    let status = unsafe { (i.export)(l.ctx, write, (&raw mut out).cast()) };
+    if status != 0 {
+        fault(l, format_args!("intern.export failed with status {status}"));
+    }
+    out
+}
+
+/// `InternHooks::install` of an installed model whose states hold interned handles
+fn dynamic_install(bytes: &[u8]) -> std::result::Result<(), String> {
+    let l = current();
+    let Some(i) = l.intern else {
+        return Err("the model has no interned-value arena".into());
+    };
+    // SAFETY: the ABI's install contract; `bytes` outlives the call
+    match unsafe { (i.install)(l.ctx, bytes.as_ptr(), bytes.len()) } {
+        0 => Ok(()),
+        status => Err(format!("the model refused the checkpoint's interned values (status {status})")),
+    }
 }
 
 /// `RuntimeMeta::start` of an installed model that calls the checker's runtime
@@ -531,6 +596,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         2 | 3 => std::mem::offset_of!(ModelVTable, runtime),
         4 => std::mem::offset_of!(ModelVTable, pruned),
         5 => std::mem::offset_of!(ModelVTable, invariant_failed),
+        6 => std::mem::offset_of!(ModelVTable, intern),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -601,6 +667,14 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         ensure!(codes.iter().all(|&c| c != 0), "pruned.init_codes holds a 0, which is no failure");
         (Some(fns), &*Vec::leak(codes.to_vec()))
     };
+    let intern = if vt.intern.is_null() {
+        None
+    } else {
+        ensure!(vt.intern.is_aligned(), "the intern table's pointer is misaligned");
+        // SAFETY: the caller's contract
+        let i = unsafe { *vt.intern };
+        Some(InternFns { export: i.export.ok_or_else(|| required("intern.export"))?, install: i.install.ok_or_else(|| required("intern.install"))? })
+    };
     let meta: &'static SpecMeta = Box::leak(Box::new(SpecMeta {
         name,
         code,
@@ -622,8 +696,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         init_pruned,
         pruned_checks: pruned.is_some(),
         live,
-        // the generator refuses a library of a model whose states hold interned handles
-        intern: None,
+        intern: intern.map(|_| crate::generated::InternHooks { export: dynamic_export, install: dynamic_install }),
         labels_each_copy: version >= 3,
     }));
 
@@ -647,6 +720,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         overflow_slot,
         rt_start: runtime.map(|(start, _)| start),
         pruned,
+        intern,
         meta,
         init: init.states,
         padded: Mutex::new(HashMap::new()),
@@ -1649,6 +1723,7 @@ mod tests {
                     std::ptr::null()
                 },
                 invariant_failed: Some(Self::invariant_failed),
+                intern: std::ptr::null(),
             }))
         }
     }
@@ -1893,9 +1968,9 @@ mod tests {
         refuse(&|v, _| v.abi_version = ABI_VERSION + 1, &format!("ABI version {}", ABI_VERSION + 1));
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
-        let short: &'static u64 = Box::leak(Box::new(7));
+        let short: &'static u64 = Box::leak(Box::new(u64::from(ABI_VERSION + 1)));
         let err = unsafe { install((short as *const u64).cast(), None, ModelCode::Library(0)) }.unwrap_err();
-        assert!(format!("{err:#}").contains("ABI version 7"), "{err:#}");
+        assert!(format!("{err:#}").contains(&format!("ABI version {}", ABI_VERSION + 1)), "{err:#}");
         refuse(&|_, m| m.words = 0, "a state of 0 words");
         refuse(&|_, m| m.words = MAX_WORDS + 1, "a state of 65 words");
         refuse(&|v, _| v.successors = None, "no successors callback");
@@ -1906,12 +1981,38 @@ mod tests {
         refuse(&|_, m| m.name = StrRef { ptr: b"\xff".as_ptr(), len: 1 }, "name is not UTF-8");
         assert!(unsafe { install(std::ptr::null(), None, ModelCode::Library(0)) }.is_err());
 
+        // version 7's intern table needs both callbacks, while a version 6 table's bytes end
+        // before it, so a stray pointer there is never read
+        let table = |export, install| &raw const *Box::leak(Box::new(ModelIntern { export, install }));
+        refuse(&|v, _| v.intern = table(None, Some(noop_install)), "the table has no intern.export callback");
+        refuse(&|v, _| v.intern = table(Some(noop_export), None), "the table has no intern.install callback");
+        let interned = |version: u32| {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            unsafe {
+                (*vt).abi_version = version;
+                (*vt).intern = if version < 7 { std::ptr::dangling() } else { table(Some(noop_export), Some(noop_install)) };
+            }
+            // parsed, not installed, so no other test's model is replaced
+            let loaded = unsafe { parse(vt, None, ModelCode::Library(0)) }.expect("a table");
+            (loaded.intern.is_some(), loaded.meta.intern.is_some())
+        };
+        assert_eq!(interned(6), (false, false));
+        assert_eq!(interned(7), (true, true));
+
         // temporal PROPERTIES under SYMMETRY load: `liveness.rs` checks them over every state
         let vt = Bridge::<generated::live_weak::Params>::vtable(true).cast_mut();
         unsafe { (*(*vt).meta.cast_mut()).has_symmetry = true };
         // parsed, not installed, so no other test's model is replaced
         let loaded = unsafe { parse(vt, None, ModelCode::Library(0)) }.expect("a symmetric liveness model");
         assert!(loaded.meta.symmetry && !loaded.meta.live.checks.is_empty());
+    }
+
+    unsafe extern "C" fn noop_export(_: *mut c_void, _: WriteBytes, _: *mut c_void) -> u32 {
+        0
+    }
+
+    unsafe extern "C" fn noop_install(_: *mut c_void, _: *const u8, _: usize) -> u32 {
+        0
     }
 
     unsafe extern "C" fn zero_fingerprint(_: *mut c_void, _: *const u64) -> u64 {

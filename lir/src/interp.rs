@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 
 use crate::ir::{
-    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label, Module, Pass,
-    Place, SinkCall, Stmt, Ty, UnOp,
+    ArenaFn, Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label,
+    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 /// A value of the IR
@@ -141,6 +141,14 @@ pub trait Sink {
     /// decodes nothing refuses it
     fn visit(&mut self, f: HostFn, _args: &[Value]) -> R<()> {
         malformed(format!("{}: the sink decodes no value", f.name()))
+    }
+    /// A call into the model's interned-value arena ([`ArenaFn`]) with its arguments, its
+    /// value of the type [`ArenaFn::sig`] gives; a sink that keeps no arena refuses it
+    fn arena(&mut self, f: ArenaFn, _args: &[Value]) -> R<Value> {
+        malformed(format!(
+            "gm::{}: the sink keeps no interned-value arena",
+            f.name()
+        ))
     }
 }
 
@@ -731,6 +739,17 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                     "rt::{}: the interpreter has no checker runtime",
                     f.name()
                 ));
+            }
+            // the model's arena is the sink's, as only a host that keeps one can answer
+            ExprKind::Arena(f, xs) => {
+                let mut vs = Vec::with_capacity(xs.len());
+                for x in xs {
+                    vs.push(self.expr(fr, x)?);
+                }
+                let sink = self.sink.as_deref_mut().ok_or_else(|| {
+                    Error::Malformed(format!("gm::{}: an arena call without a sink", f.name()))
+                })?;
+                sink.arena(*f, &vs)?
             }
             ExprKind::Sink(s) => {
                 let v = match s {

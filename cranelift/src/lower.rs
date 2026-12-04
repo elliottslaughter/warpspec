@@ -27,8 +27,8 @@ use cranelift_jit::JITModule;
 use cranelift_module::{DataId, Module as _};
 use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
-    Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic,
-    Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    ArenaFn, Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int,
+    Intrinsic, Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 use crate::sink_layout;
@@ -132,6 +132,8 @@ pub(crate) struct ModuleCx<'m> {
     words: usize,
     /// The checker's runtime, for a model that calls it
     runtime: Option<crate::Runtime>,
+    /// The address of the model's arena, for a model that calls it
+    arena: Option<usize>,
 }
 
 impl<'m> ModuleCx<'m> {
@@ -139,7 +141,7 @@ impl<'m> ModuleCx<'m> {
     pub(crate) fn new(
         m: &'m Module,
         data: HashMap<String, DataId>,
-        runtime: Option<crate::Runtime>,
+        hosts: &crate::Hosts,
     ) -> Result<Self, (String, String)> {
         let funcs: HashMap<&str, &Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
         let consts = m.consts.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -161,7 +163,11 @@ impl<'m> ModuleCx<'m> {
             mem,
             words: usize::try_from(m.meta.words)
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
-            runtime,
+            runtime: hosts.runtime,
+            arena: hosts
+                .arena
+                .as_ref()
+                .map(|a| std::sync::Arc::as_ptr(a) as usize),
         })
     }
 }
@@ -1298,6 +1304,7 @@ impl<'a> Tr<'a, '_> {
             }
             ExprKind::Call { func, args, .. } => self.call(func, args),
             ExprKind::Host(f, args) => self.host(*f, args),
+            ExprKind::Arena(f, args) => self.arena(*f, args),
             ExprKind::Sink(s) => {
                 self.sink_call(s)?;
                 Ok(Val::Unit)
@@ -1708,6 +1715,89 @@ impl<'a> Tr<'a, '_> {
         let callee = self.b.ins().iconst(types::I64, rt.addr(f) as i64);
         let call = self.b.ins().call_indirect(sr, callee, &vals);
         Ok(Val::S(self.b.inst_results(call)[0]))
+    }
+
+    /// A call into the model's arena, through its trampoline's address with the arena's: the
+    /// arguments widened to 64 bits, and a packed result split into the value and whether it
+    /// succeeded ([`ArenaFn`]'s calling convention)
+    fn arena(&mut self, f: ArenaFn, args: &'a [Expr]) -> R<Val> {
+        let ctx = self.cx.arena.ok_or_else(|| {
+            format!(
+                "gm::{}: the model calls its interned-value arena, and was compiled without it",
+                f.name()
+            )
+        })?;
+        let (params, ret) = f.sig();
+        if params.len() != args.len() || args.len() > 3 {
+            return Err(format!("gm::{}: argument count", f.name()));
+        }
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
+        for _ in 0..4 {
+            sig.params.push(AbiParam::new(types::I64));
+        }
+        sig.returns.push(AbiParam::new(types::I64));
+        let sr = self.b.import_signature(sig);
+        let mut vals = vec![self.b.ins().iconst(types::I64, ctx as i64)];
+        let mut handle = None;
+        for (a, t) in args.iter().zip(&params) {
+            let v = self.eval_scalar(a)?;
+            handle.get_or_insert(v);
+            let ct = scalar_type(t).ok_or("an arena argument that is not a scalar")?;
+            vals.push(match (ct.bits() < 64, t.int().is_some_and(Int::signed)) {
+                (false, _) => v,
+                (true, true) => self.b.ins().sextend(types::I64, v),
+                (true, false) => self.b.ins().uextend(types::I64, v),
+            });
+        }
+        while vals.len() < 4 {
+            vals.push(self.b.ins().iconst(types::I64, 0));
+        }
+        let callee = self
+            .b
+            .ins()
+            .iconst(types::I64, crate::Arena::addr(f) as i64);
+        let call = self.b.ins().call_indirect(sr, callee, &vals);
+        let r = self.b.inst_results(call)[0];
+        // the low 32 bits as a value of type `t`
+        let low = |cx: &mut Self, t: &Ty| -> R<Value> {
+            Ok(match t {
+                Ty::Bool => {
+                    let b = cx.b.ins().band_imm_u(r, 1);
+                    cx.b.ins().ireduce(types::I8, b)
+                }
+                Ty::Int(Int::U32) => cx.b.ins().ireduce(types::I32, r),
+                Ty::Int(Int::I64) => {
+                    let w = cx.b.ins().ireduce(types::I32, r);
+                    cx.b.ins().sextend(types::I64, w)
+                }
+                Ty::Int(Int::U64) => cx.b.ins().band_imm_u(r, 0xffff_ffff),
+                t => return Err(format!("gm::{}: an arena result of {t:?}", f.name())),
+            })
+        };
+        Ok(match &ret {
+            Ty::Unit => Val::Unit,
+            Ty::Tuple(parts) => {
+                let [value, _] = parts.as_slice() else {
+                    return Err(format!("gm::{}: an arena result of {ret:?}", f.name()));
+                };
+                let ok = {
+                    let o = self.b.ins().ushr_imm_u(r, i64::from(ArenaFn::OK_BIT));
+                    let o = self.b.ins().band_imm_u(o, 1);
+                    self.b.ins().ireduce(types::I8, o)
+                };
+                let value = match value {
+                    // a slice: the handle the call was given, with the length it returned
+                    Ty::Tuple(_) => Val::Agg(vec![
+                        Val::S(handle.ok_or("a slice of no handle")?),
+                        Val::S(low(self, &Ty::Int(Int::U64))?),
+                    ]),
+                    t => Val::S(low(self, t)?),
+                };
+                Val::Agg(vec![value, Val::S(ok)])
+            }
+            Ty::Int(Int::U64) => Val::S(r),
+            t => Val::S(low(self, t)?),
+        })
     }
 
     fn call(&mut self, func: &str, args: &'a [Arg]) -> R<Val> {

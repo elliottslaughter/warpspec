@@ -50,6 +50,7 @@ warpspec-syntax = { path = "../syntax" }
 # generator does
 warpspec-modules = { path = "../gen/modules" }
 warpspec-trace = { path = "../trace" }
+warpspec-intern = { path = "../intern" }
 # `warpspec pcal`: the PlusCal translator
 warpspec-pcal = { path = "../pcal" }
 

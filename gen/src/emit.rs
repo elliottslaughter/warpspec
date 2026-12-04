@@ -2166,6 +2166,10 @@ fn trace_module(m: &Model, families: bool) -> String {
         &[
             ("@DEPTH@", &depth.to_string()),
             ("@DYN@", if m.layout.uses_arena() { DYN_VISIT } else { "" }),
+            (
+                "@ARENA_USE@",
+                if m.layout.uses_arena() { ARENA_USE } else { "" },
+            ),
             ("@ARMS@", arms.trim_end()),
             ("@UNIVS@", univs.trim_end()),
             ("@MASK@", mask),
@@ -2177,6 +2181,13 @@ fn trace_module(m: &Model, families: bool) -> String {
         ],
     )
 }
+
+/// The arena the trace module's decoders of pruned states call, as the model's own code does
+const ARENA_USE: &str = r#"    #[allow(unused_imports)]
+    use super::arena;
+    #[allow(unused_imports)]
+    use ::warpspec_intern::gm;
+"#;
 
 /// The trace module's decoder for a value held as an interned handle, walking the arena
 const DYN_VISIT: &str = r#"
@@ -2231,7 +2242,7 @@ const TRACE_MODULE: &str = r#"
 pub mod trace {
     use super::{State, MASK_WORDS};
     use core::fmt::{self, Write};
-
+@ARENA_USE@
     /// How deep values nest in this model's states
     pub const DEPTH: usize = @DEPTH@;
 

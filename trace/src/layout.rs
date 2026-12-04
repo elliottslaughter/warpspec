@@ -81,6 +81,9 @@ pub enum Ty {
     /// A function whose domain varies, such as a bag: a bitset over universe `univ` (its
     /// domain), then each key's value in `val.bits` bits, in universe order
     Dom(Dom<Box<Field>>),
+    /// A handle into the model's interned-value arena, which only the arena decodes
+    /// ([`Layout::decode_var_with`])
+    Handle,
 }
 
 /// A function whose domain is a subset of universe `univ`, decoded as the generated model
@@ -177,6 +180,11 @@ struct Unchecked {
     vars: Vec<Var>,
     slots: Vec<String>,
     univs: Vec<Vec<Val>>,
+}
+
+/// A handle decoded without the model's arena, which states print as a placeholder
+fn unresolved(_: u32) -> Val {
+    Val::Model("?".into())
 }
 
 impl TryFrom<Unchecked> for Layout {
@@ -321,7 +329,7 @@ impl Layout {
             _ => Err(format!("{what} needs more than 128 bits")),
         };
         match ty {
-            Ty::Int { .. } | Ty::Bool => Ok(()),
+            Ty::Int { .. } | Ty::Bool | Ty::Handle => Ok(()),
             Ty::Enum { univ } => self.check_univ(*univ),
             Ty::Set { univ, len } => {
                 fits("a set", Some(u64::from(*len)))?;
@@ -393,13 +401,26 @@ impl Layout {
     /// # Panics
     /// When `state` holds fewer than `words` words
     pub fn decode_var(&self, state: &[u64], i: usize) -> Option<Val> {
+        self.decode_var_with(state, i, &unresolved)
+    }
+
+    /// [`Self::decode_var`], reading each handle into the model's arena with `handle`
+    ///
+    /// # Panics
+    /// When `state` holds fewer than `words` words
+    pub fn decode_var_with(
+        &self,
+        state: &[u64],
+        i: usize,
+        handle: &dyn Fn(u32) -> Val,
+    ) -> Option<Val> {
         assert!(
             state.len() >= self.words,
             "a state of {} words decoded as {}",
             state.len(),
             self.words
         );
-        self.vars.get(i).map(|v| self.lay(state, &v.lay))
+        self.vars.get(i).map(|v| self.lay(state, &v.lay, handle))
     }
 
     /// The TLC action successor slot `k` belongs to, the name a trace gives its step
@@ -420,8 +441,9 @@ impl Layout {
         bits(u128::from(s[p.word]), p.off, p.width)
     }
 
-    fn ty(&self, ty: &Ty, raw: u128) -> Val {
+    fn ty(&self, ty: &Ty, raw: u128, h: &dyn Fn(u32) -> Val) -> Val {
         match ty {
+            Ty::Handle => h(raw as u32),
             // the generated decoder adds in i64, which wraps in a release build
             Ty::Int { lo } => Val::Int((raw as u64 as i64).wrapping_add(*lo)),
             Ty::Bool => Val::Bool(raw != 0),
@@ -446,7 +468,7 @@ impl Layout {
                                 .checked_mul(i)
                                 .and_then(|o| o.checked_add(*len_bits))
                                 .unwrap_or(u32::MAX);
-                            self.ty(elem, bits(raw, at, *elem_bits))
+                            self.ty(elem, bits(raw, at, *elem_bits), h)
                         })
                         .collect(),
                 )
@@ -457,7 +479,7 @@ impl Layout {
                 let mut out = Vec::new();
                 for f in fields {
                     if f.shapes.iter().any(|&s| u128::from(s) == k) {
-                        out.push((f.name.clone(), self.ty(&f.ty, bits(raw, off, f.bits))));
+                        out.push((f.name.clone(), self.ty(&f.ty, bits(raw, off, f.bits), h)));
                     }
                     off = off.saturating_add(f.bits);
                 }
@@ -466,7 +488,7 @@ impl Layout {
             Ty::Map(m) => {
                 let mut off = 0u32;
                 m.decode(|f| {
-                    let v = self.ty(&f.ty, bits(raw, off, f.bits));
+                    let v = self.ty(&f.ty, bits(raw, off, f.bits), h);
                     off = off.saturating_add(f.bits);
                     v
                 })
@@ -484,7 +506,7 @@ impl Layout {
                             .checked_mul(i as u32)
                             .and_then(|o| o.checked_add(n))
                             .unwrap_or(u32::MAX);
-                        self.ty(&d.val.ty, bits(raw, at, d.val.bits))
+                        self.ty(&d.val.ty, bits(raw, at, d.val.bits), h)
                     },
                 )
             }
@@ -537,11 +559,11 @@ impl Layout {
         }
     }
 
-    fn lay(&self, s: &[u64], lay: &Lay) -> Val {
+    fn lay(&self, s: &[u64], lay: &Lay, h: &dyn Fn(u32) -> Val) -> Val {
         match lay {
-            Lay::Leaf { at, ty } => self.ty(ty, Self::leaf(s, at)),
+            Lay::Leaf { at, ty } => self.ty(ty, Self::leaf(s, at), h),
             Lay::Wide { lo, hi, ty } => {
-                self.ty(ty, u128::from(s[lo.word]) | (Self::leaf(s, hi) << 64))
+                self.ty(ty, u128::from(s[lo.word]) | (Self::leaf(s, hi) << 64), h)
             }
             Lay::Set { univ, chunks } => {
                 let mut out = Vec::new();
@@ -564,16 +586,16 @@ impl Layout {
                     slots
                         .iter()
                         .take(n)
-                        .map(|p| self.ty(ty, Self::member_bits(key, Self::leaf(s, p))))
+                        .map(|p| self.ty(ty, Self::member_bits(key, Self::leaf(s, p)), h))
                         .collect(),
                 )
             }
-            Lay::Map(m) => m.decode(|x| self.lay(s, x)),
+            Lay::Map(m) => m.decode(|x| self.lay(s, x, h)),
             Lay::Dom { dom, chunks, vals } => self.dom(
                 dom.univ,
                 &dom.names,
                 |i| bits(Self::leaf(s, &chunks[i / 64]), (i % 64) as u32, 1) != 0,
-                |i| self.ty(&dom.val, Self::leaf(s, &vals[i])),
+                |i| self.ty(&dom.val, Self::leaf(s, &vals[i]), h),
             ),
         }
     }
@@ -609,7 +631,7 @@ impl Layout {
         );
         self.vars
             .iter()
-            .map(|v| (v.name.as_str(), self.lay(state, &v.lay)))
+            .map(|v| (v.name.as_str(), self.lay(state, &v.lay, &unresolved)))
             .collect()
     }
 

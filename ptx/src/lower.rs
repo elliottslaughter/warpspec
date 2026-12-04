@@ -1381,6 +1381,10 @@ impl<'m> Tr<'_, 'm> {
             }
             // TLC's registers and prints live on the host, which a kernel cannot reach
             ExprKind::Host(..) => Err("a call to TLC's runtime, which runs on the CPU only".into()),
+            ExprKind::Arena(f, _) => Err(format!(
+                "gm::{} calls the model's interned-value arena, which only the CPU keeps",
+                f.name()
+            )),
             ExprKind::Select(c, a, b) => {
                 let cv = self.eval_scalar(c)?;
                 if safe(a) && safe(b) {

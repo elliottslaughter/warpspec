@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 6, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 7, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -14,7 +14,9 @@
  * --coverage need. Version 4 appends runtime, which a model running TLC's TLCGet, TLCSet,
  * Print or PrintT sets. Version 5 appends pruned, for a model that checks the states CONSTRAINT
  * or ACTION_CONSTRAINT prunes. Version 6 appends invariant_failed, which checks one invariant
- * alone so --continue reports every invariant a state violates; a runner reads all six
+ * alone so --continue reports every invariant a state violates. Version 7 appends intern, for
+ * a model whose states hold handles into an interned-value arena, so a checkpoint saves the
+ * arena and a resumed run restores it; a runner reads all seven
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -23,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 6u
+#define WS_ABI_VERSION 7u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -171,6 +173,18 @@ typedef struct {
     uint32_t (*decode_init_var)(void *ctx, size_t j, size_t var, const ws_value_visitor *v, void *user);
 } ws_model_pruned;
 
+/* where intern.export writes the arena's snapshot, in one or more pieces */
+typedef void (*ws_write_bytes)(void *user, const uint8_t *bytes, size_t len);
+
+/* version 7: what a model whose states hold handles into an interned-value arena gives */
+typedef struct {
+    /* required: writes the arena's snapshot, which preserves every handle; returns 0 */
+    uint32_t (*export_arena)(void *ctx, ws_write_bytes write, void *user);
+    /* required: restores a snapshot export_arena wrote, before the model first uses its arena;
+       nonzero when it cannot, as once the model has used it */
+    uint32_t (*install_arena)(void *ctx, const uint8_t *bytes, size_t len);
+} ws_model_intern;
+
 typedef struct {
     uint32_t abi_version; /* first in every version, so a runner reads it before the rest */
     const ws_model_meta *meta;
@@ -196,6 +210,8 @@ typedef struct {
     /* version 6, optional: the invariants_hold code of the invariant at the 1-based index k
        into invariant_names alone, 0 when it holds; NULL with a runtime table */
     uint32_t (*invariant_failed)(void *ctx, const uint64_t *state, uint32_t k);
+    /* version 7: for a model whose states hold interned handles, else NULL */
+    const ws_model_intern *intern;
 } ws_model_vtable;
 
 #endif

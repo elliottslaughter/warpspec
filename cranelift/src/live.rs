@@ -34,8 +34,22 @@ unsafe impl Sync for LiveModel {}
 impl LiveModel {
     /// Compiles `m`'s liveness atoms; `None` for a model whose PROPERTIES need no liveness
     /// pass, and an error for one whose atoms did not lower, so a caller never runs the
-    /// search without the checks the PROPERTIES ask for
+    /// search without the checks the PROPERTIES ask for. A model with an interned-value
+    /// arena is refused, as only its search's arena reads its states' handles
+    /// ([`Self::compile_with`])
     pub fn compile(m: &Module) -> Result<Option<Self>, Error> {
+        if m.intern.is_some() {
+            return Err(Error::new(
+                "module",
+                "the model's states hold handles into its search's arena, which compile_with takes",
+            ));
+        }
+        Self::compile_with(m, &crate::Hosts::new(m, None))
+    }
+
+    /// [`Self::compile`] against the arena the model's search was compiled against, for a
+    /// model that has one
+    pub fn compile_with(m: &Module, hosts: &crate::Hosts) -> Result<Option<Self>, Error> {
         let live = match &m.live {
             Liveness::Off => return Ok(None),
             Liveness::Unsupported(why) => {
@@ -92,7 +106,11 @@ impl LiveModel {
         with.funcs.extend(live.funcs.iter().cloned());
         with.live = Liveness::Off;
         // a model that calls the runtime has no liveness pass, which the generator refuses
-        let jit = Jit::new(&opt::optimize(&with), &["live_state", "live_step"], None)?;
+        let hosts = crate::Hosts {
+            runtime: None,
+            arena: hosts.arena.clone(),
+        };
+        let jit = Jit::new(&opt::optimize(&with), &["live_state", "live_step"], &hosts)?;
         // SAFETY: the signatures checked above are the ones Jit::new compiled these functions
         // with: a reference is a pointer, a bool an i8, a u32 an i32
         let (state, step) = unsafe {

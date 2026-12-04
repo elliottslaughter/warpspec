@@ -4790,6 +4790,450 @@ fn interned_loops_follow_tlc() {
     }
 }
 
+/// `warpspec check` where `cargo` and `rustc` name nothing, so a check that reached for either
+/// fails rather than finding the toolchain on PATH
+fn run_without_toolchain(args: &[&str]) -> Output {
+    warpspec(args)
+        .env("CARGO", "/nonexistent")
+        .env("RUSTC", "/nonexistent")
+        .env_remove("RUSTC_WRAPPER")
+        .output()
+        .expect("run warpspec")
+}
+
+/// TLC's verdict for a regress model, from specs/regress/manifest.json: its spec, cfg and
+/// result, with its distinct states, states generated and depth when it passes
+fn regress_verdict(cfg_stem: &str) -> (String, String, String, Option<(u64, u64, u64)>) {
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo().join("specs/regress/manifest.json")).expect("manifest"),
+    )
+    .expect("manifest JSON");
+    let cfg = format!("specs/regress/{cfg_stem}.cfg");
+    for module in manifest["modules"].as_array().expect("modules") {
+        for m in module["models"].as_array().expect("models") {
+            if m["path"] == cfg.as_str() {
+                let n = |k: &str| m[k].as_u64();
+                let counts = match (n("distinctStates"), n("totalStates"), n("stateDepth")) {
+                    (Some(d), Some(g), Some(depth)) => Some((d, g, depth)),
+                    _ => None,
+                };
+                return (
+                    module["path"].as_str().expect("spec").to_string(),
+                    cfg,
+                    m["result"].as_str().expect("result").to_string(),
+                    counts,
+                );
+            }
+        }
+    }
+    panic!("{cfg} is not in specs/regress/manifest.json")
+}
+
+/// Asserts a JSON report gives TLC's `result` (as specs/regress/manifest.json words it), with
+/// its counts when it passes
+fn assert_tlc_verdict(
+    name: &str,
+    out: &Output,
+    v: &Value,
+    result: &str,
+    want: Option<(u64, u64, u64)>,
+) {
+    let code = out.status.code();
+    match result.split_once(": ") {
+        None if result == "success" => {
+            assert_eq!(code, Some(0), "{name}: {v}");
+            assert_eq!(Some(counts(v)), want, "{name}: {v}");
+        }
+        None if result == "evaluation error" => {
+            assert_eq!(code, Some(76), "{name}: {v}");
+            assert_eq!(v["error"]["kind"], "evaluation", "{name}: {v}");
+        }
+        None if result == "deadlock failure" => assert_eq!(code, Some(11), "{name}: {v}"),
+        Some(("safety failure", p)) => {
+            assert_eq!(code, Some(12), "{name}: {v}");
+            assert_eq!(v["violation"]["property"], p, "{name}: {v}");
+        }
+        Some(("liveness failure", p)) => {
+            assert_eq!(code, Some(13), "{name}: {v}");
+            assert_eq!(v["violation"]["property"], p, "{name}: {v}");
+        }
+        _ => panic!("{name}: no assertion for TLC's {result}"),
+    }
+}
+
+/// Every interned regress model checks on the Cranelift JIT with no Rust toolchain, as
+/// `--cpu-backend cranelift` and as the default backend's choice, on one worker and on four
+/// that share the arena: each verdict and count is TLC's (specs/regress/manifest.json)
+#[test]
+fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
+    let models = [
+        "InternChooseStrings",
+        "InternDomainKinds",
+        "InternFunDomain",
+        "InternLazyDomain",
+        "InternLazyKind",
+        "InternLazyProduct",
+        "InternLoopBool",
+        "InternLoopEffects",
+        "InternLoopOrder",
+        "InternModelNat",
+        "InternNewNames",
+        "InternProdStop",
+        "InternRecFieldOrder",
+        "InternRecFieldOrderRev",
+        "InternSetOfSets",
+        "InternSetOfSetsTrace",
+        "InternShapes",
+        "InternSkippedMemo",
+        "InternSkippedMemoNest",
+        "InternSkippedNames",
+        "InternSym",
+        "InternSymTrace",
+        "InternTemps",
+        "InternTupleBind",
+        "EmptyFunApply",
+        "KeySubset",
+        "KeyTyped",
+        "RecAgeBound",
+        "RecShapeWiden",
+        "SetMapCard",
+        "TupleToSeq",
+        "InternLive",
+        "InternLiveFail",
+        "InternLiveConstraint",
+        "InternLivePost",
+        "InternLiveDeadlock",
+        "InternLivePruned",
+    ];
+    for name in models {
+        let (spec, cfg, result, want) = regress_verdict(name);
+        for (backend, threads) in [("cranelift", "1"), ("auto", "4")] {
+            let out = run_without_toolchain(&[
+                "check",
+                &spec,
+                &cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--threads",
+                threads,
+                "--json",
+            ]);
+            let v = json(&out);
+            let tag = format!("{name} {backend} {threads}");
+            assert_eq!(v["cpu_backend"], "jit", "{tag}: {v}");
+            assert_tlc_verdict(&tag, &out, &v, &result, want);
+        }
+    }
+}
+
+/// SYMMETRY over interned values on the Cranelift JIT: a trace decodes each handle from the
+/// JIT's arena exactly as the rustc runner's does, and a checkpoint saves that arena, so a
+/// search paused on either backend recovers on the JIT with no Rust toolchain and reads the
+/// same handles
+#[test]
+fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
+    let spec = "specs/regress/InternSym.tla";
+    let trace_cfg = "specs/regress/InternSymTrace.cfg";
+    let jit = |cfg: &str, extra: &[&str]| {
+        let out = run_without_toolchain(
+            &[
+                &[
+                    "check",
+                    spec,
+                    cfg,
+                    "--cpu",
+                    "--cpu-backend",
+                    "cranelift",
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        let v = json(&out);
+        assert_eq!(v["cpu_backend"], "jit", "{v}");
+        (out, v)
+    };
+    let rustc = run(&[
+        "check",
+        spec,
+        trace_cfg,
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--json",
+    ]);
+    let rustc = json(&rustc);
+    assert_eq!(rustc["cpu_backend"], "rustc", "{rustc}");
+    let (out, v) = jit(trace_cfg, &[]);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Small", "{v}");
+    assert_eq!(v["trace"], rustc["trace"], "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(3), "{v}");
+
+    // --continue reports every violation, each with its shortest trace
+    let (out, v) = jit(trace_cfg, &["--continue"]);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(counts(&v), (31, 86, 3), "{v}");
+
+    // a paused search saves the JIT's arena beside the frontier; one the rustc runner paused
+    // saves its own, which the JIT installs before it first interns a value
+    for (name, cfg, pauser, pause) in [
+        (
+            "cranelift-ckpt-sym",
+            "specs/regress/InternSym.cfg",
+            "cranelift",
+            "2",
+        ),
+        ("cranelift-ckpt-trace", trace_cfg, "cranelift", "1"),
+        ("cranelift-ckpt-from-rustc", trace_cfg, "rustc", "1"),
+    ] {
+        let dir = fresh_dir(name);
+        let d = dir.to_str().expect("utf-8");
+        let mut cmd = warpspec(&[
+            "check",
+            spec,
+            cfg,
+            "--cpu",
+            "--cpu-backend",
+            pauser,
+            "--json",
+            "--checkpoint",
+            d,
+            "--checkpoint-interval",
+            "0",
+        ]);
+        if pauser == "cranelift" {
+            cmd.env("CARGO", "/nonexistent")
+                .env("RUSTC", "/nonexistent");
+        }
+        let paused = cmd
+            .env("TLAGPU_PAUSE_AT_DEPTH", pause)
+            .output()
+            .expect("run warpspec");
+        let pv = json(&paused);
+        assert_eq!(paused.status.code(), Some(3), "{name}: {pv}");
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest"),
+        )
+        .expect("manifest JSON");
+        let data = dir.join(manifest["data"].as_str().expect("data dir"));
+        let arena = std::fs::metadata(data.join("arena.bin")).expect("arena.bin");
+        assert_eq!(
+            manifest["intern"]["bytes"].as_u64(),
+            Some(arena.len()),
+            "{name}"
+        );
+
+        let (done, v) = jit(cfg, &["--recover", d]);
+        if cfg == trace_cfg {
+            assert_eq!(done.status.code(), Some(12), "{name}: {v}");
+            assert_eq!(v["trace"], rustc["trace"], "{name}: {v}");
+        } else {
+            assert_eq!(done.status.code(), Some(0), "{name}: {v}");
+            assert_eq!(v["checkpoint"]["recovered_depth"], 2, "{name}: {v}");
+            assert_eq!(counts(&v), (31, 86, 3), "{name}: {v}");
+        }
+    }
+}
+
+/// The liveness pass and the simulator over a variable held as interned handles, on the
+/// Cranelift JIT with no Rust toolchain: the temporal atoms read the search's arena, and the
+/// verdicts, the lasso and the POSTCONDITION's failure under simulation are TLC's
+#[test]
+fn interned_liveness_and_simulation_run_on_cranelift() {
+    let spec = "specs/regress/InternLive.tla";
+    let check = |cfg: &str, extra: &[&str]| {
+        let cfg = format!("specs/regress/{cfg}.cfg");
+        let out = run_without_toolchain(
+            &[
+                &[
+                    "check",
+                    spec,
+                    &cfg[..],
+                    "--cpu",
+                    "--cpu-backend",
+                    "cranelift",
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        let v = json(&out);
+        assert_eq!(v["cpu_backend"], "jit", "{cfg}: {v}");
+        (out, v)
+    };
+    // TLC: NeverFull fails on the lasso Init, Grow, Grow, Grow, back to Init by Drain
+    let lasso = |v: &Value| -> Vec<String> {
+        let cycle = v["lasso_trace"]["cycle"].as_array().expect("a lasso cycle");
+        cycle
+            .iter()
+            .map(|s| s["tla"]["q"].as_str().expect("q").to_string())
+            .chain([v["lasso_trace"]["back_to"]["action"].to_string()])
+            .collect()
+    };
+    let want = [
+        "<<>>",
+        "<<<<>>>>",
+        "<<<<>>, <<1>>>>",
+        "<<<<>>, <<1>>, <<1, 2>>>>",
+        "\"Drain\"",
+    ];
+    let (out, v) = check("InternLiveFail", &[]);
+    assert_eq!(out.status.code(), Some(13), "{v}");
+    assert_eq!(lasso(&v), want, "{v}");
+
+    for cfg in ["InternLive", "InternLiveFail"] {
+        let (out, v) = check(cfg, &["--simulate", "--seed", "1", "--depth", "20"]);
+        if cfg == "InternLive" {
+            assert_eq!(out.status.code(), Some(0), "{v}");
+        } else {
+            assert_eq!(out.status.code(), Some(13), "{v}");
+            assert_eq!(v["violation"]["property"], "NeverFull", "{v}");
+            assert_eq!(lasso(&v), want, "{v}");
+        }
+    }
+
+    // TLC's simulator counts no distinct states, so the POSTCONDITION that reads them fails
+    let (out, v) = check(
+        "InternLivePost",
+        &["--simulate", "--seed", "1", "--depth", "20"],
+    );
+    assert_eq!(out.status.code(), Some(10), "{v}");
+
+    // the CONSTRAINT prunes the state that fails the invariant, whose trace the decoders
+    // print by computing its interned values in the search's arena, as TLC prints it
+    let (out, v) = check("InternLivePruned", &[]);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    let qs: Vec<&str> = v["trace"]
+        .as_array()
+        .expect("a trace")
+        .iter()
+        .map(|s| s["tla"]["q"].as_str().expect("q"))
+        .collect();
+    assert_eq!(qs, want[..4], "{v}");
+    // the rustc runner's generated decoders reach the same arena and print the same trace
+    let rustc = run(&[
+        "check",
+        spec,
+        "specs/regress/InternLivePruned.cfg",
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--json",
+    ]);
+    assert_eq!(rustc.status.code(), Some(12), "{}", stdout(&rustc));
+    assert_eq!(json(&rustc)["trace"], v["trace"], "{v}");
+
+    // the deadlock TLC reports, which --no-deadlock waives
+    let (out, v) = check("InternLiveDeadlock", &["--no-deadlock"]);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (4, 4, 4), "{v}");
+}
+
+/// The corpus models whose variables are interned check on the Cranelift JIT with no Rust
+/// toolchain, to TLC's verdicts: a successor family over a set of sets (SlidingPuzzles) and
+/// packed sets built into arena values (SDP_Verification)
+#[test]
+fn interned_corpus_models_check_on_cranelift() {
+    let sdp = "corpus/examples/specifications/SDP_Verification";
+    for (spec, cfg, extra, code, want) in [
+        (
+            "corpus/examples/specifications/SlidingPuzzles/SlidingPuzzles.tla".to_string(),
+            "corpus/examples/specifications/SlidingPuzzles/SlidingPuzzles.cfg".to_string(),
+            &[][..],
+            12,
+            "KlotskiGoal",
+        ),
+        (
+            format!("{sdp}/SDP_Attack_Spec/MC.tla"),
+            format!("{sdp}/SDP_Attack_Spec/MC.cfg"),
+            &[][..],
+            12,
+            "DataAccessSafeLaw",
+        ),
+        (
+            format!("{sdp}/SDP_Attack_New_Solution_Spec/MC.tla"),
+            format!("{sdp}/SDP_Attack_New_Solution_Spec/MC.cfg"),
+            &["--int-bits", "16"][..],
+            0,
+            "",
+        ),
+    ] {
+        let out = run_without_toolchain(
+            &[
+                &[
+                    "check",
+                    &spec[..],
+                    &cfg[..],
+                    "--cpu",
+                    "--cpu-backend",
+                    "cranelift",
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        let v = json(&out);
+        assert_eq!(v["cpu_backend"], "jit", "{spec}: {v}");
+        assert_eq!(out.status.code(), Some(code), "{spec}: {v}");
+        if code == 0 {
+            assert_eq!(counts(&v), (2881, 6826, 21), "{spec}: {v}");
+        } else {
+            assert_eq!(v["violation"]["property"], want, "{spec}: {v}");
+            // TLC's counterexamples: 117 states to the solved puzzle, 11 to the data access
+            let n = if want == "KlotskiGoal" { 117 } else { 11 };
+            assert_eq!(v["trace"].as_array().map(Vec::len), Some(n), "{spec}: {v}");
+        }
+    }
+}
+
+/// --coverage and --dump-dot over interned states print the same on the Cranelift JIT as on
+/// the rustc runner
+#[test]
+fn interned_coverage_and_state_graph_match_on_cranelift_and_rustc() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut seen = Vec::new();
+    for backend in ["cranelift", "rustc"] {
+        let dot = dir.path().join(format!("{backend}.dot"));
+        let args = [
+            "check",
+            "specs/regress/InternShapes.tla",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--coverage",
+            "--dump-dot",
+            dot.to_str().expect("utf-8"),
+        ];
+        let out = if backend == "cranelift" {
+            run_without_toolchain(&args)
+        } else {
+            run(&args)
+        };
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        let text = stdout(&out);
+        let coverage: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with("  <"))
+            .map(str::to_string)
+            .collect();
+        seen.push((
+            coverage,
+            std::fs::read_to_string(&dot).expect("the dot file"),
+        ));
+    }
+    assert_eq!(
+        seen[0].0,
+        ["  <Init>: 1:1", "  <Grow>: 66:66", "  <Prune>: 40:85"],
+        "{seen:?}"
+    );
+    assert_eq!(seen[0], seen[1]);
+}
+
 /// An interned model stays off the GPU: --gpu refuses it naming the variable, where the spec
 /// declares it and how to bound it, and the default backend checks it on the CPU
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
@@ -4842,6 +5286,7 @@ fn interned_values_keep_a_model_on_the_cpu() {
     let v = json(&out);
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(v["backend"], "cpu", "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
     assert_eq!(counts(&v), (31, 86, 3), "{v}");
     assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     assert_eq!(
@@ -4868,6 +5313,24 @@ fn interned_values_keep_a_model_on_the_cpu() {
     assert_eq!(v["blockers"][0]["kind"], "interned_handle", "{v}");
     assert_eq!(v["blockers"][0]["subject"]["name"], "groups", "{v}");
     assert!(!msl.exists(), "no MSL for a model Metal cannot hold");
+
+    // while the CPU lowering, which the Cranelift JIT runs, holds the arena's calls
+    let (cpu, lir) = (dir.path().join("cpu.json"), dir.path().join("model.lir"));
+    let gen_out = Command::new(generator())
+        .arg(repo().join(spec[0]))
+        .arg(repo().join("specs/regress/InternSym.cfg"))
+        .arg(dir.path().join("model.rs"))
+        .arg("--gpu-eligibility")
+        .arg(&cpu)
+        .arg("--emit-lir")
+        .arg(&lir)
+        .output()
+        .expect("run tla-gpu-gen");
+    assert!(gen_out.status.success(), "{gen_out:?}");
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cpu).expect("cpu.json")).expect("JSON");
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+    assert!(lir.exists(), "the CPU lowering's IR");
 
     // a model that computes in the arena with no interned variable names the invariant
     let gen_out = Command::new(generator())

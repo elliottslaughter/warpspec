@@ -29,11 +29,17 @@
 //! functions ([`Runtime`]), which it calls indirectly, and has a fourth entry point,
 //! `rt_start() -> u64`, which replays what Init printed and set
 //!
+//! A model whose values have no packed shape calls its interned-value arena
+//! ([`warpspec_lir::ir::ArenaFn`]); it is compiled against an [`Arena`] in this process,
+//! seeded as the generated model seeds its own, which every compilation of the model shares
+//! through [`Hosts`] so the handles in its states mean the same values to each
+//!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cranelift_codegen::Context;
@@ -46,10 +52,12 @@ use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_na
 use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
+mod intern;
 mod live;
 mod lower;
 mod traced;
 
+pub use intern::Arena;
 pub use live::{LiveModel, LiveStateFn, LiveStepFn};
 pub use traced::TracedModel;
 
@@ -77,6 +85,26 @@ impl Runtime {
             .position(|&g| g == f)
             .expect("every HostFn is in ALL");
         self.0[i]
+    }
+}
+
+/// What compiled code calls outside itself: the checker's runtime and the model's arena
+#[derive(Clone, Default)]
+pub struct Hosts {
+    /// For a model that calls the checker's runtime
+    pub runtime: Option<Runtime>,
+    /// For a model that calls its arena; every compilation of one model (its search, traced
+    /// successors and liveness atoms) must share it
+    pub arena: Option<Arc<Arena>>,
+}
+
+impl Hosts {
+    /// The runtime `runtime` and a new arena for a model `m` that calls one
+    pub fn new(m: &Module, runtime: Option<Runtime>) -> Hosts {
+        Hosts {
+            runtime,
+            arena: m.intern.as_ref().map(Arena::new),
+        }
     }
 }
 
@@ -464,8 +492,8 @@ pub struct CompiledModel {
     compile_time: Duration,
 }
 
-/// The JIT's code and data
-struct Code(Option<JITModule>);
+/// The JIT's code and data, with the arena the code calls, which must outlive it
+struct Code(Option<JITModule>, Option<Arc<Arena>>);
 
 // SAFETY: after finalize_definitions the module's code and data are immutable and the module is
 // not touched again until drop
@@ -511,8 +539,14 @@ impl CompiledModel {
         Self::compile_with(m, None)
     }
 
-    /// [`Self::compile`] against the checker's runtime, which a model that calls it needs
+    /// [`Self::compile`] against the checker's runtime, which a model that calls it needs, and
+    /// a new arena for a model that calls one
     pub fn compile_with(m: &Module, runtime: Option<Runtime>) -> Result<Self, Error> {
+        Self::compile_in(m, &Hosts::new(m, runtime))
+    }
+
+    /// [`Self::compile`] against `hosts`
+    pub fn compile_in(m: &Module, hosts: &Hosts) -> Result<Self, Error> {
         if m.meta.pruned_checks && !m.meta.pruned_lowered {
             return Err(Error::new(
                 "module",
@@ -520,20 +554,17 @@ impl CompiledModel {
                  ACTION_CONSTRAINT prunes; lower it with warpspec_lir::rust::lower_checking_pruned",
             ));
         }
-        Self::compile_skipping_pruned_checks_with(m, runtime)
+        Self::compile_skipping_pruned_checks_with(m, hosts)
     }
 
     /// [`Self::compile`] for a model that may check pruned states, leaving those checks out: for
     /// a caller that counts kept states or compares entry points and reports no verdict
     pub fn compile_skipping_pruned_checks(m: &Module) -> Result<Self, Error> {
-        Self::compile_skipping_pruned_checks_with(m, None)
+        Self::compile_skipping_pruned_checks_with(m, &Hosts::new(m, None))
     }
 
     /// [`Self::compile_skipping_pruned_checks`] against the checker's runtime
-    fn compile_skipping_pruned_checks_with(
-        m: &Module,
-        runtime: Option<Runtime>,
-    ) -> Result<Self, Error> {
+    fn compile_skipping_pruned_checks_with(m: &Module, hosts: &Hosts) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
         let optimized = warpspec_lir::opt::optimize(m);
@@ -546,7 +577,7 @@ impl CompiledModel {
         if one_by_one {
             exports.push("invariant_failed");
         }
-        let jit = Jit::new(m, &exports, runtime)?;
+        let jit = Jit::new(m, &exports, hosts)?;
         let succ = jit.ptr("successors");
         let inv = jit.ptr("invariants_hold");
         let fp = jit.ptr("fingerprint");
@@ -582,6 +613,12 @@ impl CompiledModel {
     /// What the host needs besides the code: Init's states, the invariants' names, ...
     pub fn meta(&self) -> &Meta {
         &self.meta
+    }
+
+    /// The arena the code calls, for a model that has one: its handles name the values in
+    /// the states the code produces
+    pub fn arena(&self) -> Option<&Arc<Arena>> {
+        self.code.1.as_ref()
     }
 
     /// The time `compile` took, Cranelift's code generation included
@@ -737,21 +774,26 @@ impl Jit {
     /// Compiles the functions `exports` of `m` (each with every call inlined), as functions
     /// whose by-value parameters are scalars, references are pointers and the sink is a
     /// [`Sink`] pointer last
-    pub(crate) fn new(
-        m: &Module,
-        exports: &[&str],
-        runtime: Option<Runtime>,
-    ) -> Result<Self, Error> {
+    pub(crate) fn new(m: &Module, exports: &[&str], hosts: &Hosts) -> Result<Self, Error> {
+        if m.intern.is_some() && hosts.arena.is_none() {
+            return Err(Error::new(
+                "module",
+                "the model calls its interned-value arena, and was compiled without one",
+            ));
+        }
         let isa = host_isa()?;
         let call_conv = isa.default_call_conv();
         // owned by a Code from the start, so a failure part way frees what was mapped
-        let mut code = Code(Some(JITModule::new(JITBuilder::with_isa(
-            isa,
-            default_libcall_names(),
-        ))));
+        let mut code = Code(
+            Some(JITModule::new(JITBuilder::with_isa(
+                isa,
+                default_libcall_names(),
+            ))),
+            hosts.arena.clone(),
+        );
         let module = code.0.as_mut().expect("a module just made");
         let data = define_consts(module, m)?;
-        let cx = lower::ModuleCx::new(m, data, runtime).map_err(|(item, e)| Error::new(item, e))?;
+        let cx = lower::ModuleCx::new(m, data, hosts).map_err(|(item, e)| Error::new(item, e))?;
 
         let mut ctx = module.make_context();
         let mut fctx = FunctionBuilderContext::new();
@@ -938,7 +980,11 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports, None)?;
+    let jit = Jit::new(
+        &warpspec_lir::opt::optimize(m),
+        exports,
+        &Hosts::new(m, None),
+    )?;
     Ok(CompiledFunctions {
         ptrs: jit.ptrs,
         _code: jit.code,

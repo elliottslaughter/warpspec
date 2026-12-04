@@ -9,6 +9,7 @@ pub enum CpuBackendChoice {
     /// Cranelift when the model lowers to warpspec-lir, else rustc
     Auto,
     /// Cranelift only: refuses a model it cannot compile
+    #[value(alias = "cranelift")]
     Jit,
     /// The rustc runner, as every check ran before the zero-rustc backend
     Rustc,

@@ -8,6 +8,10 @@
 //! with the atoms `live_state` and `live_step` Cranelift compiles, and the description's must
 //! match them. Every table and the compiled code are leaked: the process runs
 //! this one model until it exits
+//!
+//! A model whose states hold handles into an interned-value arena gets one arena
+//! (`warpspec_cranelift::Arena`), which its search, traced successors and liveness atoms all
+//! call, its states' decoder reads and a checkpoint saves through the table's `intern`
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -19,18 +23,20 @@ use tla_gpu_host::generated::ModelCode;
 use tla_gpu_host::model_abi::{
     self, ABI_VERSION, EmitPruned, EmitState, EmitSuccessor, EmitTraced, Fairness, INV_EVAL_ERROR,
     INV_OVERFLOW, KIND_FUN, KIND_REC, KIND_SEQ, KIND_SET, LivenessCheck, LivenessTables,
-    ModelAbiMeta, ModelPruned, ModelRuntime, ModelVTable, PRUNED_PROPERTY, PRUNED_TRUNCATED,
-    PropertyAtom, SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, SUCC_PRUNED, StrRef, TableauNode,
-    U32Slice, ValueVisitor,
+    ModelAbiMeta, ModelIntern, ModelPruned, ModelRuntime, ModelVTable, PRUNED_PROPERTY,
+    PRUNED_TRUNCATED, PropertyAtom, SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, SUCC_PRUNED,
+    StrRef, TableauNode, U32Slice, ValueVisitor, WriteBytes,
 };
 use tla_gpu_host::rt::{HOOKS, Hooks};
 use warpspec_cranelift::{
-    CompiledModel, EntryPoints, Forwarded, LiveModel, LiveStateFn, LiveStepFn, Runtime, StateBuf,
-    TracedModel,
+    Arena, CompiledModel, EntryPoints, Forwarded, Hosts, LiveModel, LiveStateFn, LiveStepFn,
+    Runtime, StateBuf, TracedModel,
 };
-use warpspec_lir::ir::{HostFn, Module, VisitOp};
+use warpspec_intern::{ArenaVal, InternArena, gm};
+use warpspec_lir::interp;
+use warpspec_lir::ir::{ArenaFn, HostFn, Module, VisitOp};
 use warpspec_lir::meta::{LiveMeta, Liveness};
-use warpspec_lir::pruned::Decoder;
+use warpspec_lir::pruned::{ArenaHost, Decoder};
 use warpspec_trace::{Layout, Val};
 
 use super::Description;
@@ -50,8 +56,9 @@ struct JitModel {
     traced: OnceLock<Option<TracedModel>>,
     layout: Layout,
     init: Vec<u64>,
-    /// The checker's runtime, for a model that calls it
-    runtime: Option<Runtime>,
+    /// The checker's runtime, for a model that calls it, and the arena, for a model whose
+    /// states hold handles into one
+    hosts: Hosts,
     /// The decoders of the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the
     /// interpreter runs, or why the model has none
     pruned_trace: Result<Decoder, String>,
@@ -116,23 +123,26 @@ fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
 }
 
 /// The model's lowered IR, compiled, with its liveness atoms when the PROPERTIES need them
+/// and what the code calls outside itself
 struct Built {
     module: Module,
     compiled: CompiledModel,
     live: Option<(LiveModel, LiveMeta)>,
+    hosts: Hosts,
 }
 
 /// Lowers and compiles the generated model `src`, on a thread with room for a large model
 fn build(src: &str, description: &Path, desc: &Description) -> Result<Built> {
     on_big_stack(|| {
         let module = module(src, description)?;
-        let runtime = module.meta.runtime.then(runtime);
-        let compiled = CompiledModel::compile_with(&module, runtime).map_err(|e| eyre!("{e}"))?;
-        let live = compile_live(&module, desc.meta.liveness.as_ref())?;
+        let hosts = Hosts::new(&module, module.meta.runtime.then(runtime));
+        let compiled = CompiledModel::compile_in(&module, &hosts).map_err(|e| eyre!("{e}"))?;
+        let live = compile_live(&module, desc.meta.liveness.as_ref(), &hosts)?;
         Ok(Built {
             module,
             compiled,
             live,
+            hosts,
         })
     })
 }
@@ -232,8 +242,9 @@ fn leak_liveness(l: &LiveMeta) -> &'static LivenessTables {
 fn compile_live(
     module: &Module,
     liveness: Option<&Liveness>,
+    hosts: &Hosts,
 ) -> Result<Option<(LiveModel, LiveMeta)>> {
-    let live = LiveModel::compile(module)
+    let live = LiveModel::compile_with(module, hosts)
         .map_err(|e| eyre!("compile the liveness atoms with Cranelift: {e}"))?;
     let tables = match &module.live {
         warpspec_lir::ir::Liveness::Lowered(l) => Some(
@@ -266,9 +277,9 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         module,
         compiled,
         live,
+        hosts,
     } = build(&src, description, &desc).wrap_err("compile the model with Cranelift")?;
     check_codes(&module)?;
-    let runtime = module.meta.runtime.then(runtime);
     let meta = &desc.meta;
     let (live, liveness): (Option<LiveModel>, *const LivenessTables) = match live {
         Some((live, tables)) => (Some(live), leak_liveness(&tables)),
@@ -313,7 +324,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         traced: OnceLock::new(),
         layout: desc.layout,
         init: desc.meta.init.clone(),
-        runtime,
+        hosts,
         pruned_trace,
     }));
     let vt: &'static ModelVTable = Box::leak(Box::new(ModelVTable {
@@ -354,6 +365,14 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
             .invariant_failed
             .is_some()
             .then_some(invariant_failed as InvariantFailedAbi),
+        intern: if jit.hosts.arena.is_some() {
+            Box::leak(Box::new(ModelIntern {
+                export: Some(intern_export),
+                install: Some(intern_install),
+            }))
+        } else {
+            std::ptr::null()
+        },
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
@@ -382,11 +401,113 @@ fn runtime() -> Runtime {
         | HostFn::VisitModelValue
         | HostFn::VisitOpen
         | HostFn::VisitField
-        | HostFn::VisitClose => unreachable!("HostFn::ALL lists only the runtime's functions"),
+        | HostFn::VisitClose
+        | HostFn::VisitHandle => unreachable!("HostFn::ALL lists only the runtime's functions"),
     });
     // SAFETY: each hook is a static `extern "C"` function whose signature `Hooks` fixes to the
     // one `HostFn::sig` gives, and the runtime it calls is thread safe
     unsafe { Runtime::new(addrs) }
+}
+
+/// The model's arena, which the ABI asks for only when the table has `intern`
+fn arena_of(ctx: *mut c_void) -> &'static Arena {
+    let m: &'static JitModel = model(ctx);
+    m.hosts
+        .arena
+        .as_deref()
+        .expect("the table has intern only with an arena")
+}
+
+unsafe extern "C" fn intern_export(ctx: *mut c_void, write: WriteBytes, user: *mut c_void) -> u32 {
+    let bytes = arena_of(ctx).export();
+    // SAFETY: the ABI's export contract; `bytes` outlives the call
+    unsafe { write(user, bytes.as_ptr(), bytes.len()) };
+    0
+}
+
+unsafe extern "C" fn intern_install(ctx: *mut c_void, bytes: *const u8, len: usize) -> u32 {
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the ABI's install contract: `len` readable bytes
+        unsafe { std::slice::from_raw_parts(bytes, len) }
+    };
+    match arena_of(ctx).install(bytes) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// The value handle `x` names in arena `a`, as the generated model's `dyn_visit` decodes it
+fn arena_val(a: &InternArena, x: u32) -> Val {
+    let each = |xs: &[warpspec_intern::Handle]| xs.iter().map(|x| arena_val(a, x.raw())).collect();
+    match gm::get(a, x) {
+        ArenaVal::Bool(b) => Val::Bool(*b),
+        ArenaVal::Int(i) => Val::Int(i64::from(*i)),
+        ArenaVal::Str(s) => Val::Str(gm::str_of(a, *s).to_string()),
+        ArenaVal::Model(m) => Val::Model(gm::model_name(a, *m).to_string()),
+        ArenaVal::Set(xs) => Val::Set(each(xs)),
+        ArenaVal::Seq(xs) => Val::Seq(each(xs)),
+        ArenaVal::Record(fs) => Val::Rec(
+            fs.iter()
+                .map(|(n, x)| (gm::str_of(a, *n).to_string(), arena_val(a, x.raw())))
+                .collect(),
+        ),
+        ArenaVal::Func(kv) => Val::Fun(
+            kv.iter()
+                .map(|(k, x)| (arena_val(a, k.raw()), arena_val(a, x.raw())))
+                .collect(),
+        ),
+    }
+}
+
+/// The search's arena, as a pruned state's decoders reach it
+struct JitArena<'a>(&'a Arena);
+
+impl ArenaHost for JitArena<'_> {
+    fn call(&self, f: ArenaFn, args: &[interp::Value]) -> Result<interp::Value, String> {
+        self.0.eval(f, args)
+    }
+
+    fn visit(&self, h: u32, out: &mut Vec<VisitOp>) -> Result<(), String> {
+        val_ops(&arena_val(self.0.get(), h), out);
+        Ok(())
+    }
+}
+
+/// The visitor calls that decode `val`, in the order [`visit`] makes them
+fn val_ops(val: &Val, out: &mut Vec<VisitOp>) {
+    match val {
+        Val::Int(i) => out.push(VisitOp::Int(*i)),
+        Val::Bool(b) => out.push(VisitOp::Bool(*b)),
+        Val::Str(s) => out.push(VisitOp::String(s.clone())),
+        Val::Model(s) => out.push(VisitOp::ModelValue(s.clone())),
+        Val::Set(xs) | Val::Seq(xs) => {
+            out.push(VisitOp::Open(if matches!(val, Val::Set(_)) {
+                KIND_SET
+            } else {
+                KIND_SEQ
+            }));
+            xs.iter().for_each(|x| val_ops(x, out));
+            out.push(VisitOp::Close);
+        }
+        Val::Rec(fs) => {
+            out.push(VisitOp::Open(KIND_REC));
+            for (n, x) in fs {
+                out.push(VisitOp::Field(n.clone()));
+                val_ops(x, out);
+            }
+            out.push(VisitOp::Close);
+        }
+        Val::Fun(ps) => {
+            out.push(VisitOp::Open(KIND_FUN));
+            for (k, x) in ps {
+                val_ops(k, out);
+                val_ops(x, out);
+            }
+            out.push(VisitOp::Close);
+        }
+    }
 }
 
 /// The code was compiled against the runner's own runtime, so there is nothing to install
@@ -527,7 +648,7 @@ unsafe extern "C" fn traced_successors(
     // a model without the slot functions, which no generator writes, fails the trace
     let Some(traced) = m
         .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, m.runtime).ok())
+        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
         .as_ref()
     else {
         return 1;
@@ -546,7 +667,7 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     // without the slot functions the overflow goes unnamed, as the ABI allows
     let Some(traced) = m
         .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, m.runtime).ok())
+        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
         .as_ref()
     else {
         return 0;
@@ -576,7 +697,7 @@ unsafe extern "C" fn traced_pruned(
     let m = model(ctx);
     let Some(traced) = m
         .traced
-        .get_or_init(|| TracedModel::compile_with(&m.module, m.runtime).ok())
+        .get_or_init(|| TracedModel::compile_with(&m.module, &m.hosts).ok())
         .as_ref()
     else {
         return 1;
@@ -639,7 +760,9 @@ unsafe extern "C" fn decode_pruned_var(
             &*v,
         )
     };
-    match decoder.successor_var(st, slot, it, var) {
+    let arena = m.hosts.arena.as_deref().map(JitArena);
+    let host = arena.as_ref().map(|a| a as &dyn ArenaHost);
+    match decoder.successor_var_in(st, slot, it, var, host) {
         Ok(ops) => {
             let sink = VisitSink { v, user };
             ops.iter().for_each(|op| sink.op(op));
@@ -725,7 +848,13 @@ unsafe extern "C" fn decode_var(
     let m = model(ctx);
     // SAFETY: the ABI passes one state and a valid visitor
     let (st, v) = unsafe { (state(m, s), &*v) };
-    match m.layout.decode_var(st, var) {
+    let decoded = match m.hosts.arena.as_deref() {
+        Some(a) => m
+            .layout
+            .decode_var_with(st, var, &|x| arena_val(a.get(), x)),
+        None => m.layout.decode_var(st, var),
+    };
+    match decoded {
         Some(val) => {
             // SAFETY: the visitor's callbacks take what the ABI says
             unsafe { visit(&val, v, user) };

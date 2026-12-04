@@ -1531,6 +1531,7 @@ dependencies = [
  "toml",
  "warpspec-cranelift",
  "warpspec-cuda",
+ "warpspec-intern",
  "warpspec-lir",
  "warpspec-metal",
  "warpspec-modules",
@@ -1549,6 +1550,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "warpspec-intern",
  "warpspec-lir",
 ]
 

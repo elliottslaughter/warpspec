@@ -4384,6 +4384,51 @@
       ]
     },
     {
+      "path": "specs/regress/InternLive.tla",
+      "models": [
+        {
+          "path": "specs/regress/InternLive.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        },
+        {
+          "path": "specs/regress/InternLiveFail.cfg",
+          "result": "liveness failure: NeverFull"
+        },
+        {
+          "path": "specs/regress/InternLiveConstraint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/InternLiveView.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/InternLivePost.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        },
+        {
+          "path": "specs/regress/InternLiveDeadlock.cfg",
+          "result": "deadlock failure"
+        },
+        {
+          "path": "specs/regress/InternLivePruned.cfg",
+          "result": "safety failure: Short"
+        }
+      ]
+    },
+    {
       "path": "specs/regress/EmptyFunApply.tla",
       "models": [
         {

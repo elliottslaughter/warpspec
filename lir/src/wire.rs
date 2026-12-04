@@ -5,12 +5,14 @@
 //! The file names the IR it holds by [`format`], a hash of the source that defines the IR's
 //! types, so a file another build of this crate wrote reads only when its IR is this one's, and
 //! the generated Rust it was lowered from by that source's SHA-256, so a file beside another
-//! model's Rust never stands in for it; a reader that gets an error lowers the Rust model instead
+//! model's Rust never stands in for it; a reader that gets an error lowers the Rust model instead.
+//! A model whose values are interned carries its arena's seed ([`Intern`]) with the code, so
+//! the JIT seeds the same handles without reading the Rust model's tables
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::ir::{Const, Func, Liveness, Meta, Module};
+use crate::ir::{Const, Func, Intern, Liveness, Meta, Module};
 
 /// The source the IR's types are defined in, which `format` hashes
 const IR_SOURCE: &str = include_str!("ir.rs");
@@ -40,6 +42,7 @@ struct Out<'a> {
     consts: &'a [Const],
     funcs: &'a [Func],
     meta: &'a Meta,
+    intern: Option<&'a Intern>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +52,7 @@ struct In {
     consts: Vec<Const>,
     funcs: Vec<Func>,
     meta: Meta,
+    intern: Option<Intern>,
 }
 
 /// The file's text for `module`, lowered from the generated Rust `src`, or `None` for a module
@@ -65,6 +69,7 @@ pub fn to_string(module: &Module, src: &str) -> Option<String> {
         consts: &module.consts,
         funcs: &module.funcs,
         meta: &module.meta,
+        intern: module.intern.as_ref(),
     };
     serde_json::to_string(&out).ok()
 }
@@ -90,5 +95,6 @@ pub fn from_str(text: &str, src: &str) -> Result<Module, String> {
         meta: wire.meta,
         live: Liveness::Off,
         pruned_trace: None,
+        intern: wire.intern,
     })
 }

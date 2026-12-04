@@ -73,14 +73,21 @@ fn int_const(m: &Module, name: &str) -> Result<i128, Error> {
 
 impl TracedModel {
     /// Compiles `m`'s traced successors; fails on a model without the slot functions, which
-    /// no generator writes
+    /// no generator writes, and on one with an interned-value arena, whose states' handles
+    /// only the search's arena reads ([`Self::compile_with`])
     pub fn compile(m: &Module) -> Result<Self, Error> {
-        Self::compile_with(m, None)
+        if m.intern.is_some() {
+            return Err(Error::new(
+                "module",
+                "the model's states hold handles into its search's arena, which compile_with takes",
+            ));
+        }
+        Self::compile_with(m, &crate::Hosts::new(m, None))
     }
 
-    /// Compiles `m`'s traced successors against the checker's runtime, which a model that
-    /// calls it needs
-    pub fn compile_with(m: &Module, runtime: Option<crate::Runtime>) -> Result<Self, Error> {
+    /// Compiles `m`'s traced successors against `hosts`: the checker's runtime, which a model
+    /// that calls it needs, and the arena its search was compiled against
+    pub fn compile_with(m: &Module, hosts: &crate::Hosts) -> Result<Self, Error> {
         let enabled = m
             .func("enabled")
             .ok_or_else(|| Error::new("enabled", "the model has no such function"))?;
@@ -123,7 +130,7 @@ impl TracedModel {
             check_pruned(m, pruned_fam)?;
             exports.push("pruned");
         }
-        let jit = Jit::new(&with, &exports, runtime)?;
+        let jit = Jit::new(&with, &exports, hosts)?;
         // SAFETY: the signatures below are the ones Jit::new compiled these functions with: a
         // reference is a pointer, a u32 an i32, a bool an i8
         let build = unsafe {

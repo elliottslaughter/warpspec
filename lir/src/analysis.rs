@@ -201,7 +201,8 @@ impl Analysis<'_, '_> {
             ExprKind::Intrinsic(_, xs)
             | ExprKind::Array(xs)
             | ExprKind::Tuple(xs)
-            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
+            | ExprKind::Host(_, xs)
+            | ExprKind::Arena(_, xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Select(c, a, b) => {
                 self.expr(c);
                 self.expr(a);
@@ -262,9 +263,11 @@ pub fn pure_within(e: &Expr, budget: &mut u32) -> bool {
             pure_within(c, budget) && pure_within(a, budget) && pure_within(b, budget)
         }
         // a runtime call prints or reads and sets the registers
-        ExprKind::Call { .. } | ExprKind::Host(..) | ExprKind::Sink(_) | ExprKind::Block { .. } => {
-            false
-        }
+        ExprKind::Call { .. }
+        | ExprKind::Host(..)
+        | ExprKind::Arena(..)
+        | ExprKind::Sink(_)
+        | ExprKind::Block { .. } => false,
     }
 }
 

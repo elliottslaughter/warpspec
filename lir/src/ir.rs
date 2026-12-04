@@ -368,6 +368,9 @@ pub enum HostFn {
     VisitField,
     /// `visit_close()`: ends the innermost compound value
     VisitClose,
+    /// `visit_handle(h: u32)`: a value held as a handle into the model's interned arena,
+    /// which the visitor decodes from that arena
+    VisitHandle,
 }
 
 impl HostFn {
@@ -404,6 +407,7 @@ impl HostFn {
             HostFn::VisitOpen => "visit_open",
             HostFn::VisitField => "visit_field",
             HostFn::VisitClose => "visit_close",
+            HostFn::VisitHandle => "visit_handle",
         }
     }
 
@@ -439,9 +443,253 @@ impl HostFn {
             HostFn::VisitString
             | HostFn::VisitModelValue
             | HostFn::VisitOpen
-            | HostFn::VisitField => (vec![u32_], Ty::Unit),
+            | HostFn::VisitField
+            | HostFn::VisitHandle => (vec![u32_], Ty::Unit),
             HostFn::VisitClose => (vec![], Ty::Unit),
         }
+    }
+}
+
+/// A call into the model's interned-value arena (`warpspec_intern::gm`), which a model whose
+/// values have no packed shape makes (`gm::name(arena(), ..)` in the generated model); only
+/// the CPU JIT provides it. Every operation is total: one that can fail gives its value with
+/// whether it succeeded, a placeholder value on failure, and the model raises TLC's error
+/// where its evaluation reaches the failure. A handle is a `u32`
+///
+/// Compiled code calls each through one native signature,
+/// `extern "C" fn(ctx: *const c_void, a: u64, b: u64, c: u64) -> u64`, its arguments in
+/// order, each extended to 64 bits (a bool is 0 or 1, a signed integer sign-extended) and the
+/// unused ones 0. A function that can fail packs its value's low 32 bits (a handle, a count,
+/// a bool as 0 or 1, a 32-bit integer's two's complement, which the caller sign-extends) with
+/// the success flag at bit 32 ([`ArenaFn::OK_BIT`]); any other returns its value as is
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ArenaFn {
+    /// `boolean(b: bool) -> u32`
+    Boolean,
+    /// `int(i: i64) -> (u32, bool)`: fails outside TLC's 32-bit integers
+    Int,
+    /// `interval(lo: i64, hi: i64) -> (u32, bool)`
+    Interval,
+    /// `get_int(x: u32) -> (i64, bool)`
+    GetInt,
+    /// `get_bool(x: u32) -> (bool, bool)`
+    GetBool,
+    /// `eq(x: u32, y: u32) -> (bool, bool)`
+    Eq,
+    /// `mem(x: u32, s: u32) -> (bool, bool)`
+    Mem,
+    Union,
+    Inter,
+    Diff,
+    /// `subseteq(x: u32, y: u32) -> (bool, bool)`
+    Subseteq,
+    /// `card(s: u32) -> (i64, bool)`
+    Card,
+    BigUnion,
+    Powerset,
+    /// `len(s: u32) -> (i64, bool)`
+    Len,
+    Head,
+    Tail,
+    Append,
+    Concat,
+    /// `subseq(s: u32, m: i64, n: i64) -> (u32, bool)`
+    Subseq,
+    /// `is_tuple(x: u32, n: u64) -> bool`
+    IsTuple,
+    Apply,
+    /// `field(r: u32, name: u32) -> (u32, bool)`, the name a seeded string id
+    Field,
+    /// `except(f: u32, x: u32, v: u32) -> (u32, bool)`
+    Except,
+    Range,
+    Domain,
+    FuncMerge,
+    Single,
+    /// `mem_lazy(x: u32, k: u32) -> (bool, bool)`: membership in lazily tested set `k` of
+    /// [`Intern::lazies`]
+    MemLazy,
+    /// `subseteq_lazy(s: u32, k: u32) -> (bool, bool)`
+    SubseteqLazy,
+    /// `permute(x: u32, k: u32) -> u32`: `x` under permutation `k` of [`Intern::perms`]
+    Permute,
+    /// `members(s: u32) -> ((u32, u64), bool)`: a set's members as the slice `(s, len)`,
+    /// which [`ArenaFn::At`] reads
+    Members,
+    /// `elems(s: u32) -> ((u32, u64), bool)`: a sequence's elements as a slice
+    Elems,
+    /// `at(s: u32, i: u64) -> u32`: element `i` of a set's members or a sequence's elements
+    /// in a slice `Members` or `Elems` gave, 0 past its end
+    At,
+    /// `vec_new() -> u64`: a new buffer of handles, named by a token the calling thread
+    /// owns until one of the `*_of_vec` calls consumes it
+    VecNew,
+    /// `vec_push(v: u64, x: u32)`
+    VecPush,
+    /// `vec_push2(v: u64, x: u32, y: u32)`: a pair, for a record's or function's buffer
+    VecPush2,
+    /// `set_of_vec(v: u64) -> (u32, bool)`: the set of the buffer's handles, consuming it
+    SetOfVec,
+    SeqOfVec,
+    /// `rec_of_vec(v: u64) -> (u32, bool)`: the record of the buffer's (field id, value) pairs
+    RecOfVec,
+    /// `fun_of_vec(v: u64) -> (u32, bool)`: the function of the buffer's (key, value) pairs
+    FunOfVec,
+}
+
+impl ArenaFn {
+    /// Where a packed result holds its success flag
+    pub const OK_BIT: u32 = 32;
+
+    pub const ALL: [ArenaFn; 41] = [
+        ArenaFn::Boolean,
+        ArenaFn::Int,
+        ArenaFn::Interval,
+        ArenaFn::GetInt,
+        ArenaFn::GetBool,
+        ArenaFn::Eq,
+        ArenaFn::Mem,
+        ArenaFn::Union,
+        ArenaFn::Inter,
+        ArenaFn::Diff,
+        ArenaFn::Subseteq,
+        ArenaFn::Card,
+        ArenaFn::BigUnion,
+        ArenaFn::Powerset,
+        ArenaFn::Len,
+        ArenaFn::Head,
+        ArenaFn::Tail,
+        ArenaFn::Append,
+        ArenaFn::Concat,
+        ArenaFn::Subseq,
+        ArenaFn::IsTuple,
+        ArenaFn::Apply,
+        ArenaFn::Field,
+        ArenaFn::Except,
+        ArenaFn::Range,
+        ArenaFn::Domain,
+        ArenaFn::FuncMerge,
+        ArenaFn::Single,
+        ArenaFn::MemLazy,
+        ArenaFn::SubseteqLazy,
+        ArenaFn::Permute,
+        ArenaFn::Members,
+        ArenaFn::Elems,
+        ArenaFn::At,
+        ArenaFn::VecNew,
+        ArenaFn::VecPush,
+        ArenaFn::VecPush2,
+        ArenaFn::SetOfVec,
+        ArenaFn::SeqOfVec,
+        ArenaFn::RecOfVec,
+        ArenaFn::FunOfVec,
+    ];
+
+    /// Its name after `gm::`: the generated model's own for the operations it calls by name,
+    /// and the frontend's for the buffer and slice calls it rewrites the model's Rust into
+    pub fn name(self) -> &'static str {
+        match self {
+            ArenaFn::Boolean => "boolean",
+            ArenaFn::Int => "int",
+            ArenaFn::Interval => "interval",
+            ArenaFn::GetInt => "get_int",
+            ArenaFn::GetBool => "get_bool",
+            ArenaFn::Eq => "eq",
+            ArenaFn::Mem => "mem",
+            ArenaFn::Union => "union",
+            ArenaFn::Inter => "inter",
+            ArenaFn::Diff => "diff",
+            ArenaFn::Subseteq => "subseteq",
+            ArenaFn::Card => "card",
+            ArenaFn::BigUnion => "big_union",
+            ArenaFn::Powerset => "powerset",
+            ArenaFn::Len => "len",
+            ArenaFn::Head => "head",
+            ArenaFn::Tail => "tail",
+            ArenaFn::Append => "append",
+            ArenaFn::Concat => "concat",
+            ArenaFn::Subseq => "subseq",
+            ArenaFn::IsTuple => "is_tuple",
+            ArenaFn::Apply => "apply",
+            ArenaFn::Field => "field",
+            ArenaFn::Except => "except",
+            ArenaFn::Range => "range",
+            ArenaFn::Domain => "domain",
+            ArenaFn::FuncMerge => "func_merge",
+            ArenaFn::Single => "single",
+            ArenaFn::MemLazy => "mem_lazy",
+            ArenaFn::SubseteqLazy => "subseteq_lazy",
+            ArenaFn::Permute => "permute",
+            ArenaFn::Members => "members",
+            ArenaFn::Elems => "elems",
+            ArenaFn::At => "at",
+            ArenaFn::VecNew => "vec_new",
+            ArenaFn::VecPush => "vec_push",
+            ArenaFn::VecPush2 => "vec_push2",
+            ArenaFn::SetOfVec => "set_of_vec",
+            ArenaFn::SeqOfVec => "seq_of_vec",
+            ArenaFn::RecOfVec => "rec_of_vec",
+            ArenaFn::FunOfVec => "fun_of_vec",
+        }
+    }
+
+    /// Its parameter types and result type
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        let (b, i, h, u) = (
+            Ty::Bool,
+            Ty::Int(Int::I64),
+            Ty::Int(Int::U32),
+            Ty::Int(Int::U64),
+        );
+        let ok = |t: Ty| Ty::Tuple(vec![t, Ty::Bool]);
+        let slice = ok(Ty::Tuple(vec![h.clone(), u.clone()]));
+        match self {
+            ArenaFn::Boolean => (vec![b], h),
+            ArenaFn::Int => (vec![i], ok(h)),
+            ArenaFn::Interval => (vec![i.clone(), i], ok(h)),
+            ArenaFn::GetInt | ArenaFn::Card | ArenaFn::Len => (vec![h], ok(i)),
+            ArenaFn::GetBool => (vec![h], ok(b)),
+            ArenaFn::Eq | ArenaFn::Mem | ArenaFn::Subseteq => (vec![h.clone(), h], ok(b)),
+            ArenaFn::MemLazy | ArenaFn::SubseteqLazy => (vec![h.clone(), h], ok(b)),
+            ArenaFn::Union
+            | ArenaFn::Inter
+            | ArenaFn::Diff
+            | ArenaFn::Append
+            | ArenaFn::Concat
+            | ArenaFn::Apply
+            | ArenaFn::Field
+            | ArenaFn::FuncMerge
+            | ArenaFn::Single => (vec![h.clone(), h.clone()], ok(h)),
+            ArenaFn::BigUnion
+            | ArenaFn::Powerset
+            | ArenaFn::Head
+            | ArenaFn::Tail
+            | ArenaFn::Range
+            | ArenaFn::Domain => (vec![h.clone()], ok(h)),
+            ArenaFn::Subseq => (vec![h.clone(), i.clone(), i], ok(h)),
+            ArenaFn::Except => (vec![h.clone(), h.clone(), h.clone()], ok(h)),
+            ArenaFn::IsTuple => (vec![h, u], b),
+            ArenaFn::Permute => (vec![h.clone(), h.clone()], h),
+            ArenaFn::Members | ArenaFn::Elems => (vec![h], slice),
+            ArenaFn::At => (vec![h, u], Ty::Int(Int::U32)),
+            ArenaFn::VecNew => (vec![], u),
+            ArenaFn::VecPush => (vec![u, h], Ty::Unit),
+            ArenaFn::VecPush2 => (vec![u, h.clone(), h], Ty::Unit),
+            ArenaFn::SetOfVec | ArenaFn::SeqOfVec | ArenaFn::RecOfVec | ArenaFn::FunOfVec => {
+                (vec![u], ok(h))
+            }
+        }
+    }
+
+    /// Whether its result packs a success flag
+    pub fn fallible(self) -> bool {
+        matches!(self.sig().1, Ty::Tuple(_))
+    }
+
+    /// The operation `gm::name` names in the frontend's desugared model, where the buffer
+    /// and slice calls stand for the Rust the generator writes around its `gm` calls
+    pub fn from_name(n: &str) -> Option<ArenaFn> {
+        ArenaFn::ALL.into_iter().find(|f| f.name() == n)
     }
 }
 
@@ -496,6 +744,8 @@ pub enum ExprKind {
     Sink(SinkCall),
     /// A call of the checker's runtime, its arguments by value
     Host(HostFn, Vec<Expr>),
+    /// A call into the model's interned-value arena, its arguments by value
+    Arena(ArenaFn, Vec<Expr>),
     /// `cond ? a : b`
     Select(Box<Expr>, Box<Expr>, Box<Expr>),
     Array(Vec<Expr>),
@@ -520,6 +770,7 @@ impl Expr {
                 ExprKind::Call { .. }
                     | ExprKind::Sink(_)
                     | ExprKind::Host(..)
+                    | ExprKind::Arena(..)
                     | ExprKind::Block { .. }
             )
         })
@@ -547,7 +798,8 @@ impl Expr {
             ExprKind::Intrinsic(_, xs)
             | ExprKind::Array(xs)
             | ExprKind::Tuple(xs)
-            | ExprKind::Host(_, xs) => xs.iter().any(|x| x.any(f)),
+            | ExprKind::Host(_, xs)
+            | ExprKind::Arena(_, xs) => xs.iter().any(|x| x.any(f)),
             ExprKind::Call { args, .. } => args.iter().any(|a| match a {
                 Arg::Value(x) => x.any(f),
                 Arg::Place(p) => p.any(f),
@@ -716,6 +968,44 @@ pub struct Module {
     /// module lowered with those checks ([`Meta::pruned_lowered`]): the decoders, or why they
     /// are outside the subset, which leaves the search's checks intact
     pub pruned_trace: Option<Result<PrunedTrace, String>>,
+    /// The interned-value arena the code's [`ExprKind::Arena`] calls reach, for a model whose
+    /// values have no packed shape
+    pub intern: Option<Intern>,
+}
+
+/// What a model's interned-value arena starts from, as the generated model seeds its own
+/// (`warpspec_intern::gm::Model`): every handle the code names as a constant is one the seed
+/// gives, so a backend's arena must replay it in the same order of names
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Intern {
+    /// The names TLC interns, in its order, which orders strings and model values
+    pub order: Vec<String>,
+    /// The seed's steps (`gm::encode_seed`)
+    pub seed: Vec<u32>,
+    /// The strings the seed's steps name by index
+    pub seed_strs: Vec<String>,
+    /// The sets [`ArenaFn::MemLazy`] and [`ArenaFn::SubseteqLazy`] test, by index
+    pub lazies: Vec<LazySet>,
+    /// The SYMMETRY group's elements [`ArenaFn::Permute`] applies, by index, each as the
+    /// model values it maps to others
+    pub perms: Vec<Vec<(String, String)>>,
+}
+
+/// A set tested for membership without listing it (`warpspec_intern::gm::Lazy`)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LazySet {
+    /// A finite set, by its seeded handle
+    Fin(u32),
+    Int,
+    Nat,
+    Str,
+    Subset(Box<LazySet>),
+    Seq(Box<LazySet>),
+    FuncSet(Box<LazySet>, Box<LazySet>),
+    /// Fields by seeded string id
+    RecSet(Vec<(u32, LazySet)>),
+    Product(Vec<LazySet>),
+    Cup(Box<LazySet>, Box<LazySet>),
 }
 
 /// One call a trace decoder makes on its value visitor
@@ -848,7 +1138,8 @@ impl Widest {
             ExprKind::Intrinsic(_, xs)
             | ExprKind::Array(xs)
             | ExprKind::Tuple(xs)
-            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
+            | ExprKind::Host(_, xs)
+            | ExprKind::Arena(_, xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Call { args, .. } => args.iter().for_each(|a| match a {
                 Arg::Value(x) => self.expr(x),
                 Arg::Place(p) => self.place(p),

@@ -4,7 +4,16 @@
 //! module's `pruned_var` decodes it again from its parent instead
 
 use crate::interp::{self, Interp, Sink};
-use crate::ir::{HostFn, Int, Liveness, Module, PrunedTrace, Ty, VisitOp};
+use crate::ir::{ArenaFn, HostFn, Int, Liveness, Module, PrunedTrace, Ty, VisitOp};
+
+/// The interned-value arena of a host whose model holds handles, which a pruned state's
+/// decoders compute that state's values in and read them back from
+pub trait ArenaHost {
+    /// One arena call, its arguments and result as compiled code passes them
+    fn call(&self, f: ArenaFn, args: &[interp::Value]) -> Result<interp::Value, String>;
+    /// Appends the visitor calls that decode the value handle `h` names
+    fn visit(&self, h: u32, out: &mut Vec<VisitOp>) -> Result<(), String>;
+}
 
 /// A model's pruned-state decoders, lowered with `rust::lower_checking_pruned`
 pub struct Decoder {
@@ -27,18 +36,32 @@ impl Decoder {
             meta: m.meta.clone(),
             live: Liveness::Off,
             pruned_trace: None,
+            intern: m.intern.clone(),
         };
         Ok(Self { module, trace })
     }
 
     /// The visitor calls that decode variable `var` of the successor slot `slot` builds from
-    /// `from` with its family cursor at `it`
+    /// `from` with its family cursor at `it`, for a model without an arena
     pub fn successor_var(
         &self,
         from: &[u64],
         slot: u32,
         it: &[u64],
         var: usize,
+    ) -> Result<Vec<VisitOp>, String> {
+        self.successor_var_in(from, slot, it, var, None)
+    }
+
+    /// [`Self::successor_var`] for a model whose states hold handles into `arena`, the one
+    /// its search interned `from`'s values in
+    pub fn successor_var_in(
+        &self,
+        from: &[u64],
+        slot: u32,
+        it: &[u64],
+        var: usize,
+        arena: Option<&dyn ArenaHost>,
     ) -> Result<Vec<VisitOp>, String> {
         let f = self
             .module
@@ -65,6 +88,7 @@ impl Decoder {
         let mut sink = Ops {
             ops: Vec::new(),
             strings: &self.trace.strings,
+            arena,
         };
         it.call("pruned_var", &mut args, Some(&mut sink))
             .map_err(|e| e.to_string())?;
@@ -102,6 +126,7 @@ fn value_of(ty: &Ty, words: &[u64]) -> Option<interp::Value> {
 struct Ops<'a> {
     ops: Vec<VisitOp>,
     strings: &'a [String],
+    arena: Option<&'a dyn ArenaHost>,
 }
 
 impl Sink for Ops<'_> {
@@ -109,6 +134,17 @@ impl Sink for Ops<'_> {
     fn overflow(&mut self) {}
     fn emit(&mut self, _: interp::Value) {}
     fn pruned(&mut self, _: u32) {}
+
+    fn arena(
+        &mut self,
+        f: ArenaFn,
+        args: &[interp::Value],
+    ) -> Result<interp::Value, interp::Error> {
+        let arena = self.arena.ok_or_else(|| {
+            interp::Error::Malformed(format!("gm::{}: the host keeps no arena", f.name()))
+        })?;
+        arena.call(f, args).map_err(interp::Error::Malformed)
+    }
 
     fn visit(&mut self, f: HostFn, args: &[interp::Value]) -> Result<(), interp::Error> {
         let bad =
@@ -132,6 +168,13 @@ impl Sink for Ops<'_> {
             HostFn::VisitField => VisitOp::Field(string(0)?),
             HostFn::VisitOpen => VisitOp::Open(u32::try_from(int(0)?).map_err(|_| bad())?),
             HostFn::VisitClose => VisitOp::Close,
+            HostFn::VisitHandle => {
+                let arena = self.arena.ok_or_else(bad)?;
+                let h = u32::try_from(int(0)?).map_err(|_| bad())?;
+                return arena
+                    .visit(h, &mut self.ops)
+                    .map_err(interp::Error::Malformed);
+            }
             _ => return Err(bad()),
         };
         self.ops.push(op);
