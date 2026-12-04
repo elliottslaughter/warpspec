@@ -759,6 +759,7 @@ impl Gen<'_> {
                 Sym::Nat => "gm::Lazy::Nat".into(),
                 Sym::Int => "gm::Lazy::Int".into(),
                 Sym::Str => "gm::Lazy::Str".into(),
+                Sym::Any => "gm::Lazy::Any".into(),
                 Sym::Seq(x) => format!("gm::Lazy::Seq({})", b(x)?),
                 Sym::Subset(x) => format!("gm::Lazy::Subset({})", b(x)?),
                 Sym::FuncSet(d, r) => format!("gm::Lazy::FuncSet({}, {})", b(d)?, b(r)?),

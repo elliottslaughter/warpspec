@@ -10710,3 +10710,301 @@ fn variant_records_and_set_folds_match_tlc() {
         assert_eq!(v["error"]["invariant"], "Inv", "{spec}: {v}");
     }
 }
+
+/// IOUtils, CSV, Randomization, TLCExt, SVG, Statistics and CBOR at startup, in a directory of their
+/// own: every value the fixtures assume is TLC's, records print in TLC's field order (the
+/// order names first appear), and the files they leave are the bytes TLC writes, which a
+/// process run at startup already sees
+#[test]
+fn community_io_and_visualization_match_tlc() {
+    for spec in [
+        "CommunityIO",
+        "CommunityViz",
+        "CommunityCBOR",
+        "CommunityIOEdges",
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        if spec == "CommunityIOEdges" {
+            std::fs::create_dir(dir.path().join("adir")).expect("make adir");
+            std::fs::write(dir.path().join("bad.txt"), b"a\xff").expect("write bad.txt");
+            std::fs::write(dir.path().join("over.txt"), b"ab\xffcd").expect("write over.txt");
+        }
+        for ext in ["tla", "cfg"] {
+            std::fs::copy(
+                repo().join(format!("cli/tests/specs/{spec}.{ext}")),
+                dir.path().join(format!("{spec}.{ext}")),
+            )
+            .expect("copy the fixture");
+        }
+        let out = warpspec(&["check", &format!("{spec}.tla"), "--cpu"])
+            .current_dir(dir.path())
+            .output()
+            .expect("run warpspec");
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "{spec}: {text}");
+        assert!(
+            text.contains("2 states generated, 1 distinct states found, 0 states left on queue."),
+            "{spec}: {text}"
+        );
+        let read = |f: &str| std::fs::read_to_string(dir.path().join(f)).expect("a written file");
+        if spec == "CommunityIO" {
+            assert_eq!(read("out.csv"), "1#\"x\"\nb#a\n{1, 2}#7\n");
+            assert_eq!(read("note.txt"), "hello\nmore");
+            assert!(
+                text.contains(
+                    "<<[b |-> \"\\\"x\\\"\", a |-> \"1\"], [b |-> \"a\", a |-> \"b\"], [b |-> \"7\", a |-> \"{1, 2}\"]>>"
+                ),
+                "{text}"
+            );
+        } else if spec == "CommunityIOEdges" {
+            // the row written after the process emptied the file, and the bytes Serialize
+            // left in place, are TLC's
+            assert_eq!(read("rows.csv"), "2\n");
+            assert_eq!(
+                std::fs::read(dir.path().join("bad.txt")).expect("bad.txt"),
+                b"xy"
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("over.txt")).expect("over.txt"),
+                b"XY\xffcd"
+            );
+        } else if spec == "CommunityCBOR" {
+            let bytes = std::fs::read(dir.path().join("out.cbor")).expect("out.cbor");
+            assert_eq!(
+                bytes,
+                [
+                    163, 97, 97, 131, 1, 98, 195, 169, 217, 1, 2, 130, 216, 39, 97, 109, 216, 39,
+                    97, 110, 97, 98, 217, 128, 232, 130, 130, 2, 245, 130, 5, 217, 1, 2, 128, 97,
+                    99, 57, 1, 43
+                ]
+            );
+        } else {
+            let svg = "<svg style='x' xmlns:xlink='http://www.w3.org/1999/xlink' xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'><g id='g'><circle fill='red' stroke-width='2' cx='10' cy='20' r='3'></circle><text x='5' y='6'>&lt;&lt;a&gt;&gt;</text></g></svg>";
+            assert_eq!(read("frame_007.svg"), svg);
+            assert!(text.contains(&format!("{svg:?}")), "{text}");
+        }
+    }
+
+    // TLC compares Any with nothing, itself included, which fails the ASSUME (exit 10)
+    let out = run(&["check", "specs/regress/AnyEq.tla", "--cpu"]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("Attempted to compare ANY with the value"),
+        "{}",
+        stdout(&out)
+    );
+
+    // SetToSeq of strings a state holds lists them in TLC's order, not by their text
+    let out = run(&[
+        "check",
+        "specs/regress/SetToSeqStrings.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (8, 13, 4), "{v}");
+
+    // a process run for each state is a side effect TLC repeats per state, which the
+    // generator refuses rather than run once
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(
+        dir.path().join("R.tla"),
+        "---- MODULE R ----\nEXTENDS Naturals, TLC, IOUtils\nVARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\nInv == IOExec(<<\"echo\", ToString(x)>>).exitValue = 0\n====\n",
+    )
+    .expect("write R.tla");
+    std::fs::write(
+        dir.path().join("R.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    )
+    .expect("write R.cfg");
+    let out = warpspec(&["check", "R.tla", "--cpu"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains(
+            "IOUtils!IOExec is implemented by TLC in Java, and runs a process, which the generator does only in an ASSUME, on constant arguments"
+        ),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// Each fixture in `specs/review` exits as TLC 1.8.0 with CommunityModules does: 0 when its
+/// ASSUMEs or invariant hold, 10 when an ASSUME fails; `SetToSeqSparse`, which TLC passes, is
+/// refused (1) rather than listed in an order that is not TLC's
+#[test]
+fn review_fixtures_exit_as_tlc_does() {
+    for (spec, code) in [
+        // Any prints as "ANY"
+        ("AnyPrints", 10),
+        // CBOR nested 512 deep decodes, as in TLC
+        ("CborDeep", 0),
+        // a CBOR set compares its records by TLC's field order, which here meets an int
+        // against a string in one and two ints in the other
+        ("CborSetUnordered", 10),
+        ("CborSetOrdered", 0),
+        // with all observed counts 0 the p-value is NaN, which ChiSquare does not reject
+        ("ChiSquareZero", 10),
+        // records Java builds print in its order, records the spec writes in TLC's
+        ("ExecShapeBuilt", 0),
+        ("ExecShapeLiteral", 10),
+        ("CounterExampleLiteral", 10),
+        // SetToSeq compares ints with strings, which TLC refuses, and lists strings in the
+        // order TLC interns them
+        ("SetToSeqMixed", 10),
+        ("SetToSeqInterned", 0),
+        ("SetToSeqSparse", 1),
+        // two computed attribute names
+        ("SvgComputedNames", 0),
+        // malformed UTF-8 lengths and a read-only file, which the test makes
+        ("TextErrors", 0),
+        // Any, registers, CSVRead, ChiSquare's significance, functions where the Java takes
+        // a tuple or record, and CBOR's strings, keys and model values
+        ("JavaParity", 0),
+        // reads and writes in definitions nothing uses, which TLC computes at startup
+        ("StartupEffects", 0),
+        // CREATE_NEW on a link that leads nowhere, and a file this user may only write
+        ("TextLinks", 0),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        if spec == "StartupEffects" {
+            std::fs::write(dir.path().join("t.txt"), "old").expect("write t.txt");
+            std::fs::write(dir.path().join("r.csv"), "y\n").expect("write r.csv");
+            std::fs::write(dir.path().join("c.cbor"), [1]).expect("write c.cbor");
+        }
+        if spec == "TextLinks" {
+            std::os::unix::fs::symlink("target.txt", dir.path().join("dangling"))
+                .expect("link dangling");
+            let wo = dir.path().join("writeonly.txt");
+            std::fs::write(&wo, "old").expect("write writeonly.txt");
+            let mut perm = std::fs::metadata(&wo).expect("writeonly.txt").permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o200);
+            std::fs::set_permissions(&wo, perm).expect("make writeonly.txt write-only");
+        }
+        if spec == "TextErrors" {
+            for (f, b) in [
+                ("f1", &b"a\xe2A"[..]),
+                ("f2", b"a\xf0\x9f\x98Az"),
+                ("f3", b"a\xf0\x9f"),
+                ("f4", b"a\xf5A"),
+                ("f5", b"a\xc3A"),
+                ("f6", b"a\xed\xa0\x80z"),
+                ("f7", b"a\xe0\x80\x80z"),
+                ("f8", b"a\xf0\x9fA"),
+                ("f9", b"a\xe0\x80"),
+                ("f10", b"a\xf4\x90\x80\x80z"),
+                ("f11", b"a\xc0\x80"),
+                ("f12", b"a\xf0\x80"),
+                ("trunc", b"a\xe2\x82"),
+                ("mid", b"ab\xe2\x82cd"),
+            ] {
+                std::fs::write(dir.path().join(format!("{f}.txt")), b).expect("write a file");
+            }
+            let ro = dir.path().join("ro.txt");
+            std::fs::write(&ro, "old").expect("write ro.txt");
+            let mut perm = std::fs::metadata(&ro).expect("ro.txt").permissions();
+            perm.set_readonly(true);
+            std::fs::set_permissions(&ro, perm).expect("make ro.txt read-only");
+            // root writes a read-only file, so TLC too would write it there
+            if std::fs::OpenOptions::new().write(true).open(&ro).is_ok() {
+                continue;
+            }
+        }
+        for ext in ["tla", "cfg"] {
+            std::fs::copy(
+                repo().join(format!("cli/tests/specs/review/{spec}.{ext}")),
+                dir.path().join(format!("{spec}.{ext}")),
+            )
+            .expect("copy the fixture");
+        }
+        let out = warpspec(&["check", &format!("{spec}.tla"), "--cpu"])
+            .current_dir(dir.path())
+            .output()
+            .expect("run warpspec");
+        assert_eq!(out.status.code(), Some(code), "{spec}: {}", stdout(&out));
+        if spec == "SetToSeqSparse" {
+            assert!(
+                stdout(&out).contains("SetToSeq of a sparse set"),
+                "{}",
+                stdout(&out)
+            );
+        }
+        if spec == "TextErrors" {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ro.txt")).expect("ro.txt"),
+                "old"
+            );
+        }
+        if spec == "TextLinks" {
+            assert!(!dir.path().join("target.txt").exists());
+            let wo = dir.path().join("writeonly.txt");
+            let mut perm = std::fs::metadata(&wo).expect("writeonly.txt").permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o600);
+            std::fs::set_permissions(&wo, perm).expect("make writeonly.txt readable");
+            assert_eq!(std::fs::read_to_string(&wo).expect("writeonly.txt"), "b");
+        }
+        if spec == "StartupEffects" {
+            assert!(dir.path().join("frame003.svg").exists());
+            assert!(!dir.path().join("e.txt").exists());
+        }
+    }
+}
+
+/// An ASSUME on which TLC 1.8.0 with CommunityModules stops with an evaluation error (exit
+/// 10), each checked against TLC: `Any` compared, a function where the Java takes a tuple
+/// or record, a set whose members TLC cannot compare, and arguments of a type the Java
+/// rejects
+#[test]
+fn review_rejections_exit_as_tlc_does() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::create_dir(dir.path().join("adir")).expect("make adir");
+    std::fs::write(
+        dir.path().join("Rj.cfg"),
+        "CONSTANT a_X = a_X\nINIT Init\nNEXT Next\n",
+    )
+    .expect("write Rj.cfg");
+    for assume in [
+        r##"Any \in {Any}"##,
+        r##"Any \in {1}"##,
+        r##"1 \in {Any}"##,
+        r##""a" \in {Any, "a"}"##,
+        r##"[Any -> {1}] = {}"##,
+        r##"Any = {}"##,
+        r##"{} = Any"##,
+        r##"a_X = Any"##,
+        r##"IOExec([i \in 1 .. 1 |-> "true"]).exitValue = 0"##,
+        r##"IOExec(1 :> "true").exitValue = 0"##,
+        r##"IOExec([[i \in 1 .. 1 |-> "true"] EXCEPT ![1] = "true"]).exitValue = 0"##,
+        r##"IOExecTemplate(<<"echo", "%s">>, [i \in 1 .. 1 |-> "a"]).exitValue = 0"##,
+        r##"SVGElemToString([k \in {"name", "attrs", "children", "innerText"} |-> IF k = "name" THEN "g" ELSE IF k = "attrs" THEN [a |-> "1"] ELSE IF k = "children" THEN <<>> ELSE ""]) # """##,
+        r##"RandomSubset(0, {1, "a"}) = {}"##,
+        r##"RandomSetOfSubsets(0, 0, {1, "a"}) = {}"##,
+        r##"SetToSeq(<<1>>) = <<1>>"##,
+        r##"CBORDeserialize(1) = 1"##,
+        r##"CBORDeserialize("adir") = 1"##,
+        r##"CBORSerialize(1, 2)"##,
+        r##"CSVRead(1, "#", "nope.csv") = <<>>"##,
+        r##"CSVWriteRecord([a |-> 1], "#", 1, "w.csv")"##,
+        r##"ChiSquare(1, 2, "0.5")"##,
+        r##"ChiSquare(<<1, 2>>, <<1, 2>>, 1)"##,
+        r##"ChiSquare(<<1, 2>>, <<1, 2>>, "inf") \/ TRUE"##,
+        r##"ChiSquare(<<1, 2>>, <<1, 2>>, "0x") \/ TRUE"##,
+        r##"FromCBOR(<<217, 1, 2>> \o ToCBOR(<<(<<"zz">> :> "x") @@ (<<"aa">> :> 1), (<<"zz">> :> 3) @@ (<<"aa">> :> 2)>>)) # {}"##,
+    ] {
+        std::fs::write(
+            dir.path().join("Rj.tla"),
+            format!(
+                "---- MODULE Rj ----\nEXTENDS Integers, Sequences, SequencesExt, TLC, IOUtils, CBOR, SVG, Statistics, Randomization, CSV\nCONSTANT a_X\nVARIABLE x\nASSUME {assume}\nInit == x = 0\nNext == UNCHANGED x\n====\n"
+            ),
+        )
+        .expect("write Rj.tla");
+        let out = warpspec(&["check", "Rj.tla", "--cpu"])
+            .current_dir(dir.path())
+            .output()
+            .expect("run warpspec");
+        assert_eq!(out.status.code(), Some(10), "{assume}: {}", stdout(&out));
+    }
+}

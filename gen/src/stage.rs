@@ -1527,6 +1527,8 @@ enum Top {
     Model(Option<char>),
     Fcn,
     Set,
+    /// TLC's `Any`, which compares with no value but a model value
+    Any,
 }
 
 fn top_cv(c: &CV) -> Top {
@@ -1536,6 +1538,7 @@ fn top_cv(c: &CV) -> Top {
         CV::Str(_) => Top::Str,
         CV::Model(m) => Top::Model(model_type(m)),
         CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Top::Fcn,
+        CV::Sym(s) if matches!(**s, crate::cv::Sym::Any) => Top::Any,
         CV::Set(_) | CV::Sym(_) => Top::Set,
     }
 }
@@ -1611,6 +1614,10 @@ enum Clash {
 
 fn clash(a: Top, b: Top) -> Option<Clash> {
     match (a, b) {
+        // `Any = m` is false for any model value, where `a_X = Any` stops on a typed one,
+        // and Any stops on itself
+        (Top::Any, Top::Model(_)) => Some(Clash::Unequal),
+        (Top::Any, _) | (_, Top::Any) => Some(Clash::Error),
         (Top::Model(None), Top::Model(_)) | (Top::Model(_), Top::Model(None)) => None,
         (Top::Model(Some(x)), Top::Model(Some(y))) => (x != y).then_some(Clash::Error),
         (Top::Model(None), _) | (_, Top::Model(None)) => Some(Clash::Unequal),
@@ -1620,6 +1627,17 @@ fn clash(a: Top, b: Top) -> Option<Clash> {
 
 /// The evaluation error TLC raises comparing `a` with `b`
 fn clash_error(a: &V, b: &V) -> String {
+    // TLC's AnyValue raises its own message, naming the value it was compared with
+    let any = |v: &V| matches!(v, V::C(c) if c.is_any());
+    if any(a) || any(b) {
+        let other = if any(a) { b } else { a };
+        let other = match other {
+            V::C(c) if c.is_any() => "ANY".to_string(),
+            V::C(c) => c.to_string(),
+            v => format!("{v:?}"),
+        };
+        return eval_error(format!("Attempted to compare ANY with the value\n{other}"));
+    }
     eval_error(format!(
         "cannot compare {a:?} and {b:?}, which TLC stops on"
     ))
@@ -1628,25 +1646,69 @@ fn clash_error(a: &V, b: &V) -> String {
 /// The order TLC sorts values in (`compareTo`), which is the order it compares a set's
 /// elements and a record's or function's members in. TLC orders strings and model values,
 /// and so field names, by when it first interned each: a cfg's string and model values,
-/// then the names `warpspec_syntax::tlc_interned_names` lists for the spec
-#[derive(Debug, Default)]
-pub struct TlcOrder(HashMap<String, usize>);
+/// then the names `warpspec_syntax::tlc_interned_names` lists for the spec, then the
+/// strings the constants make, as TLC interns each string value it makes
+#[derive(Clone, Debug, Default)]
+pub struct TlcOrder {
+    /// The names TLC reads before evaluating anything, by when it read each
+    read: HashMap<String, usize>,
+    /// The strings evaluating the constants made that TLC had not read, by when each was
+    /// made; shared by every clone, as the generator and its builtins evaluate together
+    made: Rc<RefCell<HashMap<String, usize>>>,
+}
 
 impl TlcOrder {
     /// The order of `names`, each ranked by its first occurrence
     pub fn new(names: impl IntoIterator<Item = String>) -> Self {
-        let mut rank = HashMap::new();
+        let mut read = HashMap::new();
         for n in names {
-            let next = rank.len();
-            rank.entry(n).or_insert(next);
+            let next = read.len();
+            read.entry(n).or_insert(next);
         }
-        TlcOrder(rank)
+        TlcOrder {
+            read,
+            made: Rc::default(),
+        }
+    }
+
+    /// When TLC interned `name`: among the names it read, or after them all among the
+    /// strings the constants made, if either
+    pub fn rank(&self, name: &str) -> Option<usize> {
+        self.read.get(name).copied().or_else(|| {
+            let made = self.made.borrow();
+            made.get(name).map(|m| self.read.len() + m)
+        })
+    }
+
+    /// Notes string `s`, which evaluating the constants made, as TLC interns it then
+    pub fn intern(&self, s: &str) {
+        if !self.read.contains_key(s) {
+            let mut made = self.made.borrow_mut();
+            let next = made.len();
+            made.entry(s.to_string()).or_insert(next);
+        }
+    }
+
+    /// The positions of record field `names` in TLC's order: the names TLC interned before
+    /// its search by when it interned each, then one name the spec computed during it,
+    /// which TLC interns after them all; None for two or more computed names, which TLC
+    /// orders by when it first made each. Names TLC's Java interns itself are not in the
+    /// table, so only a record the spec built may be ordered this way
+    pub fn fields(&self, names: &[&str]) -> Option<Vec<usize>> {
+        let (mut known, late): (Vec<usize>, Vec<usize>) =
+            (0..names.len()).partition(|&i| self.rank(names[i]).is_some());
+        if late.len() > 1 {
+            return None;
+        }
+        known.sort_by_key(|&i| self.rank(names[i]));
+        known.extend(late);
+        Some(known)
     }
 
     /// The ranked names, first ranked first, which a model's interned arena orders its
     /// strings and model values by (`warpspec_intern::NameOrder`)
     pub fn names(&self) -> Vec<&str> {
-        let mut ns: Vec<(&str, usize)> = self.0.iter().map(|(n, &r)| (n.as_str(), r)).collect();
+        let mut ns: Vec<(&str, usize)> = self.read.iter().map(|(n, &r)| (n.as_str(), r)).collect();
         ns.sort_by_key(|&(_, r)| r);
         ns.into_iter().map(|(n, _)| n).collect()
     }
@@ -1655,7 +1717,7 @@ impl TlcOrder {
     /// ordering values TLC cannot compare by their kinds; None where it reaches a string or
     /// model value whose interning is not known
     fn cmp(&self, x: &CV, y: &CV) -> Option<Ordering> {
-        let rank = |s: &String| self.0.get(s).copied();
+        let rank = |s: &String| self.rank(s);
         Some(match (x, y) {
             (CV::Int(a), CV::Int(b)) => a.cmp(b),
             (CV::Bool(a), CV::Bool(b)) => a.cmp(b),
@@ -1709,13 +1771,13 @@ impl TlcOrder {
     }
 
     /// `xs` in TLC's order, when it is known
-    fn sort(&self, xs: &[CV]) -> Option<Vec<CV>> {
+    pub(crate) fn sort(&self, xs: &[CV]) -> Option<Vec<CV>> {
         let order = self.members(&xs.iter().collect::<Vec<_>>())?;
         Some(order.into_iter().map(|i| xs[i].clone()).collect())
     }
 
     /// A function's graph in TLC's order of its domain, when it is known
-    fn sort_graph(&self, g: Vec<(CV, CV)>) -> Option<Vec<(CV, CV)>> {
+    pub(crate) fn sort_graph(&self, g: Vec<(CV, CV)>) -> Option<Vec<(CV, CV)>> {
         let order = self.members(&g.iter().map(|p| &p.0).collect::<Vec<_>>())?;
         let mut g: Vec<Option<(CV, CV)>> = g.into_iter().map(Some).collect();
         Some(order.into_iter().map(|i| g[i].take().unwrap()).collect())
@@ -1723,7 +1785,7 @@ impl TlcOrder {
 
     /// The positions of `keys` in TLC's order, which is the order it compares a set's
     /// elements and a function's or record's members in, or None where it is not known
-    fn members(&self, keys: &[&CV]) -> Option<Vec<usize>> {
+    pub(crate) fn members(&self, keys: &[&CV]) -> Option<Vec<usize>> {
         let known = Cell::new(true);
         let mut ix: Vec<usize> = (0..keys.len()).collect();
         ix.sort_by(|&i, &j| {
@@ -1950,11 +2012,35 @@ fn unsortable(xs: &[Sig], ord: &TlcOrder) -> Stops {
 
 /// Whether TLC stops sorting the set `xs`, which it does before comparing it with anything:
 /// whether two of its elements are ones it cannot compare (see `unsortable`)
-fn sort_stops(xs: &[CV], ord: &TlcOrder) -> bool {
+pub(crate) fn sort_stops(xs: &[CV], ord: &TlcOrder) -> bool {
     let all = || xs.iter().enumerate();
     stop_rows(all(), all(), xs, xs, ord)
         .iter()
         .any(|(is, js)| is.iter().any(|i| js.iter().any(|j| i != j)))
+}
+
+/// Whether the values of packed type `t`, listed in value order as a sparse set lists them,
+/// are in TLC's order: every string, model value, field name and key in TLC's order of their
+/// text. Shapes whose order is not checked here answer false
+fn packs_in_tlc_order(t: &Ty, ord: &TlcOrder) -> bool {
+    let listed = |xs: Vec<CV>| {
+        ord.members(&xs.iter().collect::<Vec<_>>())
+            .is_some_and(|ix| ix.iter().enumerate().all(|(i, &j)| i == j))
+    };
+    match t {
+        Ty::Int { .. } | Ty::Bool => true,
+        Ty::Enum(u) => listed(u.list.clone()),
+        Ty::Rec(fs) => {
+            listed(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect())
+                && fs.iter().all(|(_, t)| packs_in_tlc_order(t, ord))
+        }
+        Ty::Fun(kv) => {
+            listed(kv.iter().map(|(k, _)| k.clone()).collect())
+                && kv.iter().all(|(_, t)| packs_in_tlc_order(t, ord))
+        }
+        Ty::Seq { elem, .. } => packs_in_tlc_order(elem, ord),
+        Ty::Set(_) | Ty::Sparse { .. } | Ty::Var { .. } | Ty::Map { .. } | Ty::Dyn => false,
+    }
 }
 
 /// `sig_stops` for members TLC compares in order, stopping at the first that differs
@@ -5663,6 +5749,8 @@ impl<'a> Gen<'a> {
                     CV::Sym(Box::new(sym.clone()))
                 ));
             }
+            // TLC's Any holds every value
+            Sym::Any => C(CV::Bool(true)),
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
                     let Ty::Seq { cap, .. } = &**t else {
@@ -8319,6 +8407,24 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Whether TLC holds the value of `e` as a function (`FcnRcdValue`) rather than as the
+    /// tuple or record it may equal: a function constructor, `:>` or `@@`, or an EXCEPT of
+    /// one, also through operators of no arguments. Any other form answers false
+    fn built_as_function(&self, env: &Env<'a>, e: &'a Ast, depth: usize) -> bool {
+        // a definition that names itself is not a constructor TLC evaluates
+        if depth > 64 {
+            return false;
+        }
+        match e {
+            Ast::FuncCons(..) | Ast::Bin(":>" | "@@", ..) => true,
+            Ast::Except(base, _) => self.built_as_function(env, base, depth + 1),
+            Ast::Ident(n) => self
+                .nullary_body(env, n)
+                .is_some_and(|(body, scope)| self.built_as_function(&scope, body, depth + 1)),
+            _ => false,
+        }
+    }
+
     /// The body and scope of the operator of no arguments `n` names, a LET definition, a
     /// module's or one a cfg substitution gives; None for any other name
     fn nullary_body(&self, env: &Env<'a>, n: &str) -> Option<(&'a Ast, Env<'a>)> {
@@ -8836,15 +8942,32 @@ impl<'a> Gen<'a> {
                     self.check(cx, "false".into(), Kind::Error);
                     return Ok(V::C(CV::Bool(true)));
                 }
+                let mut args = Vec::new();
+                for p in params {
+                    args.push(self.ev(cx, env, p)?);
+                }
+                // which arguments TLC holds as functions, which some Java takes only as a
+                // tuple or record, though they are equal values
+                let fcns: Vec<bool> = params
+                    .iter()
+                    .map(|p| self.built_as_function(env, p, 0))
+                    .collect();
+                // SetToSeq of a set known only at run time: its members in TLC's order, which
+                // the Java sorts the set into
+                if let ("SequencesExt!SetToSeq", [s]) = (op, args.as_slice())
+                    && !matches!(s, V::C(_))
+                {
+                    return self.set_to_seq(cx, s);
+                }
                 // the Java's result on constant arguments, where the generator computes it
                 let mut vals = Vec::new();
-                for p in params {
-                    match self.ev(cx, env, p)? {
+                for a in args {
+                    match a {
                         V::C(c) => vals.push(c),
                         _ => return Err(crate::bundled::override_error(op)),
                     }
                 }
-                return match self.builtins.java(op, &vals) {
+                return match self.builtins.java(op, &vals, &fcns) {
                     Some(r) => r.map(V::C),
                     None => Err(crate::bundled::override_error(op)),
                 };
@@ -8895,9 +9018,7 @@ impl<'a> Gen<'a> {
                 let s = self.ev(cx, env, &args[0])?;
                 let op = self.op_arg(env, &args[1])?;
                 let V::C(c) = s else {
-                    return Err(
-                        crate::const_eval::Builtins::runtime_refusal("SortSeq").unwrap_or_default()
-                    );
+                    return self.sort_seq(cx, &s, &op);
                 };
                 // TLC's Java takes a tuple, which a record or any other function is not
                 let xs: Vec<CV> = match &c {
@@ -9022,6 +9143,22 @@ impl<'a> Gen<'a> {
         match (n, a.as_slice()) {
             ("Len", [s]) => match s {
                 V::Seq(t, c) => Ok(self.seq_len(cx, t, c)),
+                // TLC's Len counts a string's UTF-16 units, as Java's length does
+                V::C(CV::Str(st)) => Ok(V::C(CV::Int(st.encode_utf16().count() as i64))),
+                V::E(u, _) if u.list.iter().all(|x| matches!(x, CV::Str(_))) => {
+                    let table = CV::fun(
+                        u.list
+                            .iter()
+                            .map(|x| match x {
+                                CV::Str(st) => {
+                                    (x.clone(), CV::Int(st.encode_utf16().count() as i64))
+                                }
+                                _ => unreachable!(),
+                            })
+                            .collect(),
+                    );
+                    self.apply(cx, &V::C(table), s)
+                }
                 _ => {
                     let g = graph(s).ok_or("Len of a non-sequence")?;
                     // Len of a function whose domain is not 1..n, such as a record, is TLC's
@@ -9260,6 +9397,22 @@ impl<'a> Gen<'a> {
                 ))
             }
             ("TLCEval", [x]) => Ok(x.clone()),
+            // ToString of a runtime scalar: the string of each value it may take, looked up
+            // by its value
+            ("ToString", [x])
+                if !matches!(x, V::C(_))
+                    && let Some(vals) = self.ty_of(x).as_ref().and_then(Self::values_of) =>
+            {
+                let table = CV::fun(
+                    vals.into_iter()
+                        .map(|v| {
+                            let s = self.builtins.tlc_string(&v);
+                            (v, CV::Str(s))
+                        })
+                        .collect(),
+                );
+                self.apply(cx, &V::C(table), x)
+            }
             // TLCSet("exit", TRUE) for a state stops TLC's search, and stops the run here;
             // any other value leaves the search going
             ("TLCSet", [V::C(CV::Str(k)), v]) if k == "exit" && !self.builtins.in_assume() => {
@@ -10579,6 +10732,175 @@ impl<'a> Gen<'a> {
             let (t, c) = self.as_packed(cx, s, &elem)?;
             return self.select_seq(cx, &V::Seq(t, c), op);
         };
+        self.compact_seq(cx, t, c, &mut |cx, _, x| {
+            self.call_vals(cx, op, vec![x.clone()])
+        })
+    }
+
+    /// `SortSeq(s, Op)` of runtime sequence `s` as TLC's Java sorts it: by insertion, each
+    /// element moving before its predecessor while `Op(element, predecessor)` holds, with each
+    /// comparison staged only where TLC makes it
+    fn sort_seq(&self, cx: &mut Cx, s: &V, op: &Bind<'a>) -> R<V> {
+        // each element with whether the sequence holds it: every slot of a packed sequence,
+        // past its length too, which stays where it is
+        let items: Vec<(V, V)> = match s {
+            V::Seq(t, c) => {
+                let len = self.seq_len(cx, t, c);
+                let mut out = Vec::new();
+                for k in 1..=Self::seq_parts(t).2 {
+                    let at = V::C(CV::Int(k as i64));
+                    let x = self.seq_at(cx, t, c, &at)?;
+                    let inside = self.arith(cx, "<=", at, len.clone())?;
+                    out.push((x, inside));
+                }
+                out
+            }
+            _ => seq_graph(s)
+                .ok_or_else(|| format!("SortSeq of a non-sequence {s:?}"))?
+                .into_iter()
+                .map(|(_, x)| (x, V::C(CV::Bool(true))))
+                .collect(),
+        };
+        let mut cur: Vec<V> = Vec::with_capacity(items.len());
+        for (i, (x, inside)) in items.iter().enumerate() {
+            // moves[k]: x ends up before cur[k], as every comparison from cur[i - 1] down to
+            // cur[k] held; TLC stops comparing at the first that does not
+            let mut moves = vec![V::C(CV::Bool(false)); i];
+            let mut run = inside.clone();
+            for k in (0..i).rev() {
+                run = self.and_eq(cx, run, |cx| {
+                    let r = self.call_vals(cx, op, vec![x.clone(), cur[k].clone()])?;
+                    match r {
+                        V::C(CV::Bool(_)) | V::B(_) => Ok(r),
+                        V::C(v) => Err(eval_error(format!(
+                            "SortSeq's operator gave {v}, which is not a Boolean"
+                        ))),
+                        v => Err(format!("SortSeq's operator gave {v:?}, not a Boolean")),
+                    }
+                })?;
+                moves[k] = run.clone();
+            }
+            let mut next = Vec::with_capacity(i + 1);
+            for k in 0..=i {
+                // the slot takes cur[k - 1] once x moved past it, x where x stops, and
+                // otherwise keeps cur[k]
+                let here = if k < i { cur[k].clone() } else { x.clone() };
+                let v = match k {
+                    _ if k < i => self.select(cx, &moves[k], x.clone(), here)?,
+                    _ => here,
+                };
+                next.push(match k {
+                    0 => v,
+                    _ => self.select(cx, &moves[k - 1], cur[k - 1].clone(), v)?,
+                });
+            }
+            cur = next;
+        }
+        let V::Seq(t, c) = s else {
+            return Ok(norm(V::Tup(cur)));
+        };
+        let (lw, ew, _) = Self::seq_parts(t);
+        let Ty::Seq { elem, .. } = &**t else {
+            unreachable!()
+        };
+        let w = Word::of(t);
+        // the length field stays, and each slot the sequence holds takes its sorted element
+        let mut acc = w.up(&format!("({c} & {:#x})", mask(lw)));
+        for (k, ((_, inside), x)) in items.iter().zip(&cur).enumerate() {
+            let raw = w.up(&format!("({})", self.encode(cx, elem, x)?));
+            let shift = lw + ew * k as u32;
+            let slot = match inside {
+                V::C(CV::Bool(true)) => format!("({raw} << {shift})"),
+                V::C(CV::Bool(false)) => continue,
+                _ => format!(
+                    "(if {} {{ {raw} << {shift} }} else {{ {} }})",
+                    bv(inside)?,
+                    w.zero()
+                ),
+            };
+            acc = self.t(cx, w.ty(), format!("({acc} | {slot})"));
+        }
+        Ok(V::Seq(t.clone(), acc))
+    }
+
+    /// SequencesExt's SetToSeq of runtime set `s`: its members in TLC's value order, as the
+    /// Java normalizes the set before it lists it
+    fn set_to_seq(&self, cx: &mut Cx, s: &V) -> R<V> {
+        let mut dom = self.domain_vals_of(cx, s, true)?;
+        // value order puts strings and model values by their text, where TLC puts them by
+        // when it interned each
+        let keys: Option<Vec<&CV>> = dom
+            .iter()
+            .map(|(x, _)| match x {
+                V::C(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        if let Some(keys) = keys {
+            // TLC normalizes the set first, which stops on members it cannot compare; which
+            // members the set holds is known only at run time
+            let cands: Vec<CV> = keys.iter().map(|&k| k.clone()).collect();
+            if sort_stops(&cands, &self.order) {
+                return Err(
+                    "SetToSeq of a set that may hold members TLC cannot compare".to_string()
+                );
+            }
+            let order = self.order.members(&keys).ok_or_else(|| {
+                "SetToSeq of a set holding strings or model values whose TLC order is not known"
+                    .to_string()
+            })?;
+            let mut slots: Vec<Option<(V, V)>> = dom.into_iter().map(Some).collect();
+            dom = order.into_iter().filter_map(|i| slots[i].take()).collect();
+        }
+        let mut kept = Vec::new();
+        let mut fixed = true;
+        for (x, g) in &dom {
+            match g {
+                V::C(CV::Bool(true)) => kept.push(x.clone()),
+                V::C(CV::Bool(false)) => {}
+                _ => fixed = false,
+            }
+        }
+        if fixed {
+            return Ok(norm(V::Tup(kept)));
+        }
+        let mut elem: Option<Ty> = None;
+        for (x, _) in &dom {
+            let xt = self
+                .ty_of(x)
+                .ok_or_else(|| format!("SetToSeq of a member with no packed type: {x:?}"))?;
+            elem = Some(match elem {
+                None => xt,
+                Some(e) => Self::ty_join(&e, &xt)
+                    .ok_or("SetToSeq of members with no common packed type")?,
+            });
+        }
+        let Some(elem) = elem else {
+            unreachable!("a set with a runtime member has a candidate")
+        };
+        // a sparse set lists its members in value order, which is TLC's only when its
+        // strings and field names are in TLC's order
+        if !dom.iter().all(|(x, _)| matches!(x, V::C(_))) && !packs_in_tlc_order(&elem, &self.order)
+        {
+            return Err(
+                "SetToSeq of a sparse set whose members' strings or field names TLC orders otherwise than by their text"
+                    .to_string(),
+            );
+        }
+        let all = V::Tup(dom.iter().map(|(x, _)| x.clone()).collect());
+        let (t, c) = self.as_packed(cx, &all, &elem)?;
+        self.compact_seq(cx, &t, &c, &mut |_, k, _| Ok(dom[k - 1].1.clone()))
+    }
+
+    /// The elements of packed sequence `c` for which `keep` (given the 1-based slot and the
+    /// element) holds, in order, packed into the same type
+    fn compact_seq(
+        &self,
+        cx: &mut Cx,
+        t: &Rc<Ty>,
+        c: &str,
+        keep: &mut dyn FnMut(&mut Cx, usize, &V) -> R<V>,
+    ) -> R<V> {
         let (lw, ew, cap) = Self::seq_parts(t);
         let Ty::Seq { elem, .. } = &**t else {
             unreachable!()
@@ -10592,7 +10914,7 @@ impl<'a> Gen<'a> {
             let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64)))?;
             let inside = self.arith(cx, "<=", V::C(CV::Int(k as i64)), len.clone())?;
             // the test runs only on a slot the sequence holds, so its errors hold only there
-            let keep = self.and_eq(cx, inside, |cx| self.call_vals(cx, op, vec![x.clone()]))?;
+            let keep = self.and_eq(cx, inside, |cx| keep(cx, k, &x))?;
             if matches!(keep, V::C(CV::Bool(false))) {
                 continue;
             }
@@ -12539,9 +12861,13 @@ impl<'a> Gen<'a> {
         if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) {
             return self.seq_concat(cx, &x, &y);
         }
-        // TLC joins two strings too
+        // TLC joins two strings too, and interns the string it makes
         if let (V::C(CV::Str(a)), V::C(CV::Str(b))) = (&x, &y) {
-            return Ok(V::C(CV::Str(format!("{a}{b}"))));
+            let s = format!("{a}{b}");
+            if self.builtins.evaluates_once() {
+                self.order.intern(&s);
+            }
+            return Ok(V::C(CV::Str(s)));
         }
         // a record or a function on another domain is no sequence: TLC's error
         let (Some(g), Some(h)) = (seq_graph(&x), seq_graph(&y)) else {

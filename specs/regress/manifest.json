@@ -6107,6 +6107,42 @@
           "result": "evaluation error: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SortSeqRuntime.tla",
+      "models": [
+        {
+          "path": "specs/regress/SortSeqRuntime.cfg",
+          "result": "success",
+          "distinctStates": 4665,
+          "totalStates": 4665,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/AnyToString.tla",
+      "models": [
+        {
+          "path": "specs/regress/AnyToString.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SetToSeqStrings.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetToSeqStrings.cfg",
+          "result": "success",
+          "distinctStates": 8,
+          "totalStates": 13,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }

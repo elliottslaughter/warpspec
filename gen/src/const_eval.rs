@@ -14,9 +14,11 @@
 //! note. What an operator does for each state (`TLCGet("level")`, a register written while
 //! exploring, printing a state's value) is refused here with the operator's name
 
+use crate::cbor;
 use crate::cv::{CV, EVAL_ERROR, R, Sym, eval_error};
+use crate::stage::TlcOrder;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -29,13 +31,30 @@ pub struct Config {
     pub deadlock: bool,
     /// The directory relative file names are resolved against, TLC's working directory
     pub io_dir: PathBuf,
-    /// The contents files had before an earlier generator run over the same inputs wrote
-    /// them (`None` for a file that did not exist), read in place of the files, so this run
-    /// sees what that one saw
-    pub replay: Option<Snapshot>,
+    /// What an earlier generator run over the same inputs saw: the contents files had before
+    /// it wrote them, read in place of the files, and what the processes it ran gave, so this
+    /// run sees what that one saw and runs nothing again
+    pub replay: Option<Record>,
     /// Variables `IOEnv` reports differently from this process's environment, which the
     /// caller set for the generator alone (`None` removes one)
     pub env: Vec<(String, Option<String>)>,
+    /// The model values the cfg defines, which CBOR's decoder reads back along with those a
+    /// `TLCModelValue` call made, as TLC looks a decoded name up among the model values that
+    /// exist
+    pub models: BTreeSet<String>,
+    /// Whether this run may write files and start processes
+    pub effects: Effects,
+}
+
+/// Whether a generator run may change what lies outside the spec
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Effects {
+    /// Writes the files and starts the processes the constants call for, as TLC does
+    #[default]
+    Perform,
+    /// Writes nothing and starts nothing (`--no-effects`), for a run over inputs an earlier
+    /// run already did that for: a process must be in the record it replays
+    Withhold,
 }
 
 impl Default for Config {
@@ -46,6 +65,8 @@ impl Default for Config {
             io_dir: PathBuf::from("."),
             replay: None,
             env: Vec::new(),
+            models: BTreeSet::new(),
+            effects: Effects::Perform,
         }
     }
 }
@@ -120,16 +141,105 @@ pub struct Leave {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Write {
     pub path: PathBuf,
-    pub text: String,
+    /// The bytes written: text for most writes, CBOR's encoding for CBORSerialize
+    pub data: Vec<u8>,
     pub append: bool,
     /// Whether the write creates missing parent directories, as the Json module's do and
     /// CSVWrite does not
     pub mkdir: bool,
 }
 
-/// What each file a run wrote held before it: `Ok(None)` when it did not exist, `Err` with
-/// the error reading it gave
-pub type Snapshot = BTreeMap<PathBuf, Result<Option<String>, String>>;
+/// What a path held when a run looked at it
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileWas {
+    /// Nothing
+    Missing,
+    /// A directory, which a process may have made where a file was
+    Dir,
+    /// A file with these bytes
+    Bytes(Vec<u8>),
+    /// A file reading gave this error for
+    Unreadable(String),
+}
+
+/// What each file a run wrote held before it
+pub type Snapshot = BTreeMap<PathBuf, FileWas>;
+
+/// What a file held when the constants read it after a process ran, by [`Builtins`]'s key for
+/// the read: a process may change any file, so only reading it tells
+pub type Seen = BTreeMap<String, FileWas>;
+
+/// A fact about the disk that a run looked up to resolve or check a path, which a process
+/// may change as it may change a file's bytes
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Probe {
+    /// Where a path that exists leads, links followed, or nothing for one that does not
+    Canonical(Option<PathBuf>),
+    /// Whether a path is a directory
+    Dir(bool),
+    /// Whether a path is itself a link, a dangling one included
+    Link(bool),
+    /// Whether opening a file that exists to write is denied
+    Denied(bool),
+}
+
+/// The disk facts a run looked up, by [`Builtins`]'s key for the lookup
+pub type Probed = BTreeMap<String, Probe>;
+
+/// What an IOUtils process run gave: its exit value, standard output and standard error
+pub type Ran = (i64, String, String);
+
+/// What a generator run saw outside the spec, which a second run over the same inputs reads
+/// instead (`--io-record`, `--io-replay`)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Record {
+    /// What each file the run wrote held before it
+    pub files: Snapshot,
+    /// What each process the run started gave, by [`Builtins`]'s key for the call
+    pub ran: BTreeMap<String, Ran>,
+    /// What each file the run read after a process held then
+    pub seen: Seen,
+    /// What the run found looking up the paths it resolved and checked
+    pub probed: Probed,
+}
+
+impl Record {
+    /// The record as JSON
+    pub fn to_json(&self) -> R<String> {
+        let v = serde_json::json!({
+            "files": self.files,
+            "ran": self.ran,
+            "seen": self.seen,
+            "probed": self.probed,
+        });
+        serde_json::to_string(&v).map_err(|e| e.to_string())
+    }
+
+    /// A record [`Record::to_json`] wrote, where a part that is missing is empty, as a run
+    /// that wrote, ran or read nothing leaves it
+    pub fn from_json(text: &str) -> R<Record> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let serde_json::Value::Object(mut m) = v else {
+            return Err(format!("an I/O record that is not a JSON object: {text}"));
+        };
+        let mut part = |k: &str| m.remove(k).unwrap_or_else(|| serde_json::json!({}));
+        let (files, ran, seen, probed) = (part("files"), part("ran"), part("seen"), part("probed"));
+        if let Some(k) = m.keys().next() {
+            return Err(format!(
+                "an I/O record with the field {k:?}, which is none of files, ran, seen and probed"
+            ));
+        }
+        let parse = |what: &str, e: serde_json::Error| format!("the I/O record's {what}: {e}");
+        Ok(Record {
+            files: serde_json::from_value(files).map_err(|e| parse("files", e))?,
+            ran: serde_json::from_value(ran).map_err(|e| parse("ran", e))?,
+            seen: serde_json::from_value(seen).map_err(|e| parse("seen", e))?,
+            probed: serde_json::from_value(probed).map_err(|e| parse("probed", e))?,
+        })
+    }
+}
 
 /// What evaluating the constants did outside the model: lines printed, files written, and
 /// what was read from outside the spec, so a cached generation must not stand in for it
@@ -142,52 +252,100 @@ pub struct Io {
     /// What the evaluation read or did that another run may see differently, such as
     /// `reads the environment (IOEnv)` or `writes out.csv`
     pub effects: Vec<String>,
+    /// What each process the evaluation started gave, which a second run replays
+    pub ran: BTreeMap<String, Ran>,
+    /// What each file the evaluation read after a process held then, which a second run
+    /// replays
+    pub seen: Seen,
+    /// What each disk lookup found, which a second run replays
+    pub probed: Probed,
 }
 
 impl Io {
     /// Performs the file writes, returning what each written file held before (`None` when
-    /// it did not exist), which a later run over the same inputs reads instead
-    pub fn apply(&self) -> R<Snapshot> {
-        use std::io::Write as _;
-        let mut before = Snapshot::new();
-        for w in &self.writes {
-            if !before.contains_key(&w.path) {
-                // a file this run could not have read either, such as one not in UTF-8, is
-                // kept as the error a read gives
-                let text = match std::fs::read_to_string(&w.path) {
-                    Ok(t) => Ok(Some(t)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(e.to_string()),
-                };
-                before.insert(w.path.clone(), text);
-            }
-        }
-        for w in &self.writes {
-            if let Some(dir) = w.path.parent()
-                && w.mkdir
-                && !dir.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            let r = if w.append {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&w.path)
-                    .and_then(|mut f| f.write_all(w.text.as_bytes()))
-            } else {
-                std::fs::write(&w.path, &w.text)
-            };
-            r.map_err(|e| format!("{}: {e}", w.path.display()))?;
-        }
-        Ok(before)
+    /// it did not exist) and what the processes gave, which a later run over the same inputs
+    /// reads instead
+    pub fn apply(&self) -> R<Record> {
+        // writes a process run already performed, as TLC had performed them by then
+        let (done, mut before) = FLUSHED.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        apply_writes(&self.writes[done.min(self.writes.len())..], &mut before)?;
+        Ok(Record {
+            files: before,
+            ran: self.ran.clone(),
+            seen: self.seen.clone(),
+            probed: self.probed.clone(),
+        })
     }
+}
+
+/// Performs `writes`, adding to `before` what each file held before the first of them
+fn apply_writes(writes: &[Write], before: &mut Snapshot) -> R<()> {
+    use std::io::Write as _;
+    for w in writes {
+        if !before.contains_key(&w.path) {
+            // a file this run could not have read either, such as one not in UTF-8, is
+            // kept as the error a read gives
+            before.insert(w.path.clone(), on_disk_now(&w.path));
+        }
+    }
+    for w in writes {
+        if let Some(dir) = w.path.parent()
+            && w.mkdir
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let r = if w.append {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&w.path)
+                .and_then(|mut f| f.write_all(&w.data))
+        } else {
+            std::fs::write(&w.path, &w.data)
+        };
+        r.map_err(|e| format!("{}: {e}", w.path.display()))?;
+    }
+    Ok(())
 }
 
 thread_local! {
     /// What the round whose ASSUME failed printed and wrote: TLC has done both by then, so
     /// they stand although the generation fails
     static FAILED_IO: RefCell<Option<Io>> = const { RefCell::new(None) };
+    /// What each process the generator started gave, by call key: the generator stages the
+    /// model in several rounds, and TLC runs each call once
+    static RAN: RefCell<BTreeMap<String, Ran>> = const { RefCell::new(BTreeMap::new()) };
+    /// How many of a round's file writes a process run performed early, as TLC writes before
+    /// it starts a process, and what those files held before them
+    static FLUSHED: RefCell<(usize, Snapshot)> = const { RefCell::new((0, Snapshot::new())) };
+    /// What each file read after a process held then, by read key: a later round must see
+    /// what the first saw, though the disk has moved on since
+    static SEEN: RefCell<Seen> = const { RefCell::new(Seen::new()) };
+    /// What each disk lookup found, by lookup key, for the same reason
+    static PROBED: RefCell<Probed> = const { RefCell::new(Probed::new()) };
+}
+
+/// Forgets what an earlier generation in this process ran, flushed and read, which the
+/// rounds of one generation share
+pub fn begin_generation() {
+    FAILED_IO.with(|f| f.borrow_mut().take());
+    RAN.with(|r| r.borrow_mut().clear());
+    FLUSHED.with(|f| *f.borrow_mut() = (0, Snapshot::new()));
+    SEEN.with(|s| s.borrow_mut().clear());
+    PROBED.with(|s| s.borrow_mut().clear());
+}
+
+/// What file `p` holds on disk now
+fn on_disk_now(p: &Path) -> FileWas {
+    if p.is_dir() {
+        return FileWas::Dir;
+    }
+    match std::fs::read(p) {
+        Ok(b) => FileWas::Bytes(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileWas::Missing,
+        Err(e) => FileWas::Unreadable(e.to_string()),
+    }
 }
 
 /// What the generation round that stopped on a failed ASSUME printed and wrote, emptied
@@ -234,6 +392,27 @@ pub struct Builtins {
     /// evaluated on, each a record of the variables, as a range of the states of every trace
     /// so that no state is copied unless `Trace` is read
     trace: RefCell<Option<Behavior>>,
+    /// How many times this round has started each process, which tells a call's run from
+    /// an earlier identical one that TLC also performs
+    runs: RefCell<BTreeMap<String, usize>>,
+    /// The last process this round started, after which the files are as it left them
+    last_run: Cell<Option<LastRun>>,
+    /// The model values `TLCModelValue` made, which CBOR's decoder reads back
+    made_models: RefCell<BTreeSet<String>>,
+    /// The records TLC's Java built, each with its fields in the order the Java lists them
+    java_records: RefCell<Vec<(CV, Vec<String>)>>,
+    /// The order TLC prints the members of sets, records and functions in
+    order: TlcOrder,
+}
+
+/// A process a round started, after which a file holds what the disk held then plus the
+/// writes recorded since
+#[derive(Clone, Copy, Debug)]
+struct LastRun {
+    /// How many processes the round had started, counting this one
+    count: usize,
+    /// How many file writes the round had recorded when it started, all on disk by then
+    writes: usize,
 }
 
 /// The TLC module's operators, evaluated natively unless a definition of the same name
@@ -250,12 +429,25 @@ pub const TLC_OPS: &[&str] = &[
 ];
 
 impl Builtins {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, order: TlcOrder) -> Self {
         Self {
             rng: Cell::new(config.seed),
             config,
+            order,
             ..Default::default()
         }
+    }
+
+    /// `v` as TLC's `ToString` and `PrintT` write it, in TLC's order
+    pub fn tlc_string(&self, v: &CV) -> String {
+        let java = self.java_records.borrow();
+        to_tlc_string_in(
+            v,
+            Some(&Printer {
+                order: &self.order,
+                java: &java,
+            }),
+        )
     }
 
     /// Starts a frame of `kind` evaluating `name`; every `enter` is matched by a `leave`.
@@ -378,6 +570,13 @@ impl Builtins {
         !self.frames.borrow().is_empty()
     }
 
+    /// Whether the current evaluation is one TLC performs once, in order, before its search:
+    /// an ASSUME, a constant definition or a POSTCONDITION, so a string it makes is interned
+    /// when TLC interns it
+    pub fn evaluates_once(&self) -> bool {
+        self.in_frame() || self.startup.get()
+    }
+
     /// Whether a POSTCONDITION encloses the current evaluation
     pub fn in_post(&self) -> bool {
         self.frames
@@ -388,6 +587,26 @@ impl Builtins {
 
     /// Sets the finished run the POSTCONDITIONs read
     pub fn set_finished(&self, run: Finished) {
+        // TLC's Java builds CounterExample as [action |-> ..., state |-> ...], and each
+        // action's record and location with their fields by name
+        let ce = &run.counter_example;
+        if let Ok(CV::Set(steps)) = ce.field("action") {
+            for step in steps {
+                if let CV::Tup(t) = &step
+                    && let [_, action, _] = t.as_slice()
+                {
+                    for r in [Ok(action.clone()), action.field("location")] {
+                        if let Ok(r) = r
+                            && let CV::Rec(fs) = &r
+                        {
+                            let names: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
+                            self.java_record(r.clone(), &names);
+                        }
+                    }
+                }
+            }
+        }
+        self.java_record(ce.clone(), &["action", "state"]);
         *self.finished.borrow_mut() = Some(run);
     }
 
@@ -556,14 +775,14 @@ impl Builtins {
 
     /// `PrintT(v)`, TRUE
     pub fn print_t(&self, v: &CV) -> CV {
-        self.print(to_tlc_string(v), "PrintT");
+        self.print(self.tlc_string(v), "PrintT");
         CV::Bool(true)
     }
 
     /// `Print(out, v)`, which is `v`
     pub fn print2(&self, out: &CV, v: &CV) -> CV {
         self.print(
-            format!("{}  {}", to_tlc_string(out), to_tlc_string(v)),
+            format!("{}  {}", self.tlc_string(out), self.tlc_string(v)),
             "Print",
         );
         v.clone()
@@ -592,7 +811,13 @@ impl Builtins {
 
     fn tlc_op(&self, op: &str, args: &[CV]) -> Option<R<CV>> {
         Some(match (op, args) {
-            ("ToString", [v]) => Ok(CV::Str(to_tlc_string(v))),
+            ("ToString", [v]) => {
+                let s = self.tlc_string(v);
+                if self.evaluates_once() {
+                    self.order.intern(&s);
+                }
+                Ok(CV::Str(s))
+            }
             ("TLCEval", [v]) => Ok(v.clone()),
             ("Permutations", [s]) => permutations(s),
             ("RandomElement", [s]) => self.random_element(s),
@@ -605,6 +830,7 @@ impl Builtins {
     /// The value of zero-arity TLC operator `name`, or `None`
     pub fn tlc_name(&self, name: &str) -> Option<R<CV>> {
         match name {
+            "Any" => Some(Ok(CV::Sym(Box::new(Sym::Any)))),
             "JavaTime" => Some(if self.in_frame() {
                 // a cached generation would freeze the time TLC reads on every run, and a
                 // definition whose value depends on the state reads it again for each state
@@ -918,17 +1144,36 @@ impl Builtins {
     }
 
     /// A CommunityModules operator that TLC implements in Java, by its qualified name
-    /// `Module!Op`, applied to constant `args`; `None` when the generator does not compute it
-    pub fn java(&self, op: &str, args: &[CV]) -> Option<R<CV>> {
-        self.java_op(op, args).map(|r| r.map_err(|m| self.fail(m)))
+    /// `Module!Op`, applied to constant `args`, where `fcns` tells which of them TLC holds as functions
+    /// rather than as the tuples or records they equal; `None` when the generator does not
+    /// compute it
+    pub fn java(&self, op: &str, args: &[CV], fcns: &[bool]) -> Option<R<CV>> {
+        self.java_op(op, args, fcns)
+            .map(|r| r.map_err(|m| self.fail(m)))
     }
 
-    fn java_op(&self, op: &str, args: &[CV]) -> Option<R<CV>> {
+    fn java_op(&self, op: &str, args: &[CV], fcns: &[bool]) -> Option<R<CV>> {
+        if let Some(r) = self.java_classes(op, args, fcns) {
+            return Some(r);
+        }
         if let Some(r) = self.tlc_ext(op, args) {
             return Some(r);
         }
         Some(match (op, args) {
-            ("SequencesExt!SetToSeq", [s]) => s.elems().map(CV::Tup),
+            // the Java lists the set as TLC normalizes it
+            ("SequencesExt!SetToSeq", [s]) if !matches!(s, CV::Set(_) | CV::Sym(_)) => {
+                Err(eval_error(format!("SetToSeq of {s}, which is not a set")))
+            }
+            ("SequencesExt!SetToSeq", [s]) => s.elems().and_then(|xs| {
+                if crate::stage::sort_stops(&xs, &self.order) {
+                    return Err(eval_error(format!(
+                        "SetToSeq of {s}, whose members TLC cannot compare"
+                    )));
+                }
+                self.order.sort(&xs).map(CV::Tup).ok_or_else(|| {
+                    format!("SetToSeq of {s}, whose members' TLC order the generator does not know")
+                })
+            }),
             ("IOUtils!IOEnv", []) => Ok(self.env()),
             ("IOUtils!atoi", [CV::Str(s)]) => s
                 .parse::<i32>()
@@ -943,6 +1188,60 @@ impl Builtins {
             ("Json!JsonDeserialize", [CV::Str(p)]) => self.json_deserialize(p),
             ("Json!ndJsonDeserialize", [CV::Str(p)]) => self.nd_json_deserialize(p),
             ("CSV!CSVWrite", [CV::Str(t), v, CV::Str(p)]) => self.csv_write(t, v, p),
+            ("CSV!CSVWriteRecord", [r, CV::Str(d), CV::Bool(h), CV::Str(p)]) => {
+                self.csv_write_record(r, d, *h, p)
+            }
+            ("CSV!CSVRead", [cols, CV::Str(d), CV::Str(p)]) => self.csv_read(cols, d, p),
+            ("CSV!CSVRecords", [CV::Str(p)]) => self.csv_records(p),
+            ("CBOR!ToCBOR", [v]) => cbor::encode(v, "ToCBOR").map(bytes_tuple),
+            ("CBOR!FromCBOR", [v]) => self.decode_cbor(v),
+            ("CBOR!CBORSerialize", [CV::Str(p), v]) => self.cbor_serialize(p, v),
+            ("CBOR!CBORDeserialize", [CV::Str(p)]) => self.cbor_deserialize(p),
+            ("IOUtils!IOExec", [cmd]) => self.exec("IOExec", None, cmd, None),
+            ("IOUtils!IOEnvExec", [env, cmd]) => self.exec("IOEnvExec", Some(env), cmd, None),
+            ("IOUtils!IOExecTemplate", [cmd, ps]) => {
+                self.exec("IOExecTemplate", None, cmd, Some(ps))
+            }
+            ("IOUtils!IOEnvExecTemplate", [env, cmd, ps]) => {
+                self.exec("IOEnvExecTemplate", Some(env), cmd, Some(ps))
+            }
+            ("IOUtils!Serialize", [v, dest, opts]) => self.serialize(v, dest, opts)?,
+            ("IOUtils!Deserialize", [src, opts]) => self.deserialize(src, opts)?,
+            ("Randomization!RandomSubset", [k, s]) => self.random_subset(k, s),
+            ("Randomization!RandomSetOfSubsets", [k, n, s]) => {
+                self.random_set_of_subsets("RandomSetOfSubsets", k, n, s)
+            }
+            // five draws of RandomSetOfSubsets, each counted
+            ("Randomization!TestRandomSetOfSubsets", [k, n, s]) => (0..5)
+                .map(|_| {
+                    self.random_set_of_subsets("TestRandomSetOfSubsets", k, n, s)
+                        .and_then(|t| Ok(CV::Int(t.elems()?.len() as i64)))
+                })
+                .collect::<R<Vec<CV>>>()
+                .map(CV::Tup),
+            ("TLCExt!TLCModelValue", [CV::Str(m)]) => {
+                self.made_models.borrow_mut().insert(m.clone());
+                Ok(CV::Model(m.clone()))
+            }
+            ("TLCExt!TLCModelValue", [v]) => {
+                Err(eval_error(format!("TLCModelValue of a non-string {v}")))
+            }
+            ("TLCExt!TLCGetOrDefault", [k, d]) => self.tlc_get_or_default(k, d),
+            ("SVG!SVGElemToString", [e]) => self.svg_elem(e).map(CV::Str),
+            ("SVG!NodeOfRingNetwork", [cx, cy, r, n, m]) => ring_node([cx, cy, r, n, m]),
+            ("SVG!PointOnLine", [from, to, k]) => point_on_line(from, to, k),
+            ("Statistics!ChiSquare", [e, a, CV::Str(alpha)]) => {
+                chi_square(e, a, alpha, &self.order)
+            }
+            // an argument of a type the Java does not take, such as a path that is no string,
+            // is TLC's evaluation error
+            (op, args) if JAVA_TYPED.contains(&op) => Err(eval_error(format!(
+                "{op} of {}, an argument of a type TLC's Java rejects",
+                args.iter()
+                    .map(|a| a.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
             _ => return None,
         })
     }
@@ -971,6 +1270,46 @@ impl Builtins {
             .clone()
     }
 
+    /// What the Java gives for an argument TLC holds as a function where it takes only a
+    /// tuple (a process's command and template arguments) or a record (TXT options, an SVG
+    /// element): an evaluation error, or for the options, the error record the Java's cast
+    /// gives. A function in any other place passes, as it does in TLC
+    fn java_classes(&self, op: &str, args: &[CV], fcns: &[bool]) -> Option<R<CV>> {
+        let fcn = |i: usize| fcns.get(i).copied().unwrap_or(false);
+        let not_seq = |name: &str, i: usize| {
+            Some(Err(eval_error(format!(
+                "The argument of {name} should be a sequence, but instead it is:\n{}",
+                args[i]
+            ))))
+        };
+        let cast = |name: &str| {
+            Some(Ok(self.exec_record(
+                1,
+                String::new(),
+                format!(
+                    "{name} error invalid parameters: java.lang.ClassCastException: class tlc2.value.impl.FcnRcdValue cannot be cast to class tlc2.value.impl.RecordValue (tlc2.value.impl.FcnRcdValue and tlc2.value.impl.RecordValue are in unnamed module of loader 'app')"
+                ),
+            )))
+        };
+        match op {
+            "IOUtils!IOExec" if fcn(0) => not_seq("IOExec", 0),
+            "IOUtils!IOEnvExec" if fcn(1) => not_seq("IOEnvExec", 1),
+            "IOUtils!IOExecTemplate" if fcn(0) || fcn(1) => {
+                not_seq("IOExecTemplate", if fcn(0) { 0 } else { 1 })
+            }
+            "IOUtils!IOEnvExecTemplate" if fcn(1) || fcn(2) => {
+                not_seq("IOEnvExecTemplate", if fcn(1) { 1 } else { 2 })
+            }
+            "IOUtils!Serialize" if fcn(2) => cast("Serialize"),
+            "IOUtils!Deserialize" if fcn(1) => cast("Deserialize"),
+            "SVG!SVGElemToString" if fcn(0) => Some(Err(eval_error(format!(
+                "SVGElemToString of {}, a function rather than a record",
+                args[0]
+            )))),
+            _ => None,
+        }
+    }
+
     /// `p` resolved against the I/O directory as the system resolves it: a `..` steps out
     /// of what the name before it links to, and fails after a directory that is neither on
     /// disk nor made by a write recorded before. Whatever part exists is spelled canonically,
@@ -992,9 +1331,9 @@ impl Builtins {
             match c {
                 Component::CurDir => {}
                 Component::ParentDir => {
-                    if cur.is_dir() {
-                        cur = cur.canonicalize().map_err(|_| missing())?;
-                    } else if !self.made_dir(&on_disk(&cur)) {
+                    if self.is_dir(&cur) {
+                        cur = self.canonical(&cur).ok_or_else(missing)?;
+                    } else if !self.made_dir(&self.on_disk(&cur)) {
                         return Err(missing());
                     }
                     cur.pop();
@@ -1002,7 +1341,86 @@ impl Builtins {
                 c => cur.push(c),
             }
         }
-        Ok(on_disk(&cur))
+        Ok(self.on_disk(&cur))
+    }
+
+    /// `p` with the part of it that exists spelled canonically, links followed
+    fn on_disk(&self, p: &Path) -> PathBuf {
+        let mut base = p.to_path_buf();
+        let mut rest = Vec::new();
+        loop {
+            if let Some(mut c) = self.canonical(&base) {
+                for r in rest.iter().rev() {
+                    c.push(r);
+                }
+                return c;
+            }
+            match (base.file_name().map(|f| f.to_os_string()), base.parent()) {
+                (Some(f), Some(up)) => {
+                    rest.push(f);
+                    base = up.to_path_buf();
+                }
+                _ => return p.to_path_buf(),
+            }
+        }
+    }
+
+    /// What looking up `kind` of `p` found, as the record replayed holds it, as an earlier
+    /// round of this generation found it, or as the disk answers now: after the same process
+    /// the answer is the same, though a later process may have changed the disk since
+    fn probe(&self, kind: &str, p: &Path, live: impl FnOnce() -> Probe) -> Probe {
+        let count = self.last_run.get().map_or(0, |l| l.count);
+        let key = format!("{count}:{kind}:{}", p.display());
+        let found = (self.config.replay.as_ref())
+            .and_then(|r| r.probed.get(&key).cloned())
+            .or_else(|| PROBED.with(|s| s.borrow().get(&key).cloned()))
+            .unwrap_or_else(live);
+        PROBED.with(|s| s.borrow_mut().insert(key.clone(), found.clone()));
+        self.io.borrow_mut().probed.insert(key, found.clone());
+        found
+    }
+
+    /// Where `p` leads, if it exists
+    fn canonical(&self, p: &Path) -> Option<PathBuf> {
+        match self.probe("canonical", p, || Probe::Canonical(p.canonicalize().ok())) {
+            Probe::Canonical(c) => c,
+            _ => p.canonicalize().ok(),
+        }
+    }
+
+    /// Whether `p` is a directory
+    fn is_dir(&self, p: &Path) -> bool {
+        match self.probe("dir", p, || Probe::Dir(p.is_dir())) {
+            Probe::Dir(d) => d,
+            _ => p.is_dir(),
+        }
+    }
+
+    /// Whether `p` is itself a link, which Java's `CREATE_NEW` finds there even when it
+    /// leads nowhere
+    fn is_link(&self, p: &Path) -> bool {
+        let live = || {
+            p.symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+        };
+        match self.probe("link", p, || Probe::Link(live())) {
+            Probe::Link(l) => l,
+            _ => live(),
+        }
+    }
+
+    /// Whether this user may not open file `p` to write, which Java fails on
+    fn write_denied(&self, p: &Path) -> bool {
+        let live = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(p)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        };
+        match self.probe("denied", p, || Probe::Denied(live())) {
+            Probe::Denied(d) => d,
+            _ => live(),
+        }
     }
 
     /// Whether a recorded write that makes its directories makes `dir`
@@ -1029,14 +1447,14 @@ impl Builtins {
 
     /// Records a file write, which the generator performs once the model is generated:
     /// `compile` may run several times, and a write must happen once
-    fn write_file(&self, path: &str, text: &str, append: bool, mkdir: bool, op: &str) -> R<()> {
+    fn write_file(&self, path: &str, data: &[u8], append: bool, mkdir: bool, op: &str) -> R<()> {
         self.writes_here(op)?;
         let p = self.path(path, op)?;
         // CSVWrite opens the file where it is, which fails without its directory
         if !mkdir
             && let Some(dir) = p.parent()
             && !dir.as_os_str().is_empty()
-            && !dir.is_dir()
+            && !self.is_dir(dir)
             && !self.made_dir(dir)
         {
             return Err(eval_error(format!(
@@ -1044,55 +1462,172 @@ impl Builtins {
                 p.display()
             )));
         }
-        if p.is_dir() {
+        if self.view(&p) == FileWas::Dir {
             return Err(eval_error(format!("{op}: {}: is a directory", p.display())));
         }
         self.effect(format!("writes {}", p.display()));
         self.io.borrow_mut().writes.push(Write {
             path: p,
-            text: text.to_string(),
+            data: data.to_vec(),
             append,
             mkdir,
         });
         Ok(())
     }
 
-    /// The text of file `p` before this run's writes: what an earlier run over the same
-    /// inputs saw, when this run replays it, or else the file
-    fn base_text(&self, p: &Path) -> std::io::Result<String> {
-        match self.config.replay.as_ref().and_then(|r| r.get(p)) {
-            Some(Ok(Some(t))) => Ok(t.clone()),
-            Some(Ok(None)) => Err(std::io::ErrorKind::NotFound.into()),
-            Some(Err(e)) => Err(std::io::Error::other(e.clone())),
-            None => std::fs::read_to_string(p),
+    /// What file `p` held before this round's writes, or since the last process the round
+    /// started: what an earlier run over the same inputs saw, when this run replays it, or
+    /// else the disk
+    fn base(&self, p: &Path) -> FileWas {
+        // the key names the process the read follows, as each may change the file, and 0
+        // before the first
+        let count = self.last_run.get().map_or(0, |l| l.count);
+        let key = format!("{count}:{}", p.display());
+        let before_writes = || {
+            // a written file as it was before this run's writes, which the disk no longer
+            // holds once a process run performed them
+            let flushed = FLUSHED.with(|f| f.borrow().1.get(p).cloned());
+            flushed.or_else(|| self.config.replay.as_ref()?.files.get(p).cloned())
+        };
+        let was = (self.config.replay.as_ref())
+            .and_then(|r| r.seen.get(&key).cloned())
+            .or_else(|| SEEN.with(|s| s.borrow().get(&key).cloned()))
+            .or_else(|| if count == 0 { before_writes() } else { None })
+            .unwrap_or_else(|| on_disk_now(p));
+        SEEN.with(|s| s.borrow_mut().insert(key.clone(), was.clone()));
+        self.io.borrow_mut().seen.insert(key, was.clone());
+        was
+    }
+
+    /// What file `p` holds as this round's writes and processes leave it
+    fn view(&self, p: &Path) -> FileWas {
+        let base = self.base(p);
+        let from = self.last_run.get().map_or(0, |l| l.writes);
+        let io = self.io.borrow();
+        let writes: Vec<&Write> = io.writes[from..].iter().filter(|w| w.path == p).collect();
+        let full = writes.iter().rposition(|w| !w.append);
+        let mut bytes = match (full, base) {
+            (Some(i), _) => writes[i].data.clone(),
+            (None, FileWas::Bytes(b)) => b,
+            (None, was @ (FileWas::Dir | FileWas::Unreadable(_))) => return was,
+            (None, FileWas::Missing) if writes.is_empty() => return FileWas::Missing,
+            // an append creates the file
+            (None, FileWas::Missing) => Vec::new(),
+        };
+        for w in &writes[full.map_or(0, |i| i + 1)..] {
+            bytes.extend_from_slice(&w.data);
         }
+        FileWas::Bytes(bytes)
     }
 
     /// The text of a file, as the writes recorded so far leave it
     fn read_file(&self, path: &str, op: &str) -> R<String> {
+        let bytes = self.read_bytes(path, op)?;
+        String::from_utf8(bytes).map_err(|_| {
+            let p = self.path(path, op).map(|p| p.display().to_string());
+            eval_error(format!(
+                "{op}: {}: stream did not contain valid UTF-8",
+                p.unwrap_or_else(|_| path.to_string())
+            ))
+        })
+    }
+
+    /// The bytes of a file, as the writes recorded so far leave it
+    fn read_bytes(&self, path: &str, op: &str) -> R<Vec<u8>> {
         let p = self.path(path, op)?;
         self.effect(format!("reads {}", p.display()));
-        let io = self.io.borrow();
-        let last_full = io.writes.iter().rposition(|w| w.path == p && !w.append);
-        let mut text = match last_full {
-            Some(i) => io.writes[i].text.clone(),
-            None => match self.base_text(&p) {
-                Ok(t) => t,
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && io.writes.iter().any(|w| w.path == p) =>
-                {
-                    String::new()
-                }
-                Err(e) => return Err(eval_error(format!("{op}: {}: {e}", p.display()))),
-            },
-        };
-        for w in &io.writes[last_full.map_or(0, |i| i + 1)..] {
-            if w.path == p {
-                text.push_str(&w.text);
-            }
+        match self.view(&p) {
+            FileWas::Bytes(b) => Ok(b),
+            FileWas::Missing => Err(eval_error(format!(
+                "{op}: {}: No such file or directory (os error 2)",
+                p.display()
+            ))),
+            FileWas::Dir => Err(eval_error(format!(
+                "{op}: {}: Is a directory (os error 21)",
+                p.display()
+            ))),
+            FileWas::Unreadable(e) => Err(eval_error(format!("{op}: {}: {e}", p.display()))),
         }
-        Ok(text)
+    }
+
+    /// Whether file `p` exists as this round's writes and processes leave it, a directory
+    /// or a file that cannot be read included
+    fn exists(&self, p: &Path) -> bool {
+        self.view(p) != FileWas::Missing
+    }
+
+    /// FromCBOR: the value a sequence of bytes encodes
+    fn decode_cbor(&self, v: &CV) -> R<CV> {
+        let not_bytes = || {
+            eval_error(format!(
+                "The argument of FromCBOR should be a sequence of integers in 0..255, but instead it is: {v}"
+            ))
+        };
+        // any function on 1..n is a sequence to TLC's toTuple
+        let graph = v.graph().ok_or_else(not_bytes)?;
+        let xs = graph
+            .iter()
+            .enumerate()
+            .map(|(i, (k, x))| match k {
+                CV::Int(k) if *k == i as i64 + 1 => Ok(x.clone()),
+                _ => Err(not_bytes()),
+            })
+            .collect::<R<Vec<CV>>>()?;
+        let bytes = xs
+            .iter()
+            .map(|x| match x {
+                CV::Int(b) => u8::try_from(*b).map_err(|_| not_bytes()),
+                _ => Err(not_bytes()),
+            })
+            .collect::<R<Vec<u8>>>()?;
+        cbor::decode(
+            &bytes,
+            "FromCBOR",
+            &|m| self.has_model(m),
+            &self.order,
+            self.evaluates_once(),
+        )
+    }
+
+    /// Whether model value `m` exists for CBOR's decoder: the cfg defines it or a
+    /// `TLCModelValue` call made it
+    fn has_model(&self, m: &str) -> bool {
+        self.config.models.contains(m) || self.made_models.borrow().contains(m)
+    }
+
+    /// CBORSerialize: writes the value's encoding, encoded whole first, so a value the Java
+    /// refuses leaves the file as it was
+    fn cbor_serialize(&self, path: &str, v: &CV) -> R<CV> {
+        let bytes = cbor::encode(v, "CBORSerialize")?;
+        self.write_file(path, &bytes, false, true, "CBORSerialize")?;
+        Ok(CV::Bool(true))
+    }
+
+    /// CBORDeserialize: the value a file's bytes encode
+    fn cbor_deserialize(&self, path: &str) -> R<CV> {
+        let op = format!("CBORDeserialize could not read {path}");
+        let p = self.path(path, "CBORDeserialize")?;
+        if !self.exists(&p) {
+            self.effect(format!("reads {}", p.display()));
+            return Err(eval_error(format!("{op}: the file does not exist.")));
+        }
+        self.effect(format!("reads {}", p.display()));
+        let bytes = match self.view(&p) {
+            FileWas::Bytes(b) => b,
+            FileWas::Dir => {
+                return Err(eval_error(format!(
+                    "{op}: java.io.IOException: Is a directory"
+                )));
+            }
+            _ => self.read_bytes(path, "CBORDeserialize")?,
+        };
+        cbor::decode(
+            &bytes,
+            &op,
+            &|m| self.has_model(m),
+            &self.order,
+            self.evaluates_once(),
+        )
     }
 
     fn json_serialize(&self, path: &str, v: &CV) -> R<CV> {
@@ -1102,7 +1637,7 @@ impl Builtins {
             )));
         }
         let text = json_node(v)?.0;
-        self.write_file(path, &text, false, true, "JsonSerialize")?;
+        self.write_file(path, text.as_bytes(), false, true, "JsonSerialize")?;
         Ok(CV::Bool(true))
     }
 
@@ -1117,7 +1652,7 @@ impl Builtins {
             text.push_str(&json_node(x)?.0);
             text.push('\n');
         }
-        self.write_file(path, &text, false, true, "ndJsonSerialize")?;
+        self.write_file(path, text.as_bytes(), false, true, "ndJsonSerialize")?;
         Ok(CV::Bool(true))
     }
 
@@ -1151,36 +1686,1103 @@ impl Builtins {
                 "CSVWrite of {v}, which is not a sequence"
             )));
         };
-        let params: Vec<String> = xs.iter().map(to_tlc_string).collect();
+        let params: Vec<String> = xs.iter().map(|x| self.tlc_string(x)).collect();
         let mut line = java_format(template, &params)?;
         line.push_str(if cfg!(windows) { "\r\n" } else { "\n" });
-        self.write_file(path, &line, true, false, "CSVWrite")?;
+        self.write_file(path, line.as_bytes(), true, false, "CSVWrite")?;
         Ok(CV::Bool(true))
     }
+    /// CSVWriteRecord: the record's field names (when `headers` holds) and then its values,
+    /// each as TLC prints it, joined by `delim`, appended as lines
+    fn csv_write_record(&self, r: &CV, delim: &str, headers: bool, path: &str) -> R<CV> {
+        let fields = record_fields(r)
+            .ok_or_else(|| eval_error(format!("CSVWriteRecord of {r}, which is not a record")))?;
+        // TLC writes the fields in its order of their names, which is when it first saw them
+        let java = self.java_records.borrow();
+        let printer = Printer {
+            order: &self.order,
+            java: &java,
+        };
+        let fields = record_in_order(r, &fields, Some(&printer));
+        let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+        let mut text = String::new();
+        if headers {
+            let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+            text.push_str(&names.join(delim));
+            text.push_str(nl);
+        }
+        let vals: Vec<String> = fields.iter().map(|(_, v)| self.tlc_string(v)).collect();
+        text.push_str(&vals.join(delim));
+        text.push_str(nl);
+        self.write_file(path, text.as_bytes(), true, false, "CSVWriteRecord")?;
+        Ok(CV::Bool(true))
+    }
+
+    /// The text of file `path` as the writes recorded so far leave it, or `None` when it
+    /// does not exist
+    fn read_if_exists(&self, path: &str, op: &str) -> R<Option<String>> {
+        let p = self.path(path, op)?;
+        if !self.exists(&p) {
+            self.effect(format!("reads {}", p.display()));
+            return Ok(None);
+        }
+        self.read_file(path, op).map(Some)
+    }
+
+    /// CSVRead: each line of the file, split where Java's `String.split` splits it on
+    /// `delim`, as a record of `columns`; `<<>>` for a file that does not exist
+    fn csv_read(&self, columns: &CV, delim: &str, path: &str) -> R<CV> {
+        let CV::Tup(cols) = columns else {
+            return Err(eval_error(format!(
+                "CSVRead of the columns {columns}, which are not a sequence"
+            )));
+        };
+        // the Java reads the columns' names only once it has a file to read
+        let Some(text) = self.read_if_exists(path, "CSVRead")? else {
+            return Ok(CV::Tup(Vec::new()));
+        };
+        let names = cols
+            .iter()
+            .map(|c| match c {
+                CV::Str(n) => Ok(n.clone()),
+                _ => Err(eval_error(format!(
+                    "CSVRead of the column {c}, which is no string"
+                ))),
+            })
+            .collect::<R<Vec<String>>>()?;
+        let mut out = Vec::new();
+        for line in java_lines(&text) {
+            let vals = java_split(line, delim)?;
+            // TLC's Java pairs the names and the values as given, which leaves a record it
+            // cannot use when their counts differ
+            if vals.len() != names.len() {
+                return Err(format!(
+                    "CSVRead of a line with {} fields for {} columns, which TLC's Java leaves malformed",
+                    vals.len(),
+                    names.len()
+                ));
+            }
+            out.push(CV::rec(
+                names
+                    .iter()
+                    .cloned()
+                    .zip(vals.into_iter().map(CV::Str))
+                    .collect(),
+            ));
+        }
+        Ok(CV::Tup(out))
+    }
+
+    /// CSVRecords: how many lines the file has, 0 for one that does not exist
+    fn csv_records(&self, path: &str) -> R<CV> {
+        Ok(CV::Int(match self.read_if_exists(path, "CSVRecords")? {
+            Some(text) => java_lines(&text).len() as i64,
+            None => 0,
+        }))
+    }
+
+    /// IOUtils' process operators: runs `cmd`, a sequence of strings, each first formatted
+    /// with `params` as Java's `String.format` does for the template operators, in the I/O
+    /// directory with the environment plus `env`, and gives its exit value and output. TLC
+    /// runs it each time it evaluates the call, which the generator does only in an ASSUME
+    fn exec(&self, op: &'static str, env: Option<&CV>, cmd: &CV, params: Option<&CV>) -> R<CV> {
+        if !self.in_assume() {
+            return Err(per_state(
+                op,
+                "a process TLC runs each time it evaluates the call, which the generator does only in an ASSUME",
+            ));
+        }
+        let strings = |v: &CV, what: &str| -> R<Vec<String>> {
+            let CV::Tup(xs) = v else {
+                return Err(eval_error(format!(
+                    "{op} of {v}, which is not a sequence of {what}"
+                )));
+            };
+            xs.iter()
+                .map(|x| match x {
+                    CV::Str(s) => Ok(s.clone()),
+                    _ => Err(eval_error(format!(
+                        "{op} of {v}, which holds {x}, not a string"
+                    ))),
+                })
+                .collect()
+        };
+        let mut argv = strings(cmd, "strings")?;
+        if let Some(ps) = params {
+            let ps = strings(ps, "strings")?;
+            for a in &mut argv {
+                *a = java_format(a, &ps).map_err(|m| m.replacen("CSVWrite", op, 1))?;
+            }
+        }
+        let vars: Vec<(String, String)> = match env {
+            None => Vec::new(),
+            Some(e) => record_fields(e)
+                .ok_or_else(|| {
+                    eval_error(format!(
+                        "{op} of the environment {e}, which is not a record"
+                    ))
+                })?
+                .into_iter()
+                // TLC passes a string as it is and any other value as it prints it
+                .map(|(k, v)| match v {
+                    CV::Str(s) => (k, s),
+                    v => (k, self.tlc_string(&v)),
+                })
+                .collect(),
+        };
+        if argv.is_empty() {
+            return Err(eval_error(format!("{op} of an empty command")));
+        }
+        // the call's key names the command, what it adds to the environment and the
+        // directory, and which run of that call this is
+        let call = serde_json::json!([argv, vars, self.config.io_dir]).to_string();
+        let n = {
+            let mut runs = self.runs.borrow_mut();
+            let n = runs.entry(call.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        let key = format!("{call}#{n}");
+        self.volatile();
+        self.effect(format!("runs {}", argv.join(" ")));
+        let known = (self
+            .config
+            .replay
+            .as_ref()
+            .and_then(|r| r.ran.get(&key).cloned()))
+        .or_else(|| RAN.with(|r| r.borrow().get(&key).cloned()));
+        let ran = match known {
+            Some(r) => r,
+            None if self.config.effects == Effects::Withhold => {
+                return Err(format!(
+                    "{op} runs {}, which --no-effects forbids and no --io-replay record holds",
+                    argv.join(" ")
+                ));
+            }
+            None => {
+                self.flush_writes()?;
+                let r = self.run_process(op, &argv, &vars)?;
+                RAN.with(|m| m.borrow_mut().insert(key.clone(), r.clone()));
+                r
+            }
+        };
+        let writes = {
+            let mut io = self.io.borrow_mut();
+            io.ran.insert(key, ran.clone());
+            io.writes.len()
+        };
+        // the process may have changed any file, so later reads look again
+        let count = self.last_run.get().map_or(0, |l| l.count) + 1;
+        self.last_run.set(Some(LastRun { count, writes }));
+        let (exit, stdout, stderr) = ran;
+        Ok(self.exec_record(exit, stdout, stderr))
+    }
+
+    /// The record IOUtils' process and serialization operators give, which the Java builds
+    /// and TLC prints with its fields as the Java lists them
+    fn exec_record(&self, exit: i64, stdout: String, stderr: String) -> CV {
+        self.java_record(
+            CV::rec(vec![
+                ("exitValue".into(), CV::Int(exit)),
+                ("stdout".into(), CV::Str(stdout)),
+                ("stderr".into(), CV::Str(stderr)),
+            ]),
+            &["exitValue", "stdout", "stderr"],
+        )
+    }
+
+    /// Notes that TLC's Java built record `v` with its fields in the order `fields`, which
+    /// TLC prints it in rather than its order of names
+    fn java_record(&self, v: CV, fields: &[&str]) -> CV {
+        let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+        let mut java = self.java_records.borrow_mut();
+        if !java.iter().any(|(x, _)| *x == v) {
+            java.push((v.clone(), fields));
+        }
+        v
+    }
+
+    /// Performs the file writes recorded so far that no process run has performed, as TLC
+    /// has written them before it starts the next process
+    fn flush_writes(&self) -> R<()> {
+        if self.config.effects == Effects::Withhold {
+            return Err("a file write before a process, which --no-effects forbids".into());
+        }
+        let io = self.io.borrow();
+        FLUSHED.with(|f| {
+            let (done, before) = &mut *f.borrow_mut();
+            if *done < io.writes.len() {
+                apply_writes(&io.writes[*done..], before)?;
+                *done = io.writes.len();
+            }
+            Ok(())
+        })
+    }
+
+    fn run_process(&self, op: &str, argv: &[String], vars: &[(String, String)]) -> R<Ran> {
+        let mut c = std::process::Command::new(&argv[0]);
+        c.args(&argv[1..])
+            .current_dir(&self.config.io_dir)
+            .stdin(std::process::Stdio::null());
+        // the caller's environment, as TLC's process sees it, then the call's own variables
+        for (k, v) in &self.config.env {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.envs(vars.iter().map(|(k, v)| (k, v)));
+        let out = c
+            .output()
+            .map_err(|e| eval_error(format!("{op}: Cannot run program \"{}\": {e}", argv[0])))?;
+        Ok((
+            exit_value(&out.status),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    /// IOUtils' Serialize in the TXT format, which writes string `v` to `dest` with the
+    /// options' charset and open options and reports how that went; `None` where TLC reports
+    /// a Java exception's text the generator does not reproduce
+    fn serialize(&self, v: &CV, dest: &CV, opts: &CV) -> Option<R<CV>> {
+        let txt = match txt_options(opts, "Serialize") {
+            Ok(Some(o)) => o,
+            Ok(None) => return None,
+            Err(m) => return Some(Err(m)),
+        };
+        let (CV::Str(payload), CV::Str(path)) = (v, dest) else {
+            return None;
+        };
+        let Some(open) = &txt.open else {
+            return None;
+        };
+        if !txt.charset_holds(payload) {
+            return None;
+        }
+        let failed = |m: String| {
+            Ok(self.exec_record(
+                1,
+                String::new(),
+                format!("Serialize error writing to the file: {m}"),
+            ))
+        };
+        let mut set = BTreeMap::new();
+        for o in open {
+            match OPEN_OPTIONS.iter().find(|x| **x == o.as_str()) {
+                Some(x) => set.insert(*x, ()),
+                None => {
+                    return Some(failed(format!(
+                        "java.lang.IllegalArgumentException: No enum constant java.nio.file.StandardOpenOption.{o}"
+                    )));
+                }
+            };
+        }
+        // Files.writeString opens with CREATE, TRUNCATE_EXISTING and WRITE when given none
+        if set.is_empty() {
+            set.extend([("CREATE", ()), ("TRUNCATE_EXISTING", ()), ("WRITE", ())]);
+        }
+        let has = |o: &str| set.contains_key(o);
+        if has("READ") {
+            return Some(failed(
+                "java.lang.IllegalArgumentException: READ not allowed".into(),
+            ));
+        }
+        if has("APPEND") && has("TRUNCATE_EXISTING") {
+            return Some(failed(
+                "java.lang.IllegalArgumentException: APPEND + TRUNCATE_EXISTING not allowed".into(),
+            ));
+        }
+        // options that change how the file is kept on disk, not what it holds, are left to
+        // TLC
+        if has("DELETE_ON_CLOSE") || has("SPARSE") || has("SYNC") || has("DSYNC") {
+            return None;
+        }
+        Some(self.serialize_txt(payload, path, &has, failed))
+    }
+
+    fn serialize_txt(
+        &self,
+        payload: &str,
+        path: &str,
+        has: &dyn Fn(&str) -> bool,
+        failed: impl Fn(String) -> R<CV>,
+    ) -> R<CV> {
+        let ok = || {
+            Ok(self.exec_record(
+                0,
+                "Finish writing to the file with success!".into(),
+                String::new(),
+            ))
+        };
+        let p = match self.path(path, "Serialize") {
+            Ok(p) => p,
+            Err(_) => return failed(format!("java.nio.file.NoSuchFileException: {path}")),
+        };
+        self.effect(format!("reads {}", p.display()));
+        let was = self.view(&p);
+        let is_dir = was == FileWas::Dir;
+        // Java writes bytes without decoding what was there, so any bytes may be replaced;
+        // it reads none, so a file it may write but not read takes a write that replaces or
+        // extends it whole
+        let whole = has("TRUNCATE_EXISTING") || has("APPEND");
+        let prior = match was {
+            FileWas::Missing if has("CREATE_NEW") && self.is_link(&p) => {
+                // CREATE_NEW finds the link itself and makes nothing where it leads
+                return failed(format!("java.nio.file.FileAlreadyExistsException: {path}"));
+            }
+            FileWas::Missing => None,
+            FileWas::Dir => Some(Vec::new()),
+            FileWas::Bytes(b) => Some(b),
+            FileWas::Unreadable(_) if whole || has("CREATE_NEW") || self.write_denied(&p) => {
+                Some(Vec::new())
+            }
+            FileWas::Unreadable(e) => {
+                return Err(format!(
+                    "Serialize over part of {}, which the generator cannot read to keep the rest: {e}",
+                    p.display()
+                ));
+            }
+        };
+        let missing_dir = p
+            .parent()
+            .is_some_and(|d| !d.as_os_str().is_empty() && !self.is_dir(d) && !self.made_dir(d));
+        match &prior {
+            None if missing_dir || !(has("CREATE") || has("CREATE_NEW")) => {
+                return failed(format!("java.nio.file.NoSuchFileException: {path}"));
+            }
+            Some(_) if has("CREATE_NEW") => {
+                return failed(format!("java.nio.file.FileAlreadyExistsException: {path}"));
+            }
+            Some(_) if is_dir => {
+                return failed(format!(
+                    "java.nio.file.FileSystemException: {path}: Is a directory"
+                ));
+            }
+            // a file this user may not write, which Java opens and fails on; opening it to
+            // write without truncating leaves it as it was
+            Some(_) if self.write_denied(&p) => {
+                return failed(format!("java.nio.file.AccessDeniedException: {path}"));
+            }
+            _ => {}
+        }
+        // without APPEND or TRUNCATE_EXISTING the payload overwrites the file from its start
+        // and leaves what lies past it
+        let payload = payload.as_bytes();
+        let (data, append) = match prior {
+            Some(_) if has("APPEND") => (payload.to_vec(), true),
+            Some(old) if !has("TRUNCATE_EXISTING") && old.len() > payload.len() => {
+                ([payload, &old[payload.len()..]].concat(), false)
+            }
+            _ => (payload.to_vec(), false),
+        };
+        self.write_file(path, &data, append, false, "Serialize")?;
+        ok()
+    }
+
+    /// IOUtils' Deserialize in the TXT format: the file's text as `stdout`, or the error
+    /// reading it gave
+    fn deserialize(&self, src: &CV, opts: &CV) -> Option<R<CV>> {
+        let txt = match txt_options(opts, "Deserialize") {
+            Ok(Some(o)) => o,
+            Ok(None) => return None,
+            Err(m) => return Some(Err(m)),
+        };
+        let CV::Str(path) = src else {
+            return None;
+        };
+        let failed = |m: String| {
+            self.exec_record(
+                1,
+                String::new(),
+                format!("Deserialize error reading from the file: {m}"),
+            )
+        };
+        let missing = || failed(format!("java.nio.file.NoSuchFileException: {path}"));
+        let p = match self.path(path, "Deserialize") {
+            Ok(p) => p,
+            Err(m) if m.starts_with(EVAL_ERROR) => return Some(Ok(missing())),
+            Err(m) => return Some(Err(m)),
+        };
+        self.effect(format!("reads {}", p.display()));
+        Some(Ok(match self.view(&p) {
+            FileWas::Missing => missing(),
+            FileWas::Dir => failed("java.io.IOException: Is a directory".into()),
+            FileWas::Bytes(bytes) => match String::from_utf8(bytes) {
+                Ok(text) if txt.charset_holds(&text) => self.exec_record(0, text, String::new()),
+                Err(e) if !txt.ascii => failed(format!(
+                    "java.nio.charset.MalformedInputException: Input length = {}",
+                    java_malformed_len(e.as_bytes())
+                )),
+                // a file with characters outside an ASCII charset fails to decode in Java
+                _ => return None,
+            },
+            // a read error whose Java text the generator does not reproduce
+            FileWas::Unreadable(_) => return None,
+        }))
+    }
+
+    /// RandomSubset(k, S): `k` members of finite set `S` drawn without replacement, or all
+    /// of them when `k` is larger
+    fn random_subset(&self, k: &CV, s: &CV) -> R<CV> {
+        let CV::Int(k) = k else {
+            return Err(eval_error(format!(
+                "RandomSubset of {k}, which is no integer"
+            )));
+        };
+        if *k < 0 {
+            return Err(eval_error(format!("RandomSubset of {k} elements")));
+        }
+        let mut xs = self.normalized_members(s, "RandomSubset")?;
+        self.drawing("RandomSubset")?;
+        let k = (*k as usize).min(xs.len());
+        // a partial Fisher-Yates shuffle draws the first k
+        for i in 0..k {
+            let j = i + self.below((xs.len() - i) as u64) as usize;
+            xs.swap(i, j);
+        }
+        xs.truncate(k);
+        Ok(CV::set(xs))
+    }
+
+    /// RandomSetOfSubsets(k, n, S): `k` subsets of `S`, each holding each member of `S` with
+    /// probability `n / Cardinality(S)`, as a set, so duplicates count once
+    fn random_set_of_subsets(&self, op: &'static str, k: &CV, n: &CV, s: &CV) -> R<CV> {
+        let (CV::Int(k), CV::Int(n)) = (k, n) else {
+            return Err(eval_error(format!(
+                "{op} of {k} and {n}, which are not integers"
+            )));
+        };
+        if *k < 0 || *n < 0 {
+            return Err(eval_error(format!(
+                "{op} of {k} and {n}, which are not natural"
+            )));
+        }
+        let xs = self.normalized_members(s, op)?;
+        // TLC refuses more picks than SUBSET S has members
+        if xs.len() < 63 && *k as u128 > 1u128 << xs.len() {
+            return Err(eval_error(format!(
+                "{op} of {k} picks from the {} subsets of {s}",
+                1u128 << xs.len()
+            )));
+        }
+        if *n as usize > xs.len() {
+            return Err(eval_error(format!(
+                "{op} of {n} out of {} elements",
+                xs.len()
+            )));
+        }
+        self.drawing(op)?;
+        let mut out = Vec::new();
+        for _ in 0..*k {
+            let mut t = Vec::new();
+            for x in &xs {
+                // keep x with probability n / |S|
+                if self.below(xs.len() as u64) < *n as u64 {
+                    t.push(x.clone());
+                }
+            }
+            out.push(CV::set(t));
+        }
+        Ok(CV::set(out))
+    }
+
+    /// The members of finite set `s`, which the Java normalizes before it draws, so a set
+    /// whose members TLC cannot compare fails even when nothing is drawn
+    fn normalized_members(&self, s: &CV, op: &str) -> R<Vec<CV>> {
+        let xs = finite_members(s, op)?;
+        if crate::stage::sort_stops(&xs, &self.order) {
+            return Err(eval_error(format!(
+                "{op} of {s}, whose members TLC cannot compare"
+            )));
+        }
+        Ok(xs)
+    }
+
+    /// Refuses a draw outside every frame, which TLC makes anew for each state, and marks the
+    /// frame as drawing
+    fn drawing(&self, op: &'static str) -> R<()> {
+        if !self.in_frame() {
+            return Err(per_state(
+                op,
+                "a new value each time TLC evaluates it, for each state",
+            ));
+        }
+        self.mark_drawn(op);
+        Ok(())
+    }
+
+    /// TLCGetOrDefault(k, d): register `k` as the ASSUMEs left it, or `d` when it was never
+    /// set or `k` names no register, a negative index included
+    fn tlc_get_or_default(&self, k: &CV, d: &CV) -> R<CV> {
+        let register =
+            matches!(k, CV::Int(i) if *i >= 0) || matches!(k, CV::Str(s) if s.starts_with("s:"));
+        if !register {
+            return Ok(d.clone());
+        }
+        if !self.in_assume() {
+            return Err(per_state(
+                "TLCGetOrDefault",
+                "a register TLC keeps for each worker as it explores",
+            ));
+        }
+        self.volatile();
+        Ok(self.register(k).unwrap_or_else(|| d.clone()))
+    }
+}
+
+impl Builtins {
+    /// SVG's SVGElemToString: the element's tag with its attributes in TLC's order of their
+    /// names, its inner text with `<<` and `>>` escaped, then its children
+    fn svg_elem(&self, e: &CV) -> R<String> {
+        let bad = |m: String| eval_error(format!("SVGElemToString: {m}"));
+        let CV::Rec(_) = e else {
+            return Err(bad(format!("an SVG element must be a record, not {e}")));
+        };
+        let string = |f: &str| match e.field(f) {
+            Ok(CV::Str(s)) => Ok(s),
+            Ok(v) => Err(bad(format!("the {f} {v} is not a string"))),
+            Err(_) => Err(bad(format!("{e} has no field {f}"))),
+        };
+        let name = string("name")?;
+        let attrs = e
+            .field("attrs")
+            .map_err(|_| bad(format!("{e} has no field attrs")))?;
+        let attrs = record_fields(&attrs)
+            .ok_or_else(|| bad(format!("the attributes {attrs} are not a record")))?;
+        let attrs = self.in_tlc_order(&attrs, "SVGElemToString")?;
+        let mut out = format!("<{name}");
+        for (n, v) in attrs {
+            let CV::Str(v) = v else {
+                return Err(bad(format!("the attribute {n} is {v}, not a string")));
+            };
+            let _ = write!(out, " {}='{v}'", n.replace('_', "-"));
+        }
+        out.push('>');
+        out.push_str(
+            &string("innerText")?
+                .replace("<<", "&lt;&lt;")
+                .replace(">>", "&gt;&gt;"),
+        );
+        let children = e
+            .field("children")
+            .map_err(|_| bad(format!("{e} has no field children")))?;
+        let children: Vec<CV> = match &children {
+            CV::Tup(xs) => xs.clone(),
+            CV::Rec(fs) => self
+                .in_tlc_order(fs, "SVGElemToString")?
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect(),
+            CV::Fun(kv) => self
+                .order
+                .sort_graph(kv.clone())
+                .ok_or("SVGElemToString of children on keys TLC orders by when it first saw them")?
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect(),
+            v => return Err(bad(format!("the children {v} are not a tuple or function"))),
+        };
+        for c in &children {
+            out.push_str(&self.svg_elem(c)?);
+        }
+        let _ = write!(out, "</{name}>");
+        Ok(out)
+    }
+
+    /// A record's fields in TLC's order, which an operator that lists them in that order
+    /// needs to know
+    fn in_tlc_order(&self, fs: &[(String, CV)], op: &str) -> R<Vec<(String, CV)>> {
+        in_tlc_order(fs, &self.order, op)
+    }
+}
+
+/// SVG's NodeOfRingNetwork(cx, cy, r, n, m): node `n` of `m` spaced evenly on the circle
+/// of radius `r` around (cx, cy), in Java's double arithmetic truncated toward zero as its
+/// (int) cast does
+fn ring_node(args: [&CV; 5]) -> R<CV> {
+    let [cx, cy, r, n, m] = ints("NodeOfRingNetwork", args)?;
+    let angle = (2.0 * std::f64::consts::PI / m as f64) * n as f64;
+    let x = (cx as f64 + r as f64 * angle.cos()) as i32;
+    let y = (cy as f64 + r as f64 * angle.sin()) as i32;
+    Ok(point(x, y))
+}
+
+/// SVG's PointOnLine(from, to, k): `from` moved a `k`th of the way to `to`
+fn point_on_line(from: &CV, to: &CV, k: &CV) -> R<CV> {
+    let at = |p: &CV, f: &str| match p.field(f) {
+        Ok(CV::Int(i)) => int32("PointOnLine", &i),
+        _ => Err(eval_error(format!(
+            "PointOnLine of {p}, which has no integer {f}"
+        ))),
+    };
+    let [k] = ints("PointOnLine", [k])?;
+    let (fx, fy, tx, ty) = (at(from, "x")?, at(from, "y")?, at(to, "x")?, at(to, "y")?);
+    // the difference wraps as Java's int subtraction does before it is divided
+    let x = (fx as f64 + tx.wrapping_sub(fx) as f64 / k as f64) as i32;
+    let y = (fy as f64 + ty.wrapping_sub(fy) as f64 / k as f64) as i32;
+    Ok(point(x, y))
+}
+
+/// `[x |-> x, y |-> y]`
+fn point(x: i32, y: i32) -> CV {
+    CV::rec(vec![
+        ("x".into(), CV::Int(x as i64)),
+        ("y".into(), CV::Int(y as i64)),
+    ])
+}
+
+/// `i` as TLC's 32-bit integer
+fn int32(op: &str, i: &i64) -> R<i32> {
+    i32::try_from(*i).map_err(|_| eval_error(format!("{op} of {i}, past TLC's integers")))
+}
+
+/// The integers `xs`, as TLC's 32-bit integers
+fn ints<const N: usize>(op: &str, xs: [&CV; N]) -> R<[i32; N]> {
+    let mut out = [0; N];
+    for (o, x) in out.iter_mut().zip(xs) {
+        *o = match x {
+            CV::Int(i) => int32(op, i)?,
+            _ => return Err(eval_error(format!("{op} of {x}, which is no integer"))),
+        };
+    }
+    Ok(out)
+}
+
+/// Statistics' ChiSquare as Apache Commons Math's `ChiSquareTest.chiSquareTest(expected,
+/// observed, alpha)` decides it, negated: TRUE when the test does not reject that the
+/// observed counts follow the expected ones at significance `alpha`. The counts pair up in
+/// the order of their functions' domains
+fn chi_square(expected: &CV, actual: &CV, alpha: &str, ord: &TlcOrder) -> R<CV> {
+    let bad = |m: String| eval_error(format!("ChiSquare: {m}"));
+    // the Java pairs the counts by position, each function's in TLC's order of its domain
+    let counts = |f: &CV| -> R<Vec<i64>> {
+        let graph = match f {
+            CV::Rec(fs) => in_tlc_order(fs, ord, "ChiSquare")?,
+            _ => {
+                let g = f
+                    .graph()
+                    .ok_or_else(|| bad(format!("{f} is not a function")))?;
+                let g = ord.sort_graph(g).ok_or(
+                    "ChiSquare of a function on strings or model values whose TLC order is not known",
+                )?;
+                g.into_iter().map(|(_, v)| (String::new(), v)).collect()
+            }
+        };
+        graph
+            .into_iter()
+            .map(|(_, v)| match v {
+                CV::Int(i) => Ok(i),
+                v => Err(bad(format!("the count {v} is no integer"))),
+            })
+            .collect()
+    };
+    let (e, o) = (counts(expected)?, counts(actual)?);
+    let alpha = java_parse_double(alpha)
+        .ok_or_else(|| bad(format!("the significance \"{alpha}\" is not a number")))??;
+    // a NaN passes the Java's range check, and its test then never rejects
+    if alpha <= 0.0 || alpha > 0.5 {
+        return Err(bad(format!("the significance {alpha} is outside (0, 0.5]")));
+    }
+    if e.len() < 2 {
+        return Err(bad(format!("{} expected counts, fewer than 2", e.len())));
+    }
+    if e.len() != o.len() {
+        return Err(bad(format!(
+            "{} expected counts against {} observed",
+            e.len(),
+            o.len()
+        )));
+    }
+    if e.iter().any(|&x| x <= 0) || o.iter().any(|&x| x < 0) {
+        return Err(bad(
+            "an expected count that is not positive or a negative observed one".into(),
+        ));
+    }
+    let (se, so): (f64, f64) = (
+        e.iter().map(|&x| x as f64).sum(),
+        o.iter().map(|&x| x as f64).sum(),
+    );
+    // commons-math rescales the expected counts when the totals differ
+    let ratio = if (se - so).abs() > 10e-6 {
+        so / se
+    } else {
+        1.0
+    };
+    let stat: f64 = e
+        .iter()
+        .zip(&o)
+        .map(|(&e, &o)| {
+            let e = ratio * e as f64;
+            let d = o as f64 - e;
+            d * d / e
+        })
+        .sum();
+    let df = (e.len() - 1) as f64;
+    let p = 1.0 - regularized_gamma_p(df / 2.0, stat / 2.0);
+    // the Java answers FALSE only when the test rejects, so a p-value that is NaN, as when
+    // every observed count is 0, answers TRUE
+    Ok(CV::Bool(
+        p.partial_cmp(&alpha) != Some(std::cmp::Ordering::Less),
+    ))
+}
+
+/// The regularized lower incomplete gamma function P(a, x), by the series below `a + 1` and
+/// the continued fraction for Q above it, as commons-math computes it
+fn regularized_gamma_p(a: f64, x: f64) -> f64 {
+    const EPS: f64 = 1e-14;
+    // as commons-math's Gamma.regularizedGammaP
+    if a.is_nan() || x.is_nan() || a <= 0.0 || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return 0.0;
+    }
+    let front = (-x + a * x.ln() - ln_gamma(a)).exp();
+    if x < a + 1.0 {
+        let (mut n, mut an) = (0.0, 1.0 / a);
+        let mut sum = an;
+        while (an / sum).abs() > EPS && sum.is_finite() {
+            n += 1.0;
+            an *= x / (a + n);
+            sum += an;
+        }
+        return front * sum;
+    }
+    // modified Lentz for Q(a, x) = front / (b0 + a1 / (b1 + a2 / ...))
+    let small = 1e-50;
+    let ca = |n: f64| 2.0 * n + 1.0 - a + x;
+    let cb = |n: f64| n * (a - n);
+    let mut h = ca(0.0);
+    if h.abs() < small {
+        h = small;
+    }
+    let (mut d, mut c) = (0.0, h);
+    for n in 1..100_000 {
+        let n = n as f64;
+        let mut dn = ca(n) + cb(n) * d;
+        if dn.abs() < small {
+            dn = small;
+        }
+        let mut cn = ca(n) + cb(n) / c;
+        if cn.abs() < small {
+            cn = small;
+        }
+        dn = 1.0 / dn;
+        let delta = cn * dn;
+        h *= delta;
+        d = dn;
+        c = cn;
+        if (delta - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    1.0 - front / h
+}
+
+/// ln Γ(x) for x > 0, by the Lanczos approximation (g = 7, 9 terms), accurate to about 15
+/// digits
+fn ln_gamma(x: f64) -> f64 {
+    const G: f64 = 7.0;
+    const C: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        // reflection
+        let pi = std::f64::consts::PI;
+        return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let x = x - 1.0;
+    let mut a = C[0];
+    let t = x + G + 0.5;
+    for (i, c) in C.iter().enumerate().skip(1) {
+        a += c / (x + i as f64);
+    }
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}
+
+/// The names Java's `StandardOpenOption` has
+const OPEN_OPTIONS: &[&str] = &[
+    "READ",
+    "WRITE",
+    "APPEND",
+    "TRUNCATE_EXISTING",
+    "CREATE",
+    "CREATE_NEW",
+    "DELETE_ON_CLOSE",
+    "SPARSE",
+    "SYNC",
+    "DSYNC",
+];
+
+/// The options of IOUtils' TXT format
+struct TxtOptions {
+    /// Whether the charset is an ASCII one rather than UTF-8
+    ascii: bool,
+    /// The open options Serialize names, `None` when they are not all strings
+    open: Option<Vec<String>>,
+}
+
+impl TxtOptions {
+    /// Whether `text` encodes in the charset as it is, so Java writes or reads it unchanged
+    fn charset_holds(&self, text: &str) -> bool {
+        !self.ascii || text.is_ascii()
+    }
+}
+
+/// The length Java's UTF-8 decoder (`String.decodeUTF8_UTF16`) reports in the
+/// MalformedInputException for the first malformed sequence of `b`, which is not valid
+/// UTF-8: the whole sequence where all its bytes are there, else 1, or 2 for a three-byte
+/// sequence cut short whose second byte is already wrong
+fn java_malformed_len(b: &[u8]) -> usize {
+    let cont = |x: u8| x & 0xc0 == 0x80;
+    let mut i = 0;
+    while i < b.len() {
+        let b1 = b[i];
+        let rest = &b[i + 1..];
+        match b1 {
+            0x00..=0x7f => i += 1,
+            0xc2..=0xdf => match rest.first() {
+                Some(&b2) if cont(b2) => i += 2,
+                _ => return 1,
+            },
+            0xe0..=0xef => {
+                // overlong forms start E0 80..9F
+                let bad2 = |b2: u8| (b1 == 0xe0 && b2 & 0xe0 == 0x80) || !cont(b2);
+                match rest {
+                    [b2, b3, ..] => {
+                        // a surrogate, ED A0..BF, is malformed too
+                        let surrogate = b1 == 0xed && *b2 >= 0xa0;
+                        if bad2(*b2) || !cont(*b3) || surrogate {
+                            return 3;
+                        }
+                        i += 3;
+                    }
+                    [b2] if bad2(*b2) => return 2,
+                    _ => return 1,
+                }
+            }
+            0xf0..=0xf7 => match rest {
+                [b2, b3, b4, ..] => {
+                    let cp = (u32::from(b1 & 0x07) << 18)
+                        | (u32::from(b2 & 0x3f) << 12)
+                        | (u32::from(b3 & 0x3f) << 6)
+                        | u32::from(b4 & 0x3f);
+                    if !cont(*b2) || !cont(*b3) || !cont(*b4) || !(0x10000..=0x10ffff).contains(&cp)
+                    {
+                        return 4;
+                    }
+                    i += 4;
+                }
+                _ => return 1,
+            },
+            _ => return 1,
+        }
+    }
+    1
+}
+
+/// The TXT options of `opts`; `Ok(None)` where TLC reports a Java exception's text or uses a
+/// charset the generator does not reproduce, and an error for another format, whose
+/// definition TLC then evaluates and fails on
+fn txt_options(opts: &CV, op: &str) -> R<Option<TxtOptions>> {
+    let Some(fields) = record_fields(opts) else {
+        return Ok(None);
+    };
+    let get = |n: &str| fields.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+    match get("format") {
+        Some(CV::Str(f)) if f == "TXT" => {}
+        Some(CV::Str(f)) => {
+            return Err(eval_error(format!(
+                "{op} in the {f} format, which TLC evaluates as its definition's CHOOSE over an infinite set"
+            )));
+        }
+        _ => return Ok(None),
+    }
+    let ascii = match get("charset") {
+        Some(CV::Str(c)) => match c.to_ascii_uppercase().as_str() {
+            "UTF-8" | "UTF8" => false,
+            "US-ASCII" | "ASCII" => true,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let open = match get("openOptions") {
+        Some(CV::Tup(xs)) => xs
+            .iter()
+            .map(|x| match x {
+                CV::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    };
+    Ok(Some(TxtOptions { ascii, open }))
+}
+
+/// The exit value Java's `Process.waitFor` reports: the code, or 128 plus the signal that
+/// killed the process
+fn exit_value(s: &std::process::ExitStatus) -> i64 {
+    if let Some(c) = s.code() {
+        return c as i64;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = s.signal() {
+            return 128 + sig as i64;
+        }
+    }
+    -1
+}
+
+/// The fields of `v` when TLC can take it as a record: a record, or `<<>>` as the empty one
+fn record_fields(v: &CV) -> Option<Vec<(String, CV)>> {
+    match v {
+        CV::Rec(fs) => Some(fs.clone()),
+        CV::Tup(xs) if xs.is_empty() => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// The members of finite set `s` in value order, or the error TLC's Randomization gives
+/// The Java operators whose arms above take every argument of the types the Java accepts,
+/// so any other arguments are the Java's error
+const JAVA_TYPED: &[&str] = &[
+    "Json!JsonSerialize",
+    "Json!ndJsonSerialize",
+    "Json!JsonDeserialize",
+    "Json!ndJsonDeserialize",
+    "CSV!CSVWrite",
+    "CSV!CSVWriteRecord",
+    "CSV!CSVRead",
+    "CSV!CSVRecords",
+    "CBOR!CBORSerialize",
+    "CBOR!CBORDeserialize",
+    "Statistics!ChiSquare",
+];
+
+/// `s` as Java's `Double.parseDouble` reads it: `None` for what Java rejects, and an error
+/// for a hexadecimal form too long for the generator to round as Java does
+fn java_parse_double(s: &str) -> Option<R<f64>> {
+    // Java trims every character up to the space
+    let t = s.trim_matches(|c: char| c <= ' ');
+    let (neg, body) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let sign = |x: f64| if neg { -x } else { x };
+    match body {
+        "NaN" => return Some(Ok(f64::NAN)),
+        "Infinity" => return Some(Ok(sign(f64::INFINITY))),
+        _ => {}
+    }
+    // a float type suffix, which Java accepts on either form
+    let body = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        let (mant, exp) = hex.split_once(['p', 'P'])?;
+        let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+        let digits = format!("{int}{frac}");
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let exp = exp.strip_prefix('+').unwrap_or(exp);
+        if exp.trim_start_matches('-').is_empty()
+            || !exp
+                .trim_start_matches('-')
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            || exp.matches('-').count() > 1
+        {
+            return None;
+        }
+        let digits = digits.trim_start_matches('0');
+        // 13 hex digits hold a double's 53 bits exactly, so no rounding is left to differ
+        if digits.len() > 13 {
+            return Some(Err(format!(
+                "a hexadecimal significance of {} digits, which the generator does not round",
+                digits.len()
+            )));
+        }
+        let m = u64::from_str_radix(if digits.is_empty() { "0" } else { digits }, 16).ok()?;
+        let e: i32 = exp.parse().ok()?;
+        let e = e.checked_sub(4 * frac.len() as i32)?;
+        return Some(Ok(sign(m as f64 * 2f64.powi(e))));
+    }
+    // Rust also reads "inf" and "nan", which Java does not
+    if !body
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        return None;
+    }
+    body.parse::<f64>().ok().map(|x| Ok(sign(x)))
+}
+
+fn finite_members(s: &CV, op: &str) -> R<Vec<CV>> {
+    if !s.finite().unwrap_or(false) {
+        return Err(eval_error(format!(
+            "{op} of {s}, which is not a finite set"
+        )));
+    }
+    s.elems()
+}
+
+/// The lines of `text` as Java's `Files.readAllLines` reads them: split at `\n`, `\r` or
+/// `\r\n`, with no empty line after a final line break
+fn java_lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        match rest.find(['\n', '\r']) {
+            Some(i) => {
+                out.push(&rest[..i]);
+                let skip = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+                rest = &rest[i + skip..];
+            }
+            None => {
+                out.push(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// `line.split(delim)` as Java computes it for a delimiter with no regular expression
+/// syntax: trailing empty strings dropped, and the whole line for one with no delimiter
+fn java_split(line: &str, delim: &str) -> R<Vec<String>> {
+    const META: &str = ".$|()[{^?*+\\";
+    if delim.is_empty() || delim.chars().any(|c| META.contains(c)) {
+        return Err(format!(
+            "CSVRead with the delimiter \"{delim}\", which Java reads as a regular expression"
+        ));
+    }
+    if line.is_empty() {
+        return Ok(vec![String::new()]);
+    }
+    let mut parts: Vec<String> = line.split(delim).map(str::to_string).collect();
+    while parts.len() > 1 && parts.last().is_some_and(String::is_empty) {
+        parts.pop();
+    }
+    // a line of delimiters alone splits into nothing
+    if parts.len() == 1 && parts[0].is_empty() {
+        parts.clear();
+    }
+    Ok(parts)
 }
 
 /// `p` with its longest part on disk spelled canonically, links resolved, and the rest as
 /// given
-fn on_disk(p: &Path) -> PathBuf {
-    let mut base = p.to_path_buf();
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(mut c) = base.canonicalize() {
-            for r in rest.iter().rev() {
-                c.push(r);
-            }
-            return c;
-        }
-        match (base.file_name().map(|f| f.to_os_string()), base.parent()) {
-            (Some(f), Some(up)) => {
-                rest.push(f);
-                base = up.to_path_buf();
-            }
-            _ => return p.to_path_buf(),
-        }
-    }
-}
-
 /// What every refusal of an operator TLC evaluates for each state says, so the generator
 /// can add where the spec calls it
 pub const PER_STATE: &str = "the generated model does not track it yet";
@@ -1307,19 +2909,34 @@ pub fn sort_seq(xs: Vec<CV>, mut less: impl FnMut(&CV, &CV) -> R<bool>) -> R<CV>
 
 /// `v` as TLC's `ToString` and `PrintT` write it
 pub fn to_tlc_string(v: &CV) -> String {
+    to_tlc_string_in(v, None)
+}
+
+/// `v` as TLC writes it, with sets, records and functions in TLC's order `ord` where it is
+/// known: TLC normalizes a value before it prints it, and orders strings, field names and
+/// model values by when it first saw them
+pub fn to_tlc_string_in(v: &CV, ord: Option<&Printer>) -> String {
     let mut s = String::new();
-    write_tlc(&mut s, v);
+    write_tlc(&mut s, v, ord);
     s
 }
 
-fn write_tlc(o: &mut String, v: &CV) {
+/// How TLC orders what it prints: the model's order of names, and the records its Java
+/// built, which keep the Java's order of their fields
+pub struct Printer<'a> {
+    pub order: &'a TlcOrder,
+    /// Each record TLC's Java built, with its fields as the Java lists them
+    pub java: &'a [(CV, Vec<String>)],
+}
+
+fn write_tlc(o: &mut String, v: &CV, ord: Option<&Printer>) {
     let list = |o: &mut String, xs: &[CV], open: &str, close: &str| {
         o.push_str(open);
         for (i, x) in xs.iter().enumerate() {
             if i > 0 {
                 o.push_str(", ");
             }
-            write_tlc(o, x);
+            write_tlc(o, x, ord);
         }
         o.push_str(close);
     };
@@ -1345,66 +2962,108 @@ fn write_tlc(o: &mut String, v: &CV) {
         }
         CV::Model(m) => o.push_str(m),
         CV::Tup(xs) => list(o, xs, "<<", ">>"),
-        CV::Set(xs) => list(o, xs, "{", "}"),
+        CV::Set(xs) => match ord.and_then(|t| t.order.sort(xs)) {
+            Some(sorted) => list(o, &sorted, "{", "}"),
+            None => list(o, xs, "{", "}"),
+        },
         CV::Rec(fs) => {
+            let fs = record_in_order(v, fs, ord);
             o.push('[');
             for (i, (n, x)) in fs.iter().enumerate() {
                 if i > 0 {
                     o.push_str(", ");
                 }
                 let _ = write!(o, "{n} |-> ");
-                write_tlc(o, x);
+                write_tlc(o, x, ord);
             }
             o.push(']');
         }
         CV::Fun(kv) => {
+            let kv = ord
+                .and_then(|t| t.order.sort_graph(kv.clone()))
+                .unwrap_or_else(|| kv.clone());
             o.push('(');
             for (i, (k, x)) in kv.iter().enumerate() {
                 if i > 0 {
                     o.push_str(" @@ ");
                 }
-                write_tlc(o, k);
+                write_tlc(o, k, ord);
                 o.push_str(" :> ");
-                write_tlc(o, x);
+                write_tlc(o, x, ord);
             }
             o.push(')');
         }
         // TLC lists a finite set it holds described, such as [S -> T], when it prints it
         CV::Sym(s) => match v.elems() {
-            Ok(xs) => list(o, &xs, "{", "}"),
-            Err(_) => write_sym(o, s),
+            Ok(xs) => match ord.and_then(|t| t.order.sort(&xs)) {
+                Some(sorted) => list(o, &sorted, "{", "}"),
+                None => list(o, &xs, "{", "}"),
+            },
+            Err(_) => write_sym(o, s, ord),
         },
     }
 }
 
-fn write_sym(o: &mut String, s: &Sym) {
+/// Record `v`'s fields `fs` in the order TLC prints them: as its Java listed them for a
+/// record the Java built, else in TLC's order of names where it is known, else as held (by
+/// name). A record the spec builds equal to one the Java built prints as the Java's does
+fn record_in_order(v: &CV, fs: &[(String, CV)], ord: Option<&Printer>) -> Vec<(String, CV)> {
+    if let Some((_, java)) = ord.and_then(|p| p.java.iter().find(|(x, _)| x == v)) {
+        return java
+            .iter()
+            .filter_map(|n| fs.iter().find(|(f, _)| f == n).cloned())
+            .collect();
+    }
+    // a name the table lacks may be one TLC's Java interned itself, which may come before
+    // the spec's names rather than after them
+    let names: Vec<CV> = fs.iter().map(|(n, _)| CV::Str(n.clone())).collect();
+    match ord.and_then(|t| t.order.members(&names.iter().collect::<Vec<_>>())) {
+        Some(ix) => ix.into_iter().map(|i| fs[i].clone()).collect(),
+        None => fs.to_vec(),
+    }
+}
+
+/// The fields of a record the spec built in TLC's order, which an operator that lists them
+/// in that order needs to know: a name the table lacks is one the spec computed
+fn in_tlc_order(fs: &[(String, CV)], ord: &TlcOrder, op: &str) -> R<Vec<(String, CV)>> {
+    let names: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
+    let ix = ord.fields(&names).ok_or_else(|| {
+        format!(
+            "{op} of a record with several field names whose TLC order the generator does not know"
+        )
+    })?;
+    Ok(ix.into_iter().map(|i| fs[i].clone()).collect())
+}
+
+fn write_sym(o: &mut String, s: &Sym, ord: Option<&Printer>) {
     let join = |o: &mut String, xs: &[CV], sep: &str| {
         for (i, x) in xs.iter().enumerate() {
             if i > 0 {
                 o.push_str(sep);
             }
-            write_tlc(o, x);
+            write_tlc(o, x, ord);
         }
     };
     match s {
         Sym::Nat => o.push_str("Nat"),
+        Sym::Any => o.push_str("ANY"),
         Sym::Int => o.push_str("Int"),
         Sym::Str => o.push_str("STRING"),
         Sym::Seq(e) => {
             o.push_str("Seq(");
-            write_tlc(o, e);
+            write_tlc(o, e, ord);
             o.push(')');
         }
         Sym::FuncSet(d, c) => {
             o.push('[');
-            write_tlc(o, d);
+            write_tlc(o, d, ord);
             o.push_str(" -> ");
-            write_tlc(o, c);
+            write_tlc(o, c, ord);
             o.push(']');
         }
         Sym::Subset(b) => {
             o.push_str("SUBSET ");
-            write_tlc(o, b);
+            write_tlc(o, b, ord);
         }
         Sym::RecSet(fs) => {
             o.push('[');
@@ -1413,20 +3072,20 @@ fn write_sym(o: &mut String, s: &Sym) {
                     o.push_str(", ");
                 }
                 let _ = write!(o, "{n} : ");
-                write_tlc(o, x);
+                write_tlc(o, x, ord);
             }
             o.push(']');
         }
         Sym::Product(xs) => join(o, xs, " \\X "),
         Sym::Cup(xs) => join(o, xs, " \\cup "),
         Sym::Diff(a, b) => {
-            write_tlc(o, a);
+            write_tlc(o, a, ord);
             o.push_str(" \\ ");
-            write_tlc(o, b);
+            write_tlc(o, b, ord);
         }
         Sym::Perms(b) => {
             o.push_str("Permutations(");
-            write_tlc(o, b);
+            write_tlc(o, b, ord);
             o.push(')');
         }
     }
@@ -1736,6 +3395,11 @@ fn java_format(template: &str, params: &[String]) -> R<String> {
     Ok(out)
 }
 
+/// A byte string as the sequence of its bytes, each 0..255, as ToCBOR gives it
+fn bytes_tuple(bytes: Vec<u8>) -> CV {
+    CV::Tup(bytes.into_iter().map(|b| CV::Int(b.into())).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,7 +3408,7 @@ mod tests {
     /// default `.` names a file beside the working directory
     #[test]
     fn a_parent_path_from_the_default_directory_resolves() {
-        let b = Builtins::new(Config::default());
+        let b = Builtins::new(Config::default(), TlcOrder::default());
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let p = b.path("../data.json", "JsonDeserialize").unwrap();
         assert_eq!(p, cwd.parent().unwrap().join("data.json"));
@@ -1798,10 +3462,13 @@ mod tests {
     #[test]
     fn random_element_is_seeded_and_needs_a_frame() {
         let draw = |seed| {
-            let b = Builtins::new(Config {
-                seed,
-                ..Config::default()
-            });
+            let b = Builtins::new(
+                Config {
+                    seed,
+                    ..Config::default()
+                },
+                TlcOrder::default(),
+            );
             b.enter(FrameKind::Assume, "ASSUME");
             let set = CV::Sym(Box::new(Sym::Subset(CV::set(
                 (1..=40).map(CV::Int).collect(),

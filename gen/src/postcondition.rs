@@ -70,8 +70,8 @@ pub fn evaluate(args: &crate::Args, input: &Path) -> Result<()> {
             tables,
         },
         cdot,
-        order,
-        const_eval::Builtins::new(builtins_config(args, &cfg)?),
+        order.clone(),
+        const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
     );
     let req: Value = serde_json::from_str(&std::fs::read_to_string(input)?)?;
     let models = alias::model_values(&g);

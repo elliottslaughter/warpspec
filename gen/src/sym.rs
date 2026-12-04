@@ -109,7 +109,7 @@ pub fn apply(c: &CV, p: &Perm) -> CV {
 /// `SUBSET {a}` and `[{a} -> BOOLEAN]` move with `a` the way their elements would
 fn apply_sym(s: &Sym, p: &Perm) -> Sym {
     match s {
-        Sym::Nat | Sym::Int | Sym::Str => s.clone(),
+        Sym::Nat | Sym::Int | Sym::Str | Sym::Any => s.clone(),
         Sym::Seq(x) => Sym::Seq(apply(x, p)),
         Sym::FuncSet(d, r) => Sym::FuncSet(apply(d, p), apply(r, p)),
         Sym::Subset(x) => Sym::Subset(apply(x, p)),

@@ -394,6 +394,7 @@ impl Ty {
                     let ct = Ty::of_set(b)?;
                     Ty::Fun(b.elems()?.into_iter().map(|k| (k, ct.clone())).collect())
                 }
+                Sym::Any => return Err("Any has no finite encoding".into()),
             });
         }
         // a listed SUBSET encodes as one, a bitset over its members

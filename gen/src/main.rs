@@ -13,6 +13,7 @@
 mod act;
 mod alias;
 mod bundled;
+mod cbor;
 mod cfg;
 mod const_eval;
 mod cv;
@@ -111,17 +112,23 @@ struct Args {
     /// against, TLC's working directory; the generator's own by default
     #[arg(long)]
     io_dir: Option<PathBuf>,
-    /// Evaluate the constants without writing the files their CSV and Json operators write
-    /// or printing what they print, for a second run over inputs a first run already did
-    /// that for
+    /// Evaluate the constants without writing the files their IOUtils, CBOR, CSV and Json
+    /// operators write, starting the processes IOUtils starts, or printing what they print,
+    /// for a second run over inputs a first run already did that for: a process the
+    /// --io-replay record does not hold is an error rather than run
     #[arg(long)]
     no_effects: bool,
-    /// After performing the file writes, record here, as a JSON object from path to text
-    /// (null for a file that did not exist), what each written file held before
+    /// After performing the file writes, record here what a second run needs to see what
+    /// this one saw, as a JSON object of `files` (each written file's bytes before this run
+    /// wrote it, null when it did not exist), `ran` (each process's exit value and output),
+    /// `seen` (each file read, as the read found it, by the processes run before it) and
+    /// `probed` (each lookup of a directory, link or permission that resolving or checking
+    /// a path made, likewise)
     #[arg(long)]
     io_record: Option<PathBuf>,
-    /// Read the files an `--io-record` lists as they were before that run wrote them, so a
-    /// second run over the same inputs sees what the first saw
+    /// Read files and process results from an `--io-record`, as they were for that run, so a
+    /// second run over the same inputs sees what the first saw; a part the record leaves
+    /// out is empty, so `{}` replays a run that wrote, ran and read nothing
     #[arg(long)]
     io_replay: Option<PathBuf>,
     /// `KEY=VALUE`, or `KEY` alone to leave it out: what `IOEnv` reports for a variable the
@@ -1502,6 +1509,16 @@ fn startup_defs<'a>(modules: &'a [Module], g: &Gen) -> Vec<&'a str> {
         "Serialize",
         "JsonDeserialize",
         "ndJsonDeserialize",
+        "Deserialize",
+        "CSVWriteRecord",
+        "CSVRead",
+        "CSVRecords",
+        "CBORSerialize",
+        "CBORDeserialize",
+        "SVGSerialize",
+        "RandomSubset",
+        "RandomSetOfSubsets",
+        "TestRandomSetOfSubsets",
     ];
     /// Whether the definition named `n` reaches an operator in ACTS, and whether it reaches
     /// one that is not at constant level
@@ -1548,10 +1565,10 @@ fn startup_defs<'a>(modules: &'a [Module], g: &Gen) -> Vec<&'a str> {
         .collect()
 }
 
-/// What each file an `--io-record` lists held before that run wrote it
-fn read_io_record(p: &Path) -> Result<const_eval::Snapshot> {
+/// What the run an `--io-record` lists saw: each file it wrote as it was before, and what each process it ran gave
+fn read_io_record(p: &Path) -> Result<const_eval::Record> {
     let text = std::fs::read_to_string(p).map_err(|e| eyre!("{}: {e}", p.display()))?;
-    serde_json::from_str(&text).map_err(|e| eyre!("{}: {e}", p.display()))
+    const_eval::Record::from_json(&text).map_err(|e| eyre!("{}: {e}", p.display()))
 }
 
 /// Prints and writes what evaluating the constants printed and wrote, as TLC does before its
@@ -1562,7 +1579,7 @@ fn perform_effects(args: &Args, io: &const_eval::Io) -> Result<()> {
     }
     let before = io.apply().map_err(|m| eyre!(m))?;
     if let Some(p) = &args.io_record {
-        let text = serde_json::to_string(&before)?;
+        let text = before.to_json().map_err(|m| eyre!(m))?;
         std::fs::write(p, text).map_err(|e| eyre!("{}: {e}", p.display()))?;
     }
     Ok(())
@@ -2380,7 +2397,11 @@ fn front(args: &Args) -> Result<Front> {
 
 /// What the Java operators read from the command line: the seed, the I/O directory, the
 /// files a first run found and the caller's environment
-fn builtins_config(args: &Args, cfg: &cfg::Base) -> Result<const_eval::Config> {
+fn builtins_config(
+    args: &Args,
+    cfg: &cfg::Base,
+    scoped: &[cfg::ScopedValue],
+) -> Result<const_eval::Config> {
     Ok(const_eval::Config {
         seed: args.seed,
         deadlock: cfg.check_deadlock,
@@ -2394,7 +2415,39 @@ fn builtins_config(args: &Args, cfg: &cfg::Base) -> Result<const_eval::Config> {
                 None => (kv.clone(), None),
             })
             .collect(),
+        models: cfg_models(cfg, scoped),
+        effects: if args.no_effects {
+            const_eval::Effects::Withhold
+        } else {
+            const_eval::Effects::Perform
+        },
     })
+}
+
+/// The model values a cfg's constants, scoped values (`X = [M]v`) and operator tables name
+fn cfg_models(cfg: &cfg::Base, scoped: &[cfg::ScopedValue]) -> BTreeSet<String> {
+    fn walk(v: &cfg::Value, out: &mut BTreeSet<String>) {
+        match v {
+            cfg::Value::Model(m) => {
+                out.insert(m.clone());
+            }
+            cfg::Value::Set(xs) | cfg::Value::Tuple(xs) => xs.iter().for_each(|x| walk(x, out)),
+            cfg::Value::Int(_) | cfg::Value::Str(_) | cfg::Value::Bool(_) => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (_, v) in &cfg.constants {
+        walk(v, &mut out);
+    }
+    for s in scoped {
+        walk(&s.value, &mut out);
+    }
+    for t in &cfg.tables {
+        for (args, v) in &t.rows {
+            args.iter().chain([v]).for_each(|x| walk(x, &mut out));
+        }
+    }
+    out
 }
 
 /// The values a cfg gives beyond its plain constants
@@ -2531,8 +2584,8 @@ fn compile_staged(
             tables,
         },
         cdot,
-        order,
-        const_eval::Builtins::new(builtins_config(args, &cfg)?),
+        order.clone(),
+        const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
     );
     g.tlc_ints = args.tlc_ints;
     check_constants(&modules, &g.defs, &cfg)?;
@@ -2747,7 +2800,7 @@ fn compile_staged(
                         found = Some(t);
                     }
                     Err(m)
-                        if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_) | cv::Sym::Diff(..)))
+                        if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_) | cv::Sym::Diff(..) | cv::Sym::Any))
                             || m.contains("has no encoding of its own") =>
                     {
                         notes.push(format!("{v}: the invariant's set has no encoding ({m})"));
@@ -4200,6 +4253,7 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
     /// The most variables typed as interned handles one after another
     const MAX_DYN: usize = 64;
     let mut args = args.clone();
+    const_eval::begin_generation();
     // the failure that made the sparse variables interned, reported if the model still fails
     let mut sparse_err: Option<(Vec<String>, color_eyre::eyre::Report)> = None;
     loop {
@@ -4485,8 +4539,8 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
             tables,
         },
         cdot,
-        order,
-        const_eval::Builtins::new(builtins_config(args, &cfg)?),
+        order.clone(),
+        const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
     );
     let name = cfg
         .alias
@@ -4610,7 +4664,7 @@ fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Resu
 /// The generator thread's stack. Staging recurses through several frames per nested operator
 /// call, so a RECURSIVE operator `stage::MAX_CALL_DEPTH` levels deep needs far more than the
 /// main thread's 8 MiB; the pages are only reserved until touched
-const GEN_STACK: usize = 1 << 30;
+pub(crate) const GEN_STACK: usize = 1 << 30;
 
 /// Refuses a run whose outputs, the I/O record included, would overwrite SPEC, CFG or each
 /// other
@@ -6392,7 +6446,7 @@ mod tests {
                     "EXTENDS Naturals, TLCExt\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == Trace # <<>>",
                 )],
                 behavior,
-                "TLCExt!Trace",
+                "TLCExt!Trace is implemented by TLC in Java",
             ),
             (
                 "random",
@@ -6401,7 +6455,7 @@ mod tests {
                     "EXTENDS Naturals, Randomization\nVARIABLE x\nInit == x \\in RandomSubset(1, {1, 2})\nNext == x' = x\nInv == TRUE",
                 )],
                 behavior,
-                "Randomization!RandomSubset",
+                "RandomSubset needs a new value each time TLC evaluates it, for each state",
             ),
             (
                 "io",
@@ -6410,17 +6464,7 @@ mod tests {
                     "EXTENDS Naturals, IOUtils\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == IOExec(<<\"true\">>).exitValue = 0",
                 )],
                 behavior,
-                "IOUtils!IOExec",
-            ),
-            // on constants SetToSeq is computed; on a runtime set the Java's order is not
-            (
-                "settoseq",
-                &[(
-                    "Main",
-                    "EXTENDS Naturals, SequencesExt\nVARIABLE x, y\nInit == x = 0 /\\ y = <<0>>\nNext == x' = 1 - x /\\ y' = SetToSeq({x})\nInv == TRUE",
-                )],
-                behavior,
-                "SequencesExt!SetToSeq",
+                "IOExec needs a process TLC runs each time it evaluates the call",
             ),
             // TLC: the second call reuses the first's value, so Inv fails
             (
@@ -6430,18 +6474,7 @@ mod tests {
                     "EXTENDS Naturals, TLCExt\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == TLCCache(1, {}) # TLCCache(2, {})",
                 )],
                 behavior,
-                "TLCExt!TLCCache",
-            ),
-            // TLC: the assumption is false before any state; an ASSUME the generator cannot
-            // evaluate is otherwise only noted
-            (
-                "assume",
-                &[(
-                    "Main",
-                    "EXTENDS FiniteSets, Randomization\nVARIABLE x\nASSUME Cardinality(RandomSubset(1, {1, 2})) = 0\nInit == x = 0\nNext == x' = x\nInv == TRUE",
-                )],
-                behavior,
-                "Randomization!RandomSubset",
+                "TLCExt!TLCCache is implemented by TLC in Java",
             ),
         ];
         for (case, files, cfg, want) in cases {
@@ -6449,11 +6482,23 @@ mod tests {
                 .err()
                 .unwrap_or_else(|| panic!("{case} must be refused"));
             let err = format!("{err:?}");
-            assert!(
-                err.contains(want) && err.contains("implemented by TLC in Java"),
-                "{case}: {err}"
-            );
+            assert!(err.contains(want), "{case}: {err}");
         }
+
+        // a draw in an ASSUME is TLC's own draw, so a false one fails as TLC's does
+        let err = compile_main(
+            "assume",
+            &[(
+                "Main",
+                "EXTENDS FiniteSets, Randomization\nVARIABLE x\nASSUME Cardinality(RandomSubset(1, {1, 2})) = 0\nInit == x = 0\nNext == x' = x\nInv == TRUE",
+            )],
+            behavior,
+        )
+        .expect_err("the draw has one element");
+        assert!(
+            format!("{err}").ends_with("of module Main is false"),
+            "{err}"
+        );
     }
 
     /// What TLC's Java computes for each state is refused naming the operator and where the
@@ -6579,7 +6624,10 @@ mod tests {
         // nothing is written until the generator applies the final round's writes
         assert!(!out.exists() && !csv.exists());
         let before = report.io.apply().unwrap();
-        assert_eq!(before.get(&out), Some(&Ok(None)));
+        assert_eq!(
+            before.files.get(&out),
+            Some(&crate::const_eval::FileWas::Missing)
+        );
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "[2,[1,2]]");
         assert_eq!(std::fs::read_to_string(&csv).unwrap().trim_end(), "2#{3}");
         assert!(report.io.effects.iter().any(|e| e.starts_with("reads ")));
@@ -6840,7 +6888,7 @@ mod tests {
             assert_eq!(written, [dir.join("new/a.json"), dir.join("c.csv")]);
         }
 
-        // a file the run could not read still takes its write, and a replay reads the error
+        // a file whose bytes are not text is kept as its bytes, and still takes its write
         let bin = dir.join("bin.json");
         std::fs::write(&bin, [0xff, 0xfe]).unwrap();
         let report = compile_report(
@@ -6856,7 +6904,10 @@ mod tests {
         )
         .expect("generates");
         let before = report.io.apply().expect("the write goes ahead");
-        assert!(matches!(before.get(&bin), Some(Err(_))), "{before:?}");
+        assert_eq!(
+            before.files.get(&bin),
+            Some(&crate::const_eval::FileWas::Bytes(vec![0xff, 0xfe]))
+        );
         assert_eq!(std::fs::read_to_string(&bin).unwrap(), "[1]");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6889,6 +6940,7 @@ mod tests {
             ];
             argv.extend(extra.iter().map(|s| s.to_string()));
             let args = Args::parse_from(argv);
+            crate::const_eval::begin_generation();
             compile(
                 &args,
                 &BTreeMap::new(),
@@ -6899,7 +6951,7 @@ mod tests {
         };
         let first = run(&[]).expect("the first run passes");
         let before = first.io.apply().unwrap();
-        std::fs::write(&record, serde_json::to_string(&before).unwrap()).unwrap();
+        std::fs::write(&record, before.to_json().unwrap()).unwrap();
         assert_eq!(std::fs::read_to_string(&data).unwrap(), "[1]");
         // the file now holds the first run's write, which ASSUME 1 would read
         assert!(run(&["--no-effects"]).is_err());

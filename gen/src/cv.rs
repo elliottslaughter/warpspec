@@ -53,6 +53,8 @@ pub enum Sym {
     /// `Permutations(b)` of a listed set too large to list its bijections, which is only
     /// tested for membership and counted
     Perms(CV),
+    /// TLC's `Any`, which every value is a member of and which is never enumerated
+    Any,
 }
 
 pub type R<T> = Result<T, String>;
@@ -424,9 +426,16 @@ impl CV {
                 Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) | Sym::Diff(..) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
+                // TLC stops on any use of Any that lists it, such as its emptiness
+                Sym::Any => Err(eval_error("Shouldn't enumerate the value ANY".into())),
             },
             _ => Err(format!("expected a set, got {self}")),
         }
+    }
+
+    /// Whether this is TLC's `Any`
+    pub fn is_any(&self) -> bool {
+        matches!(self, CV::Sym(s) if matches!(**s, Sym::Any))
     }
 
     /// Whether a constant set is finite, as TLC's IsFiniteSet
@@ -434,7 +443,7 @@ impl CV {
         Ok(match self {
             CV::Set(_) => true,
             CV::Sym(sym) => match &**sym {
-                Sym::Nat | Sym::Int | Sym::Str => false,
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Any => false,
                 // only <<>> is a sequence over the empty set
                 Sym::Seq(e) => e.elems().is_ok_and(|x| x.is_empty()),
                 Sym::FuncSet(d, c) => {
@@ -480,8 +489,16 @@ impl CV {
     /// Membership in a constant set, symbolic or listed
     pub fn member(&self, s: &CV) -> R<bool> {
         match s {
+            // TLC compares the value with the members, which stops on Any on either side
+            CV::Set(xs) if !xs.is_empty() && (self.is_any() || xs.iter().any(CV::is_any)) => {
+                Err(eval_error(format!(
+                    "Attempted to compare ANY with the value\n{}",
+                    if self.is_any() { &xs[0] } else { self }
+                )))
+            }
             CV::Set(xs) => Ok(xs.binary_search(self).is_ok()),
             CV::Sym(sym) => match &**sym {
+                Sym::Any => Ok(true),
                 // TLC compares a model value with anything, and stops on any other value of
                 // the wrong kind
                 Sym::Nat | Sym::Int | Sym::Str => match (&**sym, self) {
@@ -735,6 +752,15 @@ impl PartialOrd for CV {
 
 /// Set equality where either side may be symbolic but finite
 pub fn set_eq(a: &CV, b: &CV) -> R<bool> {
+    // TLC's Any compares with nothing, itself included; Any against another value fails
+    // below, as the generator cannot list Any
+    if let (CV::Sym(x), CV::Sym(y)) = (a, b)
+        && matches!((&**x, &**y), (Sym::Any, Sym::Any))
+    {
+        return Err(eval_error(
+            "Attempted to compare ANY with the value\nANY".into(),
+        ));
+    }
     if a == b {
         return Ok(true);
     }

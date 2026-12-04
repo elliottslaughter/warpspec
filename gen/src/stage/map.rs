@@ -1976,6 +1976,7 @@ impl<'a> Gen<'a> {
                     CV::Sym(Box::new(sym.clone()))
                 ));
             }
+            Sym::Any => V::C(CV::Bool(true)),
             // TLC stops on a function tested against a set of numbers, strings or sets
             Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) => {
                 self.check(cx, "false".into(), Kind::Error);

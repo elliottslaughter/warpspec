@@ -486,6 +486,8 @@ pub enum Lazy {
     Int,
     Nat,
     Str,
+    /// TLC's `Any`, which holds every value
+    Any,
     /// `SUBSET S`
     Subset(Box<Lazy>),
     /// `Seq(S)`
@@ -522,6 +524,7 @@ impl Lazy {
         };
         match self {
             Lazy::Fin(s) => a.rt_mem(x, h(*s)),
+            Lazy::Any => Ok(true),
             Lazy::Int => match a.get(x) {
                 ArenaVal::Int(_) => Ok(true),
                 _ => other_kind("an integer"),
@@ -637,7 +640,7 @@ impl Lazy {
                 true => Listed::Over,
                 false => Listed::Set(h(*s)),
             },
-            Lazy::Int | Lazy::Nat | Lazy::Str | Lazy::Seq(_) => Listed::Unlisted,
+            Lazy::Int | Lazy::Nat | Lazy::Str | Lazy::Any | Lazy::Seq(_) => Listed::Unlisted,
             Lazy::FuncSet(d, r) => func_set(a, cap, d, r)?,
             // `2^n` subsets of `n` members, so at most `log2(cap)` members are listed
             Lazy::Subset(s) => match s.list(a, cap.max(1).ilog2() as usize)? {
