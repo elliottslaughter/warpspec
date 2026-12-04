@@ -2779,6 +2779,15 @@ fn compile_staged(
                 continue;
             }
             if let Some(s) = type_set(&g, env, v, a) {
+                // an invariant's bounds on the members' integer fields come before the
+                // `--int-bits` such a field is otherwise given
+                if let Some(t) = bounded_rec_subset(&g, &inv_conj, v, &s).map_err(e)? {
+                    notes.push(format!(
+                        "{v}: SUBSET of a record set bounded by its members' integer fields in an invariant"
+                    ));
+                    found = Some(t);
+                    break;
+                }
                 // a set with no encoding of its own, such as `Int \cup {NULL}`, leaves the
                 // type to Init and Next, and the invariant is still checked as written
                 match Ty::of_set(&s) {
@@ -2788,14 +2797,6 @@ fn compile_staged(
                     {
                         notes.push(format!(
                             "{v}: SUBSET Seq(...) bounded by its members' lengths in an invariant"
-                        ));
-                        found = Some(t);
-                    }
-                    Err(_)
-                        if let Some(t) = bounded_rec_subset(&g, &inv_conj, v, &s).map_err(e)? =>
-                    {
-                        notes.push(format!(
-                            "{v}: SUBSET of a record set bounded by its members' integer fields in an invariant"
                         ));
                         found = Some(t);
                     }
@@ -5308,11 +5309,16 @@ fn typed_by_key<'a>(g: &Gen<'a>, inv_conj: &[(&'a Ast, Env<'a>)], v: &str, t: &m
             "\\subseteq" => CV::Sym(Box::new(cv::Sym::Subset(s))),
             _ => s,
         };
-        // a set with no encoding of its own leaves the value to Init and Next, as for `v \in S`
+        // a set with no encoding of its own leaves the value to Init and Next, as for `v \in S`,
+        // and so does a SUBSET infinite in its integers, whose fixed room would replace the
+        // type Init's values and Next's stores give that key
         let (Some((_, kt)), Ok(mut st)) = (kv.iter_mut().find(|(d, _)| *d == k), Ty::of_set(&s))
         else {
             continue;
         };
+        if st.holds_open_sparse() {
+            continue;
+        }
         st.claimed(&format!("{v}[{k}]"));
         *kt = st;
         typed = true;
@@ -5357,9 +5363,12 @@ fn int_bound<'a>(
 }
 
 /// The type of `v \in SUBSET [f1 : S1, ...]` with some `Si` Int or Nat, when invariant
-/// conjuncts `\A x \in v : lo <= x.fi /\ x.fi <= hi` bound each such field: a bitset over the
-/// records whose fields lie in those bounds. A member outside them cannot be encoded and stops
-/// the run, as for any bound an invariant gives
+/// conjuncts `\A x \in v : lo <= x.fi /\ x.fi <= hi` bound such fields: a bitset over the
+/// records whose fields lie in those bounds when each such field has both and spans fewer
+/// values than a bitset holds, and otherwise a sparse set whose members' fields take the bounds
+/// found, `close` giving an open side `--int-bits` bits. A member outside them cannot be encoded
+/// and stops the run, as for any bound an invariant gives. None when no conjunct bounds such a
+/// field, which leaves the type to `Ty::of_set`
 fn bounded_rec_subset<'a>(
     g: &Gen<'a>,
     inv_conj: &[(&'a Ast, Env<'a>)],
@@ -5421,22 +5430,47 @@ fn bounded_rec_subset<'a>(
             }
         }
     }
+    let open = |f: &str| match fields.iter().find(|(n, _)| n == f) {
+        Some((_, CV::Sym(x))) if matches!(**x, cv::Sym::Int) => (None, None),
+        _ => (Some(0), None),
+    };
+    if bounds.iter().all(|(f, b)| *b == open(f)) {
+        return Ok(None);
+    }
+    let listable = bounds.values().all(|b| match b {
+        (Some(lo), Some(hi)) => hi
+            .checked_sub(*lo)
+            .is_some_and(|d| d < ty::MAX_SET_BITS as i64),
+        _ => false,
+    });
+    if !listable {
+        let elem = Ty::of_set(&CV::Sym(rs.clone()))?;
+        let Ty::Rec(mut fs) = elem else {
+            unreachable!("a record set types as a record")
+        };
+        for (f, t) in &mut fs {
+            if let Some((lo, hi)) = bounds.get(f.as_str()) {
+                *t = Ty::Int {
+                    lo: *lo,
+                    hi: *hi,
+                    lo_e: Edge::Encoding,
+                    hi_e: Edge::Encoding,
+                };
+            }
+        }
+        return Ok(Some(Ty::Sparse {
+            elem: Box::new(Ty::Rec(fs)),
+            cap: None,
+        }));
+    }
     let mut listed = Vec::new();
     for (f, set) in fields {
         listed.push((
             f.clone(),
             match bounds.get(f.as_str()) {
                 None => set.clone(),
-                Some((Some(lo), Some(hi))) => {
-                    if hi - lo >= ty::MAX_SET_BITS as i64 {
-                        return Err(format!(
-                            "{v}: its members' field {f} spans {lo}..{hi}, past the {} values a bitset can hold",
-                            ty::MAX_SET_BITS
-                        ));
-                    }
-                    CV::set((*lo..=*hi).map(CV::Int).collect())
-                }
-                Some(_) => return Ok(None),
+                Some((Some(lo), Some(hi))) => CV::set((*lo..=*hi).map(CV::Int).collect()),
+                Some(_) => unreachable!("every field is bounded on both sides"),
             },
         ));
     }

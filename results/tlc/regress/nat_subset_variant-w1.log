@@ -1,0 +1,17 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 75 and seed 8561575289039295698 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1285709] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/NatSubsetVariant.tla
+Parsing file /tmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module NatSubsetVariant
+Starting... (2026-12-04 11:18:11)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 11:18:11.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.9E-19
+6 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-04 11:18:11)
