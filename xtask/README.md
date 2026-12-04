@@ -72,6 +72,43 @@ error credited to the wrong clause, a broken or unfair lasso) and checks that ea
 with the expected diagnosis, while a constraint TLC skips after one that is FALSE may fail
 to evaluate; it needs `java` and the jar.
 
+## TLC's own test models
+
+`cargo xtask verify tlc-suite` runs every model of tlaplus/tlaplus's
+`tlatools/org.lamport.tlatools/test-model` (the specs TLC's own JUnit tests check), at the
+revision the jar is pinned to, through TLC and through `warpspec check --cpu --tlc-ints`, in
+the model's directory with TLC's Java overrides there on its classpath and `-Dtlc2.tool.impl.Tool.cdot=true`, as TLC's own tests run `\cdot`. `--fetch` checks out
+only that directory into the gitignored `third_party/tlaplus` (about 18 MB); `--test-model`
+(or `TLC_TEST_MODEL`) points at another checkout. Each model is a cfg and the spec it names
+by its stem. A model is a `match` (the same exit code, and the same distinct states when
+both pass), `expected_unsupported` (warpspec refused it at generation, exit 1
+`stopped:generation`, or stopped on its own encoding's overflow, exit 75
+`error:encoding_overflow`, where TLC reported no evaluation error), a `mismatch` (anything
+else, including an overflow where TLC exits 14, 75, 76, 77 or 255, whose error the overflow
+may hide), a `timeout` (`--timeout` seconds, 120 by default, for either checker) or a
+`harness_error` (TLC printed no `TLC2 Version` banner or no `Finished in` report, as when
+the JVM cannot load it, so there is no verdict). `--jobs` (2) models run at once, each
+warpspec run with `--threads` (4) workers and TLC with one, so the machine stays usable. TLC
+runs with `-seed 0 -fp 0`, and its runs that reached a verdict are cached under
+`target/tlc-suite-cache`, keyed by its full command line (bar the per-run `-metadir`), the
+`java -version`, the sha256 of the jar and of the Java classes under `test-model`, and every
+file in the model's directory (`--no-cache` reruns them). `--only` takes substrings of model
+names.
+
+`results/tlc-suite/baseline.tsv` starts with a `# tlaplus <rev>` line. Before it runs
+anything the suite fails when that pin, the `TLAPLUS_REV` xtask is built with, the jar's
+manifest `X-Git-Revision` and the `test-model` checkout's git HEAD disagree (it only warns
+when the jar has no revision or `--test-model` is not in a tlaplus/tlaplus git checkout),
+and, on a run without `--only`, when the suite has models the baseline lacks or the baseline
+lists models the suite lacks. It writes `results/tlc-suite/tlc-suite.tsv` (model, class,
+both exits, both distinct counts, detail) and exits nonzero on a regression against the
+baseline: a mismatch the baseline does not list, a baseline match that is now unsupported or
+a mismatch, or any harness error. A match that now times out is reported without failing.
+`--update-baseline` rewrites the baseline from the run and pins it to `TLAPLUS_REV`, keeping
+each model's note and, where the model now times out, its earlier finished class; it
+refuses a run with a harness error, and only a full run can move the pin.
+`results/tlc-suite/README.md` gives the counts and what each mismatch is.
+
 ## Differential fuzzing against TLC
 
 `cargo xtask fuzz` runs FuzzTLA campaigns with warpspec as its generic checker (`setup`,

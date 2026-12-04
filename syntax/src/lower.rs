@@ -275,6 +275,13 @@ pub fn lower(module: &ast::Module) -> Result<Module, Diagnostic> {
     from_ast::module(module)
 }
 
+/// The numeral a lowering error rejects for not fitting in an `i64`
+pub fn too_big_numeral(d: &Diagnostic) -> Option<&str> {
+    d.message
+        .strip_prefix("the number ")?
+        .strip_suffix(" does not fit in 64 bits")
+}
+
 /// Parses `src` with [`parse`](crate::parse) and lowers the module with [`lower`]
 pub fn parse_module(name: &str, src: &str) -> Result<Module, Diagnostic> {
     lower(&crate::parse(name, src)?)

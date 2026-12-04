@@ -151,7 +151,14 @@ impl<'a> Gen<'a> {
     /// Ends branch `br` at error `m`, raised by staging that began when the branch had the
     /// checks and errors `mark` counts, as `ev_branch` does; any other error stays fatal
     fn fail_branch(&self, br: &mut Cx, mark: (usize, usize), m: String) -> R<()> {
-        let guarded = br.witness || !(br.pre.is_empty() && br.post.is_empty());
+        // under --tlc-ints an error of TLC's integer arithmetic in an action (an overflow,
+        // 0^0, a negative exponent) is TLC's error, never a gap in the staging; one in Init
+        // still stops generation, as TLC stops computing Init
+        let overflow = self.tlc_ints
+            && !br.init
+            && m.strip_prefix(EVAL_ERROR)
+                .is_some_and(crate::stage::is_int_error);
+        let guarded = br.witness || overflow || !(br.pre.is_empty() && br.post.is_empty());
         if !(m.starts_with(EVAL_ERROR) && guarded) {
             return Err(m);
         }
@@ -508,7 +515,7 @@ impl<'a> Gen<'a> {
         if self.cont.get() {
             return Err("\\cdot followed by more conjuncts".into());
         }
-        if br.over.is_some() || br.init {
+        if br.cdot_second || br.init {
             return Err("\\cdot inside the second action of \\cdot, or in Init".into());
         }
         let mut br = br;
@@ -532,6 +539,7 @@ impl<'a> Gen<'a> {
             let mut b0 = ab;
             let mid = std::mem::replace(&mut b0.assigns, before.clone());
             b0.over = Some(Rc::new(mid));
+            b0.cdot_second = true;
             b0.src = None;
             b0.memo.clear();
             b0.used_prime = false;

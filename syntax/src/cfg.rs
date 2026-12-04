@@ -949,6 +949,15 @@ impl Parser {
     }
 }
 
+/// The numeral a cfg error rejects for lying outside TLC's 32-bit range, which TLC fails on
+/// as it reads the cfg
+pub fn out_of_range_numeral(d: &Diagnostic) -> Option<&str> {
+    let (numeral, why) = d.message.strip_prefix("the number ")?.split_once(' ')?;
+    (why.starts_with("is larger than TLC's largest")
+        || why.starts_with("is smaller than TLC's smallest"))
+    .then_some(numeral)
+}
+
 /// The integer `digits`, negated when `negative`, if it is within TLC's 32-bit range
 fn int(digits: &str, negative: bool, range: Range) -> Result<Value, Fault> {
     let sign = if negative { "-" } else { "" };

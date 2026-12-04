@@ -122,6 +122,77 @@ pub enum EvalError {
     EncodingOverflow(OverflowSite),
     /// Evaluating the cfg's VIEW on an initial state failed (TLC's exit 75)
     InitView,
+    /// `--tlc-ints`: an error of TLC's 32-bit integer arithmetic, such as an overflow
+    Int { at: OverflowAt, error: IntError },
+    /// `--tlc-ints`: a numeral outside TLC's 32-bit integers, which TLC fails on before it
+    /// computes a state, `TLC can't handle a number this big`; TLC reads the cfg's numbers
+    /// first, so `in_cfg` is TLC's general error rather than its message for a spec's
+    NumberTooBig { numeral: String, in_cfg: bool },
+}
+
+/// One of TLC's errors in its 32-bit integer arithmetic, each with TLC's message
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntError {
+    /// A result outside TLC's integers, `Overflow when computing <computing>`
+    /// (`EC.TLC_MODULE_OVERFLOW`)
+    Overflow { computing: String },
+    /// `0^0 is undefined.` (`EC.TLC_MODULE_NULL_POWER_NULL`)
+    ZeroPowZero,
+    /// A negative exponent (`EC.TLC_MODULE_ARGUMENT_ERROR`)
+    NegativeExponent(String),
+}
+
+impl IntError {
+    const OVERFLOW: &str = "Overflow when computing ";
+    const ZERO_POW: &str = "0^0 is undefined.";
+    const NEG_EXPONENT: &str =
+        "The second argument of ^ should be a natural number, but instead it is:";
+
+    /// The error TLC's message `m` reports, as the generator words it (gen/src/stage.rs's
+    /// `is_int_error`), if it is one
+    pub fn parse(m: &str) -> Option<Self> {
+        if let Some(computing) = m.strip_prefix(Self::OVERFLOW) {
+            let computing = computing.lines().next().unwrap_or_default().trim();
+            return Some(Self::Overflow {
+                computing: computing.to_string(),
+            });
+        }
+        if m.trim() == Self::ZERO_POW {
+            return Some(Self::ZeroPowZero);
+        }
+        m.strip_prefix(Self::NEG_EXPONENT)
+            .map(|e| Self::NegativeExponent(e.trim().to_string()))
+    }
+
+    /// TLC's message
+    pub fn message(&self) -> String {
+        match self {
+            Self::Overflow { computing } => format!("{}{computing}", Self::OVERFLOW),
+            Self::ZeroPowZero => Self::ZERO_POW.to_string(),
+            Self::NegativeExponent(e) => format!("{}\n{e}", Self::NEG_EXPONENT),
+        }
+    }
+
+    /// TLC's code for it under `-tool`
+    pub fn code(&self) -> u16 {
+        match self {
+            Self::Overflow { .. } => 2178,
+            Self::ZeroPowZero => 2180,
+            Self::NegativeExponent(_) => 2169,
+        }
+    }
+}
+
+/// Where TLC's integer overflow happened, which decides its exit code
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverflowAt {
+    /// Computing the initial states, or a constant they need (TLC's exit 75)
+    Init,
+    /// Computing a successor (TLC's exit 255), with the action the counterexample names
+    Next { action: Option<String> },
+    /// Evaluating the named invariant: on an initial state TLC is still computing the initial
+    /// states (exit 75), and on any other it reports the invariant (exit 76)
+    Invariant { name: String, initial: bool },
 }
 
 /// Where an encoding overflow happened
@@ -327,6 +398,13 @@ impl Verdict {
             Self::Error(
                 EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView,
             ) => 75,
+            Self::Error(EvalError::Int { at, .. }) => match at {
+                OverflowAt::Init | OverflowAt::Invariant { initial: true, .. } => 75,
+                OverflowAt::Invariant { initial: false, .. } => 76,
+                // TLC raises it as a general error while it computes a successor
+                OverflowAt::Next { .. } => 255,
+            },
+            Self::Error(EvalError::NumberTooBig { .. }) => 255,
             Self::Stopped(s) => s.kind.exit_code(),
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
             Self::Paused { .. } => 3,
@@ -467,6 +545,10 @@ impl EyreReport {
 pub const GEN_SPEC_REJECTED: i32 = 150;
 /// The generator's exit code for a cfg TLC rejects, TLC's
 pub const GEN_CONFIG_REJECTED: i32 = 151;
+/// The generator's exit code for a numeral outside TLC's integers under `--tlc-ints`, TLC's
+pub const GEN_TOO_BIG: i32 = 255;
+/// How the generator words that rejection (`Rejected::TooBig` in gen/src/main.rs)
+const TOO_BIG: &str = "TLC can't handle a number this big";
 
 /// The verdict of a failed generator run that exited with `status`
 pub fn parse_generator_failure(stderr: &str, status: Option<i32>) -> Verdict {
@@ -475,6 +557,18 @@ pub fn parse_generator_failure(stderr: &str, status: Option<i32>) -> Verdict {
     match status {
         Some(GEN_SPEC_REJECTED) => return Stop::new(StopKind::Spec, msg).into(),
         Some(GEN_CONFIG_REJECTED) => return Stop::new(StopKind::Config, msg).into(),
+        Some(GEN_TOO_BIG) => {
+            if let Some(rest) = msg.strip_prefix(TOO_BIG) {
+                let (in_cfg, numeral) = match rest.strip_prefix(" in the cfg: ") {
+                    Some(n) => (true, n),
+                    None => (false, rest.trim_start_matches(": ")),
+                };
+                return Verdict::Error(EvalError::NumberTooBig {
+                    numeral: numeral.trim().to_string(),
+                    in_cfg,
+                });
+            }
+        }
         _ => {}
     }
     // check_assumes in gen/src/main.rs: TLC's `Assumption <where> is false`, or
@@ -763,7 +857,10 @@ fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
         EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
             field("kind") == Some("encoding overflow")
         }
-        EvalError::Assumption(_) | EvalError::InitView => false,
+        EvalError::Assumption(_)
+        | EvalError::InitView
+        | EvalError::Int { .. }
+        | EvalError::NumberTooBig { .. } => false,
     }
 }
 

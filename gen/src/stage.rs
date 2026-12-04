@@ -203,8 +203,14 @@ pub struct Cx {
     /// and the slot stops the run once its guards so far hold
     pub failed: Option<String>,
     /// in the second action of `A \\cdot B`: the state A produced, which B's unprimed
-    /// variables read (`src` is then None, so nothing staged over the first state is reused)
+    /// variables read (`src` is then None, so nothing staged over the first state is reused);
+    /// also a known state staged as constants (`--eval-alias`, `--explain-error`)
     pub over: Option<Rc<BTreeMap<String, V>>>,
+    /// in the second action of `A \\cdot B`, which may not compose again
+    pub cdot_second: bool,
+    /// the level of the state being evaluated, when it is known while staging
+    /// (`--explain-error`), which `TLCGet("level")` then reads as a constant
+    pub level: Option<i64>,
     /// a successor of the first action of `A \\cdot B`, which TLC counts as generated, and
     /// so against a deadlock, but does not explore
     pub ghost: bool,
@@ -505,6 +511,36 @@ pub struct Gen<'a> {
     /// (`startup_defs`), in module order: a use reads the value computed then, so an
     /// invariant, constraint or action never inlines one and prints again for each state
     pub startup: Vec<String>,
+    /// `--tlc-ints`: an integer overflow TLC raises in an action is its error wherever it is
+    /// reached, so one no guard precedes is checked as the model runs instead of stopping
+    /// generation
+    pub tlc_ints: bool,
+}
+
+/// TLC's text for an operation whose result leaves its 32-bit integers, as its
+/// `EC.TLC_MODULE_OVERFLOW` error reports it (`Naturals.java`, `Integers.java`)
+pub fn overflow_text(x: i64, op: &str, y: i64) -> String {
+    match op {
+        "\\div" => format!("{x} \\div {y}"),
+        _ => format!("{x}{op}{y}"),
+    }
+}
+
+/// The message of TLC's integer overflow error, which `--explain-error` reports and the CLI
+/// recognizes
+pub const OVERFLOW_PREFIX: &str = "Overflow when computing ";
+
+/// TLC's error for `0^0`
+pub const ZERO_POW: &str = "0^0 is undefined.";
+
+/// TLC's error for a negative exponent, followed by the exponent on a line of its own
+pub const NEG_EXPONENT: &str =
+    "The second argument of ^ should be a natural number, but instead it is:";
+
+/// Whether `m` is one of TLC's errors in its 32-bit integer arithmetic, which `--tlc-ints`
+/// checks as the model runs and the CLI reports with TLC's code
+pub fn is_int_error(m: &str) -> bool {
+    m.starts_with(OVERFLOW_PREFIX) || m == ZERO_POW || m.starts_with(NEG_EXPONENT)
 }
 
 /// The most values of a runtime key `[x \in S |-> e][k]` evaluates e at, each under the test
@@ -2118,6 +2154,12 @@ impl<'a> Gen<'a> {
     }
 
     fn arith(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
+        self.arith_as(cx, op, a, b, false)
+    }
+
+    /// `arith`, where `neg` says `0 - b` is TLC's unary minus, whose overflow it reports as
+    /// `--b`
+    fn arith_as(&self, cx: &mut Cx, op: &str, a: V, b: V, neg: bool) -> R<V> {
         let a = self.int_of(cx, a)?;
         let b = self.int_of(cx, b)?;
         // identities on one constant operand
@@ -2135,23 +2177,36 @@ impl<'a> Gen<'a> {
                     "integer overflow or division by zero in {x} {op} {y}"
                 ))
             };
-            // TLC's integers are 32-bit, and leaving that range is its error
+            // TLC's integers are 32-bit, and leaving that range is its error; it computes
+            // 0 - x for a negated x, and reports that as --x
             let fit = |r: i64| {
                 i32::try_from(r).map(i64::from).map_err(|_| {
-                    crate::cv::eval_error(format!("{x} {op} {y} overflows TLC's integers"))
+                    let text = match (x, op) {
+                        (0, "-") if neg => format!("-{y}"),
+                        _ => overflow_text(x, op, y),
+                    };
+                    crate::cv::eval_error(format!("{OVERFLOW_PREFIX}{text}"))
                 })
             };
             return Ok(V::C(match op {
                 "+" => CV::Int(fit(x.checked_add(y).ok_or_else(ovf)?)?),
                 "-" => CV::Int(fit(x.checked_sub(y).ok_or_else(ovf)?)?),
                 "*" => CV::Int(fit(x.checked_mul(y).ok_or_else(ovf)?)?),
-                "\\div" => CV::Int(div_floor(x, y).ok_or_else(ovf)?),
+                "\\div" => CV::Int(fit(div_floor(x, y).ok_or_else(ovf)?)?),
                 "%" if y > 0 => CV::Int(x.rem_euclid(y)),
                 "%" => return Err(ovf()),
-                "^" => CV::Int(fit(u32::try_from(y)
-                    .ok()
-                    .and_then(|e| x.checked_pow(e))
-                    .ok_or_else(ovf)?)?),
+                // TLC rejects a negative exponent before it looks at 0^0
+                "^" if y < 0 => {
+                    return Err(crate::cv::eval_error(format!("{NEG_EXPONENT}\n{y}")));
+                }
+                "^" if x == 0 && y == 0 => return Err(crate::cv::eval_error(ZERO_POW.into())),
+                "^" => CV::Int(fit(match (x, u32::try_from(y)) {
+                    (0 | 1, _) => x,
+                    (-1, _) => 1 - 2 * (y % 2),
+                    // past i64 the result is past TLC's range too, which `fit` reports
+                    (_, Ok(e)) => x.checked_pow(e).unwrap_or(i64::MAX),
+                    (_, Err(_)) => i64::MAX,
+                })?),
                 "<" => CV::Bool(x < y),
                 "<=" | "=<" | "\\leq" => CV::Bool(x <= y),
                 ">" => CV::Bool(x > y),
@@ -2240,7 +2295,18 @@ impl<'a> Gen<'a> {
                 if !known {
                     self.check(cx, ok, Kind::Error);
                 }
-                return self.arith_div(cx, op, x, y, ra, &b);
+                let v = self.arith_div(cx, op, x, y, ra, &b)?;
+                // TLC's only \div past its integers, -2147483648 \div -1, is its error
+                let (lo, hi) = (i64::from(i32::MIN), i64::from(i32::MAX));
+                if op == "\\div" && !self.irange(&v).is_some_and(|(a, b)| a >= lo && b <= hi) {
+                    let c = iv(&v)?;
+                    self.check(
+                        cx,
+                        format!("({lo}i64 <= {c} && {c} <= {hi}i64)"),
+                        Kind::Error,
+                    );
+                }
+                return Ok(v);
             }
             "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
             "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
@@ -2268,6 +2334,12 @@ impl<'a> Gen<'a> {
                     (Some((lo, hi)), V::C(CV::Int(d))) => {
                         let (a, b) = (div_floor(lo, *d), div_floor(hi, *d));
                         a.zip(b).map(|(a, b)| (a.min(b), a.max(b)))
+                    }
+                    // flooring by a nonzero integer never grows the magnitude, and a zero
+                    // divisor stops the run before the value is used
+                    (Some((lo, hi)), _) => {
+                        let m = lo.unsigned_abs().max(hi.unsigned_abs());
+                        i64::try_from(m).ok().map(|m| (-m, m))
                     }
                     _ => None,
                 };
@@ -9531,7 +9603,7 @@ impl<'a> Gen<'a> {
             }
             Ast::Neg(x) => {
                 let v = self.ev(cx, env, x)?;
-                self.arith(cx, "-", C(CV::Int(0)), v)?
+                self.arith_as(cx, "-", C(CV::Int(0)), v, true)?
             }
             Ast::And(xs) => {
                 let mut acc = C(CV::Bool(true));

@@ -93,7 +93,7 @@ INVARIANTS TypeOK MutualExclusion
 ## Modelling rules that matter here
 
 - Give every variable a type in a `TypeOK`-style invariant (`x \in S`, `f \in [D -> R]`, `s \in Seq(S)` together with a length bound such as `Len(s) <= 3`, `m \in SUBSET Msgs`). Otherwise the generator infers types from Init and Next.
-- Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`.
+- Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`. `--tlc-ints` encodes it over TLC's whole 32-bit range instead and reports an overflow as TLC does (`int_overflow`, exit 255 in an action).
 - Use model values (`p1`, `p2`) for process ids, and `SYMMETRY` in the cfg to cut the state space when the processes are interchangeable.
 - Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU and on Metal; on an NVIDIA GPU the default backend runs such a model on the CPU (pass `--skip-liveness` to check safety only). Under `SYMMETRY`, temporal properties are checked over every state, so their verdict and counterexample can differ from TLC's (TLC checks the reduced graph, which can miss or invent violations); counts still match TLC's reduced search.
 - `VIEW` is supported for safety checking: fingerprints are taken over the view, as TLC takes them, so states with the same view count once. It runs on the CPU's rustc runner (see Install), and liveness `PROPERTIES` under a VIEW are refused.
@@ -120,7 +120,7 @@ warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|rustc] 
               [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
               [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
               [--skip-liveness] [--no-deadlock] [--no-trace]
-              [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N]
+              [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N | --tlc-ints]
               [--simulate [--num-traces N] [--depth N] [--seed N]]
               [--coverage] [--dump-dot PATH]
               [--json] [--cache-dir DIR] [--no-cache] [--build-only]

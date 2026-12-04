@@ -944,6 +944,9 @@ pub enum Stage {
     Done(Verdict),
     /// Go on with this backend, the CPU when Metal cannot check the model
     Then(Backend),
+    /// Metal found this failure, which the CPU runner reruns to trace; the CPU's verdict
+    /// settles it as for CUDA, so the CPU can name its action but never lose it
+    Trace(crate::cuda::Found),
 }
 
 /// The failure a trace leads to, for a verdict that has one: a failed invariant names its
@@ -1244,6 +1247,24 @@ pub fn stage(
             Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
         )
     {
+        // --tlc-ints tells TLC's integer overflow from the trace's last state, which only the
+        // CPU runner's trace gives here, so the check goes on there
+        if opts.generator.ints == crate::generator::Ints::Tlc {
+            note_to(
+                report,
+                opts,
+                "the GPU trace does not cover a successor that overflowed the encoding yet, \
+                 which --tlc-ints needs to tell TLC's integer overflow; checking on the CPU"
+                    .to_string(),
+            );
+            describe(report, opts, &Backend::Cpu);
+            return Ok(Stage::Trace(crate::cuda::Found {
+                gpu: crate::eligibility::Gpu::Metal,
+                level: vec![parsed.verdict.clone()],
+                verdict: parsed.verdict,
+                replay: None,
+            }));
+        }
         // the GPU trace search has no target for a successor that overflowed
         note_to(
             report,

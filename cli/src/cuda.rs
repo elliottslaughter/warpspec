@@ -45,8 +45,10 @@ pub enum Stage {
     Then(Backend, Option<Found>),
 }
 
-/// The failure the search stopped on, which the CPU runner traces
+/// The failure a GPU search stopped on, which the CPU runner traces; Metal hands one over too
 pub struct Found {
+    /// The GPU that found it
+    pub gpu: Gpu,
     /// The search's verdict
     pub verdict: Verdict,
     /// Every failure the search's last level raised (`outcome::level_failures`), its verdict
@@ -63,7 +65,7 @@ impl Found {
     /// the CPU stops on the GPU's failure or, when the GPU's last level failed more than one
     /// way, on whichever of them TLC's order meets first; anything else is a disagreement
     pub fn settle(self, cpu: &RunnerOutcome) -> Result<(Verdict, Vec<String>), Stop> {
-        let gpu = Gpu::Cuda.name();
+        let gpu = self.gpu.name();
         let run = if self.replay.is_some() {
             "simulation"
         } else {
@@ -551,6 +553,7 @@ fn search(
         Stage::Then(
             Backend::Cpu,
             Some(Found {
+                gpu: Gpu::Cuda,
                 level: level_failures(&ran.stderr),
                 verdict: parsed.verdict,
                 replay: None,
@@ -655,6 +658,7 @@ fn simulate(
             Some(b) => Stage::Then(
                 Backend::Cpu,
                 Some(Found {
+                    gpu: Gpu::Cuda,
                     level: vec![parsed.verdict.clone()],
                     verdict: parsed.verdict,
                     replay: Some(b),
@@ -762,6 +766,7 @@ mod tests {
             property: "Inv".into(),
         };
         Found {
+            gpu: Gpu::Cuda,
             level: vec![verdict.clone()],
             verdict,
             replay: None,
@@ -858,6 +863,7 @@ mod tests {
             action: None,
         }));
         let gpu = Found {
+            gpu: Gpu::Cuda,
             level: vec![overflow.clone()],
             verdict: overflow,
             replay: None,
@@ -890,6 +896,28 @@ mod tests {
     }
 
     #[test]
+    fn metal_s_failure_stands_through_the_cpu_rerun() {
+        // Metal hands an overflow in Next to the CPU for the trace --tlc-ints reads; a rerun
+        // that stops first never turns the failure into a stop (exit 1)
+        let overflow = Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+            action: None,
+        }));
+        let gpu = Found {
+            gpu: Gpu::Metal,
+            level: vec![overflow.clone()],
+            verdict: overflow,
+            replay: None,
+        };
+        let cpu = parse_runner(false, "", "memory allocation of 68719476736 bytes failed\n");
+        let (v, notes) = gpu.settle(&cpu).expect("Metal's verdict stands");
+        assert_eq!(v.exit_code(), 75, "{v:?}");
+        assert!(
+            notes[0].starts_with("the Metal search found the violation"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn an_overflow_in_next_takes_the_action_the_cpu_trace_names() {
         let overflow = |action: Option<&str>| {
             Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
@@ -897,6 +925,7 @@ mod tests {
             }))
         };
         let gpu = Found {
+            gpu: Gpu::Cuda,
             level: level_failures("Error: \n   0: checker error: encoding overflow\n"),
             verdict: overflow(None),
             replay: None,

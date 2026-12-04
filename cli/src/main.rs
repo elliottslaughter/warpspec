@@ -28,6 +28,7 @@ mod cuda;
 mod doctor;
 mod download;
 mod eligibility;
+mod explain;
 mod generator;
 mod gpu_build;
 mod gpu_sim;
@@ -244,10 +245,31 @@ struct GeneratorFlags {
     /// TLC's integers are 32-bit
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: Option<u32>,
+    /// TLC's 32-bit integers: an integer whose type and constraints leave a side open is
+    /// encoded out to TLC's bound on that side, a counterexample that ends in an error of
+    /// TLC's integer arithmetic (an overflow, `0^0`, a negative exponent) is reported as TLC
+    /// reports it (`Overflow when computing 2147483647+1`) with TLC's exit code (255 in an
+    /// action, 75 computing the initial states, 76 in an invariant) rather than as an
+    /// encoding overflow, and a numeral past TLC's integers in the spec or cfg is TLC's error
+    /// (exit 255). `warpspec tlc` always uses it
+    #[arg(long, conflicts_with = "int_bits")]
+    tlc_ints: bool,
     /// Skip liveness, action and initial-state PROPERTY checks (required for --compact, and
     /// for --gpu on NVIDIA; Metal checks them on the GPU)
     #[arg(long)]
     skip_liveness: bool,
+}
+
+impl GeneratorFlags {
+    /// How the generator encodes an integer with an open side, which clap's conflict keeps
+    /// to one of the two flags
+    fn ints(&self) -> generator::Ints {
+        match (self.tlc_ints, self.int_bits) {
+            (true, _) => generator::Ints::Tlc,
+            (false, Some(n)) => generator::Ints::Bits(n),
+            (false, None) => generator::Ints::Default,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -557,8 +579,8 @@ fn main() -> ExitCode {
         Cmd::Tlc(args) => tlc::main(&args.args),
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
+                ints: args.generator.ints(),
                 libs: args.generator.libs,
-                int_bits: args.generator.int_bits,
                 skip_liveness: args.generator.skip_liveness,
                 all_init: false,
                 no_effects: false,
@@ -850,8 +872,8 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             },
         ),
         generator: generator::GenFlags {
+            ints: args.generator.ints(),
             libs: args.generator.libs,
-            int_bits: args.generator.int_bits,
             skip_liveness: args.generator.skip_liveness,
             all_init: false,
             no_effects: false,
@@ -892,8 +914,8 @@ fn run_conform(args: ConformArgs) -> ExitCode {
             nearest: args.nearest,
             cpu_backend,
             generator: generator::GenFlags {
+                ints: args.generator.ints(),
                 libs: args.generator.libs,
-                int_bits: args.generator.int_bits,
                 skip_liveness: args.generator.skip_liveness,
                 all_init: true,
                 no_effects: false,
@@ -1118,6 +1140,7 @@ mod tests {
         };
         let opts = check_options(*args, CpuBackendChoice::Jit);
         let found = Found {
+            gpu: crate::eligibility::Gpu::Cuda,
             verdict: Verdict::Violated {
                 property: "Inv".into(),
             },

@@ -569,7 +569,7 @@ fn is_interval<'a>(g: &Gen<'a>, env: &Env<'a>, b: &'a Bound, depth: u32) -> bool
 /// The value of a check's condition the stager wrote over constants: `true` and `false`
 /// joined by `!`, `&`, `|`, `&&`, `||` and parentheses; None for anything that reads the
 /// state at run time
-fn const_bool(code: &str) -> Option<bool> {
+pub fn const_bool(code: &str) -> Option<bool> {
     fn or(t: &mut &str) -> Option<bool> {
         let mut v = and(t)?;
         loop {

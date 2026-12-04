@@ -411,6 +411,14 @@ impl<'a> Gen<'a> {
         self.volatile();
         // TLC's integers are 32-bit, and a run never reaches the last level
         let max = i64::from(i32::MAX);
+        // a state whose level is known reads it as a constant: Next's state and an
+        // invariant's are both at it, and a successor is one level past it
+        if let Some(l) = cx.level {
+            return Ok(V::C(CV::Int(match cx.when {
+                When::Next if cx.primed => l + 1,
+                _ => l,
+            })));
+        }
         Ok(match cx.when {
             When::Init => V::C(CV::Int(0)),
             When::InitState => V::C(CV::Int(1)),

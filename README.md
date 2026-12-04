@@ -111,6 +111,7 @@ warpspec tlc -help
 | `--skip-liveness`, `--no-deadlock` | Skip liveness, initial-state and `[][A]_v` `PROPERTY` checks, or turn deadlock checking off at run time |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
+| `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
 | `--json` | Print one JSON object on stdout ([schema](docs/schema/check-v1.json)) |
 | `--quiet`, `-q` | Print no notes and no live progress on stderr |

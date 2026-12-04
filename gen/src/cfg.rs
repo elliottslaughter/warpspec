@@ -83,9 +83,20 @@ pub struct Parsed {
 }
 
 /// Reads and parses the cfg in `path`. A cfg that does not parse, or gives a table entries of
-/// different arities, is rejected as TLC rejects it
-pub fn parse(path: &Path) -> Result<Parsed> {
-    let config = syntax::parse_file(path).map_err(|e| config_error(e.to_string()))?;
+/// different arities, is rejected as TLC rejects it; with `tlc_ints`, so is a number outside
+/// TLC's 32-bit integers, as TLC's general error
+pub fn parse(path: &Path, tlc_ints: bool) -> Result<Parsed> {
+    let config = syntax::parse_file(path).map_err(|e| {
+        // TLC fails reading such a number with a general error, not a cfg error
+        match syntax::out_of_range_numeral(&e.diagnostic) {
+            Some(numeral) if tlc_ints => crate::Rejected::TooBig {
+                numeral: numeral.to_string(),
+                in_cfg: true,
+            }
+            .into(),
+            _ => config_error(e.to_string()),
+        }
+    })?;
     let tables = tables(&config)?;
     Ok(Parsed { config, tables })
 }

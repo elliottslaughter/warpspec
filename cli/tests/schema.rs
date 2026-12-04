@@ -220,6 +220,48 @@ fn every_kind_of_report_matches_the_schema() {
     );
     assert_eq!(assume["error"]["kind"], "assumption");
 
+    // TLC's integer errors under --tlc-ints carry fields of their own
+    let ints = "cli/tests/specs/tlc_ints";
+    let overflow = check(
+        &v,
+        &[
+            &format!("{ints}/Overflow.tla"),
+            &format!("{ints}/Add.cfg"),
+            "--cpu",
+            "--tlc-ints",
+        ],
+        255,
+        "error",
+    );
+    assert_eq!(overflow["error"]["kind"], "int_overflow");
+    assert_eq!(overflow["error"]["computing"], "2147483647+1");
+    assert_eq!(overflow["error"]["site"], "next");
+    let zero_pow = check(
+        &v,
+        &[
+            &format!("{ints}/Overflow.tla"),
+            &format!("{ints}/ZeroPow.cfg"),
+            "--cpu",
+            "--tlc-ints",
+        ],
+        255,
+        "error",
+    );
+    assert_eq!(zero_pow["error"]["kind"], "int_error");
+    let too_big = check(
+        &v,
+        &[
+            &format!("{ints}/Big.tla"),
+            &format!("{ints}/Big.cfg"),
+            "--cpu",
+            "--tlc-ints",
+        ],
+        255,
+        "error",
+    );
+    assert_eq!(too_big["error"]["kind"], "number_too_big");
+    assert_eq!(too_big["error"]["site"], "spec");
+
     let built = check(
         &v,
         &[

@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use crate::alias::AliasReport;
 use crate::eligibility::Ineligible;
 use crate::outcome::{
-    Diagnostics, EvalError, Failure, Found, OverflowSite, SimRun, Stats, StoppedBfs, Verdict,
+    Diagnostics, EvalError, Failure, Found, IntError, OverflowAt, OverflowSite, SimRun, Stats,
+    StoppedBfs, Verdict,
 };
 use crate::runner::Simulate;
 
@@ -203,10 +204,40 @@ impl Report {
                         ("encoding_overflow", None)
                     }
                     EvalError::InitView => ("view_evaluation", None),
+                    EvalError::NumberTooBig { .. } => ("number_too_big", None),
+                    EvalError::Int { at, error } => (
+                        match error {
+                            IntError::Overflow { .. } => "int_overflow",
+                            IntError::ZeroPowZero | IntError::NegativeExponent(_) => "int_error",
+                        },
+                        match at {
+                            OverflowAt::Invariant { name, .. } => Some(name.clone()),
+                            OverflowAt::Init | OverflowAt::Next { .. } => None,
+                        },
+                    ),
                 };
                 let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) });
-                if let EvalError::EncodingOverflow(OverflowSite::Next { action }) = e {
-                    error["action"] = json!(action);
+                match e {
+                    EvalError::EncodingOverflow(OverflowSite::Next { action })
+                    | EvalError::Int {
+                        at: OverflowAt::Next { action },
+                        ..
+                    } => error["action"] = json!(action),
+                    _ => {}
+                }
+                if let EvalError::NumberTooBig { numeral, in_cfg } = e {
+                    error["numeral"] = json!(numeral);
+                    error["site"] = json!(if *in_cfg { "cfg" } else { "spec" });
+                }
+                if let EvalError::Int { at, error: int } = e {
+                    if let IntError::Overflow { computing } = int {
+                        error["computing"] = json!(computing);
+                    }
+                    error["site"] = json!(match at {
+                        OverflowAt::Init => "init",
+                        OverflowAt::Next { .. } => "next",
+                        OverflowAt::Invariant { .. } => "invariant",
+                    });
                 }
                 (Value::Null, error)
             }
@@ -670,6 +701,9 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action or the cfg's VIEW failed.".to_string(),
         Verdict::Error(EvalError::InitView) => "Error: Evaluating the cfg's VIEW on an initial state failed.".to_string(),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
+        Verdict::Error(EvalError::Int { at: OverflowAt::Invariant { name, initial: false }, error }) => format!("Error: Evaluating invariant {name} failed.\n{}", error.message()),
+        Verdict::Error(EvalError::Int { error, .. }) => format!("Error: {}", error.message()),
+        Verdict::Error(EvalError::NumberTooBig { numeral, .. }) => format!("Error: TLC can't handle a number this big.\n{numeral}"),
         Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
         Verdict::Violations { found, .. } => describe(&found.primary().failure.verdict()),
     }
@@ -686,7 +720,7 @@ pub fn eval_hint(e: &EvalError) -> Option<&'static str> {
         EvalError::InitView => Some(
             "TLC stops with this error too, such as a function the view applies outside its domain",
         ),
-        EvalError::Assumption(_) => None,
+        EvalError::Assumption(_) | EvalError::Int { .. } | EvalError::NumberTooBig { .. } => None,
     }
 }
 

@@ -9,7 +9,22 @@ use sha2::{Digest, Sha256};
 use warpspec_lir::gpu::Blocker;
 
 use crate::eligibility;
-use crate::outcome::{Stop, StopKind, Verdict, parse_generator_failure, strip_ansi};
+use crate::outcome::{
+    EvalError, IntError, OverflowAt, Stop, StopKind, Verdict, parse_generator_failure, strip_ansi,
+};
+
+/// How the generator encodes an integer whose type and constraints leave a side open
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ints {
+    /// The generator's default room past the known side
+    #[default]
+    Default,
+    /// `--int-bits N`: N bits of room
+    Bits(u32),
+    /// `--tlc-ints`: out to TLC's 32-bit bound, with TLC's integer overflow errors reported
+    /// as TLC reports them
+    Tlc,
+}
 
 /// A lowering the generator writes beside the model: MSL for Metal, CUDA C++ for NVRTC, or
 /// the IR the CPU runner's Cranelift JIT compiles
@@ -24,7 +39,7 @@ pub enum Lowering {
 #[derive(Clone, Debug, Default)]
 pub struct GenFlags {
     pub libs: Vec<PathBuf>,
-    pub int_bits: Option<u32>,
+    pub ints: Ints,
     pub skip_liveness: bool,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
     pub all_init: bool,
@@ -208,8 +223,14 @@ fn run(
         .current_dir(dir)
         .env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0");
-    if let Some(bits) = flags.int_bits {
-        cmd.arg("--int-bits").arg(bits.to_string());
+    match flags.ints {
+        Ints::Default => {}
+        Ints::Bits(bits) => {
+            cmd.arg("--int-bits").arg(bits.to_string());
+        }
+        Ints::Tlc => {
+            cmd.arg("--tlc-ints");
+        }
     }
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
@@ -273,7 +294,11 @@ fn run(
                 ),
             ));
         }
-        return Err(parse_generator_failure(&stderr, output.status.code()));
+        let v = parse_generator_failure(&stderr, output.status.code());
+        return Err(match flags.ints {
+            Ints::Tlc => init_overflow(v),
+            Ints::Default | Ints::Bits(_) => v,
+        });
     }
 
     let text = strip_ansi(&stderr);
@@ -360,6 +385,70 @@ pub fn eval_alias(
         .env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0");
     // an ALIAS reads files and the environment as the generation that checked the model did
+    java_io_args(&mut cmd);
+    for lib in lib_dirs(flags, bundled) {
+        cmd.arg("--lib").arg(lib);
+    }
+    let output =
+        crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", bin.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(
+        match parse_generator_failure(
+            &String::from_utf8_lossy(&output.stderr),
+            output.status.code(),
+        ) {
+            Verdict::Stopped(s) => s.message,
+            v => format!("{v:?}"),
+        },
+    )
+}
+
+/// Under `--tlc-ints`, a generation stopped by TLC's integer overflow: the generator
+/// computes the initial states and the constants they need, and checks an overflow in an
+/// action as the model runs, so this is TLC's error computing the initial states
+fn init_overflow(v: Verdict) -> Verdict {
+    const AT: &str = "evaluation error: ";
+    let error = match &v {
+        Verdict::Stopped(s) if s.kind == StopKind::Generation => s
+            .message
+            .split_once(AT)
+            .and_then(|(_, rest)| IntError::parse(rest)),
+        _ => None,
+    };
+    match error {
+        Some(error) => Verdict::Error(EvalError::Int {
+            at: OverflowAt::Init,
+            error,
+        }),
+        None => v,
+    }
+}
+
+/// Runs `tla-gpu-gen --explain-error`: the error TLC raises at a counterexample's last state,
+/// as `{"error", "refused"}` (see gen/src/explain.rs)
+pub fn explain_error(
+    bin: &Path,
+    spec: &Path,
+    cfg: &Path,
+    flags: &GenFlags,
+    bundled: &Path,
+    input: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(spec)
+        .arg(cfg)
+        .arg(out)
+        .arg("--explain-error")
+        .arg(input)
+        .current_dir(spec_dir(spec))
+        .env("RUST_BACKTRACE", "0")
+        .env("RUST_LIB_BACKTRACE", "0");
+    if flags.ints == Ints::Tlc {
+        cmd.arg("--tlc-ints");
+    }
     java_io_args(&mut cmd);
     for lib in lib_dirs(flags, bundled) {
         cmd.arg("--lib").arg(lib);
@@ -473,7 +562,7 @@ pub fn input_key(
     part(
         format!(
             "{:?} {} {}",
-            flags.int_bits, flags.skip_liveness, flags.all_init
+            flags.ints, flags.skip_liveness, flags.all_init
         )
         .as_bytes(),
     );

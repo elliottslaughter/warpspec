@@ -661,7 +661,7 @@ impl Ty {
                     // values on each side
                     let span = (1i64 << slack) - 1;
                     let top = ints().max().unwrap().max(m);
-                    Ty::Int { lo: Some(m - span), hi: Some(top + span), lo_e: Edge::Slack, hi_e: Edge::Slack }
+                    Ty::Int { lo: Some(tlc_side(m - span, m)), hi: Some(tlc_side(top + span, top)), lo_e: Edge::Slack, hi_e: Edge::Slack }
                 } else {
                     let e = Edge::Inferred { leaf: path.into(), reopen: slack.is_some() };
                     Ty::Int { lo: Some(m), hi: None, lo_e: e.clone(), hi_e: e }
@@ -815,9 +815,9 @@ impl Ty {
                         .get(leaf)
                         .and_then(|r| if below { r.below } else { r.above });
                     let far = if below {
-                        b.checked_sub(span)
+                        b.checked_sub(span).map(|f| tlc_side(f, b))
                     } else {
-                        b.checked_add(span)
+                        b.checked_add(span).map(|f| tlc_side(f, b))
                     };
                     let (Some(p), Some(far)) = (past, far) else {
                         return bound;
@@ -915,11 +915,14 @@ impl Ty {
                 if let (Some(l), None, true) = (*lo, *hi, hi_e.is_guess())
                     && l < guess
                 {
-                    *hi = Some(if max > guess + span {
-                        max + span
-                    } else {
-                        guess + span
-                    });
+                    *hi = Some(tlc_side(
+                        if max > guess + span {
+                            max + span
+                        } else {
+                            guess + span
+                        },
+                        max,
+                    ));
                 }
                 let (dlo, dhi) = match (*lo, *hi) {
                     (Some(_), Some(_)) => return,
@@ -931,8 +934,8 @@ impl Ty {
                     return;
                 }
                 let (l, h) = (
-                    dlo.min(min - if lo.is_none() { span } else { 0 }),
-                    dhi.max(max + if hi.is_none() { span } else { 0 }),
+                    tlc_side(dlo.min(min - if lo.is_none() { span } else { 0 }), min),
+                    tlc_side(dhi.max(max + if hi.is_none() { span } else { 0 }), max),
                 );
                 notes.push(format!("{path}: Init's values reach {min}..{max}; encoded as {l}..{h} (overflow is detected)"));
                 *lo = Some(lo.unwrap_or(l));
@@ -989,17 +992,17 @@ impl Ty {
                 match (*lo, *hi) {
                     (Some(_), Some(_)) => {}
                     (Some(l), None) => {
-                        *hi = Some(l + span);
+                        let h = tlc_side(l + span, l);
+                        *hi = Some(h);
                         notes.push(format!(
-                            "{path}: no upper bound; encoded up to {} (overflow is detected)",
-                            l + span
+                            "{path}: no upper bound; encoded up to {h} (overflow is detected)"
                         ));
                     }
                     (None, Some(h)) => {
-                        *lo = Some(h - span);
+                        let l = tlc_side(h - span, h);
+                        *lo = Some(l);
                         notes.push(format!(
-                            "{path}: no lower bound; encoded down to {} (overflow is detected)",
-                            h - span
+                            "{path}: no lower bound; encoded down to {l} (overflow is detected)"
                         ));
                     }
                     (None, None) => {
@@ -1637,4 +1640,16 @@ pub struct Promotion {
     pub stay: BTreeSet<String>,
     /// Leaves typed as such an enum
     pub made: BTreeSet<String>,
+}
+
+/// A bound `far` placed past `from` for an open side, kept within TLC's 32-bit integers but
+/// never short of `from`: no value past them reaches a state, since computing one is TLC's
+/// overflow error, which the model raises first
+fn tlc_side(far: i64, from: i64) -> i64 {
+    let (lo, hi) = (i64::from(i32::MIN), i64::from(i32::MAX));
+    if far >= from {
+        far.min(hi).max(from)
+    } else {
+        far.max(lo).min(from)
+    }
 }

@@ -12,7 +12,8 @@ use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
 use crate::eligibility::{self, Gpu};
-use crate::generator::{self, GenFlags, Generated, Lowering};
+use crate::explain::ExplainRun;
+use crate::generator::{self, GenFlags, Generated, Ints, Lowering};
 use crate::nvrtc_install;
 use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
@@ -219,18 +220,34 @@ impl Inputs {
 }
 
 /// Runs a whole check; every failure ends up as the report's verdict
-pub fn run(opts: CheckOptions) -> Report {
+pub fn run(mut opts: CheckOptions) -> Report {
     let start = Instant::now();
+    // TLC's integer overflow is told from the failing state, so under `--tlc-ints` the trace
+    // is always built and `--no-trace` only leaves it out of the report; the verdict and its
+    // exit code are the same either way
+    let hide_trace = opts.no_trace && opts.generator.ints == Ints::Tlc;
+    if hide_trace {
+        opts.no_trace = false;
+    }
     let mut draft = Draft::new(Some(&opts.spec));
     draft.mode = match (opts.simulate, opts.dfid) {
         (Some(_), _) => Mode::Simulate,
         (None, Some(_)) => Mode::Dfid,
         (None, None) => Mode::Exhaustive,
     };
-    let mut alias = None;
-    let mut verdict = run_into(&opts, &mut draft, &mut alias).unwrap_or_else(Verdict::Stopped);
-    // every backend's trace is in the draft by now, so one pass aliases them all
-    if let Some(a) = &alias {
+    let mut post = Post::default();
+    let mut verdict = run_into(&opts, &mut draft, &mut post).unwrap_or_else(Verdict::Stopped);
+    // every backend's trace is in the draft by now, so one pass explains them all, over the
+    // states' own variables, before the ALIAS rewrites them
+    if let Some(x) = &post.explain {
+        crate::explain::apply(x, &mut draft, &mut verdict);
+    }
+    if hide_trace {
+        draft.trace = None;
+        draft.lasso_trace = None;
+        draft.trace_text = None;
+    }
+    if let Some(a) = &post.alias {
         crate::alias::apply(a, &mut draft, &mut verdict);
     }
     // the dumps hold the states as they print, through the ALIAS
@@ -244,15 +261,19 @@ pub fn run(opts: CheckOptions) -> Report {
     Report { draft, verdict }
 }
 
-/// Runs the check into `report`, setting `alias` when the cfg names an ALIAS its traces are
-/// printed through
-fn run_into(
-    opts: &CheckOptions,
-    report: &mut Draft,
-    alias: &mut Option<AliasRun>,
-) -> Result<Verdict, Stop> {
+/// The passes over a finished check's traces, which need what preparing the check found
+#[derive(Default)]
+pub(crate) struct Post {
+    /// The cfg's ALIAS, which every trace is printed through
+    pub alias: Option<AliasRun>,
+    /// Under `--tlc-ints`, what tells TLC's integer overflow at a failed check
+    pub explain: Option<ExplainRun>,
+}
+
+/// Runs the check into `report`, filling `post` with the passes its traces need
+fn run_into(opts: &CheckOptions, report: &mut Draft, post: &mut Post) -> Result<Verdict, Stop> {
     // `ready` keeps the scratch space the runner reads until this function returns
-    let mut ready = match prepare(opts, report, alias)? {
+    let mut ready = match prepare(opts, report, post)? {
         Prep::Ready(r) => r,
         Prep::Done(v) => return Ok(v),
     };
@@ -369,11 +390,11 @@ pub(crate) enum Prep {
 }
 
 /// Resolves the inputs, generates the model and builds (or finds) what runs it, recording
-/// what it learns in `report`; `alias` as for `run_into`
+/// what it learns in `report`; `post` as for `run_into`
 pub(crate) fn prepare(
     opts: &CheckOptions,
     report: &mut Draft,
-    alias: &mut Option<AliasRun>,
+    post: &mut Post,
 ) -> Result<Prep, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
@@ -387,7 +408,15 @@ pub(crate) fn prepare(
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let bundled =
         runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-    *alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
+    post.explain = (opts.generator.ints == Ints::Tlc).then(|| ExplainRun {
+        gen_bin: gen_bin.clone(),
+        spec: inputs.spec.clone(),
+        cfg: inputs.cfg.clone(),
+        flags: opts.generator.clone(),
+        bundled: bundled.modules_dir(),
+        cache: cache.clone(),
+    });
+    post.alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
         name,
         gen_bin: gen_bin.clone(),
         spec: inputs.spec.clone(),
@@ -588,14 +617,19 @@ pub(crate) fn prepare(
     let pipelines =
         (!opts.no_cache).then(|| cache.model_dir(&crate::metal::cache_key(&generated.digest)));
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let backend = match crate::metal::stage(opts, &files.msl, pipelines, report, backend)? {
-        crate::metal::Stage::Done(v) => return Ok(Prep::Done(v)),
-        crate::metal::Stage::Then(b) => b,
-    };
+    let (backend, metal_found) =
+        match crate::metal::stage(opts, &files.msl, pipelines, report, backend)? {
+            crate::metal::Stage::Done(v) => return Ok(Prep::Done(v)),
+            crate::metal::Stage::Then(b) => (b, None),
+            crate::metal::Stage::Trace(f) => (Backend::Cpu, Some(f)),
+        };
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    let metal_found: Option<crate::cuda::Found> = None;
+    // a GPU's failure stands through the CPU rerun that traces it, whichever GPU found it
     let (backend, cuda_found) =
         match crate::cuda::stage(opts, &files.cu, &model_src, report, backend, &cache)? {
             crate::cuda::Stage::Done(v) => return Ok(Prep::Done(v)),
-            crate::cuda::Stage::Then(b, f) => (b, f),
+            crate::cuda::Stage::Then(b, f) => (b, f.or(metal_found)),
         };
 
     // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
@@ -1421,6 +1455,7 @@ mod tests {
         };
         let opts = crate::check_options(*args, CpuBackendChoice::Auto);
         let found = crate::cuda::Found {
+            gpu: crate::eligibility::Gpu::Cuda,
             verdict: Verdict::Violated {
                 property: "Inv".into(),
             },

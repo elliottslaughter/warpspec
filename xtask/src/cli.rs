@@ -26,6 +26,7 @@ use crate::verify::sanitizers::{self, SanitizerOpts, Sanitizers};
 use crate::verify::sany_parity::{self, ParityOpts};
 use crate::verify::stress::{self, StressOpts, ThreadList};
 use crate::verify::sweep::{self, SweepOpts};
+use crate::verify::tlc_suite;
 use crate::verify::trace_validate::{self, ValidateOpts, Warpspec};
 use crate::verify::traces::{self, TraceOpts};
 
@@ -172,6 +173,10 @@ pub enum VerifyCmd {
     /// and compare the modules and .cfg files byte for byte (with --sany and --tlc, also what
     /// SANY and TLC make of both); writes results/pcal/parity.tsv
     PcalParity(PcalParityArgs),
+    /// Check every model of TLC's own test suite (tlaplus/tlaplus test-model) with TLC and
+    /// with warpspec and compare them; writes results/tlc-suite/tlc-suite.tsv and gates on
+    /// results/tlc-suite/baseline.tsv
+    TlcSuite(TlcSuiteArgs),
     /// Check the compact visited set against the 8-byte table
     Compact {
         /// Run gen-gpu-bfs instead of gen-cpu-bfs
@@ -423,6 +428,54 @@ pub struct SanyParityArgs {
     pub files: Vec<PathBuf>,
 }
 
+/// `cargo xtask verify tlc-suite`
+#[derive(Debug, Args)]
+pub struct TlcSuiteArgs {
+    /// TLC's test-model directory (default: third_party/tlaplus's, or the main checkout's
+    /// from a linked worktree)
+    #[arg(long, env = "TLC_TEST_MODEL")]
+    pub test_model: Option<PathBuf>,
+    /// Check tlaplus/tlaplus out at the pinned revision into third_party/tlaplus first,
+    /// only its test-model directory, unless it is there already
+    #[arg(long, conflicts_with = "test_model")]
+    pub fetch: bool,
+    /// The warpspec binary, with tla-gpu-gen beside it (default:
+    /// $CARGO_TARGET_DIR/release/warpspec, else target/release/warpspec)
+    #[arg(long, env = "WARPSPEC_BIN")]
+    pub warpspec: Option<PathBuf>,
+    /// warpspec's cache directory (default: its own)
+    #[arg(long)]
+    pub cache_dir: Option<PathBuf>,
+    /// The directory holding tla2tools.jar (default: tools/, or the main checkout's from a
+    /// linked worktree)
+    #[arg(long)]
+    pub tools: Option<PathBuf>,
+    /// Models checked at once, each by TLC (one worker) and then warpspec
+    #[arg(long, default_value_t = 2)]
+    pub jobs: usize,
+    /// warpspec's CPU threads on each model
+    #[arg(long, default_value_t = 4)]
+    pub threads: usize,
+    /// One checker's limit on one model, in seconds
+    #[arg(long, default_value_t = 120)]
+    pub timeout: u64,
+    /// Keep only models whose name (the cfg's path under test-model) contains one of these
+    #[arg(long)]
+    pub only: Vec<String>,
+    /// Rerun TLC even where target/tlc-suite-cache has its result
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Rewrite the baseline from this run instead of gating on it
+    #[arg(long)]
+    pub update_baseline: bool,
+    /// The output file (default results/tlc-suite/tlc-suite.tsv)
+    #[arg(long)]
+    pub tsv: Option<PathBuf>,
+    /// The baseline (default results/tlc-suite/baseline.tsv)
+    #[arg(long)]
+    pub baseline: Option<PathBuf>,
+}
+
 /// `cargo xtask verify gpu-build`
 #[derive(Debug, Args)]
 pub struct GpuBuildArgs {
@@ -645,6 +698,34 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 };
                 let rows = sany_parity::sany_parity(&root, &opts)?;
                 return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));
+            }
+            VerifyCmd::TlcSuite(a) => {
+                let test_model = match (a.fetch, a.test_model) {
+                    (true, _) => tlc_suite::fetch(&root)?,
+                    (false, Some(d)) => util::absolute(&d)?,
+                    (false, None) => tlc_suite::default_test_model(&root),
+                };
+                let tools = trace_validate::tools_dir(&root, a.tools)?;
+                let opts = tlc_suite::SuiteOpts {
+                    test_model,
+                    jar: tools.join("tla2tools.jar"),
+                    warpspec: trace_validate::warpspec_bin(&root, a.warpspec)?,
+                    cache_dir: a.cache_dir.map(|d| util::absolute(&d)).transpose()?,
+                    jobs: a.jobs,
+                    threads: a.threads,
+                    timeout: Duration::from_secs(a.timeout),
+                    only: a.only,
+                    no_cache: a.no_cache,
+                    tlc_cache: root.join("target/tlc-suite-cache"),
+                    tsv: a
+                        .tsv
+                        .unwrap_or(root.join("results/tlc-suite/tlc-suite.tsv")),
+                    baseline: a
+                        .baseline
+                        .unwrap_or(root.join("results/tlc-suite/baseline.tsv")),
+                    update_baseline: a.update_baseline,
+                };
+                return Ok(code(tlc_suite::tlc_suite(&opts)?));
             }
             VerifyCmd::Traces(a) => {
                 let file = if a.warpspec.is_some() {

@@ -259,10 +259,11 @@ fn run_into(opts: &ConformOptions, draft: &mut Draft) -> Result<Box<Run>, Stop> 
         .map_err(|e| usage(format!("{}: {e}", opts.log.display())))?;
 
     let check = check_options(opts);
-    let mut alias = None;
+    // conformance prints no counterexample, so the passes over traces are unused
+    let mut post = check::Post::default();
     // the prepared check owns the scratch space a `--no-cache` model lives in, so it stays
     // until the runner is done
-    let ready: Box<Ready> = match check::prepare(&check, draft, &mut alias)? {
+    let ready: Box<Ready> = match check::prepare(&check, draft, &mut post)? {
         Prep::Ready(r) => r,
         // a false ASSUME, or anything else the spec stops on before a runner runs
         Prep::Done(v) => {

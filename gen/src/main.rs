@@ -17,6 +17,7 @@ mod cfg;
 mod const_eval;
 mod cv;
 mod emit;
+mod explain;
 mod gpu;
 mod layout;
 mod liveness;
@@ -54,6 +55,13 @@ struct Args {
     /// a value below them
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: Option<u32>,
+    /// TLC's integers: an integer whose type and constraints leave a side open is encoded
+    /// out to TLC's 32-bit bound on that side (`--int-bits 32`, kept within TLC's range), or
+    /// with 16, 8 or the default bits of room when that cannot be staged, and an integer
+    /// overflow TLC raises in an action is checked as the model runs even where no guard
+    /// precedes it
+    #[arg(long, conflicts_with = "int_bits")]
+    tlc_ints: bool,
     /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
     #[arg(long)]
     lib: Vec<PathBuf>,
@@ -123,6 +131,11 @@ struct Args {
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
     #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_lir", "gpu_eligibility"])]
     eval_alias: Option<PathBuf>,
+    /// Instead of generating a model, find the error TLC raises at a counterexample's last
+    /// state: reads `{"state": {var: TLA+ text}, "site": "next" | "invariant", "invariant":
+    /// name}` from this file and writes `{"error", "refused"}` to OUT (see `explain.rs`)
+    #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_lir", "gpu_eligibility", "eval_alias"])]
+    explain_error: Option<PathBuf>,
 }
 
 /// The `--int-bits` an integer with an unbounded side gets when the flag is not given
@@ -196,6 +209,9 @@ pub enum Rejected {
     Spec(String),
     /// The cfg does not parse, or names what the spec does not define: TLC's exit 151
     Config(String),
+    /// `--tlc-ints`: a numeral outside TLC's 32-bit integers, in a loaded module or the cfg,
+    /// which TLC fails on before it computes a state: its exit 255
+    TooBig { numeral: String, in_cfg: bool },
 }
 
 impl Rejected {
@@ -204,6 +220,7 @@ impl Rejected {
         match self {
             Self::Spec(_) => 150,
             Self::Config(_) => 151,
+            Self::TooBig { .. } => 255,
         }
     }
 }
@@ -212,11 +229,43 @@ impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spec(m) | Self::Config(m) => f.write_str(m),
+            // the CLI reads the numeral and where it was back from this text
+            Self::TooBig { numeral, in_cfg } => {
+                let place = if *in_cfg { " in the cfg" } else { "" };
+                write!(f, "{TOO_BIG}{place}: {numeral}")
+            }
         }
     }
 }
 
 impl std::error::Error for Rejected {}
+
+/// TLC's words for a numeral outside its 32-bit integers
+pub const TOO_BIG: &str = "TLC can't handle a number this big";
+
+/// `--tlc-ints`: the first numeral of `m`, or of a module nested in it, outside TLC's 32-bit
+/// integers; a numeral is never negative, as `-` is an operator
+fn too_big(m: &Module) -> Option<i64> {
+    fn walk(a: &Ast) -> Option<i64> {
+        match a {
+            Ast::Num(n) if i32::try_from(*n).is_err() => Some(*n),
+            _ => warpspec_syntax::lower::children(a)
+                .into_iter()
+                .find_map(walk),
+        }
+    }
+    m.defs
+        .iter()
+        .map(|d| &d.body)
+        .chain(m.assumes.iter().map(|a| &a.expr))
+        .chain(
+            m.instances
+                .iter()
+                .flat_map(|i| i.subs.iter().map(|(_, e)| e)),
+        )
+        .find_map(walk)
+        .or_else(|| m.inner.iter().find_map(too_big))
+}
 
 /// A cfg that names what the spec does not define, or that does not parse
 pub fn config_error(message: impl Into<String>) -> color_eyre::Report {
@@ -356,8 +405,22 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
         if bundled::is_builtin_text(&file.name, &file.text) {
             uses.builtin_text.insert(file.name.to_string());
         }
-        let lowered =
-            warpspec_syntax::lower::lower(&file.module).map_err(|e| format!("{shown}: {e}"));
+        let lowered = warpspec_syntax::lower::lower(&file.module);
+        // TLC reads every numeral of the modules it loads before it computes a state
+        if args.tlc_ints {
+            let numeral = match &lowered {
+                Err(e) => warpspec_syntax::lower::too_big_numeral(e).map(str::to_string),
+                Ok(m) => too_big(m).map(|n| n.to_string()),
+            };
+            if let Some(numeral) = numeral {
+                return Err(Rejected::TooBig {
+                    numeral,
+                    in_cfg: false,
+                }
+                .into());
+            }
+        }
+        let lowered = lowered.map_err(|e| format!("{shown}: {e}"));
         if let Ok(m) = &lowered {
             // a nested module is found by its name, as SANY resolves it
             let mut inner: Vec<&Module> = m.inner.iter().collect();
@@ -1200,11 +1263,11 @@ fn checked<'a>(g: &Gen<'a>, named: &'a HashMap<String, Ast>, n: &str) -> Option<
 
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
-/// refused with TLC's words; so is one that calls an operator TLC implements in Java the
-/// generator refuses, one whose evaluation fails as TLC's does, and with `strict`, one that
-/// does not stage to a constant. Any other ASSUME the generator cannot evaluate refuses the
-/// model as unsupported, since a search that ran without it could pass where TLC fails
-fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result<()> {
+/// refused with TLC's words; so is one whose evaluation fails as TLC's does. Any other ASSUME
+/// the generator cannot evaluate, such as one calling an operator TLC implements in Java that
+/// the generator does not reproduce, refuses the model as unsupported, since a search that ran
+/// without it could pass where TLC fails
+fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
     // TLC computes its constant definitions before the ASSUMEs, so what they print, draw
     // and write comes first; one it cannot compute is computed at its use instead
     g.builtins.set_startup(true);
@@ -1252,14 +1315,10 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
                 Ok(v) => format!("it is not a constant boolean: {v:?}"),
                 Err(m) => m,
             };
-            // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked, one
-            // whose Java fails fails in TLC too, and so does one whose evaluation fails as
-            // TLC's does
-            if strict
-                || bundled::is_override_error(&why)
-                || why.starts_with(EVAL_ERROR)
-                || g.builtins.take_failed()
-            {
+            // one whose Java fails fails in TLC too, and so does one whose evaluation fails as
+            // TLC's does; one calling Java the generator does not reproduce is TLC's to decide,
+            // so it is refused below rather than reported as TLC's failure
+            if why.starts_with(EVAL_ERROR) || g.builtins.take_failed() {
                 g.builtins.stash_io();
                 bail!("ASSUME at {at}: {why}");
             }
@@ -1990,7 +2049,7 @@ fn front(args: &Args) -> Result<Front> {
     let mut uses = Uses::default();
     let mut skipped = Vec::new();
     // TLC reads the cfg before it parses the spec, so a malformed cfg is reported first
-    let parsed = cfg::parse(&args.cfg)?;
+    let parsed = cfg::parse(&args.cfg, args.tlc_ints)?;
     let mut sources = check_spec(args, &mut uses)?;
     let cfg::Cfg {
         base: mut cfg,
@@ -2208,6 +2267,7 @@ fn new_gen<'a>(
         stops: Default::default(),
         builtins,
         startup: Vec::new(),
+        tlc_ints: false,
     }
 }
 
@@ -2243,6 +2303,7 @@ fn compile_staged(
         order,
         const_eval::Builtins::new(builtins_config(args, &cfg)?),
     );
+    g.tlc_ints = args.tlc_ints;
     check_constants(&modules, &g.defs, &cfg)?;
     let e = |s: String| eyre!(s);
     // TLC refuses the conflict while it reads the cfg, before it evaluates any ASSUME
@@ -2260,12 +2321,11 @@ fn compile_staged(
         .map(String::as_str)
         .collect();
     check_substitutions(&g, &cfg.substitutions, &root_constants, &uses.standard_defs)?;
-    let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     g.startup = startup_defs(&modules, &g)
         .into_iter()
         .map(String::from)
         .collect();
-    check_assumes(&g, &modules, no_behavior)?;
+    check_assumes(&g, &modules)?;
     check_substitutes(&g, &cfg.substitutions, &root_constants)?;
     // TLC's registers keep what the ASSUMEs set, so Init and the search start from them
     for (i, v) in g.builtins.int_registers() {
@@ -3642,6 +3702,38 @@ impl std::fmt::Display for Promoted {
 
 impl std::error::Error for Promoted {}
 
+/// Generates the model, under `--tlc-ints` with the widest room for open-sided integers that
+/// stages
+fn generate(args: &Args) -> Result<(Model, Report)> {
+    if !args.tlc_ints {
+        return generate_leaves(args);
+    }
+    // TLC's whole range stages unless a value of an open-sided integer is stored where its
+    // universe is listed (a sequence or set of them), which takes too many values to list;
+    // a narrower room keeps the spec checkable, and a value past it stops the check as the
+    // encoding's overflow, as it would without the flag
+    let full = match generate_leaves(args) {
+        Err(e) if !format!("{e:#}").contains(EVAL_ERROR) => e,
+        out => return out,
+    };
+    let with = |int_bits| Args {
+        int_bits,
+        ..args.clone()
+    };
+    let mut out = generate_leaves(&with(None))?;
+    let mut bits = DEFAULT_INT_BITS;
+    for b in [16, 8] {
+        if let Ok(o) = generate_leaves(&with(Some(b))) {
+            (out, bits) = (o, b);
+            break;
+        }
+    }
+    out.1.notes.push(format!(
+        "--tlc-ints: an integer with an open side gets {bits} bits of room past its known side rather than TLC's whole range, which could not be staged ({full}), so a value past that room stops the check as an encoding overflow"
+    ));
+    Ok(out)
+}
+
 /// Generates the model. A leaf Init gives integers that Next also gives a model value or a
 /// string is typed as an enum of every value it stores, which only settles when Next's
 /// arithmetic on it does: a counter guarded by `x < 3` adds `x + 1` for every member, since
@@ -3650,7 +3742,7 @@ impl std::error::Error for Promoted {}
 /// stays an integer, so storing a value of another kind there stops the run as an
 /// overflow. Then each is typed as an enum again where the model still generates, so only
 /// the leaves whose enum fails stay integers
-fn generate(args: &Args) -> Result<(Model, Report)> {
+fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
     let first = match generate_rounds(args) {
         Err(e) => e,
         out => return out,
@@ -3951,7 +4043,22 @@ fn main() -> Result<()> {
 /// Reads the command line and checks its outputs, then generates on a thread with
 /// `GEN_STACK` of stack
 fn dispatch() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    // TLC's integers are 32-bit, so an open side gets as many bits, clamped to TLC's range
+    if args.tlc_ints {
+        args.int_bits = Some(32);
+    }
+    if let Some(input) = &args.explain_error {
+        distinct_outputs(
+            &[
+                ("SPEC", &args.spec),
+                ("CFG", &args.cfg),
+                ("--explain-error", input),
+            ],
+            &[("OUT", &args.out)],
+        )?;
+        return explain::explain_error(&args, input);
+    }
     if let Some(input) = &args.eval_alias {
         distinct_outputs(
             &[

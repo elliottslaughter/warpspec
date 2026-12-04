@@ -20,8 +20,10 @@ use std::time::{Duration, SystemTime};
 use crate::backend::BackendChoice;
 use crate::check::{self, CheckOptions, Threads};
 use crate::cpu_backend::{self, CpuBackendChoice};
-use crate::generator::GenFlags;
-use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, StoppedBfs, Verdict};
+use crate::generator::{GenFlags, Ints};
+use crate::outcome::{
+    EvalError, IntError, OverflowAt, OverflowSite, Stop, StopKind, StoppedBfs, Verdict,
+};
 use crate::progress;
 use crate::report::{self, Draft, Mode, Report};
 use crate::runner::{self, DumpFormat, StateDump};
@@ -31,6 +33,8 @@ use crate::trace_dump::{ModuleName, SpecInfo, TraceDump, TraceFormat, TraceOutpu
 const CODE_BAD_COMMAND_LINE: u16 = 1102;
 /// TLC's code for a message with no code of its own (`EC.GENERAL`)
 const CODE_GENERAL: u16 = 1000;
+/// TLC's code for a numeral outside its integers (`EC.TLC_NUMBER_TOO_BIG`)
+const CODE_NUMBER_TOO_BIG: u16 = 2265;
 /// TLC's code for a cfg it cannot read (`EC.CFG_ERROR_READING_FILE`)
 const CODE_CFG_UNREADABLE: u16 = 5001;
 
@@ -641,10 +645,9 @@ impl Invocation {
             frontier: None,
             spill: None,
             checkpoint,
+            // TLC's integers are 32-bit, and an overflow is its error
             generator: GenFlags {
-                libs: Vec::new(),
-                int_bits: None,
-                skip_liveness: false,
+                ints: Ints::Tlc,
                 ..GenFlags::default()
             },
             dfid: self.dfid,
@@ -958,6 +961,9 @@ pub struct Msg {
     pub text: String,
     /// The message without `-tool`, when it is not the text after the class's prefix
     plain: Option<String>,
+    /// Messages TLC frames inside this one, after its text, such as the overflow inside
+    /// `Evaluating invariant Inv failed.`
+    nested: Vec<Msg>,
 }
 
 impl Msg {
@@ -967,6 +973,44 @@ impl Msg {
             class,
             text: text.into(),
             plain: None,
+            nested: Vec::new(),
+        }
+    }
+
+    /// The message framed as `-tool` frames it, with its nested messages inside
+    fn framed(&self, out: &mut String) {
+        let (code, class) = (self.code, self.class as u8);
+        out.push_str(&format!("@!@!@STARTMSG {code}:{class} @!@!@\n"));
+        // TLC's general error holding only a nested message has no text of its own
+        if !(self.text.is_empty() && !self.nested.is_empty()) {
+            out.push_str(&self.text);
+            out.push('\n');
+        }
+        for m in &self.nested {
+            m.framed(out);
+        }
+        out.push_str(&format!("@!@!@ENDMSG {code} @!@!@\n"));
+    }
+
+    /// The message without `-tool`: its text and then each nested message's, on a line of
+    /// its own unless the text is empty
+    fn plain(&self, out: &mut String) {
+        if let Some(plain) = &self.plain {
+            out.push_str(plain);
+        } else {
+            out.push_str(match self.class {
+                Class::Info => "",
+                Class::Error => "Error: ",
+                Class::Warning => "Warning: ",
+                Class::State => "State ",
+            });
+            out.push_str(&self.text);
+        }
+        for (i, m) in self.nested.iter().enumerate() {
+            if i > 0 || !self.text.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&m.text);
         }
     }
 }
@@ -1009,25 +1053,10 @@ pub fn render(lines: &[Line], tool: bool) -> String {
             }
         };
         if tool {
-            let (code, class) = (m.code, m.class as u8);
-            out.push_str(&format!(
-                "@!@!@STARTMSG {code}:{class} @!@!@\n{}\n@!@!@ENDMSG {code} @!@!@\n",
-                m.text
-            ));
+            m.framed(&mut out);
             continue;
         }
-        if let Some(plain) = &m.plain {
-            out.push_str(plain);
-        } else {
-            let prefix = match m.class {
-                Class::Info => "",
-                Class::Error => "Error: ",
-                Class::Warning => "Warning: ",
-                Class::State => "State ",
-            };
-            out.push_str(prefix);
-            out.push_str(&m.text);
-        }
+        m.plain(&mut out);
         out.push('\n');
     }
     out
@@ -1556,29 +1585,75 @@ fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
             ));
         }
         Verdict::Error(e) => {
-            let (code, text) = match e {
+            // TLC's EC.TLC_MODULE_OVERFLOW: on its own while it computes a successor, else
+            // framed inside the error it raises there, the invariant's on a state the search
+            // reached and its general error computing the initial states
+            // TLC's integer arithmetic errors: on their own while it computes a successor,
+            // else framed inside the error it raises there, the invariant's on a state the
+            // search reached and its general error computing the initial states
+            let nested = |int: &IntError| Msg::new(int.code(), Class::Info, int.message());
+            let within = |code: u16, text: String, inner: Msg| Msg {
+                nested: vec![inner],
+                ..error(code, text)
+            };
+            let mut msg = match e {
                 // TLC tells a false ASSUME (2104) from one it could not evaluate (2105)
-                EvalError::Assumption(m) if m.ends_with(" is false") => (2104, format!("{m}.")),
-                EvalError::Assumption(m) => (2105, format!("{m}.")),
-                EvalError::Invariant(n) => (2111, format!("Evaluating invariant {n} failed.")),
-                EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => (
+                EvalError::Assumption(m) if m.ends_with(" is false") => {
+                    error(2104, format!("{m}."))
+                }
+                EvalError::Assumption(m) => error(2105, format!("{m}.")),
+                EvalError::Invariant(n) => error(2111, format!("Evaluating invariant {n} failed.")),
+                EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => error(
                     2111,
                     format!(
                         "Evaluating invariant {n} failed: a value fell outside the state encoding."
+                    ),
+                ),
+                EvalError::Int {
+                    at: OverflowAt::Next { .. },
+                    error: int,
+                } => error(int.code(), int.message()),
+                EvalError::Int {
+                    at:
+                        OverflowAt::Invariant {
+                            name,
+                            initial: false,
+                        },
+                    error: int,
+                } => within(
+                    2111,
+                    format!("Evaluating invariant {name} failed."),
+                    nested(int),
+                ),
+                EvalError::Int { error: int, .. } => {
+                    within(CODE_GENERAL, String::new(), nested(int))
+                }
+                // TLC's EC.TLC_NUMBER_TOO_BIG for a spec's numeral; a cfg's fails as Java
+                // parses it, as TLC's general error
+                EvalError::NumberTooBig {
+                    numeral,
+                    in_cfg: false,
+                } => error(
+                    CODE_NUMBER_TOO_BIG,
+                    format!("TLC can't handle a number this big.\n{numeral}"),
+                ),
+                EvalError::NumberTooBig { numeral, .. } => error(
+                    CODE_GENERAL,
+                    format!(
+                        "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.NumberFormatException\n: For input string: \"{numeral}\""
                     ),
                 ),
                 // TLC raises both while it computes a state, as a general error
                 EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView => {
                     let text = report::describe(v);
                     let text = text.strip_prefix("Error: ").unwrap_or(&text).to_string();
-                    (CODE_GENERAL, text)
+                    error(CODE_GENERAL, text)
                 }
             };
-            let mut text = text;
             if let Some(h) = report::eval_hint(e) {
-                text.push_str(&format!("\nhint: {h}"));
+                msg.text.push_str(&format!("\nhint: {h}"));
             }
-            out.push(error(code, text));
+            out.push(msg);
             if !steps.is_empty() {
                 out.push(behavior());
             }
