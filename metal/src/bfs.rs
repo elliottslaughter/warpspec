@@ -508,3 +508,127 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelMeta;
+
+    /// State 0 has no successor and every other state steps to the next; no invariant fails
+    const STEPPER: &str = "
+constant uint PRUNED_PROPERTY = 0u;
+constant uint PRUNED_TRUNCATED = 0u;
+
+template <typename S>
+uint successors(thread const State& st, thread S& sink) {
+    if (st[0] == 0) {
+        return 0;
+    }
+    sink.generated();
+    State t;
+    t[0] = st[0] + 1;
+    sink.emit(t);
+    return 1;
+}
+
+uint invariants_hold(thread const State& st) { return 0; }
+
+ulong fingerprint(thread const State& st) { return (st[0] + 1) * 0x9e3779b97f4a7c15ul; }
+";
+
+    fn stepper() -> Model {
+        Model {
+            meta: ModelMeta {
+                name: "stepper".into(),
+                words: 1,
+                init: vec![1],
+                init_generated: 1,
+                check_deadlock: true,
+                invariant_names: Vec::new(),
+                inv_eval_error: 1 << 30,
+                inv_overflow: 1 << 29,
+                liveness: None,
+                runtime: None,
+                pruned: Default::default(),
+                symmetry: false,
+                int_bits: 64,
+            },
+            msl: STEPPER.to_string(),
+            defines: Vec::new(),
+            pipeline_cache: None,
+        }
+    }
+
+    /// One ws_expand of states 5 and 0 with `err` already in the stats, as another thread
+    /// that filled the table would have left it: the stats after, the frontier's length and
+    /// the table's used slots
+    fn expand_after(gpu: &Gpu, lib: &crate::runtime::Library, err: u32) -> (Stats, u32, usize) {
+        let k = MIN_SLOTS_LOG2;
+        let kernel = gpu.kernel(lib, "ws_expand").expect("ws_expand");
+        let cur = gpu.buffer(16, "cur").expect("cur");
+        let next = gpu.buffer(16, "next").expect("next");
+        let next_len = gpu.buffer(4, "next length").expect("next length");
+        let table = gpu.buffer(8 << k, "table").expect("table");
+        let stats = gpu.buffer(STATS_WORDS * 4, "stats").expect("stats");
+        let ctl = gpu.buffer(CTL_WORDS * 4, "ctl").expect("ctl");
+        // SAFETY: nothing is queued, and each slice fits its buffer
+        unsafe {
+            cur.slice_mut::<u64>(2).copy_from_slice(&[5, 0]);
+            stats.slice_mut::<u32>(STATS_WORDS)[6] = err;
+            ctl.slice_mut::<u32>(CTL_WORDS)[CTL_N] = 2;
+        }
+        let args = Args {
+            n: 2,
+            next_cap: 2,
+            k,
+            deadlock: 1,
+        };
+        let mut b = gpu.batch().expect("batch");
+        b.dispatch(
+            &kernel,
+            &[
+                Arg::Buf(&cur),
+                Arg::Buf(&next),
+                Arg::Buf(&next_len),
+                Arg::Buf(&table),
+                Arg::Buf(&stats),
+                Arg::Bytes(args.bytes()),
+                Arg::Buf(&ctl),
+            ],
+            2,
+            32,
+        );
+        b.finish().expect("expand");
+        // SAFETY: the command buffer finished
+        let (len, used) = unsafe {
+            (
+                next_len.slice::<u32>(1)[0],
+                table
+                    .slice::<u32>(2 << k)
+                    .iter()
+                    .filter(|&&w| w != 0)
+                    .count(),
+            )
+        };
+        (read_stats(&stats), len, used)
+    }
+
+    /// Once another thread published a full table, ws_expand still runs every state's
+    /// successors, so a deadlocked state reports its deadlock, but no successor probes the
+    /// table or reaches the frontier
+    #[test]
+    fn a_full_metal_table_still_reports_a_deadlock() {
+        let gpu = Gpu::new().expect("a Metal device");
+        let lib = gpu.compile(&stepper().source()).expect("compile");
+
+        let (st, len, used) = expand_after(&gpu, &lib, 0);
+        assert_eq!(st.err, ERR_DEADLOCK);
+        assert_eq!((st.gen_all, st.gen_in, st.added), (1, 1, 1));
+        assert_eq!((len, used), (1, 2));
+
+        let (st, len, used) = expand_after(&gpu, &lib, ERR_TABLE_FULL as u32);
+        assert_eq!(st.err, ERR_TABLE_FULL | ERR_DEADLOCK);
+        assert_eq!((st.gen_all, st.gen_in, st.added), (1, 1, 0));
+        assert_eq!((len, used), (0, 0));
+    }
+}

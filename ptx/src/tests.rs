@@ -198,10 +198,12 @@ struct Outcome {
 }
 
 /// What the emit function returns for the `k`th emit of a state, made up so the expand
-/// kernel's unpacking of it is checked too: (result, new, error bits, invariant code)
+/// kernel's unpacking of it is checked too: (result, new, error bits, invariant code). A full
+/// table (8) comes after every invariant code and the full frontier (2), since the kernel
+/// makes no emit after it
 fn made_up(k: u64) -> (u64, u64, u64, u64) {
     let added = k % 2;
-    let err = if k % 3 == 2 { 8 } else { 0 } | if k % 5 == 4 { 2 } else { 0 };
+    let err = if k % 7 == 6 { 8 } else { 0 } | if k % 5 == 4 { 2 } else { 0 };
     let code = [0, 3, 0, 1 << 30 | 2, 5][(k % 5) as usize];
     (code << 32 | err << 8 | added, added, err, code)
 }
@@ -211,7 +213,13 @@ fn interp_outcome(m: &Module, it: &Interp, s: &[u64]) -> Outcome {
     let successors = interp_call(it, "successors", s, Some(&mut rec)).map(|n| {
         let mut st = [rec.generated, rec.emitted.len() as u64, 0, 0, 0];
         let mut inv = 0;
-        for k in 0..rec.emitted.len() as u64 {
+        // the kernel counts every emit, but makes none once the table is full
+        let mut emitted = rec.emitted;
+        let made = (0..emitted.len())
+            .position(|k| made_up(k as u64).2 & ERR_TABLE_FULL != 0)
+            .map_or(emitted.len(), |k| k + 1);
+        emitted.truncate(made);
+        for k in 0..made as u64 {
             let (_, added, err, code) = made_up(k);
             st[2] += added;
             st[3] |= err;
@@ -228,7 +236,7 @@ fn interp_outcome(m: &Module, it: &Interp, s: &[u64]) -> Outcome {
         if inv != 0 {
             st[4] = 0xffff_ffff - inv;
         }
-        (st, rec.emitted)
+        (st, emitted)
     });
     Outcome {
         fingerprint: interp_call(it, "fingerprint", s, None).map(|v| scalar(&v)),
@@ -244,7 +252,7 @@ fn ptx_outcome(p: &Ptx, w: u64, flags: u64, s: &[u64]) -> Outcome {
         crate::kernels::EMIT_FN,
         Box::new(|_, args| {
             let mut e = emitted.borrow_mut();
-            e.push(args[5..].to_vec());
+            e.push(args[crate::kernels::EMIT_CTX..].to_vec());
             made_up(e.len() as u64 - 1).0
         }),
     );
@@ -437,8 +445,9 @@ fn ptx_search(m: &Module, p: &Ptx, limit: u64, flags: u64, threads: u64) -> Vec<
     }
 }
 
-/// The compact-set search (--compact) through the PTX kernels: each level's states after the
-/// filter, then the distinct count, or the reason it stopped
+/// The compact-set search (--compact) through the PTX kernels, invariants checked by
+/// `ws_check` after the filter: each level's states after the filter, then the distinct count,
+/// or the reason it stopped
 fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>>, u64) {
     let w = m.meta.words;
     let (frontier, slots) = (4 * limit, 8 * limit);
@@ -452,8 +461,9 @@ fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>
     let init = &m.meta.init;
     let n_init = init.len() as u64 / w;
     mc.mem.write_words(cur, init);
+    let defer = abi::FLAG_DEFER_INV;
     let level = [
-        cur, n_init, cand, cand_len, frontier, table, slots, stats, 0, 0,
+        cur, n_init, cand, cand_len, frontier, table, slots, stats, 0, defer,
     ];
     sim(mc.launch("ws_seed", &level, n_init)).expect("the seed runs");
     let mut levels = Vec::new();
@@ -467,6 +477,12 @@ fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>
         let n_next = mc.mem.words(next_len, 1)[0];
         let f = mc.mem.words(fstats, 4);
         assert_eq!(f[3], 0, "the filter's error bits");
+        sim(mc.launch("ws_check", &[next, n_next, stats], n_next)).expect("the check runs");
+        let st = mc.mem.words(stats, 5);
+        assert_eq!(
+            st[3], 0,
+            "an invariant failed in a level the exact search passed"
+        );
         sim(mc.launch("ws_vinsert", &[next, n_next, set, nb, fstats], n_next))
             .expect("the insert runs");
         let f = mc.mem.words(fstats, 4);
@@ -480,7 +496,7 @@ fn ptx_compact_search(m: &Module, p: &Ptx, limit: u64, nb: u64) -> (Vec<Vec<u64>
         mc.mem.zero(cand_len, 1);
         mc.mem.write_words(cur, &states);
         let level = [
-            cur, n_next, cand, cand_len, frontier, table, slots, stats, 0, 0,
+            cur, n_next, cand, cand_len, frontier, table, slots, stats, 0, defer,
         ];
         sim(mc.launch("ws_expand", &level, n_next)).expect("the expand runs");
     }
@@ -1304,4 +1320,169 @@ fn liveness_modules_emit_and_assemble() {
         emitted += 1;
     }
     assert!(emitted >= 15, "{emitted} liveness modules");
+}
+
+/// The emit function checks a new state's invariants unless `FLAG_DEFER_INV` leaves them to
+/// `ws_check`, which takes the lowest failed code across its states grid-stride; a probe
+/// that fills the table publishes it in the error bits at once, a probe 256 slots long stops
+/// once they say the table is full, and an expand thread that finds it full there makes no
+/// more emits, its successors still counted
+#[test]
+fn deferred_invariants_and_a_full_table_stop_the_probes() {
+    use crate::kernels::{EMIT_FN, FINGERPRINT_FN, INVARIANTS_FN};
+    use std::cell::Cell;
+
+    // a model whose first initial state has two successors or more
+    let (name, m, p) = models()
+        .into_iter()
+        .find_map(|(name, m)| {
+            let p = ptx(&m);
+            let w = m.meta.words;
+            let mut mc = Machine::new(&p);
+            let cur = mc.mem.buffer(w);
+            mc.mem.write_words(cur, &m.meta.init[..w as usize]);
+            let (next, next_len, table, stats) = (
+                mc.mem.buffer(64 * w),
+                mc.mem.buffer(1),
+                mc.mem.buffer(1024),
+                mc.mem.buffer(5),
+            );
+            let args = [cur, 1, next, next_len, 64, table, 1024, stats, 0, 0];
+            sim(mc.launch("ws_expand", &args, 1))?;
+            let st = mc.mem.words(stats, 5);
+            let wide = st[1] >= 2 && st[3] == 0 && mc.mem.words(next_len, 1)[0] >= 2;
+            drop(mc);
+            wide.then_some((name, m, p))
+        })
+        .expect("a model with two successors");
+    let w = m.meta.words;
+    let s = m.meta.init[..w as usize].to_vec();
+
+    // the emit function on its own, every state failing invariant 3
+    let failed = Cell::new(0u64);
+    let mut mc = Machine::new(&p);
+    mc.hook(
+        INVARIANTS_FN,
+        Box::new(|_, _| {
+            failed.set(failed.get() + 1);
+            3
+        }),
+    );
+    let fp = sim(mc.call(FINGERPRINT_FN, &s))
+        .flatten()
+        .expect("a fingerprint");
+    const CAP: u64 = 1024;
+    let (table, next, next_len, err) = (
+        mc.mem.buffer(CAP),
+        mc.mem.buffer(4 * w),
+        mc.mem.buffer(1),
+        mc.mem.buffer(1),
+    );
+    let start = ((fp >> 32) * CAP) >> 32;
+    // every slot taken by another key but `hole`
+    let fill = |mc: &mut Machine, hole: Option<u64>| {
+        let keys: Vec<u64> = (0..CAP)
+            .map(|i| match hole {
+                Some(h) if h == i => 0,
+                _ => (i + 1) << 1 | 1 << 63,
+            })
+            .collect();
+        assert!(!keys.contains(&fp), "{name}: a key collides");
+        mc.mem.write_words(table, &keys);
+        mc.mem.zero(next_len, 1);
+    };
+    let emit = |mc: &mut Machine, err_bits: u64, flags: u64| {
+        mc.mem.write_words(err, &[err_bits]);
+        let mut args = vec![table, CAP, next, next_len, 4, err, flags];
+        args.extend(&s);
+        let r = sim(mc.call(EMIT_FN, &args)).flatten().expect("a result");
+        (r, mc.mem.words(err, 1)[0])
+    };
+    mc.mem.zero(table, CAP);
+    let (r, _) = emit(&mut mc, 0, 0);
+    assert_eq!(r, 3 << 32 | ERR_INVARIANT << 8 | 1, "{name}: checked");
+    assert_eq!(failed.get(), 1);
+    mc.mem.zero(table, CAP);
+    mc.mem.zero(next_len, 1);
+    let (r, _) = emit(&mut mc, 0, abi::FLAG_DEFER_INV);
+    assert_eq!(r, 1, "{name}: deferred");
+    assert_eq!(
+        failed.get(),
+        1,
+        "{name}: a deferred emit checked invariants"
+    );
+
+    // 300 probes find the hole, unless the error bits say the table filled
+    let hole = Some((start + 300) % CAP);
+    fill(&mut mc, hole);
+    let (r, _) = emit(&mut mc, 0, abi::FLAG_DEFER_INV);
+    assert_eq!(r, 1, "{name}: the hole");
+    fill(&mut mc, hole);
+    let (r, e) = emit(&mut mc, ERR_TABLE_FULL, abi::FLAG_DEFER_INV);
+    assert_eq!(
+        (r, e),
+        (ERR_TABLE_FULL << 8, ERR_TABLE_FULL),
+        "{name}: the poll"
+    );
+    fill(&mut mc, None);
+    let (r, e) = emit(&mut mc, ERR_INVARIANT, abi::FLAG_DEFER_INV);
+    assert_eq!(
+        (r, e),
+        (ERR_TABLE_FULL << 8, ERR_INVARIANT | ERR_TABLE_FULL),
+        "{name}: published"
+    );
+    drop(mc);
+
+    // ws_check, one thread over three states: the lowest code of those that fail
+    let codes = [5u64, 0, 3];
+    let k = Cell::new(0usize);
+    let mut mc = Machine::new(&p);
+    mc.hook(
+        INVARIANTS_FN,
+        Box::new(|_, _| {
+            k.set(k.get() + 1);
+            codes[k.get() - 1]
+        }),
+    );
+    let states = mc.mem.buffer(3 * w);
+    mc.mem.write_words(states, &s.repeat(3));
+    let stats = mc.mem.buffer(5);
+    sim(mc.launch("ws_check", &[states, 3, stats], 1)).expect("the check runs");
+    assert_eq!(k.get(), 3, "{name}: every state checked");
+    assert_eq!(
+        mc.mem.words(stats, 5),
+        [0, 0, 0, ERR_INVARIANT, 0xffff_ffff - 3],
+        "{name}: the check"
+    );
+    drop(mc);
+
+    // two threads expand the state on a one-slot table: the first fills it, and the second,
+    // run after it, takes the full table from the error bits and probes nothing
+    let fps = Cell::new(0u64);
+    let mut mc = Machine::new(&p);
+    mc.hook(
+        FINGERPRINT_FN,
+        Box::new(|_, _| {
+            fps.set(fps.get() + 1);
+            fps.get()
+        }),
+    );
+    let cur = mc.mem.buffer(2 * w);
+    mc.mem.write_words(cur, &s.repeat(2));
+    let (next, next_len, table, stats) = (
+        mc.mem.buffer(64 * w),
+        mc.mem.buffer(1),
+        mc.mem.buffer(1),
+        mc.mem.buffer(5),
+    );
+    let args = [cur, 2, next, next_len, 64, table, 1, stats, 0, 0];
+    sim(mc.launch("ws_expand", &args, 2)).expect("the expand runs");
+    let st = mc.mem.words(stats, 5);
+    assert_eq!(fps.get(), 2, "{name}: probes after the table filled");
+    assert_eq!(mc.mem.words(next_len, 1)[0], 1, "{name}: the next level");
+    assert_eq!(st[3] & ERR_TABLE_FULL, ERR_TABLE_FULL, "{name}: {st:?}");
+    assert!(
+        st[1] >= 4 && st[1].is_multiple_of(2),
+        "{name}: every successor counted: {st:?}"
+    );
 }

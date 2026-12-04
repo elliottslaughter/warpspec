@@ -35,8 +35,8 @@ use crate::isa::{
 pub use crate::kernels::abi::FLAG_DEADLOCK;
 use crate::kernels::{
     BfsSink, ERR_DEADLOCK, ERR_INVARIANT, ERR_TABLE_FULL, FINGERPRINT_FN, INVARIANTS_FN, Kernels,
-    MAX_PROBE, entry, entry_addr, flush, flush_inv, func, mov, params, ret_with, slot_of,
-    store_state, tid, update,
+    MAX_PROBE, entry, entry_addr, flush, flush_inv, func, mov, params, poll_full, publish_full,
+    ret_with, slot_of, store_state, tid, update,
 };
 use crate::lower::{DataSet, ModuleCx, PrunedCodes, R, Sink, Val, translate, translate_out};
 use crate::wide;
@@ -548,14 +548,14 @@ fn set_flag(b: &mut Body, f: Reg, bit: u32) {
     });
 }
 
-/// `lv_insert(table, cap, fp)`: inserts `fp` into the visited set as bfs.cuh's ws_insert does;
-/// gives its slot shifted left two, or'd with 0 when it was there, 1 when this call added it
-/// and 2 when the table is full
+/// `lv_insert(table, cap, fp, err_word)`: inserts `fp` into the visited set as bfs.cuh's
+/// ws_insert does, the launch's error bits at `err_word`; gives its slot shifted left two,
+/// or'd with 0 when it was there, 1 when this call added it and 2 when the table is full
 fn insert_fn() -> Function {
-    let (mut f, p, r) = func(INSERT_FN, &[Class::B64; 3], Some(Class::B64));
+    let (mut f, p, r) = func(INSERT_FN, &[Class::B64; 4], Some(Class::B64));
     let ret = r.expect("a return register");
     let b = &mut f.body;
-    let [table, cap, fp] = [p[0], p[1], p[2]];
+    let [table, cap, fp, err_word] = [p[0], p[1], p[2], p[3]];
     let i = slot_of(b, fp, cap);
     let i = b.copy(i);
     let probes = b.imm(Class::B32, 0);
@@ -564,6 +564,7 @@ fn insert_fn() -> Function {
     b.place(top);
     let out = b.setp(Cmp::Ge, It::U32, probes, MAX_PROBE);
     b.branch(out, true, full);
+    poll_full(b, probes, err_word, full);
     let at = entry_addr(b, table, i, 1);
     let cur = b.reg(Class::B64);
     b.push(Inst::LdRelaxed {
@@ -601,6 +602,7 @@ fn insert_fn() -> Function {
     update(b, Op2::Add, It::U32, probes, 1);
     b.goto(top);
     b.place(full);
+    publish_full(b, err_word);
     ret_with(b, ret, 2);
     b.place(present);
     let v = b.op2(Op2::Shl, It::U64, i, 2);
@@ -812,8 +814,9 @@ impl Rec<'_, '_> {
         let fp = b
             .call(FINGERPRINT_FN, Some(Class::B64), t.to_vec())
             .expect("a return register");
+        let err_word = b.op2(Op2::Add, It::U64, ctl, 8 * R_ERR as u64);
         let r = b
-            .call(INSERT_FN, Some(Class::B64), vec![table, cap, fp])
+            .call(INSERT_FN, Some(Class::B64), vec![table, cap, fp, err_word])
             .expect("a return register");
         let kind = b.op2(Op2::And, It::U64, r, 3);
         let slot = b.op2(Op2::Shr, It::U64, r, 2);
@@ -908,8 +911,9 @@ impl Rec<'_, '_> {
         let fp = b
             .call(FINGERPRINT_FN, Some(Class::B64), s.clone())
             .expect("a return register");
+        let err_word = b.op2(Op2::Add, It::U64, ctl, 8 * R_ERR as u64);
         let r = b
-            .call(INSERT_FN, Some(Class::B64), vec![table, cap, fp])
+            .call(INSERT_FN, Some(Class::B64), vec![table, cap, fp, err_word])
             .expect("a return register");
         let kind = b.op2(Op2::And, It::U64, r, 3);
         let slot = b.op2(Op2::Shr, It::U64, r, 2);
@@ -1041,12 +1045,7 @@ impl Sink for LiveSink {
     }
 
     fn emit(&self, b: &mut Body, state: Vec<Reg>) {
-        let mut args = self.0.ctx.clone();
-        args.extend(state);
-        let r = b
-            .call(EMIT_FN, Some(Class::B64), args)
-            .expect("a return register");
-        self.0.emit_result(b, r);
+        self.0.emit_through(b, EMIT_FN, state);
     }
 
     // the pass refuses a model that checks pruned states, so its lowering makes no such call

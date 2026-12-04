@@ -21,8 +21,8 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use warpspec_ptx::abi::{
-    CTL_DEPTH, CTL_N, CTL_SNAP, CTL_STOPPED, CTL_WIDEST, CTL_WORDS, FLAG_DEADLOCK, STOP_DONE,
-    STOP_PAUSE,
+    CTL_DEPTH, CTL_N, CTL_SNAP, CTL_STOPPED, CTL_WIDEST, CTL_WORDS, FLAG_DEADLOCK, FLAG_DEFER_INV,
+    STOP_DONE, STOP_PAUSE,
 };
 
 use crate::compile::Kernels;
@@ -162,6 +162,7 @@ struct Fns {
     expand: Function,
     step: Function,
     rehash: Function,
+    check: Function,
     filter: Function,
     vinsert: Function,
     fingerprints: Function,
@@ -194,6 +195,27 @@ fn fits(kernel: &str, bufs: &[(&Buffer, u64, usize)]) -> R<()> {
     Ok(())
 }
 
+/// Where a level kernel checks its new states' invariants
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Defer {
+    /// As it inserts them: the plain search, whose table is the visited set
+    No,
+    /// Later, through [`Gpu::check`], once the visited set has dropped the states it holds:
+    /// the compact and spill searches, whose level table forgets earlier levels. Under a
+    /// SYMMETRY a state whose orbit was visited may break an invariant the visited member
+    /// holds, and TLC never checks it
+    Invariants,
+}
+
+impl Defer {
+    fn flag(self) -> u64 {
+        match self {
+            Defer::No => 0,
+            Defer::Invariants => FLAG_DEFER_INV,
+        }
+    }
+}
+
 fn grid(n: u64) -> u32 {
     n.div_ceil(u64::from(BLOCK)).clamp(1, u64::from(u32::MAX)) as u32
 }
@@ -224,6 +246,7 @@ impl Gpu {
             expand: f("ws_expand")?,
             step: f("ws_step")?,
             rehash: f("ws_rehash")?,
+            check: f("ws_check")?,
             filter: f("ws_filter")?,
             vinsert: f("ws_vinsert")?,
             fingerprints: f("ws_fingerprints")?,
@@ -254,7 +277,8 @@ impl Gpu {
 
     /// Launches a seed or expand kernel: `cur`'s `n` states into `next` through `table`. With
     /// control words `ctl` the level's size is theirs, at most `n`, and the launch is the
-    /// device-filling grid-stride one, as its host does not know the size
+    /// device-filling grid-stride one, as its host does not know the size. Under `defer` the
+    /// new states' invariants are left to [`Gpu::check`]
     // one argument per kernel parameter, so a call reads as the kernel's signature
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn expand(
@@ -269,6 +293,7 @@ impl Gpu {
         slots: u64,
         stats: &Buffer,
         ctl: Option<&Buffer>,
+        defer: Defer,
     ) -> R<()> {
         let f = if seed {
             &self.fns.seed
@@ -311,7 +336,7 @@ impl Gpu {
                     Arg::U64(slots),
                     Arg::Buf(stats),
                     ctl.map_or(Arg::U64(0), Arg::Buf),
-                    Arg::U64(self.flags),
+                    Arg::U64(self.flags | defer.flag()),
                 ],
             )
         }?)
@@ -344,6 +369,24 @@ impl Gpu {
                     Arg::U64(grow_at),
                     Arg::U64(front_at),
                 ],
+            )
+        }?)
+    }
+
+    /// Launches `ws_check`: the invariants of `states`' `n` new states into `stats`' error
+    /// bits and first failed invariant
+    pub(crate) fn check(&self, states: &Buffer, n: u64, stats: &Buffer) -> R<()> {
+        if n == 0 {
+            return Ok(());
+        }
+        fits("ws_check", &[(states, n, self.w), (stats, 5, 1)])?;
+        // SAFETY: as in expand
+        Ok(unsafe {
+            self.dev.launch(
+                &self.fns.check,
+                grid(n).min(self.wide),
+                BLOCK,
+                &[Arg::Buf(states), Arg::U64(n), Arg::Buf(stats)],
             )
         }?)
     }
@@ -724,6 +767,7 @@ impl<'g> Plain<'g> {
             self.slots,
             &self.stats,
             ctl,
+            Defer::No,
         )?;
         self.gpu.step(
             &self.next_len,
@@ -1054,7 +1098,17 @@ fn compact(
     cur.upload(&m.init)?;
     stats.upload_at(3, &init_pruned_stats(m))?;
     gpu.expand(
-        true, &cur, n_init, &cand, &cand_len, cands, &table, slots, &stats, None,
+        true,
+        &cur,
+        n_init,
+        &cand,
+        &cand_len,
+        cands,
+        &table,
+        slots,
+        &stats,
+        None,
+        Defer::Invariants,
     )?;
     let mut tot = Totals::default();
     let mut per_level = Vec::new();
@@ -1064,14 +1118,44 @@ fn compact(
             "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64,
             "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})
     };
+    // the states the set held before the level, which a stop reports
+    let mut distinct = 0;
     loop {
         let t_level = Instant::now();
         let n_cand = cand_len.download_prefix(1)?[0];
+        let full = stats.download_prefix(5)?[3] & (ERR_TABLE_FULL | ERR_FRONTIER_FULL) != 0;
+
+        // filter the candidates the buffer kept, then check the invariants of the new ones,
+        // whatever else stopped the level: a failed one in the kept candidates outranks a
+        // full table or buffer, as in the plain search. Under a SYMMETRY a successor the
+        // table or buffer dropped may share its orbit with a kept one, which would then pass
+        // the set as new and could break an invariant TLC, having seen the dropped one first,
+        // never checks, so a level that dropped any checks none; the expansion's own faults,
+        // a deadlock say, still come first
+        next_len.zero()?;
+        let n_next = if m.symmetry && (full || n_cand > cands) {
+            0
+        } else {
+            gpu.filter(
+                &cand,
+                n_cand.min(cands),
+                &next,
+                &next_len,
+                frontier,
+                &set,
+                nb,
+                &fstats,
+            )?;
+            let n_next = next_len.download_prefix(1)?[0];
+            gpu.check(&next, n_next.min(frontier), &stats)?;
+            n_next
+        };
         let st = stats.download_prefix(5)?;
-        if let Some(stop) = stopped(st[3], st[4]) {
+        let f = fstats.download_prefix(4)?;
+        if let Some(stop) = stopped(st[3] | f[3], st[4]) {
             tot.gen_all = st[0] + m.init_generated;
             tot.gen_in = st[1];
-            tot.distinct = fstats.download_prefix(3)?[2];
+            tot.distinct = distinct;
             let r = report(&tot);
             return Ok(finish(
                 tot,
@@ -1087,24 +1171,6 @@ fn compact(
             return Err(SearchError::Stopped(format!(
                 "candidate overflow: {n_cand} > {cands}"
             )));
-        }
-
-        // filter, then insert once the filter has finished reading the set
-        next_len.zero()?;
-        gpu.filter(&cand, n_cand, &next, &next_len, frontier, &set, nb, &fstats)?;
-        let n_next = next_len.download_prefix(1)?[0];
-        let f = fstats.download_prefix(4)?;
-        if f[3] != 0 {
-            let r = report(&tot);
-            return Ok(finish(
-                tot,
-                stopped(f[3], 0),
-                device,
-                setup_s,
-                start,
-                per_level,
-                r,
-            ));
         }
         if n_next > frontier {
             return Err(SearchError::Stopped(format!(
@@ -1125,6 +1191,7 @@ fn compact(
                 g.per
             )));
         }
+        distinct = f[2];
 
         // the level table only deduplicates within a level
         table.zero()?;
@@ -1155,7 +1222,17 @@ fn compact(
         std::mem::swap(&mut cur, &mut next);
         cand_len.zero()?;
         gpu.expand(
-            false, &cur, n_next, &cand, &cand_len, cands, &table, slots, &stats, None,
+            false,
+            &cur,
+            n_next,
+            &cand,
+            &cand_len,
+            cands,
+            &table,
+            slots,
+            &stats,
+            None,
+            Defer::Invariants,
         )?;
     }
     let r = report(&tot);
@@ -1420,6 +1497,7 @@ mod tests {
             ("WS_STOP_DONE", STOP_DONE),
             ("WS_STOP_PAUSE", STOP_PAUSE),
             ("WS_FLAG_DEADLOCK", FLAG_DEADLOCK),
+            ("WS_FLAG_DEFER_INV", FLAG_DEFER_INV),
         ] {
             assert!(
                 crate::KERNELS.contains(&format!("#define {name} {v}ull\n")),

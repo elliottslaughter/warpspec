@@ -45,8 +45,10 @@ struct Args {
 };
 
 /// 0 = the key was present, 1 = this call added it, 2 = the probe window is full; `at` is
-/// the key's slot unless the window is full
-inline uint ws_insert_at(device atomic_uint* t, uint k, ulong fp, thread ulong& at) {
+/// the key's slot unless the window is full. With an `err_word`, a dispatch's shared error
+/// bits, it also gives 2 once another thread found the table full
+inline uint ws_insert_at(device atomic_uint* t, uint k, ulong fp, thread ulong& at,
+                         device atomic_uint* err_word = nullptr) {
     ulong mask = (1ul << k) - 1ul;
     ulong i = fp >> (64u - k);
     uint sh = 32u - k;
@@ -59,6 +61,12 @@ inline uint ws_insert_at(device atomic_uint* t, uint k, ulong fp, thread ulong& 
     uint enc = ((MAX_PROBE - 1u) << sh) + (hi32 & ((1u << sh) - 1u)) + 1u;
     uint step = 1u << sh;
     for (uint d = 0; d < MAX_PROBE; d++) {
+        // near full every probe walks most of the window, so a thread polls the shared bits
+        // every 256 probes to stop with the rest; short probes never reach the load
+        if (err_word != nullptr && (d & 255u) == 255u
+            && (atomic_load_explicit(err_word, memory_order_relaxed) & ERR_TABLE_FULL) != 0) {
+            return 2;
+        }
         uint hw = enc | low;
         device atomic_uint* ph = t + 2 * i;
         uint cur = atomic_load_explicit(ph, memory_order_relaxed);
@@ -93,9 +101,10 @@ inline uint ws_insert_at(device atomic_uint* t, uint k, ulong fp, thread ulong& 
 }
 
 /// ws_insert_at for a caller that needs no slot
-inline uint ws_insert(device atomic_uint* t, uint k, ulong fp) {
+inline uint ws_insert(device atomic_uint* t, uint k, ulong fp,
+                      device atomic_uint* err_word = nullptr) {
     ulong at;
-    return ws_insert_at(t, k, fp, at);
+    return ws_insert_at(t, k, fp, at, err_word);
 }
 
 /// A 64-bit counter kept as two uints: an add that wraps the low word carries into the high
@@ -114,6 +123,7 @@ struct DevSink {
     device atomic_uint* table;
     device ulong* next;
     device atomic_uint* next_len;
+    device atomic_uint* stats;
     ulong next_cap;
     uint k;
     uint gen_all;
@@ -145,24 +155,32 @@ struct DevSink {
     void emit(thread const State& s) {
         gen_in += 1;
         // a full table already stopped the level, and near full each probe walks the whole
-        // window
+        // window. A full frontier does not stop the probes: a new state past it still has its
+        // invariants checked, and a failed one outranks the full frontier
         if ((err & ERR_TABLE_FULL) != 0) {
             return;
         }
-        uint r = ws_insert(table, k, fingerprint(s));
+        uint r = ws_insert(table, k, fingerprint(s), stats + ST_ERR);
         if (r == 2) {
             err |= ERR_TABLE_FULL;
+            // published now rather than at the flush, so every other SIMD group stops probing
+            atomic_fetch_or_explicit(stats + ST_ERR, ERR_TABLE_FULL, memory_order_relaxed);
             return;
         }
         if (r == 0) {
             return;
         }
         added += 1;
+        // the compact search defines WS_DEFER_INV and checks new states with ws_ccheck once
+        // the visited set has dropped the ones it holds: under a SYMMETRY a state whose orbit
+        // was visited may break an invariant the visited member holds, and TLC never checks it
+#ifndef WS_DEFER_INV
         uint c = invariants_hold(s);
         if (c != 0) {
             err |= ERR_INVARIANT;
             inv = inv == 0 ? c : min(inv, c);
         }
+#endif
         uint at = atomic_fetch_add_explicit(next_len, 1u, memory_order_relaxed);
         if (ulong(at) < next_cap) {
             ws_store(next + ulong(at) * WS_W, s);
@@ -193,11 +211,13 @@ inline void ws_flush(device atomic_uint* stats, thread const DevSink& s) {
     }
 }
 
-inline DevSink ws_sink(device atomic_uint* table, device ulong* next, device atomic_uint* next_len, constant Args& a) {
+inline DevSink ws_sink(device atomic_uint* table, device ulong* next, device atomic_uint* next_len,
+                       device atomic_uint* stats, constant Args& a) {
     DevSink s;
     s.table = table;
     s.next = next;
     s.next_len = next_len;
+    s.stats = stats;
     s.next_cap = a.next_cap;
     s.k = a.k;
     s.gen_all = 0;
@@ -218,7 +238,7 @@ kernel void ws_seed(
     constant Args& a [[buffer(5)]],
     uint tid [[thread_position_in_grid]])
 {
-    DevSink sink = ws_sink(table, next, next_len, a);
+    DevSink sink = ws_sink(table, next, next_len, stats, a);
     if (ulong(tid) < a.n) {
         State s = ws_load(cur + ulong(tid) * WS_W);
         sink.emit(s);
@@ -238,7 +258,7 @@ kernel void ws_seed_ordered(
     constant Args& a [[buffer(5)]],
     uint tid [[thread_position_in_grid]])
 {
-    DevSink sink = ws_sink(table, next, next_len, a);
+    DevSink sink = ws_sink(table, next, next_len, stats, a);
     if (tid == 0) {
         for (ulong i = 0; i < a.n; i++) {
             State s = ws_load(cur + i * WS_W);
@@ -277,12 +297,12 @@ kernel void ws_expand(
     device const uint* ctl [[buffer(6)]],
     uint tid [[thread_position_in_grid]])
 {
-    DevSink sink = ws_sink(table, next, next_len, a);
-    // once the table or the frontier filled, the level's counts are dropped and it runs
-    // again or the search stops, so the rest of its states need not be expanded
-    uint full = atomic_load_explicit(stats + ST_ERR, memory_order_relaxed)
-        & (ERR_TABLE_FULL | ERR_FRONTIER_FULL);
-    if (tid < ctl[CTL_N] && full == 0) {
+    DevSink sink = ws_sink(table, next, next_len, stats, a);
+    // once the table filled, the level's counts are dropped and it runs again or the search
+    // stops, so the sink skips the rest of its probes; the successors still run, since a
+    // deadlock or a pruned check found here outranks the full table
+    sink.err = atomic_load_explicit(stats + ST_ERR, memory_order_relaxed) & ERR_TABLE_FULL;
+    if (tid < ctl[CTL_N]) {
         State s = ws_load(cur + ulong(tid) * WS_W);
         if (successors(s, sink) == 0 && a.deadlock != 0) {
             sink.err |= ERR_DEADLOCK;

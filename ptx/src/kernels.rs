@@ -65,10 +65,17 @@ pub mod abi {
     pub const STOP_PAUSE: u64 = 2;
     /// The level kernels' flags: report a state with no successor as a deadlock
     pub const FLAG_DEADLOCK: u64 = 1;
+    /// Leave a new state's invariants to `ws_check`, which the compact and spill searches
+    /// run once the visited set has dropped the states it holds: under a SYMMETRY a state
+    /// whose orbit was visited may break an invariant the visited member holds, and TLC never
+    /// checks it
+    pub const FLAG_DEFER_INV: u64 = 2;
 }
 
 /// The emit function, which inserts a state and reports what it did
 pub(crate) const EMIT_FN: &str = "ws_emit";
+/// The emit function's parameters before the state: the sink's context
+pub(crate) const EMIT_CTX: usize = 7;
 pub(crate) const FINGERPRINT_FN: &str = "ws_fingerprint";
 pub(crate) const INVARIANTS_FN: &str = "ws_invariants";
 const CSET_HAS_FN: &str = "ws_cset_has";
@@ -117,6 +124,7 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
         k.tr_emit(&slots, &mut data)?,
         k.step(),
         k.rehash(),
+        k.check(),
         k.fingerprints(),
         k.filter(),
         k.vinsert(),
@@ -273,8 +281,19 @@ fn next_index(b: &mut Body, i: Reg, top: u32) {
 
 /// Probes the table at `table` of `cap` slots for `fp` as bfs.cuh's ws_insert, going to
 /// `present` when it holds `fp`, `added` when this call put it there and `full` when the
-/// probe window is
-fn insert(b: &mut Body, table: Reg, cap: Reg, fp: Reg, present: u32, added: u32, full: u32) {
+/// probe window is, or, given the launch's error bits `err_word`, once another thread found
+/// the table full
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    b: &mut Body,
+    table: Reg,
+    cap: Reg,
+    fp: Reg,
+    err_word: Option<Reg>,
+    present: u32,
+    added: u32,
+    full: u32,
+) {
     let i = slot_of(b, fp, cap);
     let i = b.copy(i);
     // past every slot of a small table the window holds nothing more
@@ -284,6 +303,9 @@ fn insert(b: &mut Body, table: Reg, cap: Reg, fp: Reg, present: u32, added: u32,
     b.place(top);
     let out = b.setp(Cmp::Ge, It::U64, probes, window);
     b.branch(out, true, full);
+    if let Some(e) = err_word {
+        poll_full(b, probes, e, full);
+    }
     let at = entry_addr(b, table, i, 1);
     let cur = b.reg(Class::B64);
     b.push(Inst::LdRelaxed {
@@ -320,6 +342,45 @@ fn insert(b: &mut Body, table: Reg, cap: Reg, fp: Reg, present: u32, added: u32,
     });
     update(b, Op2::Add, It::U64, probes, 1);
     b.goto(top);
+}
+
+/// Goes to `full` once the error bits at `err_word` say the table is full, reading them every
+/// 256 probes: near full every probe walks most of the window, so a thread stops with the
+/// rest, and short probes never reach the load
+pub(crate) fn poll_full(b: &mut Body, probes: Reg, err_word: Reg, full: u32) {
+    let probe = b.label();
+    let t = if probes.class == Class::B32 {
+        It::U32
+    } else {
+        It::U64
+    };
+    let k = b.op2(Op2::And, t, probes, 255);
+    let due = b.setp(Cmp::Eq, t, k, 255);
+    b.branch(due, false, probe);
+    let e = b.reg(Class::B64);
+    b.push(Inst::LdRelaxed {
+        d: e,
+        a: err_word,
+        off: 0,
+    });
+    let f = b.op2(Op2::And, It::U64, e, ERR_TABLE_FULL);
+    let stopped = b.setp(Cmp::Ne, It::U64, f, 0);
+    b.branch(stopped, true, full);
+    b.place(probe);
+}
+
+/// Publishes a full table in the error bits at `err_word` at once, rather than at the
+/// flush, so every other warp stops probing
+pub(crate) fn publish_full(b: &mut Body, err_word: Reg) {
+    let d = b.reg(Class::B64);
+    b.push(Inst::Atom {
+        op: Atom::Or,
+        d,
+        a: err_word,
+        off: 0,
+        b: Src::Imm(ERR_TABLE_FULL),
+        c: None,
+    });
 }
 
 /// The address of entry `i` of `words`-word entries at `base`
@@ -436,8 +497,8 @@ pub(crate) fn flush_inv(b: &mut Body, stats: Reg, inv: Reg) {
 }
 
 /// The sink of a seed or expand kernel, bfs.cuh's DevSink: what the emit function takes
-/// before the state (table, slots, next frontier, its length and capacity), and the counters
-/// the kernel flushes
+/// before the state (table, slots, next frontier, its length and capacity, the launch's error
+/// bits and flags), and the counters the kernel flushes
 pub(crate) struct BfsSink {
     pub ctx: Vec<Reg>,
     pub gen_all: Reg,
@@ -464,11 +525,42 @@ impl BfsSink {
         }
     }
 
-    /// Adds what one emit did, as the emit function's result packs it ([`Kernels::emit_fn`]),
-    /// to the counters: one more generated in the model, bit 0 a new state, bits 8..16 error
-    /// bits, the high word an invariant code
-    pub(crate) fn emit_result(&self, b: &mut Body, r: Reg) {
+    /// Emits `state` through the emit function `func`, which takes the sink's context before
+    /// the state, unless the table is full: that stops the level, which runs again or ends
+    /// the search, and near full each probe walks the whole window
+    pub(crate) fn emit_through(&self, b: &mut Body, func: &str, state: Vec<Reg>) {
         update(b, Op2::Add, It::U64, self.gen_in, 1);
+        let full = b.op2(Op2::And, It::U64, self.err, ERR_TABLE_FULL);
+        let stopped = b.setp(Cmp::Ne, It::U64, full, 0);
+        let done = b.label();
+        b.branch(stopped, true, done);
+        let mut args = self.ctx.clone();
+        args.extend(state);
+        let r = b
+            .call(func, Some(Class::B64), args)
+            .expect("a return register");
+        self.emit_result(b, r);
+        b.place(done);
+    }
+
+    /// Takes a full table another thread found from the error bits at `err_word`, so this
+    /// thread's later successors skip their probes; they still run, so a deadlock is never
+    /// masked
+    fn adopt_full(&self, b: &mut Body, err_word: Reg) {
+        let e = b.reg(Class::B64);
+        b.push(Inst::LdRelaxed {
+            d: e,
+            a: err_word,
+            off: 0,
+        });
+        let f = b.op2(Op2::And, It::U64, e, ERR_TABLE_FULL);
+        update(b, Op2::Or, It::U64, self.err, f);
+    }
+
+    /// Adds what one emit did, as the emit function's result packs it ([`Kernels::emit_fn`]),
+    /// to the counters: bit 0 a new state, bits 8..16 error bits, the high word an invariant
+    /// code; [`BfsSink::emit_through`] counts the generated state
+    pub(crate) fn emit_result(&self, b: &mut Body, r: Reg) {
         let new = b.op2(Op2::And, It::U64, r, 1);
         update(b, Op2::Add, It::U64, self.added, new);
         let e = b.op2(Op2::Shr, It::U64, r, 8);
@@ -490,12 +582,7 @@ impl Sink for BfsSink {
     }
 
     fn emit(&self, b: &mut Body, state: Vec<Reg>) {
-        let mut args = self.ctx.clone();
-        args.extend(state);
-        let r = b
-            .call(EMIT_FN, Some(Class::B64), args)
-            .expect("a return register");
-        self.emit_result(b, r);
+        self.emit_through(b, EMIT_FN, state);
     }
 
     /// A pruned successor is never inserted or appended: a sequence cut short is an
@@ -640,35 +727,44 @@ impl Kernels<'_, '_> {
         Ok(f)
     }
 
-    /// `ws_emit(table, cap, next, next_len, next_cap, words...)`: the emit path of bfs.cuh's
-    /// DevSink. Returns 1 for a new state, error bits from bit 8, and the state's failed
-    /// invariant code in the high word
+    /// `ws_emit(table, cap, next, next_len, next_cap, err_word, flags, words...)`: the emit
+    /// path of bfs.cuh's DevSink. Returns 1 for a new state, error bits from bit 8, and the
+    /// state's failed invariant code in the high word, none under [`abi::FLAG_DEFER_INV`]
     fn emit_fn(&self) -> Function {
         let w = self.w as usize;
-        let mut classes = vec![Class::B64; 5];
+        let mut classes = vec![Class::B64; EMIT_CTX];
         classes.extend(vec![Class::B64; w]);
         let (mut f, p, r) = func(EMIT_FN, &classes, Some(Class::B64));
         let ret = r.expect("a return register");
         let b = &mut f.body;
-        let [table, cap, next, next_len, next_cap] = [p[0], p[1], p[2], p[3], p[4]];
-        let s = p[5..].to_vec();
+        let [table, cap, next, next_len, next_cap, err_word, flags] =
+            [p[0], p[1], p[2], p[3], p[4], p[5], p[6]];
+        let s = p[EMIT_CTX..].to_vec();
         let fp = b
             .call(FINGERPRINT_FN, Some(Class::B64), s.clone())
             .expect("a return register");
 
         // insert, as bfs.cuh's ws_insert
         let (full, present, added) = (b.label(), b.label(), b.label());
-        insert(b, table, cap, fp, present, added, full);
+        insert(b, table, cap, fp, Some(err_word), present, added, full);
         b.place(full);
+        publish_full(b, err_word);
         ret_with(b, ret, ERR_TABLE_FULL << 8);
         b.place(present);
         ret_with(b, ret, 0);
 
-        // a new state: its invariants, then the next frontier
+        // a new state: its invariants unless deferred, then the next frontier
         b.place(added);
-        let c = b
+        let c = b.imm(Class::B32, 0);
+        let checked = b.label();
+        let d = b.op2(Op2::And, It::U64, flags, abi::FLAG_DEFER_INV);
+        let defer = b.setp(Cmp::Ne, It::U64, d, 0);
+        b.branch(defer, true, checked);
+        let v = b
             .call(INVARIANTS_FN, Some(Class::B32), s.clone())
             .expect("a return register");
+        mov(b, c, v);
+        b.place(checked);
         let failed = b.setp(Cmp::Ne, It::U32, c, 0);
         let err = b.selp(It::U64, ERR_INVARIANT, 0, failed);
         let k = b.reg(Class::B64);
@@ -699,7 +795,8 @@ impl Kernels<'_, '_> {
     }
 
     /// The seed and expand kernels' parameters. `p_ctl` is the control words ([`abi`]),
-    /// or 0 for a level of `p_n` states; `p_flags` holds [`abi::FLAG_DEADLOCK`]
+    /// or 0 for a level of `p_n` states; `p_flags` holds [`abi::FLAG_DEADLOCK`] and
+    /// [`abi::FLAG_DEFER_INV`]
     const LEVEL: [&'static str; 10] = [
         "p_cur",
         "p_n",
@@ -718,8 +815,9 @@ impl Kernels<'_, '_> {
     ];
 
     /// The sink and the level kernels' parameters: (cur, states in the level, sink, stats,
-    /// flags). With control words the level's size is theirs, and 0 once the search stopped
-    fn level_prologue(&self, b: &mut Body) -> (Reg, Reg, BfsSink, Reg, Reg) {
+    /// flags, the error bits' word in stats). With control words the level's size is theirs,
+    /// and 0 once the search stopped
+    fn level_prologue(&self, b: &mut Body) -> (Reg, Reg, BfsSink, Reg, Reg, Reg) {
         let p = params(b, &Self::LEVEL, &Self::LEVEL_PTRS);
         let [
             cur,
@@ -733,7 +831,12 @@ impl Kernels<'_, '_> {
             ctl,
             flags,
         ] = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]];
-        let sink = BfsSink::new(b, vec![table, cap, next, next_len, next_cap], self.pruned);
+        let err_word = b.op2(Op2::Add, It::U64, stats, 24);
+        let sink = BfsSink::new(
+            b,
+            vec![table, cap, next, next_len, next_cap, err_word, flags],
+            self.pruned,
+        );
         let count = b.copy(n);
         let given = b.label();
         let none = b.setp(Cmp::Eq, It::U64, ctl, 0);
@@ -746,7 +849,7 @@ impl Kernels<'_, '_> {
         let v = b.selp(It::U64, 0, len, halted);
         mov(b, count, v);
         b.place(given);
-        (cur, count, sink, stats, flags)
+        (cur, count, sink, stats, flags, err_word)
     }
 
     /// Flushes the sink's counters, then `skip`, where an idle warp leaves
@@ -767,10 +870,11 @@ impl Kernels<'_, '_> {
     /// to `next`
     fn seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats, _) = self.level_prologue(&mut b);
+        let (cur, n, sink, stats, _, err_word) = self.level_prologue(&mut b);
         let skip = b.label();
         skip_idle_warp(&mut b, n, skip);
         let (i, top, done) = stride_loop(&mut b, n);
+        sink.adopt_full(&mut b, err_word);
         let a = entry_addr(&mut b, cur, i, self.w);
         self.emit_at(&mut b, &sink, a);
         next_index(&mut b, i, top);
@@ -783,7 +887,7 @@ impl Kernels<'_, '_> {
     /// TLC keeps the first state Init lists for an orbit
     fn ordered_seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats, _) = self.level_prologue(&mut b);
+        let (cur, n, sink, stats, _, _) = self.level_prologue(&mut b);
         // only thread 0 works, so only its warp, and only for a level that has states
         let skip = b.label();
         let busy = b.op2(Op2::Min, It::U64, n, 1);
@@ -811,12 +915,13 @@ impl Kernels<'_, '_> {
     /// [`abi::FLAG_DEADLOCK`]
     fn expand(&self, data: &mut DataSet) -> R<Function> {
         let mut b = Body::default();
-        let (cur, n, sink, stats, flags) = self.level_prologue(&mut b);
+        let (cur, n, sink, stats, flags, err_word) = self.level_prologue(&mut b);
         let dl = b.op2(Op2::And, It::U64, flags, abi::FLAG_DEADLOCK);
         let check = b.setp(Cmp::Ne, It::U64, dl, 0);
         let skip = b.label();
         skip_idle_warp(&mut b, n, skip);
         let (i, top, done) = stride_loop(&mut b, n);
+        sink.adopt_full(&mut b, err_word);
         let a = entry_addr(&mut b, cur, i, self.w);
         let s = load_state(&mut b, a, self.w);
         let state = Val::Agg(s.iter().map(|&r| Val::S(r)).collect());
@@ -927,7 +1032,7 @@ impl Kernels<'_, '_> {
         let (next, present, added, full) = (b.label(), b.label(), b.label(), b.label());
         let empty = b.setp(Cmp::Eq, It::U64, fp, 0);
         b.branch(empty, true, next);
-        insert(&mut b, table, cap, fp, present, added, full);
+        insert(&mut b, table, cap, fp, None, present, added, full);
         b.place(present);
         update(&mut b, Op2::Add, It::U64, dup, 1);
         b.goto(next);
@@ -943,6 +1048,40 @@ impl Kernels<'_, '_> {
         b.place(skip);
         b.push(Inst::Ret);
         entry("ws_rehash", &P, b)
+    }
+
+    /// `ws_check(states, n, stats)`: checks the invariants of `n` new states, grid-stride,
+    /// into stats' error bits and first failed invariant: the compact and spill searches'
+    /// check under [`abi::FLAG_DEFER_INV`], once the visited set has dropped the states it
+    /// holds
+    fn check(&self) -> Function {
+        const P: [&str; 3] = ["p_states", "p_n", "p_stats"];
+        let mut b = Body::default();
+        let p = params(&mut b, &P, &[true, false, true]);
+        let [states, n, stats] = [p[0], p[1], p[2]];
+        let zero = b.imm(Class::B64, 0);
+        let err = b.imm(Class::B64, 0);
+        let inv = b.imm(Class::B32, 0);
+        let skip = b.label();
+        skip_idle_warp(&mut b, n, skip);
+        let (i, top, done) = stride_loop(&mut b, n);
+        let a = entry_addr(&mut b, states, i, self.w);
+        let s = load_state(&mut b, a, self.w);
+        let c = b
+            .call(INVARIANTS_FN, Some(Class::B32), s)
+            .expect("a return register");
+        let failed = b.setp(Cmp::Ne, It::U32, c, 0);
+        let e = b.selp(It::U64, ERR_INVARIANT, 0, failed);
+        update(&mut b, Op2::Or, It::U64, err, e);
+        fold_first_failure(&mut b, inv, c);
+        next_index(&mut b, i, top);
+        b.place(done);
+        let (z1, z2) = (b.copy(zero), b.copy(zero));
+        flush(&mut b, stats, [zero, z1, z2, err]);
+        flush_inv(&mut b, stats, inv);
+        b.place(skip);
+        b.push(Inst::Ret);
+        entry("ws_check", &P, b)
     }
 
     /// `ws_fingerprints`: each state's fingerprint, for a host that keeps the visited set

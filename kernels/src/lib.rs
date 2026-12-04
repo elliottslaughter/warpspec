@@ -447,11 +447,24 @@ trait Spec {
     const W: usize;
 }
 
-/// `insert_fp` starting at slot `i`, so each model's `slot_of` picks the start
+/// Whether the launch's error bits at `err_word` say the table is full
 #[inline(always)]
-unsafe fn insert_fp_at(table: *mut u64, cap: u64, fp: u64, mut i: u64) -> u32 {
+unsafe fn table_full(err_word: *mut u64) -> bool {
+    // SAFETY: err_word is stats[3], only ever accessed atomically
+    (unsafe { DeviceAtomicU64::from_ptr(err_word) }.load(AtomicOrdering::Relaxed) & ERR_TABLE_FULL) != 0
+}
+
+/// `insert_fp` starting at slot `i`, so each model's `slot_of` picks the start; it also gives 2
+/// once the launch's error bits at `err_word` say another thread found the table full
+#[inline(always)]
+unsafe fn insert_fp_at(table: *mut u64, cap: u64, fp: u64, mut i: u64, err_word: *mut u64) -> u32 {
     let mut probes = 0u32;
     while probes < MAX_PROBE {
+        // near full every probe walks most of the window, so a thread polls the shared bits
+        // every 256 probes to stop with the rest; short probes never reach the load
+        if (probes & 255) == 255 && unsafe { table_full(err_word) } {
+            return 2;
+        }
         // SAFETY: i < cap and the table holds cap slots, only ever accessed atomically
         let slot = unsafe { DeviceAtomicU64::from_ptr(table.add(i as usize)) };
         let cur = slot.load(AtomicOrdering::Relaxed);
@@ -489,6 +502,7 @@ struct DevSink<P> {
     next: *mut u64,
     next_len: *mut u64,
     next_cap: u64,
+    stats: *mut u64,
     gen_all: u64,
     gen_in: u64,
     added: u64,
@@ -500,17 +514,25 @@ struct DevSink<P> {
 
 impl<P: Spec> DevSink<P> {
     #[inline(always)]
-    fn new(table: *mut u64, cap: u64, next: *mut u64, next_len: *mut u64, next_cap: u64) -> Self {
-        Self { table, cap, next, next_len, next_cap, gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, _p: core::marker::PhantomData }
+    fn new(table: *mut u64, cap: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, stats: *mut u64) -> Self {
+        Self { table, cap, next, next_len, next_cap, stats, gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, _p: core::marker::PhantomData }
     }
 
     #[inline(always)]
     fn emit_state(&mut self, s: &P::St) {
         self.gen_in += 1;
+        // a full table stops the level, and near full each probe walks the whole window
+        if (self.err & ERR_TABLE_FULL) != 0 {
+            return;
+        }
         let fp = P::fingerprint(s);
-        let r = unsafe { insert_fp_at(self.table, self.cap, fp, P::slot_of(fp, self.cap)) };
+        // SAFETY: the table holds cap slots, and stats its five words
+        let r = unsafe { insert_fp_at(self.table, self.cap, fp, P::slot_of(fp, self.cap), self.stats.add(3)) };
         if r == 2 {
             self.err |= ERR_TABLE_FULL;
+            // published now rather than at the flush, so every other warp stops probing
+            // SAFETY: stats[3] is only ever accessed atomically
+            unsafe { DeviceAtomicU64::from_ptr(self.stats.add(3)) }.fetch_or(ERR_TABLE_FULL, AtomicOrdering::Relaxed);
             return;
         }
 
@@ -681,8 +703,12 @@ macro_rules! gen_kernels {
         #[kernel]
         pub unsafe fn $seed(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
             let tid = thread::index_1d().get() as u64;
-            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap, stats);
             if tid < n_cur {
+                // SAFETY: stats holds five words
+                if unsafe { table_full(stats.add(3)) } {
+                    sink.err |= ERR_TABLE_FULL;
+                }
                 // SAFETY: tid < n_cur, the number of states the host wrote to cur
                 let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
                 sink.emit_state(&s);
@@ -698,8 +724,14 @@ macro_rules! gen_kernels {
         #[kernel]
         pub unsafe fn $expand(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
             let tid = thread::index_1d().get() as u64;
-            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap, stats);
             if tid < n_cur {
+                // a full table another thread found: the successors still run, so a deadlock
+                // is never masked, but emit probes no more
+                // SAFETY: stats holds five words
+                if unsafe { table_full(stats.add(3)) } {
+                    sink.err |= ERR_TABLE_FULL;
+                }
                 // SAFETY: tid < n_cur, the number of states the host wrote to cur
                 let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
                 if $m::successors(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
@@ -764,7 +796,7 @@ macro_rules! gen_kernels {
         #[kernel]
         pub unsafe fn $inline(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
             let tid = thread::index_1d().get() as u64;
-            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap, stats);
             if tid < n_cur {
                 // SAFETY: tid < n_cur, the number of states the host wrote to cur
                 let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };

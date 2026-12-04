@@ -658,7 +658,7 @@ mod tests {
     /// A pipeline build that fails with an archive Metal had opened falls back to one
     /// without it, and the library leaves the archive alone from then on
     #[test]
-    fn a_build_the_archive_breaks_falls_back_to_the_plain_pipeline() {
+    fn a_metal_build_the_archive_breaks_falls_back_to_the_plain_pipeline() {
         let gpu = Gpu::new().expect("a Metal device");
         let dir = std::env::temp_dir().join(format!("ws-archive-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

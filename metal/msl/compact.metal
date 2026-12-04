@@ -234,3 +234,28 @@ kernel void ws_cinsert(
         atomic_fetch_add_explicit(lost, c, memory_order_relaxed);
     }
 }
+
+/// Checks the invariants of `n` new states into stats' error bits and first failed invariant:
+/// the compact search's check, under WS_DEFER_INV, once the hot tier and the runs have
+/// dropped the states they hold
+kernel void ws_ccheck(
+    device const ulong* states [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    device atomic_uint* stats [[buffer(2)]],
+    uint tid [[thread_position_in_grid]])
+{
+    uint inv = 0;
+    if (tid < n) {
+        inv = invariants_hold(ws_load(states + ulong(tid) * WS_W));
+    }
+    uint e = simd_or(inv != 0 ? ERR_INVARIANT : 0u);
+    uint m = simd_max(inv == 0 ? 0u : 0xffffffffu - inv);
+    if (simd_is_first()) {
+        if (e != 0) {
+            atomic_fetch_or_explicit(stats + ST_ERR, e, memory_order_relaxed);
+        }
+        if (m != 0) {
+            atomic_fetch_max_explicit(stats + ST_INV, m, memory_order_relaxed);
+        }
+    }
+}

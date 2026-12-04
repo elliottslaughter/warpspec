@@ -182,9 +182,11 @@ struct LiveSink {
             return;
         }
         ulong slot;
-        uint r = ws_insert_at(table, k, fingerprint(t), slot);
+        uint r = ws_insert_at(table, k, fingerprint(t), slot, ctl + R_ERR);
         if (r == 2) {
             err |= ERR_TABLE_FULL;
+            // published now rather than at the flush, so every other SIMD group stops probing
+            atomic_fetch_or_explicit(ctl + R_ERR, ERR_TABLE_FULL, memory_order_relaxed);
             return;
         }
         if (r == 1) {

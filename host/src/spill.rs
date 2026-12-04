@@ -94,7 +94,7 @@ pub(crate) fn search<P: Spec, E: Engine>(eng: &mut E, cfg: &Config, threads: usi
     };
     let inv = if pruned { init_pruned_inv::<P>() } else { 0 };
     let init_faults = Faults { err: if inv != 0 { crate::ERR_INVARIANT } else { 0 }, inv };
-    let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check, table_full: crate::ERR_TABLE_FULL, init_faults };
+    let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check, table_full: crate::ERR_TABLE_FULL, init_faults, orbits: orbits::<P>() };
     let (t, report, paused) = tier::search(eng, &shape, cfg, threads, levels, ck.map(|c| c as &mut dyn Checkpoints))?;
     Ok((totals(&t), report, paused))
 }
@@ -157,12 +157,17 @@ pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, th
     let deadlock = r.deadlock;
     let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);
     // Init's pruned failures, when this is Init's level, are among the handed-over counts
-    let shape = Shape { w: P::W, init: &[], init_generated: 0, check: &check, table_full: crate::ERR_TABLE_FULL, init_faults: Faults::default() };
+    let shape = Shape { w: P::W, init: &[], init_generated: 0, check: &check, table_full: crate::ERR_TABLE_FULL, init_faults: Faults::default(), orbits: orbits::<P>() };
     let (t, report) = tier::resume(eng, &shape, store, ram, threads, h)?;
     Ok((totals(&t), report))
 }
 
 /// Puts `states` packed 2^16 at a time
+/// Whether one fingerprint of `P` stands for several states, under the cfg's SYMMETRY or VIEW
+fn orbits<P: Spec>() -> bool {
+    P::meta().symmetry || P::meta().view
+}
+
 fn put_states<P: Spec>(out: &mut dyn Put, states: &[P::St]) -> Result<()> {
     const PIECE: usize = 1 << 16;
     let mut words = Vec::with_capacity(PIECE.min(states.len()) * P::W);

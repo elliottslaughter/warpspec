@@ -119,9 +119,11 @@ impl Model {
         s
     }
 
-    /// `source`, with the compact set's kernels after the BFS kernels
+    /// `source`, with invariants deferred to `ws_ccheck` and the compact set's kernels after
+    /// the BFS kernels
     pub fn compact_source(&self) -> String {
-        let mut s = self.source();
+        let mut s = String::from("#define WS_DEFER_INV 1\n");
+        s.push_str(&self.source());
         s.push('\n');
         s.push_str(COMPACT_KERNELS);
         s

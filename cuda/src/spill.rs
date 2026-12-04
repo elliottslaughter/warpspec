@@ -13,8 +13,8 @@ use crate::cset;
 use crate::driver::Buffer;
 use crate::eyre::{Result, bail};
 use crate::search::{
-    ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL, ERR_TABLE_FULL,
-    Gpu, Options, R, SearchError, Searched, SpillConfig, Totals, finish, inv_code,
+    Defer, ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL,
+    ERR_TABLE_FULL, Gpu, Options, R, SearchError, Searched, SpillConfig, Totals, finish, inv_code,
 };
 use crate::{Model, ModelMeta, Stop};
 
@@ -60,6 +60,37 @@ impl Cuda<'_> {
     fn clear_table(&mut self) -> Result<()> {
         self.table.zero()?;
         self.fill = 0;
+        Ok(())
+    }
+
+    /// Appends to `out` those of the first `n_cand` candidates the hot tier lacks, with their
+    /// fingerprints
+    fn misses(&mut self, n_cand: u64, out: &mut Misses) -> Result<()> {
+        if n_cand == 0 {
+            return Ok(());
+        }
+        let w = self.meta.words;
+        self.miss_len.zero()?;
+        self.fstats.zero()?;
+        self.gpu.filter(
+            &self.cand,
+            n_cand,
+            &self.miss,
+            &self.miss_len,
+            self.cands,
+            &self.set,
+            self.g.nb,
+            &self.fstats,
+        )?;
+        let n_miss = self.miss_len.download_prefix(1)?[0];
+        self.check(self.fstats.download_prefix(4)?[3])?;
+        self.gpu.fingerprints(&self.miss, n_miss, &self.fps)?;
+        let (at, k) = (out.words.len(), n_miss as usize);
+        out.words.resize(at + k * w, 0);
+        self.miss.download(&mut out.words[at..])?;
+        let at = out.fps.len();
+        out.fps.resize(at + k, 0);
+        self.fps.download(&mut out.fps[at..])?;
         Ok(())
     }
 
@@ -109,6 +140,7 @@ impl Engine for Cuda<'_> {
             self.slots,
             &self.stats,
             None,
+            Defer::Invariants,
         )?;
         let st = self.stats.download_prefix(5)?;
         let n_cand = self.cand_len.download_prefix(1)?[0];
@@ -119,6 +151,11 @@ impl Engine for Cuda<'_> {
             if stale && st[3] & ERR_TABLE_FULL != 0 {
                 // earlier spans' keys took the room, so the span may fit the empty table
                 return self.expand(words, seed, out);
+            }
+            if n == 1 {
+                // a state that cannot run in parts ends the run, and the successors the buffer
+                // kept go to the tier as misses, whose failed invariants outrank the overflow
+                self.misses(n_cand.min(self.cands), out)?;
             }
             return Ok(Expanded::Overflow(Faults {
                 err: st[3] & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT),
@@ -137,34 +174,33 @@ impl Engine for Cuda<'_> {
             },
             reached: Faults::default(),
         };
-        if n_cand > 0 {
-            self.miss_len.zero()?;
-            self.fstats.zero()?;
-            self.gpu.filter(
-                &self.cand,
-                n_cand,
-                &self.miss,
-                &self.miss_len,
-                self.cands,
-                &self.set,
-                self.g.nb,
-                &self.fstats,
-            )?;
-            let n_miss = self.miss_len.download_prefix(1)?[0];
-            self.check(self.fstats.download_prefix(4)?[3])?;
-            self.gpu.fingerprints(&self.miss, n_miss, &self.fps)?;
-            let (at, k) = (out.words.len(), n_miss as usize);
-            out.words.resize(at + k * w, 0);
-            self.miss.download(&mut out.words[at..])?;
-            let at = out.fps.len();
-            out.fps.resize(at + k, 0);
-            self.fps.download(&mut out.fps[at..])?;
-        }
+        self.misses(n_cand, out)?;
 
         if self.fill > self.slots / 2 {
             self.clear_table()?;
         }
         Ok(Expanded::Done(c))
+    }
+
+    fn check_new(&mut self, words: &[u64]) -> Result<Faults> {
+        let w = self.meta.words;
+        let mut faults = Faults::default();
+        for piece in words.chunks(self.frontier as usize * w) {
+            self.cur.upload(piece)?;
+            self.stats.zero()?;
+            self.gpu
+                .check(&self.cur, (piece.len() / w) as u64, &self.stats)?;
+            let st = self.stats.download_prefix(5)?;
+            faults.add(Faults {
+                err: st[3],
+                inv: inv_code(st[4]),
+            });
+        }
+        Ok(faults)
+    }
+
+    fn checks_new(&self) -> bool {
+        true
     }
 
     fn end_level(&mut self) -> Result<()> {
@@ -281,6 +317,7 @@ pub(crate) fn run(
         init_generated: m.init_generated,
         check: &check,
         table_full: ERR_TABLE_FULL,
+        orbits: m.symmetry,
         // what Init's pruned states fail, which no kernel sees, folded into the seed level so
         // they count even when the CONSTRAINT keeps no initial state
         init_faults: {

@@ -175,6 +175,9 @@ impl<P: Spec> Engine for Gpu<P> {
 /// `gen-gpu-bfs --compact <nb> --spill`
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, cfg: &Config, deadlock: bool) -> Result<Value> {
+    if P::meta().symmetry {
+        bail!("--compact under SYMMETRY is not supported by cuda-oxide; use the default direct PTX or NVRTC CUDA backend");
+    }
     let w = P::W;
     let t_setup = Instant::now();
     let ctx = CudaContext::new(0)?;
