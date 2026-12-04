@@ -50,9 +50,7 @@ fn applies(a: &Ast, n: &str) -> bool {
 /// definition name two of `M`'s modules share (a LOCAL one, which the expansion does not keep
 /// apart), one that clashes with the expansion's `__sub_` helpers, a WITH substitution for an
 /// operator constant other than by the operator of the same name, a LAMBDA or an operator's
-/// name, which the expansion cannot substitute where it is applied, and, for a named
-/// instance, a prefix or postfix operator, which is looked up by its symbol rather than
-/// through the instance
+/// name, which the expansion cannot substitute where it is applied
 pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     let m = &inst.module;
     let mut seen: HashMap<&str, String> = HashMap::new();
@@ -65,17 +63,6 @@ pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
         }
         if d.name.starts_with("__sub_") {
             return Err(format!("INSTANCE {m}: {} is a reserved name", d.name));
-        }
-        let symbolic = !d
-            .name
-            .starts_with(|c: char| c.is_alphanumeric() || c == '_');
-        // the expansion calls a named instance's infix operators by their `I!` names; a prefix
-        // or postfix one is still applied by its symbol
-        if !inst.name.is_empty() && symbolic && d.params.len() != 2 {
-            return Err(format!(
-                "INSTANCE {m}: the operator {} cannot be scoped to the instance",
-                d.name
-            ));
         }
         // `x <- x` leaves an applied x naming the instantiating module's operator, which is
         // what TLA+ means by it, and an operator constant substituted by a LAMBDA or an

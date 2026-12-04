@@ -14,6 +14,10 @@
 //!   synonyms; any other symbol keeps SANY's canonical spelling, such as `\cdot` or `|`
 //! - `-e` is [`Ast::Neg`], `~e` is [`Ast::Not`], `e'` is [`Ast::Prime`], `UNCHANGED e` is
 //!   [`Ast::Unchanged`], `SUBSET`, `UNION` and `DOMAIN` are [`Ast::Prefix`]
+//! - [`Ast::Bin`] and [`Ast::Neg`] are TLA+'s and the standard modules' operators; applying a
+//!   symbol the module binds itself (a definition, a constant, an operator parameter or a LET
+//!   definition, here or in a module enclosing it) is [`Ast::Apply`] of the symbol, as
+//!   [`resolve_symbols`] describes, and a postfix operator is always [`Ast::Apply`]
 //! - temporal forms are [`Ast::Temporal`]: `[]` and `<>` with one operand, `~>` with two,
 //!   `ENABLED` with one, `WF` and `SF` with the subscript then the action, `<<>>_` with the
 //!   action then the subscript, and `\AA` and `\EE` with one [`Ast::Lambda`] binding their
@@ -35,6 +39,7 @@
 
 mod from_ast;
 mod instance;
+mod symbols;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -44,6 +49,7 @@ use crate::diag::{Diagnostic, Range};
 
 pub use from_ast::spelling;
 pub use instance::{Expanded, constant_arity, expand, operator_substitute};
+pub use symbols::{resolve_def_symbols, resolve_symbols};
 
 /// The set an unbounded `CHOOSE x : P`, `\A x : P` or `\E x : P` ranges over; no TLA+ name
 /// holds a `$`, so a spec cannot define it

@@ -1,6 +1,6 @@
 //! Lowering a parsed module, one syntax node at a time (see [`super`] for the rules)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
@@ -12,7 +12,7 @@ use crate::ops;
 
 use super::{
     Assume, Ast, Bound, DECIMAL, Decl, Def, FUNCTION_APP, FUNCTION_ARG, Instance, Module, PathEl,
-    THEOREM_STATEMENT, UNBOUNDED, children, map_children,
+    THEOREM_STATEMENT, UNBOUNDED, children, map_children, resolve_def_symbols, resolve_symbols,
 };
 
 type R<T> = Result<T, Diagnostic>;
@@ -73,9 +73,21 @@ fn bound_names(a: &Ast, out: &mut BTreeSet<String>) {
 
 /// Lowers `module` and its inner modules
 pub fn module(module: &ast::Module) -> R<Module> {
+    lower_in(module, HashSet::new())
+}
+
+/// The names a module declares or defines, which its operator symbols' applications call
+fn scope(outer: &HashSet<String>, m: &Module) -> HashSet<String> {
+    let own = m.defs.iter().map(|d| &d.name).chain(&m.constants);
+    outer.iter().chain(own).cloned().collect()
+}
+
+/// Lowers `module`, nested in modules that declare or define `outer`
+fn lower_in(module: &ast::Module, outer: HashSet<String>) -> R<Module> {
     let mut lowerer = Lowerer {
         module: module.name.name.to_string(),
         hoisted: Vec::new(),
+        outer,
     };
     let mut out = Module {
         name: module.name.name.to_string(),
@@ -122,6 +134,21 @@ pub fn module(module: &ast::Module) -> R<Module> {
             None => out.instances.push(inst),
         }
     }
+    // an application of a symbol the module binds calls it, which SANY lets the module do only
+    // where no standard module's operator of that symbol is in scope
+    let scope = scope(&lowerer.outer, &out);
+    let user = |n: &str| scope.contains(n);
+    out.defs = out
+        .defs
+        .iter()
+        .map(|d| Rc::new(resolve_def_symbols(d, &user)))
+        .collect();
+    for a in &mut out.assumes {
+        a.expr = resolve_symbols(&a.expr, &user);
+    }
+    for (_, e) in out.instances.iter_mut().flat_map(|i| &mut i.subs) {
+        *e = resolve_symbols(e, &user);
+    }
     Ok(out)
 }
 
@@ -130,6 +157,8 @@ struct Lowerer {
     module: String,
     /// The instances of LET expressions, brought to module level, with where each is
     hoisted: Vec<(Instance, Range)>,
+    /// The names the modules enclosing it declare or define
+    outer: HashSet<String>,
 }
 
 impl Lowerer {
@@ -221,7 +250,8 @@ impl Lowerer {
                     }));
                 }
             }
-            Unit::Module(inner) => out.inner.push(module(inner)?),
+            // a nested module sees what the enclosing one declares and defines before it
+            Unit::Module(inner) => out.inner.push(lower_in(inner, scope(&self.outer, out))?),
             Unit::UseOrHide(_) | Unit::Separator => {}
         }
         Ok(())
@@ -255,7 +285,7 @@ impl Lowerer {
         match &def.kind {
             DefKind::Op { params, body } => Ok(vec![Rc::new(Def {
                 name: def_name,
-                params: params.iter().map(|p| p.name.name.to_string()).collect(),
+                params: params.iter().map(|p| name(&p.name.name)).collect(),
                 op_arity: params.iter().map(|p| p.arity).collect(),
                 body: self.expr(body)?,
             })]),

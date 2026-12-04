@@ -53,6 +53,10 @@ fn bin(op: &'static str, l: Ast, r: Ast) -> Ast {
     Ast::Bin(op, Box::new(l), Box::new(r))
 }
 
+fn names_of(x: &lower::Expanded) -> Vec<&str> {
+    x.defs.iter().map(|d| d.name.as_str()).collect()
+}
+
 fn bound(n: &str, set: Ast) -> Bound {
     Bound {
         names: vec![n.to_owned()],
@@ -436,6 +440,64 @@ Qualified == I!Op /\ I!J!Op(1) /\ P(1)!Op(2) /\ D!2 /\ T!:
             id("D!2"),
             id("T!:"),
         ])
+    );
+}
+
+/// `a + b` and `-a` are TLA+'s and the standard modules' operators; applying a symbol the
+/// module binds (a definition or constant, here or in an enclosing module, an operator
+/// parameter or a LET definition) calls it
+#[test]
+fn bound_operator_symbols_are_calls() {
+    let m = lower_src(
+        r#"---- MODULE Binds ----
+CONSTANT _ ** _
+a (+) b == a ** b
+Std == 1 + -2
+Own == 1 (+) 2
+Param(-. _, _ \leq _) == -(1 \leq 2)
+Let == LET a \prec b == a < b IN 1 \prec 2 /\ 1 < 2
+Arg == Param(LAMBDA a : a, **)
+---- MODULE Inner ----
+In == 1 (+) -1
+====
+===="#,
+    );
+    let neg = |x: Ast| Ast::Neg(Box::new(x));
+    assert_eq!(*body(&m, "Std"), bin("+", num(1), neg(num(2))));
+    assert_eq!(*body(&m, "Own"), apply("\\oplus", vec![num(1), num(2)]));
+    assert_eq!(*body(&m, "\\oplus"), apply("**", vec![id("a"), id("b")]));
+    // a parameter takes the symbol's one spelling, as its applications do
+    let p = def(&m, "Param");
+    assert_eq!(p.params, ["-.", "<="]);
+    assert_eq!(p.body, apply("-.", vec![apply("<=", vec![num(1), num(2)])]));
+    let Ast::Let(defs, inner) = body(&m, "Let") else {
+        panic!("a LET");
+    };
+    assert_eq!(defs[0].body, bin("<", id("a"), id("b")));
+    assert_eq!(
+        **inner,
+        Ast::And(vec![
+            apply("\\prec", vec![num(1), num(2)]),
+            bin("<", num(1), num(2))
+        ])
+    );
+    // a symbol passed as an argument is a LAMBDA, which calls it too
+    assert_eq!(
+        *body(&m, "Arg"),
+        apply(
+            "Param",
+            vec![
+                Ast::Lambda(vec!["a".into()], Box::new(id("a"))),
+                Ast::Lambda(
+                    vec!["$l".into(), "$r".into()],
+                    Box::new(apply("**", vec![id("$l"), id("$r")]))
+                ),
+            ]
+        )
+    );
+    assert_eq!(
+        *body(&m.inner[0], "In"),
+        apply("\\oplus", vec![num(1), neg(num(1))])
     );
 }
 
@@ -832,13 +894,19 @@ Shadow(F) == F
     let x = lower::expand(&with(id("F")), std::slice::from_ref(&ops)).unwrap();
     assert_eq!(x.defs[1].name, "I!Read");
     assert_eq!(x.defs[1].body, apply("F", vec![num(1)]));
-    // an infix operator constant is applied by its symbol, so it cannot become `I!__sub_++`
-    let infix = lower_src(
-        r#"---- MODULE Infix ----
-CONSTANT _ ++ _
+    // an infix, prefix or postfix operator constant substituted by an operator becomes
+    // `I!__sub_op` too, which the applications of its symbol call
+    let symbols = lower_src(
+        r#"---- MODULE Symbols ----
+CONSTANT _ ++ _, -. _, _ ^#
 Read == 1 ++ 2
+Minus == -3
+Post == 4^#
 ===="#,
     );
+    assert_eq!(symbols.constant_arity.get("++"), Some(&2));
+    assert_eq!(symbols.constant_arity.get("-."), Some(&1));
+    assert_eq!(symbols.constant_arity.get("^#"), Some(&1));
     let sub = |module: &str, x: &str| Instance {
         name: "I".into(),
         params: vec![],
@@ -847,9 +915,50 @@ Read == 1 ++ 2
         local: false,
         bound: vec![],
     };
+    let x = lower::expand(&sub("Symbols", "++"), std::slice::from_ref(&symbols)).unwrap();
+    assert_eq!(x.defs[0].name, "I!__sub_++");
+    assert_eq!(x.defs[0].params, ["++!1", "++!2"]);
+    assert_eq!(x.defs[0].body, apply("G", vec![id("++!1"), id("++!2")]));
+    assert_eq!(x.defs[1].body, apply("I!__sub_++", vec![num(1), num(2)]));
+    // `WITH -. <- LAMBDA` and `WITH ^# <- *`, whose symbol lowers to a LAMBDA
+    let symbol_subs = Instance {
+        subs: vec![
+            (
+                "-.".into(),
+                Ast::Lambda(vec!["a".into()], Box::new(bin("-", num(50), id("a")))),
+            ),
+            (
+                "^#".into(),
+                Ast::Lambda(
+                    vec!["$l".into(), "$r".into()],
+                    Box::new(bin("*", id("$l"), id("$r"))),
+                ),
+            ),
+        ],
+        ..sub("Symbols", "++")
+    };
+    // `^#` takes one argument, so a two-argument LAMBDA is no substitute for it
     assert_eq!(
-        lower::expand(&sub("Infix", "++"), std::slice::from_ref(&infix)).unwrap_err(),
-        "INSTANCE Infix: WITH substitutes ++, which Read uses as an operator"
+        lower::expand(&symbol_subs, std::slice::from_ref(&symbols)).unwrap_err(),
+        "INSTANCE Symbols: WITH substitutes ^#, which Post uses as an operator"
+    );
+    let symbol_subs = Instance {
+        subs: symbol_subs.subs[..1].to_vec(),
+        ..symbol_subs
+    };
+    let x = lower::expand(&symbol_subs, std::slice::from_ref(&symbols)).unwrap();
+    assert_eq!(x.defs[0].name, "I!__sub_-.");
+    assert_eq!(x.defs[0].params, ["a"]);
+    assert_eq!(x.defs[2].name, "I!Minus");
+    assert_eq!(x.defs[2].body, apply("I!__sub_-.", vec![num(3)]));
+    // a substitute that is no operator cannot be applied
+    let by_number = Instance {
+        subs: vec![("++".into(), num(3))],
+        ..sub("Symbols", "++")
+    };
+    assert_eq!(
+        lower::expand(&by_number, std::slice::from_ref(&symbols)).unwrap_err(),
+        "INSTANCE Symbols: WITH substitutes ++, which Read uses as an operator"
     );
     let passed = lower_src(
         r#"---- MODULE Passed ----
@@ -880,13 +989,61 @@ Read == 1 (+) 2
     let x = lower::expand(&named, std::slice::from_ref(&defines)).unwrap();
     assert_eq!(x.defs[0].name, "I!\\oplus");
     assert_eq!(x.defs[1].body, apply("I!\\oplus", vec![num(1), num(2)]));
-    // a bare one keeps the symbol, which names the same definition
+    // a bare one keeps the symbol's name, which names the same definition
     let bare = Instance {
         name: String::new(),
-        ..named
+        ..named.clone()
     };
     let x = lower::expand(&bare, std::slice::from_ref(&defines)).unwrap();
-    assert_eq!(x.defs[1].body, bin("\\oplus", num(1), num(2)));
+    assert_eq!(x.defs[1].body, apply("\\oplus", vec![num(1), num(2)]));
+    // so do a prefix `-.` and a postfix operator M defines: `-a` and `a^+` call `I!-.` and
+    // `I!^+`, and only where M defines them
+    let prefix = lower_src(
+        r#"---- MODULE Prefix ----
+-. a == 10 - a
+a ^+ == a * 2
+Read == -1 + 2^+
+===="#,
+    );
+    let no_prefix = lower_src("---- MODULE NoPrefix ----\nRead == -1\n====");
+    let x = lower::expand(
+        &Instance {
+            module: "Prefix".into(),
+            ..named.clone()
+        },
+        std::slice::from_ref(&prefix),
+    )
+    .unwrap();
+    assert_eq!(names_of(&x), ["I!-.", "I!^+", "I!Read"]);
+    assert_eq!(
+        x.defs[2].body,
+        bin(
+            "+",
+            apply("I!-.", vec![num(1)]),
+            apply("I!^+", vec![num(2)])
+        )
+    );
+    let x = lower::expand(
+        &Instance {
+            module: "NoPrefix".into(),
+            ..named.clone()
+        },
+        std::slice::from_ref(&no_prefix),
+    )
+    .unwrap();
+    assert_eq!(x.defs[0].body, Ast::Neg(Box::new(num(1))));
+    let x = lower::expand(
+        &Instance {
+            module: "Prefix".into(),
+            ..bare
+        },
+        std::slice::from_ref(&prefix),
+    )
+    .unwrap();
+    assert_eq!(
+        x.defs[2].body,
+        bin("+", apply("-.", vec![num(1)]), apply("^+", vec![num(2)]))
+    );
     // a LET instance whose implicit substitution would take a name bound around it
     let consts = lower_src("---- MODULE M ----\nCONSTANT C\nD == C\n====");
     let outer = lower_src(
