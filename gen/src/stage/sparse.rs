@@ -1030,8 +1030,51 @@ impl Gen<'_> {
             }
             return Ok(V::Sparse(t.clone(), n.clone(), ks[..cap].to_vec()));
         }
+        // a union of another member type, such as `msgs \cup {[to |-> t]}` whose record
+        // takes values the variable's type does not list: its operands are rekeyed into `t`
+        // and built again, so the variable's own slots keep their keys, and the union's
+        // rekeying and build go unused. A member `t` cannot hold still stops the run as it
+        // would, as do more than `cap` members
+        if let V::Sparse(t2, n, _) = v
+            && t2 != t
+            && self.sp_parts.borrow().contains_key(n)
+        {
+            let items = self.sp_part_items(cx, v, t)?;
+            return self.sp_build(cx, t, items, cap, kind);
+        }
+        // a set of another member type with more slots than `cap`, such as a union built
+        // wider than the variable it is stored into: its members are its first `count`
+        // slots, so once the count fits only the first `cap` are rekeyed. A member `t`
+        // cannot hold still stops the run as it would, as do more than `cap` members
+        if let V::Sparse(t2, n, ks) = v
+            && ks.len() > cap
+        {
+            if lit(n).is_none_or(|c| c as usize > cap) {
+                self.check(cx, format!("{n} <= {cap}"), kind);
+            }
+            let head = V::Sparse(t2.clone(), n.clone(), ks[..cap].to_vec());
+            let items = self.sp_items(cx, &head, t)?;
+            return self.sp_build(cx, t, items, cap, kind);
+        }
         let items = self.sp_items(cx, v, t)?;
         self.sp_build(cx, t, items, cap, kind)
+    }
+
+    /// `sp_items` of `v` in type `t`, through the operands of a union of another member type,
+    /// and of any such union among them
+    fn sp_part_items(&self, cx: &mut Cx, v: &V, t: &Rc<Ty>) -> R<Vec<(String, V)>> {
+        let parts = match v {
+            V::Sparse(t2, n, _) if t2 != t => self.sp_parts.borrow().get(n).cloned(),
+            _ => None,
+        };
+        let Some(parts) = parts else {
+            return self.sp_items(cx, v, t);
+        };
+        let mut items = Vec::new();
+        for p in &parts {
+            items.extend(self.sp_part_items(cx, p, t)?);
+        }
+        Ok(items)
     }
 
     /// How many members `v` may hold, as a sparse operand
@@ -1079,7 +1122,13 @@ impl Gen<'_> {
                     return Ok(V::C(CV::Set(vec![])));
                 }
                 let cap = items.len().min(MAX_ITEMS);
-                self.sp_build(cx, &t, items, cap, sp_overflow())
+                let u = self.sp_build(cx, &t, items, cap, sp_overflow())?;
+                if let V::Sparse(_, n, _) = &u
+                    && lit(n).is_none()
+                {
+                    self.sp_parts.borrow_mut().insert(n.clone(), vec![a, b]);
+                }
+                Ok(u)
             }
             "\\cap" if !matches!(a, V::Sparse(..)) => self.sp_set_op(cx, op, b, a),
             _ if matches!(a, V::Sparse(..)) => {
