@@ -5,23 +5,49 @@
 //! successors therefore come back grouped by parent in the run's order and in Next's order
 //! within a parent, the order the CPU runner expands a level in
 
+use std::fmt;
+
 use crate::search::{Expansion, PrunedKid, States};
 
 /// The slot a count pass writes for a state none of whose builds overflows
 pub const NO_SLOT: u32 = u32::MAX;
 
-/// What the count pass found for each state of a run
+/// Where a count pass's counts of kept successors and failed pruned ones stop, so a state with
+/// more than fit in a u32 never wraps to a smaller count the emit pass would write past
+pub const SATURATED: u32 = u32::MAX;
+
+/// What the count pass found for each state of a run, with no count saturated
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counted {
     /// Kept successors, each copy counted
-    pub kids: Vec<u32>,
+    kids: Vec<u32>,
     /// What `successors` returns, 0 for a deadlock
-    pub generated: Vec<u32>,
+    generated: Vec<u32>,
     /// The first slot whose build overflows, or [`NO_SLOT`]
-    pub over: Vec<u32>,
+    over: Vec<u32>,
     /// Pruned successors failing an invariant, one per build
-    pub pruned: Vec<u32>,
+    pruned: Vec<u32>,
 }
+
+/// A state of the run whose kept successors or failed pruned ones reached [`SATURATED`], more
+/// than an expansion lays out
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saturated {
+    /// The state, by index into the run
+    pub state: usize,
+}
+
+impl fmt::Display for Saturated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "state {} of a trace expansion has {SATURATED} or more successors to lay out, more than a trace expansion holds",
+            self.state
+        )
+    }
+}
+
+impl std::error::Error for Saturated {}
 
 /// Where the emit pass writes each state's output, for the run's first `done` states
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +74,34 @@ pub struct Emitted {
 }
 
 impl Counted {
+    /// The counts the count pass wrote, one per state of the run in each vector, refused when
+    /// a state's kept successors or failed pruned ones saturated
+    pub fn new(
+        kids: Vec<u32>,
+        generated: Vec<u32>,
+        over: Vec<u32>,
+        pruned: Vec<u32>,
+    ) -> Result<Self, Saturated> {
+        let n = kids.len();
+        assert!(
+            generated.len() == n && over.len() == n && pruned.len() == n,
+            "a count pass writes each count for every state"
+        );
+        if let Some(state) = kids
+            .iter()
+            .zip(&pruned)
+            .position(|(&k, &p)| k == SATURATED || p == SATURATED)
+        {
+            return Err(Saturated { state });
+        }
+        Ok(Self {
+            kids,
+            generated,
+            over,
+            pruned,
+        })
+    }
+
     /// The offsets of the longest prefix of the run whose successors and pruned records fit
     /// in `budget` bytes, at `kid_bytes` a successor and `pruned_bytes` a pruned record, and
     /// at least its first state
@@ -127,6 +181,26 @@ impl Counted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A state whose kept successors or failed pruned ones reached the saturated count is
+    /// refused before the host lays anything out, wherever it is in the run
+    #[test]
+    fn refuses_a_saturated_count() {
+        let ok = Counted::new(
+            vec![2, u32::MAX - 1],
+            vec![2, 9],
+            vec![NO_SLOT; 2],
+            vec![0, 1],
+        );
+        assert_eq!(
+            ok.map(|c| c.offsets(8, 8, 1 << 40).total_kids),
+            Ok(u32::MAX as usize + 1)
+        );
+        let kids = Counted::new(vec![1, SATURATED], vec![1, 1], vec![NO_SLOT; 2], vec![0, 0]);
+        assert_eq!(kids, Err(Saturated { state: 1 }));
+        let pruned = Counted::new(vec![0, 0], vec![1, 1], vec![NO_SLOT; 2], vec![SATURATED, 0]);
+        assert_eq!(pruned, Err(Saturated { state: 0 }));
+    }
 
     #[test]
     fn lays_out_a_prefix_and_groups_by_parent() {

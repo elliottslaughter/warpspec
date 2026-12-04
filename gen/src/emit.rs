@@ -6,7 +6,7 @@
 //! and `fingerprint`. Constants are baked in, so `Params` is empty, and Init is a table
 
 use crate::cv::{CV, Sym, Univ};
-use crate::stage::{Kind, V};
+use crate::stage::{Kind, SparseHelpers, V};
 use crate::text;
 use crate::ty::{Lay, Pos, Ty};
 use crate::{InitFail, InitStop, Model, Pruned, Report, Slot};
@@ -204,14 +204,14 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     }
     roots.extend(sl.writes.iter().map(|w| w.3.as_str()));
     // the result is (branch count << 2) | outcome; the count is how many times TLC
-    // generates this successor
-    let k = crate::stage::mult_expr(&sl.cx.mult).expect("branch count is an integer");
+    // generates this successor, 0 for one past MULT_MAX
+    let k = crate::stage::Mult::of(&sl.cx.mult).expect("branch count is an integer");
     let kc = if sl.cx.mult.is_empty() {
         "1".to_string()
     } else {
         "k".to_string()
     };
-    roots.push(&k);
+    roots.extend(k.roots().iter().map(|s| s.as_str()));
     // a model that runs TLC's runtime operators builds every slot, so the slot checks its own
     // guards, after the effects TLC evaluates before them
     let rt = m.rt.is_some();
@@ -302,7 +302,7 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         return o;
     }
     if !sl.cx.mult.is_empty() && !fault {
-        writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
+        o.push_str(&k.define(&format!("{ind}    ")));
     }
     // TLC's errors building the successor come before any pruning; then its CONSTRAINT, the
     // bounds and the conjuncts left over, an error evaluating which stops the run; then its
@@ -543,6 +543,22 @@ fn pruned_fn(k: usize, sl: &Slot, p: &Pruned) -> String {
     o
 }
 
+/// What `successors` does with the result `r` of building slot `k` into `t`, at indent `ind`:
+/// one emit site, where a successor TLC generates j times emits j times. A count past
+/// `MULT_MAX`, which `build` packs as 0, emits one copy, enough to check its invariants, and
+/// stops the run as an overflow rather than miscounting it. `pruned`, the call checking a
+/// pruned successor, runs once per copy, as TLC checks and reports each
+fn copies(ind: &str, t: &str, pruned: Option<&str>) -> String {
+    let pruned = pruned.map_or(String::new(), |call| {
+        format!(
+            "{ind}    if S::PRUNED && c == CONSTRAINED {{\n{ind}        let code = {call};\n{ind}        let mut j = if wide {{ 1 }} else {{ r >> 2 }};\n{ind}        while code != 0 && j > 0 {{\n{ind}            j -= 1;\n{ind}            sink.pruned(code);\n{ind}        }}\n{ind}    }}\n"
+        )
+    });
+    format!(
+        "let c = r & 3;\n{ind}if c != DISABLED {{\n{ind}    let wide = r >> 2 == 0;\n{ind}    let mut j = if wide {{ 1 }} else {{ r >> 2 }};\n{ind}    // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0\n{ind}    n = if n > 0xffff_ffffu32 - j {{ 0xffff_ffffu32 }} else {{ n + j }};\n{ind}    while j > 0 {{\n{ind}        j -= 1;\n{ind}        sink.generated();\n{ind}        if c == BUILT {{\n{ind}            sink.emit({t});\n{ind}        }} else if c == OVERFLOW {{\n{ind}            sink.overflow();\n{ind}        }}\n{ind}    }}\n{ind}    if wide {{\n{ind}        sink.overflow();\n{ind}    }}\n{pruned}{ind}}}"
+    )
+}
+
 /// `successors`: the enabled-mask loop with one emit site
 const SUCCESSORS: &str = r#"/// Every successor of `s`, one per enabled slot, all emitted from one call site;
 /// returns how many were generated (0 is a deadlock)
@@ -558,30 +574,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             b &= b - 1;
             let mut t = *s;
             let r = build(s, &mut t, k);
-            let c = r & 3;
-            if c != DISABLED {
-                // one emit site; a slot whose fork TLC counts j times emits j times
-                let mut j = r >> 2;
-                while j > 0 {
-                    j -= 1;
-                    n += 1;
-                    sink.generated();
-                    if c == BUILT {
-                        sink.emit(&t);
-                    } else if c == OVERFLOW {
-                        sink.overflow();
-                    }
-                }
-                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                    let code = pruned(s, k, &[]);
-                    // once per generated copy, as TLC checks and reports each
-                    let mut j = r >> 2;
-                    while code != 0 && j > 0 {
-                        j -= 1;
-                        sink.pruned(code);
-                    }
-                }
-            }
+            @COPIES@
         }
         w += 1;
     }
@@ -609,30 +602,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                 let from = it;
                 let mut t = *s;
                 let r = build(s, &mut t, k, &mut it);
-                let c = r & 3;
-                if c != DISABLED {
-                    // one emit site; a slot whose fork TLC counts j times emits j times
-                    let mut j = r >> 2;
-                    while j > 0 {
-                        j -= 1;
-                        n += 1;
-                        sink.generated();
-                        if c == BUILT {
-                            sink.emit(&t);
-                        } else if c == OVERFLOW {
-                            sink.overflow();
-                        }
-                    }
-                    if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                        let code = pruned(s, k, &from);
-                        // once per generated copy, as TLC checks and reports each
-                        let mut j = r >> 2;
-                        while code != 0 && j > 0 {
-                            j -= 1;
-                            sink.pruned(code);
-                        }
-                    }
-                }
+                @COPIES_FROM@
                 if cursor_done(&it) {
                     break;
                 }
@@ -647,7 +617,9 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
 
 /// `successors` for a model that runs TLC's runtime operators: every slot is built in order,
 /// each checking its own guards, so the effects TLC evaluates before a false guard still
-/// happen, once per state however many slots share them
+/// happen, once per state however many slots share them. `pruned` recomputes a slot's values
+/// in the same expansion, where the runtime already did each of their effects once and
+/// repeats none
 const SUCCESSORS_RT: &str = r#"/// Every successor of `s`, from every slot in order, all emitted from one call site;
 /// returns how many were generated (0 is a deadlock)
 #[inline(always)]
@@ -658,32 +630,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
     while k < SLOTS as u32 {
         let mut t = *s;
         let r = build(s, &mut t, k);
-        let c = r & 3;
-        if c != DISABLED {
-            // one emit site; a slot whose fork TLC counts j times emits j times
-            let mut j = r >> 2;
-            while j > 0 {
-                j -= 1;
-                n += 1;
-                sink.generated();
-                if c == BUILT {
-                    sink.emit(&t);
-                } else if c == OVERFLOW {
-                    sink.overflow();
-                }
-            }
-            // `pruned` recomputes the slot's values in the same expansion, where the
-            // runtime already did each of their effects once and repeats none
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                let code = pruned(s, k, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
-                while code != 0 && j > 0 {
-                    j -= 1;
-                    sink.pruned(code);
-                }
-            }
-        }
+        @COPIES@
         k += 1;
     }
     n
@@ -705,31 +652,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let from = it;
             let mut t = *s;
             let r = build(s, &mut t, k, &mut it);
-            let c = r & 3;
-            if c != DISABLED {
-                // one emit site; a slot whose fork TLC counts j times emits j times
-                let mut j = r >> 2;
-                while j > 0 {
-                    j -= 1;
-                    n += 1;
-                    sink.generated();
-                    if c == BUILT {
-                        sink.emit(&t);
-                    } else if c == OVERFLOW {
-                        sink.overflow();
-                    }
-                }
-                // as in `SUCCESSORS_RT`, the recomputed values repeat no effect
-                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                    let code = pruned(s, k, &from);
-                    // once per generated copy, as TLC checks and reports each
-                    let mut j = r >> 2;
-                    while code != 0 && j > 0 {
-                        j -= 1;
-                        sink.pruned(code);
-                    }
-                }
-            }
+            @COPIES_FROM@
             if cursor_done(&it) {
                 break;
             }
@@ -1035,12 +958,19 @@ pub const FAULT_ASSERT: u32 = 3;
         }
     }
 
-    o.push_str(match (m.rt.is_some(), families) {
-        (false, false) => SUCCESSORS,
-        (false, true) => SUCCESSORS_FAMILY,
-        (true, false) => SUCCESSORS_RT,
-        (true, true) => SUCCESSORS_RT_FAMILY,
-    });
+    let (succ, ind, call) = match (m.rt.is_some(), families) {
+        (false, false) => (SUCCESSORS, 12, "pruned(s, k, &[])"),
+        (false, true) => (SUCCESSORS_FAMILY, 16, "pruned(s, k, &from)"),
+        (true, false) => (SUCCESSORS_RT, 8, "pruned(s, k, &[])"),
+        (true, true) => (SUCCESSORS_RT_FAMILY, 12, "pruned(s, k, &from)"),
+    };
+    let block = copies(&" ".repeat(ind), "&t", Some(call));
+    let key = if families {
+        "@COPIES_FROM@"
+    } else {
+        "@COPIES@"
+    };
+    o.push_str(&text::fill(succ, &[(key, &block)]));
 
     // inline ablation
     writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{").unwrap();
@@ -1053,15 +983,7 @@ pub const FAULT_ASSERT: u32 = 3;
     for k in (0..n).filter(|_| m.rt.is_none()) {
         // a slot with nothing to check when pruned needs no call, as `pruned` returns 0 for it
         let checked = m.slots[k].pruned.is_some();
-        let pruned_call = |k: usize, it: &str| {
-            if checked {
-                format!(
-                    "            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {{\n                let code = pruned_{k}(s, {it});\n                // once per generated copy, as TLC checks and reports each\n                let mut j = r >> 2;\n                while code != 0 && j > 0 {{\n                    j -= 1;\n                    sink.pruned(code);\n                }}\n            }}\n"
-                )
-            } else {
-                String::new()
-            }
-        };
+        let pruned_call = |it: &str| checked.then(|| format!("pruned_{k}(s, {it})"));
         if !m.slots[k].cx.family.is_empty() {
             let from = if checked {
                 "        let from = *it;\n"
@@ -1069,11 +991,18 @@ pub const FAULT_ASSERT: u32 = 3;
                 ""
             };
             writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n{from}        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ", Body::Build)).unwrap();
-            writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}", pruned_call(k, "&from")).unwrap();
+            let call = pruned_call("&from");
+            writeln!(o, "        {}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}", copies("        ", "t", call.as_deref())).unwrap();
             continue;
         }
         writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ", Body::Build)).unwrap();
-        writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n    }}", pruned_call(k, "&[]")).unwrap();
+        let call = pruned_call("&[]");
+        writeln!(
+            o,
+            "        {}\n    }}",
+            copies("        ", "t", call.as_deref())
+        )
+        .unwrap();
     }
     if m.rt.is_none() {
         writeln!(o, "    n\n}}\n").unwrap();
@@ -1334,39 +1263,26 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
 "#,
     );
     live(&mut o, &m.live);
-    let helpers = sparse_helpers(&o);
-    o.push_str(&helpers);
+    o.push_str(&sparse_helpers(&m.sparse));
     o
 }
 
-/// The sparse-set helpers the model's code `o` calls, one copy per size: `sp_build_K_L` for
-/// each `K` slots built from `L` candidates, `sp_keep_K` for each `K`. They are spelled out
-/// per size rather than over const generics, which the MSL lowering (warpspec-lir) lacks
-fn sparse_helpers(o: &str) -> String {
-    // the digits and underscores of each call's suffix, such as "16_20" in sp_build_16_20(
-    let sizes = |prefix: &str| -> BTreeSet<String> {
-        o.match_indices(prefix)
-            .filter_map(|(i, _)| {
-                let rest = &o[i + prefix.len()..];
-                let end = rest.find(|c: char| !c.is_ascii_digit() && c != '_')?;
-                (end > 0 && rest[end..].starts_with('(')).then(|| rest[..end].to_string())
-            })
-            .collect()
-    };
+/// The sparse-set helpers `h` records the model's code calling, one copy per size:
+/// `sp_build_K_L` for each `K` slots built from `L` candidates, `sp_keep_K` for each `K`.
+/// They are spelled out per size rather than over const generics, which the MSL lowering
+/// (warpspec-lir) lacks
+fn sparse_helpers(h: &SparseHelpers) -> String {
     let mut out = String::new();
-    for kl in sizes("sp_build_") {
-        let Some((k, l)) = kl.split_once('_') else {
-            continue;
-        };
+    for &(k, l) in &h.build {
         out.push_str(
             &SP_BUILD
-                .replace("SP_KL", &kl)
-                .replace("SP_K", k)
-                .replace("SP_L", l),
+                .replace("SP_KL", &format!("{k}_{l}"))
+                .replace("SP_K", &k.to_string())
+                .replace("SP_L", &l.to_string()),
         );
     }
-    for k in sizes("sp_keep_") {
-        out.push_str(&SP_KEEP.replace("SP_K", &k));
+    for &k in &h.keep {
+        out.push_str(&SP_KEEP.replace("SP_K", &k.to_string()));
     }
     out
 }
@@ -2395,30 +2311,35 @@ fn trace_module(m: &Model, families: bool) -> String {
         .unwrap();
     }
     // the body run on each enabled slot `k`, running the statement `call` when the slot's
-    // result is `code`
-    let slot_body = |code: &str, call: &str| {
+    // result `r` meets `cond`
+    let slot_body = |cond: &str, call: &str| {
         if families {
             format!(
-                "let mut it = [0u64; super::FAM];\n                loop {{\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::{code} && r >> 2 > 0 {{\n                        {call}\n                    }}\n                    if super::cursor_done(&it) {{\n                        break;\n                    }}\n                }}"
+                "let mut it = [0u64; super::FAM];\n                loop {{\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if {cond} {{\n                        {call}\n                    }}\n                    if super::cursor_done(&it) {{\n                        break;\n                    }}\n                }}"
             )
         } else {
             format!(
-                "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::{code} && r >> 2 > 0 {{\n                    {call}\n                }}"
+                "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if {cond} {{\n                    {call}\n                }}"
             )
         }
     };
     let pruned_build = if families {
-        "let mut it = [0u64; super::FAM];\n                loop {\n                    let from = it;\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &from) } else { 0 };\n                    if code != 0 {\n                        f(k, code, &from);\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }"
+        "let mut it = [0u64; super::FAM];\n                loop {\n                    let from = it;\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    let code = if r & 3 == super::CONSTRAINED { super::pruned(s, k, &from) } else { 0 };\n                    if code != 0 {\n                        f(k, code, &from);\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }"
     } else {
-        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &[]) } else { 0 };\n                if code != 0 {\n                    f(k, code, &[]);\n                }"
+        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                let code = if r & 3 == super::CONSTRAINED { super::pruned(s, k, &[]) } else { 0 };\n                if code != 0 {\n                    f(k, code, &[]);\n                }"
     };
-    // once per copy, as `successors` emits them, so each copy keeps the slot that built it
-    let build = slot_body("BUILT", "for _ in 0..r >> 2 { f(k, &t); }");
-    // the fault of the copy that overflowed, from the cursor `build` started at
+    // once per copy, as `successors` emits them, so each copy keeps the slot that built it;
+    // a count past MULT_MAX, packed as 0, emits one
+    let build = slot_body(
+        "r & 3 == super::BUILT",
+        "for _ in 0..(r >> 2).max(1) { f(k, &t); }",
+    );
+    // the fault of the copy that overflowed, from the cursor `build` started at; a count
+    // past MULT_MAX, packed as 0, overflows too, though no check of the slot's fails
     let overflow = if families {
-        "let mut it = [0u64; super::FAM];\n                loop {\n                    let from = it;\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::OVERFLOW && r >> 2 > 0 {\n                        let mut at = from;\n                        let mut t = *s;\n                        f(k, super::fault(s, &mut t, k, &mut at));\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }".to_string()
+        "let mut it = [0u64; super::FAM];\n                loop {\n                    let from = it;\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {\n                        let mut at = from;\n                        let mut t = *s;\n                        f(k, super::fault(s, &mut t, k, &mut at));\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }".to_string()
     } else {
-        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::OVERFLOW && r >> 2 > 0 {\n                    let mut t = *s;\n                    f(k, super::fault(s, &mut t, k));\n                }".to_string()
+        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {\n                    let mut t = *s;\n                    f(k, super::fault(s, &mut t, k));\n                }".to_string()
     };
     // a model that runs TLC's runtime operators builds every slot in order, as its
     // `successors` does, so a slot's guard reads the registers the slots before it wrote

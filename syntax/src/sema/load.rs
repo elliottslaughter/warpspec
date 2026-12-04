@@ -58,6 +58,15 @@ pub(crate) const STANDARD_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The text of standard module `name` built into this crate, which SANY finds when no
+/// directory has the module
+pub fn standard_source(name: &str) -> Option<&'static str> {
+    STANDARD_MODULES
+        .iter()
+        .find(|(standard, _)| *standard == name)
+        .map(|&(_, src)| src)
+}
+
 /// One parsed file of a spec
 #[derive(Clone, Debug)]
 pub struct SourceFile {
@@ -289,12 +298,7 @@ impl Spec {
                 .iter()
                 .find(|(module, _)| module == name)
                 .map(|(_, src)| (Cow::Owned(src.clone()), false, None))
-                .or_else(|| {
-                    STANDARD_MODULES
-                        .iter()
-                        .find(|(standard, _)| *standard == name)
-                        .map(|&(_, src)| (Cow::Borrowed(src), true, None))
-                })
+                .or_else(|| standard_source(name).map(|src| (Cow::Borrowed(src), true, None)))
                 .or_else(|| {
                     extract_module(&self.root_src, name)
                         .map(|src| (Cow::Owned(src), false, Some(self.root_path.clone())))

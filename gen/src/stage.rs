@@ -25,6 +25,7 @@ use map::holds_map;
 mod fold;
 mod rtfun;
 mod sparse;
+pub use sparse::SparseHelpers;
 
 #[derive(Clone, Debug)]
 pub enum V {
@@ -463,26 +464,6 @@ fn lookup_frame<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Frame<'a>> {
     None
 }
 
-/// Standard-module operators, which are not loaded from source, plus CommunityModules
-/// folds, whose definitions recurse through CHOOSE
-const BUILTIN_OPS: &[&str] = &[
-    "Len",
-    "Head",
-    "Tail",
-    "Append",
-    "Seq",
-    "SubSeq",
-    "Cardinality",
-    "IsFiniteSet",
-    "FoldFunctionOnSet",
-    "FoldSet",
-    "Range",
-    "Print",
-    "PrintT",
-    "Assert",
-    "SelectSeq",
-];
-
 /// The prefix of a name that calls the evaluator's own operator, which no definition, operator
 /// parameter or cfg substitution replaces: a named instance's `I!Len` of a standard module is
 /// `!standard!Len` applied to its parameters. No TLA+ name starts with `!`
@@ -494,6 +475,9 @@ pub struct Gen<'a> {
     /// implements itself (`bundled::NATIVE`); any other definition of such a name is staged
     /// as written
     pub natives: HashSet<&'static str>,
+    /// The operators of `bundled::BUILTIN` the evaluator computes itself, those whose
+    /// definition in scope is their standard or CommunityModules module's own
+    pub evaluated: HashSet<&'static str>,
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
@@ -572,6 +556,8 @@ pub struct Gen<'a> {
     pub stops: RefCell<HashMap<usize, (Rc<Univ>, StopRows)>>,
     /// The constants the model interns, which its seed replays (`dynv`)
     pub seeds: RefCell<dynv::Seeds>,
+    /// The sparse-set helpers the staged code calls, which the model defines
+    pub sparse: RefCell<SparseHelpers>,
     /// The definitions TLC computes once at startup that print, draw, or read or write a file
     /// (`startup_defs`), in module order: a use reads the value computed then, so an
     /// invariant, constraint or action never inlines one and prints again for each state
@@ -781,16 +767,78 @@ fn bv(v: &V) -> R<String> {
     }
 }
 
-/// The product of a slot's branch-count factors as a u32 expression
-pub fn mult_expr(vs: &[V]) -> R<String> {
-    if vs.is_empty() {
-        return Ok("1u32".into());
+/// The largest branch count `build` packs above its 2-bit outcome; a count past it packs as
+/// 0, which a consumer reads as one copy and a run stopped by an overflow
+pub const MULT_MAX: i64 = 0x3fff_ffff;
+
+/// Where branch counts saturate, one past every count `build` packs: TLC never bounds a count
+/// as it bounds integers, and two counts in `0..=MULT_CAP` multiply within an i64
+pub const MULT_CAP: i64 = MULT_MAX + 1;
+
+/// A slot's branch count, the product of its factors, as `build` packs it
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mult {
+    /// A count known at generation time, already 0 where it passes `MULT_MAX`
+    Const(u32),
+    /// A constant factor in `1..=MULT_MAX` and the runtime factors, i64 expressions that
+    /// each hold a count the slot's guard keeps positive
+    Runtime(u64, Vec<String>),
+}
+
+impl Mult {
+    /// The count of factors `vs`, each a constant or runtime integer count
+    pub fn of(vs: &[V]) -> R<Self> {
+        let mut c: i64 = 1;
+        let mut rt = Vec::new();
+        for v in vs {
+            match v {
+                // a slot whose count is 0 builds nothing, so its guard drops it before here
+                V::C(CV::Int(n)) if *n < 1 => {
+                    return Err(format!("a branch count of {n} on a slot that builds"));
+                }
+                V::C(CV::Int(n)) => c = c.saturating_mul(*n).min(MULT_CAP),
+                V::I(code) => rt.push(code.clone()),
+                _ => return Err(format!("expected an integer branch count, got {v:?}")),
+            }
+        }
+        let packed = |c: i64| u32::try_from(c).ok().filter(|_| c <= MULT_MAX).unwrap_or(0);
+        Ok(match (c, rt.is_empty()) {
+            (_, true) => Mult::Const(packed(c)),
+            (MULT_CAP, false) => Mult::Const(0),
+            (_, false) => Mult::Runtime(c as u64, rt),
+        })
     }
-    let parts: R<Vec<String>> = vs
-        .iter()
-        .map(|v| iv(v).map(|x| format!("(({x}) as u32)")))
-        .collect();
-    Ok(parts?.join(" * "))
+
+    /// The expressions the count reads, which its statements must define
+    pub fn roots(&self) -> &[String] {
+        match self {
+            Mult::Const(_) => &[],
+            Mult::Runtime(_, rt) => rt,
+        }
+    }
+
+    /// The statements that define `k: u32`, the packed count: each factor is capped at
+    /// `MULT_CAP` before it multiplies, so the u64 product never wraps, and a product past
+    /// `MULT_MAX` packs as 0
+    pub fn define(&self, ind: &str) -> String {
+        match self {
+            Mult::Const(c) => format!("{ind}let k: u32 = {c}u32;\n"),
+            Mult::Runtime(c, rt) => {
+                let mut o = format!("{ind}let km0: u64 = {c}u64;\n");
+                for (i, f) in rt.iter().enumerate() {
+                    o.push_str(&format!(
+                        "{ind}let km{}: u64 = (km{i} * (({f}) as u64).min({MULT_CAP}u64)).min({MULT_CAP}u64);\n",
+                        i + 1
+                    ));
+                }
+                o.push_str(&format!(
+                    "{ind}let k: u32 = if km{n} > {MULT_MAX}u64 {{ 0u32 }} else {{ km{n} as u32 }};\n",
+                    n = rt.len()
+                ));
+                o
+            }
+        }
+    }
 }
 
 fn iv(v: &V) -> R<String> {
@@ -2114,6 +2162,164 @@ fn stop_rows<'c>(
     rows
 }
 
+/// `x = y` where either is a described set, as TLC's `x.equals(y)` dispatches it: two sets
+/// of functions, of records or of tuples, or two powersets, compare their parts in order,
+/// stopping at the first that differs, so `[1..2 -> {TRUE, 0}] # [1..3 -> {FALSE}]` never
+/// sorts a range; any other pair compares as the listed sets TLC converts them to
+fn sym_tlc_eq(x: &CV, y: &CV, ord: &TlcOrder) -> R<bool> {
+    let all = |xs: &[&CV], ys: &[&CV]| -> R<bool> {
+        for (p, q) in xs.iter().zip(ys) {
+            if !cv_tlc_eq(p, q, ord)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    // TLC's Any compares with nothing, itself included, as `set_eq` finds
+    if x.is_any() || y.is_any() {
+        return set_eq(x, y);
+    }
+    if let (CV::Sym(a), CV::Sym(b)) = (x, y) {
+        match (&**a, &**b) {
+            (Sym::FuncSet(d, r), Sym::FuncSet(e, t)) => {
+                // `[{} -> T]` is `{<<>>}` whatever T is, and `[S -> {}]` is empty
+                let (u, v) = (set_empty(d, ord)?, set_empty(e, ord)?);
+                if u || v {
+                    return Ok(u == v);
+                }
+                let (u, v) = (set_empty(r, ord)?, set_empty(t, ord)?);
+                if u || v {
+                    return Ok(u == v);
+                }
+                return all(&[d, r], &[e, t]);
+            }
+            (Sym::RecSet(fs), Sym::RecSet(gs)) => {
+                let (u, v) = (set_empty(x, ord)?, set_empty(y, ord)?);
+                if u || v {
+                    return Ok(u == v);
+                }
+                if fs.len() != gs.len() {
+                    return Ok(false);
+                }
+                return rec_sets_eq(fs, gs, ord);
+            }
+            (Sym::Product(xs), Sym::Product(ys)) => {
+                let (u, v) = (set_empty(x, ord)?, set_empty(y, ord)?);
+                if u || v {
+                    return Ok(u == v);
+                }
+                if xs.len() != ys.len() {
+                    return Ok(false);
+                }
+                let xs: Vec<&CV> = xs.iter().collect();
+                let ys: Vec<&CV> = ys.iter().collect();
+                return all(&xs, &ys);
+            }
+            (Sym::Subset(p), Sym::Subset(q)) => return cv_tlc_eq(p, q, ord),
+            _ => {}
+        }
+    }
+    match (x.elems(), y.elems()) {
+        (Ok(xs), Ok(ys)) => cv_tlc_eq(&CV::listed(xs), &CV::listed(ys), ord),
+        // Nat, Int and the like, which TLC holds as one value each
+        _ if x == y => Ok(true),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+/// Two sets of records with as many fields, compared as TLC's SetOfRcdsValue does: field by
+/// field in TLC's order of their names, each name and then its set, stopping at the first
+/// that differs. Where that order is not known, a field TLC cannot compare is an error
+/// unless another field already makes the sets unequal wherever it is
+fn rec_sets_eq(fs: &[(String, CV)], gs: &[(String, CV)], ord: &TlcOrder) -> R<bool> {
+    let names =
+        |xs: &[(String, CV)]| -> Vec<CV> { xs.iter().map(|(n, _)| CV::Str(n.clone())).collect() };
+    let (nf, ng) = (names(fs), names(gs));
+    let order = |ns: &[CV]| ord.members(&ns.iter().collect::<Vec<_>>());
+    let (Some(of), Some(og)) = (order(&nf), order(&ng)) else {
+        // names whose interning is not known: every field is compared, so a field that
+        // differs without error decides only when no other field stops TLC
+        let each: Vec<R<bool>> = fs
+            .iter()
+            .zip(gs)
+            .map(|((n, a), (m, b))| {
+                if n == m {
+                    cv_tlc_eq(a, b, ord)
+                } else {
+                    Ok(false)
+                }
+            })
+            .collect();
+        let differs = each.iter().any(|r| matches!(r, Ok(false)));
+        return match each.into_iter().find(|r| r.is_err()) {
+            Some(_) if differs => Err(
+                "comparing sets of records whose field names TLC orders in an order the generator does not know, where one field differs and another stops TLC".into(),
+            ),
+            Some(e) => e,
+            None => Ok(!differs),
+        };
+    };
+    for (i, j) in of.into_iter().zip(og) {
+        let ((n, a), (m, b)) = (&fs[i], &gs[j]);
+        if n != m || !cv_tlc_eq(a, b, ord)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the constant set `c` is empty, as TLC's `isEmpty` finds without listing it
+fn set_empty(c: &CV, ord: &TlcOrder) -> R<bool> {
+    Ok(match c {
+        CV::Set(xs) => xs.is_empty(),
+        CV::Sym(s) => match &**s {
+            Sym::FuncSet(d, r) => !set_empty(d, ord)? && set_empty(r, ord)?,
+            Sym::RecSet(fs) => {
+                let names: Vec<CV> = fs.iter().map(|(n, _)| CV::Str(n.clone())).collect();
+                match ord.members(&names.iter().collect::<Vec<_>>()) {
+                    Some(o) => any_empty(o.into_iter().map(|i| &fs[i].1), ord)?,
+                    None => any_empty_unordered(fs.iter().map(|(_, v)| v), ord)?,
+                }
+            }
+            Sym::Product(xs) => any_empty(xs.iter(), ord)?,
+            Sym::Subset(_) | Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) => false,
+            // TLC's Any refuses the question, with its own message
+            Sym::Any => {
+                return Err(eval_error("Shouldn't call isEmpty() on value ANY".into()));
+            }
+            // TLC lists these to find
+            Sym::Cup(_) | Sym::Diff(..) | Sym::Perms(_) => c.elems()?.is_empty(),
+        },
+        _ => return Err(format!("{c} is not a set")),
+    })
+}
+
+/// Whether one of `sets` is empty, asked in order and stopping at the first that is, as TLC's
+/// `isEmpty` of a set of records (in its order of their names) or tuples does, so a later set
+/// TLC cannot ask, such as Any, raises nothing
+fn any_empty<'c>(sets: impl IntoIterator<Item = &'c CV>, ord: &TlcOrder) -> R<bool> {
+    for v in sets {
+        if set_empty(v, ord)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`any_empty`] where TLC's order of the sets is not known: an empty one decides only when
+/// no other stops TLC, as TLC may ask that one first
+fn any_empty_unordered<'c>(sets: impl IntoIterator<Item = &'c CV>, ord: &TlcOrder) -> R<bool> {
+    let each: Vec<R<bool>> = sets.into_iter().map(|v| set_empty(v, ord)).collect();
+    let empty = each.iter().any(|r| matches!(r, Ok(true)));
+    match each.into_iter().find(|r| r.is_err()) {
+        Some(_) if empty => Err(
+            "asking whether a set of records is empty, whose field names TLC orders in an order the generator does not know, where one field is empty and another stops TLC".into(),
+        ),
+        Some(e) => e,
+        None => Ok(empty),
+    }
+}
+
 /// TLA+'s `x = y` on two constants as TLC evaluates it: kinds first, then an aggregate's
 /// members in TLC's order, stopping at the first that differs, so a member past it that TLC
 /// cannot compare raises no error. Where that order is not known, as for a function on
@@ -2131,7 +2337,7 @@ fn cv_tlc_eq(x: &CV, y: &CV, ord: &TlcOrder) -> R<bool> {
         return Err(clash_error(&V::C(x.clone()), &V::C(y.clone())));
     }
     if matches!(x, CV::Sym(_)) || matches!(y, CV::Sym(_)) {
-        return set_eq(x, y);
+        return sym_tlc_eq(x, y, ord);
     }
     let pairs = match (x, y) {
         (CV::Set(a), CV::Set(b)) if a.len() == b.len() => match (ord.sort(a), ord.sort(b)) {
@@ -8203,6 +8409,51 @@ impl<'a> Gen<'a> {
         walk(self, e, env, bad, &mut Vec::new())
     }
 
+    /// `a * b` (`mul`) or `a + b` of two branch counts, which TLC never bounds as it bounds
+    /// integers: past `MULT_CAP` a count saturates there, rather than raising TLC's integer
+    /// overflow, and `build` packs it as one past `MULT_MAX`
+    fn mult_combine(&self, cx: &mut Cx, mul: bool, a: V, b: V) -> R<V> {
+        use V::C;
+        let op = |x: i64, y: i64| {
+            if mul {
+                x.saturating_mul(y)
+            } else {
+                x.saturating_add(y)
+            }
+        };
+        match (&a, &b) {
+            (C(CV::Int(x)), C(CV::Int(y))) => return Ok(C(CV::Int(op(*x, *y).min(MULT_CAP)))),
+            (C(CV::Int(0)), _) | (_, C(CV::Int(0))) if mul => return Ok(C(CV::Int(0))),
+            (C(CV::Int(1)), _) if mul => return Ok(b),
+            (_, C(CV::Int(1))) if mul => return Ok(a),
+            (C(CV::Int(0)), _) => return Ok(b),
+            (_, C(CV::Int(0))) => return Ok(a),
+            _ => {}
+        }
+        // each operand within 0..=MULT_CAP, so neither the sum nor the product leaves an i64
+        let capped = |v: &V| -> R<(String, (i64, i64))> {
+            let x = iv(v)?;
+            Ok(match self.irange(v) {
+                Some((lo, hi)) if hi <= MULT_CAP => (x, (lo.max(0), hi)),
+                Some((lo, _)) => (
+                    format!("{x}.min({MULT_CAP}i64)"),
+                    (lo.clamp(0, MULT_CAP), MULT_CAP),
+                ),
+                None => (format!("{x}.min({MULT_CAP}i64)"), (0, MULT_CAP)),
+            })
+        };
+        let (x, (alo, ahi)) = capped(&a)?;
+        let (y, (blo, bhi)) = capped(&b)?;
+        let sym = if mul { "*" } else { "+" };
+        let hi = op(ahi, bhi);
+        let e = if hi > MULT_CAP {
+            format!("({x} {sym} {y}).min({MULT_CAP}i64)")
+        } else {
+            format!("{x} {sym} {y}")
+        };
+        Ok(self.ti(cx, e, Some((op(alo, blo).min(MULT_CAP), hi.min(MULT_CAP)))))
+    }
+
     /// The number of branches TLC's successor walk forks a primeless `e` into: `\/`
     /// adds, `/\` and `\A` multiply, `\E` sums over its witnesses, IF and CASE take
     /// their arm (Tool.java getNextStates); any other formula is 1 if true, else 0
@@ -8218,7 +8469,7 @@ impl<'a> Gen<'a> {
                     // later one's checks need the earlier ones to yield
                     let go = self.positive(cx, acc.clone())?;
                     let m = self.mult_after(cx, env, &go, true, x)?;
-                    acc = self.arith(cx, "*", acc, m)?;
+                    acc = self.mult_combine(cx, true, acc, m)?;
                     if matches!(acc, C(CV::Int(0))) {
                         break;
                     }
@@ -8229,7 +8480,7 @@ impl<'a> Gen<'a> {
                 let mut acc = zero();
                 for x in xs {
                     let m = self.mult(cx, env, x)?;
-                    acc = self.arith(cx, "+", acc, m)?;
+                    acc = self.mult_combine(cx, false, acc, m)?;
                 }
                 acc
             }
@@ -8254,11 +8505,11 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                     let m = self.select(cx, &g, m, if *all { one() } else { zero() })?;
-                    acc = self.arith(cx, if *all { "*" } else { "+" }, acc, m)?;
+                    acc = self.mult_combine(cx, *all, acc, m)?;
                 }
                 if !ones.is_empty() {
                     let n = self.count(cx, ones)?;
-                    acc = self.arith(cx, "+", acc, n)?;
+                    acc = self.mult_combine(cx, false, acc, n)?;
                 }
                 acc
             }
@@ -8555,7 +8806,7 @@ impl<'a> Gen<'a> {
     fn builtin(&self, n: &str) -> bool {
         match n {
             _ if self.natives.contains(n) => true,
-            _ => BUILTIN_OPS.contains(&n),
+            _ => self.evaluated.contains(n),
         }
     }
 
@@ -12830,6 +13081,8 @@ impl<'a> Gen<'a> {
                         .map_merge(cx, &x, &y)?
                         .ok_or_else(|| "@@ of non-functions".into());
                 };
+                let keys = |kv: &[(CV, V)]| kv.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+                self.graph_merge_clash(cx, &keys(&g), &keys(&h))?;
                 let mut kv = g;
                 for (k, v) in h {
                     if !kv.iter().any(|(d, _)| *d == k) {

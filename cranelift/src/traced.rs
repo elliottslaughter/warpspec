@@ -46,6 +46,7 @@ pub struct TracedModel {
     words: usize,
     mask_words: u64,
     built: u32,
+    disabled: u32,
     overflow: u32,
     enabled_word: EnabledWordFn,
     build: Build,
@@ -105,6 +106,7 @@ impl TracedModel {
             u32::try_from(int_const(m, name)?).map_err(|_| Error::new(name, "not a slot status"))
         };
         let built = status("BUILT")?;
+        let disabled = status("DISABLED")?;
         let overflow = status("OVERFLOW")?;
         let family = m.func("cursor_done").is_some();
         let fam = if family {
@@ -191,6 +193,7 @@ impl TracedModel {
             words: m.meta.words as usize,
             mask_words,
             built,
+            disabled,
             overflow,
             enabled_word,
             build,
@@ -201,7 +204,7 @@ impl TracedModel {
     /// Calls `f` with each successor of `s` that its slot builds and the CONSTRAINT keeps,
     /// and the slot, in the order `successors` emits them: once per copy it counts
     pub fn traced_successors(&self, s: &[u64], f: &mut dyn FnMut(u32, &[u64])) {
-        self.walk(s, self.built, &mut |k, t| {
+        self.walk(s, Want::Built, &mut |k, t| {
             f(k, t);
             ControlFlow::Continue(())
         });
@@ -212,7 +215,7 @@ impl TracedModel {
     /// `trace::overflows` finds it
     pub fn overflow_slot(&self, s: &[u64]) -> Option<u32> {
         let mut first = None;
-        self.walk(s, self.overflow, &mut |k, _| {
+        self.walk(s, Want::Overflow, &mut |k, _| {
             first = Some(k);
             ControlFlow::Break(())
         });
@@ -233,7 +236,7 @@ impl TracedModel {
                     t.copy_from_slice(s);
                     // SAFETY: `s` and `t` each hold one state and do not overlap
                     let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
-                    if r & 3 == self.overflow && r >> 2 > 0 {
+                    if self.overflows(r) {
                         t.copy_from_slice(s);
                         // SAFETY: as above
                         found = Some(unsafe { fault(s.as_ptr(), t.as_mut_ptr(), k) });
@@ -247,7 +250,7 @@ impl TracedModel {
                         t.copy_from_slice(s);
                         // SAFETY: as above, and `it` holds the cursor's words
                         let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
-                        if r & 3 == self.overflow && r >> 2 > 0 {
+                        if self.overflows(r) {
                             let mut at = from;
                             t.copy_from_slice(s);
                             // SAFETY: as above, and `at` holds the cursor's words
@@ -287,7 +290,7 @@ impl TracedModel {
                     t.copy_from_slice(s);
                     // SAFETY: `s` and `t` each hold one state and do not overlap
                     let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
-                    if r & 3 == constrained && r >> 2 > 0 {
+                    if r & 3 == constrained {
                         // SAFETY: `s` holds one state and `it` the cursor's words
                         let code = unsafe { pruned(s.as_ptr(), k, it.as_ptr()) };
                         if code != 0 {
@@ -302,7 +305,7 @@ impl TracedModel {
                         t.copy_from_slice(s);
                         // SAFETY: as above, and `it` holds the cursor's words
                         let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
-                        if r & 3 == constrained && r >> 2 > 0 {
+                        if r & 3 == constrained {
                             // SAFETY: `s` holds one state and `from` the cursor's words
                             let code = unsafe { pruned(s.as_ptr(), k, from.as_ptr()) };
                             if code != 0 {
@@ -338,9 +341,20 @@ impl TracedModel {
         ControlFlow::Continue(())
     }
 
+    /// Whether a build's result `r` stops the run: its status says the successor left the
+    /// encoding, or a count past `MULT_MAX`, which `build` packs as 0, says it forks more
+    /// copies than a result holds
+    fn overflows(&self, r: u32) -> bool {
+        r & 3 == self.overflow || (r & 3 != self.disabled && r >> 2 == 0)
+    }
+
     /// Builds each enabled slot's successors of `s`, calling `f` with the slot and the state
-    /// once per copy of each build whose status is `status`, until `f` breaks
-    fn walk(&self, s: &[u64], status: u32, f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>) {
+    /// once per copy of each build `want` picks, until `f` breaks
+    fn walk(&self, s: &[u64], want: Want, f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>) {
+        let picks = |r: u32| match want {
+            Want::Built => r & 3 == self.built,
+            Want::Overflow => self.overflows(r),
+        };
         assert_eq!(s.len(), self.words, "a state of the model's width");
         let mut t = vec![0u64; self.words];
         let mut it = match self.build {
@@ -362,7 +376,7 @@ impl TracedModel {
                         t.copy_from_slice(s);
                         // SAFETY: `s` and `t` each hold one state and do not overlap
                         let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
-                        if r & 3 == status && copies(k, r, &t, f).is_break() {
+                        if picks(r) && copies(k, r, &t, f).is_break() {
                             return;
                         }
                     }
@@ -373,7 +387,7 @@ impl TracedModel {
                             // SAFETY: as above, and `it` holds the cursor's words
                             let r =
                                 unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
-                            if r & 3 == status && copies(k, r, &t, f).is_break() {
+                            if picks(r) && copies(k, r, &t, f).is_break() {
                                 return;
                             }
                             // SAFETY: `it` holds the cursor's words
@@ -388,15 +402,24 @@ impl TracedModel {
     }
 }
 
-/// Calls `f(k, t)` once for each of the `r >> 2` copies a build's result `r` counts, until it
-/// breaks
+/// The builds `walk` reports
+#[derive(Clone, Copy)]
+enum Want {
+    /// Successors the CONSTRAINT keeps
+    Built,
+    /// Builds that stop the run, as `overflows` tells
+    Overflow,
+}
+
+/// Calls `f(k, t)` once for each of the `r >> 2` copies a build's result `r` counts, or once
+/// for a count past `MULT_MAX`, which `build` packs as 0, until it breaks
 fn copies(
     k: u32,
     r: u32,
     t: &[u64],
     f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    for _ in 0..r >> 2 {
+    for _ in 0..(r >> 2).max(1) {
         f(k, t)?;
     }
     ControlFlow::Continue(())

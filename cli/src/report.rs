@@ -978,9 +978,16 @@ fn overflow_hint(notes: &[String]) -> String {
         0 => last.to_string(),
         _ => format!("{}, or {last}", fixes.join(", ")),
     };
-    format!(
+    let hint = format!(
         "if TLC accepts the spec, a value outgrew the state encoding the generator chose: {fixes}"
-    )
+    );
+    // the generator's note on a slot whose primeless forks can count past what `build` packs
+    if any(&["which a run cannot count"]) {
+        return format!(
+            "{hint}; or an action the notes name forked one successor past what the check counts: make its primeless \\E and \\/ fork less, such as `S # {{}}` for `\\E a \\in S : TRUE`"
+        );
+    }
+    hint
 }
 
 fn secs(s: f64) -> String {

@@ -219,12 +219,14 @@ impl Expand for Tracer {
                 ],
             )
         }?;
-        let counted = Counted {
-            kids: read_u32s(&kids, n)?,
-            generated: read_u32s(&generated, n)?,
-            over: read_u32s(&over, n)?,
-            pruned: read_u32s(&npruned, n)?,
-        };
+        // a saturated count stops here, before the emit pass's buffers are sized from it
+        let counted = Counted::new(
+            read_u32s(&kids, n)?,
+            read_u32s(&generated, n)?,
+            read_u32s(&over, n)?,
+            read_u32s(&npruned, n)?,
+        )
+        .map_err(|e| SearchError::Stopped(e.to_string()))?;
         let cw = self.cursor_words;
         // a successor's words, fingerprint, code and slot; a pruned record's code, slot and
         // cursor

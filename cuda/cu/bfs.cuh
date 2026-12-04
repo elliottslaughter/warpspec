@@ -591,6 +591,10 @@ WS_KERNEL ws_vinsert(const ws_u64* cur, ws_u64 n, ws_u64* v, ws_u64 nb, ws_u64* 
 
 #define WS_TR_NO_SLOT 0xffffffffu
 
+/// Where ws_tr_count's counts stop: the host refuses a state that reaches it rather than lay
+/// out a wrapped count that ws_tr_emit would write past
+#define WS_TR_SATURATED 0xffffffffu
+
 /// Whether a pruned successor's failed check is a sequence cut short, which the trace reads
 /// as a successor that overflowed
 WS_FN bool ws_tr_truncated(ws_u32 code) { return PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED; }
@@ -607,7 +611,11 @@ struct WsTrCount {
     ws_u32 trunc;
     ws_u32 pruned_n;
 
-    WS_FN void emit(ws_u32 k, const State& t) { kids += 1; }
+    WS_FN void emit(ws_u32 k, const State& t) {
+        if (kids != WS_TR_SATURATED) {
+            kids += 1;
+        }
+    }
 
     WS_FN void overflow(ws_u32 k) {
         if (over == WS_TR_NO_SLOT) {
@@ -620,7 +628,7 @@ struct WsTrCount {
             if (trunc == WS_TR_NO_SLOT) {
                 trunc = k;
             }
-        } else if (ws_tr_pruned_inv(code)) {
+        } else if (ws_tr_pruned_inv(code) && pruned_n != WS_TR_SATURATED) {
             pruned_n += 1;
         }
     }

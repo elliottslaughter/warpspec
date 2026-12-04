@@ -5,7 +5,7 @@
 //! - `ws_tr_count(cur, n, kids, generated, over, npruned)`: per state, its successors kept
 //!   (one per copy a build counts), what `successors` returns, the slot of the first build
 //!   that overflowed or whose pruned sequence was cut short (`u32::MAX` for none), and the
-//!   builds whose pruned successor failed an invariant
+//!   builds whose pruned successor failed an invariant; each count saturates at `u32::MAX`
 //! - `ws_tr_emit(cur, n, first, out, fp, code, slot, pfirst, pcode, pslot, pit)`: per state,
 //!   from index `first[i]` on, each kept successor's words, fingerprint, invariant code and
 //!   slot, and from index `pfirst[i]` on each pruned one that failed an invariant: its code,
@@ -15,7 +15,7 @@
 //! `code`, `slot`, `pcode` and `pslot` are u32 arrays, the rest u64. One thread takes one
 //! state. The successors come in the order `successors` emits them, which needs the slot of
 //! each, so the kernels walk the slots themselves over the functions every generated model has
-//! (`enabled`, `build`, `cursor_done` and `pruned` when it has them), as lir/src/msl_trace.rs
+//! (`enabled`, `build`, `cursor_done` and `pruned` when it has them), as lir/src/traced.rs
 //! does in MSL. A pruned successor's invariants are never computed: `pruned` gives its code
 
 use warpspec_lir::ir::{ConstVal, Func, Module};
@@ -209,15 +209,40 @@ fn r_of(r: &Val) -> R<Reg> {
     }
 }
 
-/// `(c, j)` of a build's `r`: its result and the copies TLC counts
-fn split(b: &mut Body, r: Reg) -> (Reg, Reg) {
-    (
-        b.op2(Op2::And, It::U32, r, 3),
-        b.op2(Op2::Shr, It::U32, r, 2),
-    )
+/// A build's `r` as `successors` reads it
+struct Split {
+    /// Its result
+    c: Reg,
+    /// The copies TLC counts, one for a count past `MULT_MAX`, which `build` packs as 0
+    j: Reg,
+    /// Whether the count passed `MULT_MAX`, which stops the run as an overflow
+    wide: Reg,
+}
+
+fn split(b: &mut Body, r: Reg) -> Split {
+    let c = b.op2(Op2::And, It::U32, r, 3);
+    let raw = b.op2(Op2::Shr, It::U32, r, 2);
+    let j = b.op2(Op2::Max, It::U32, raw, 1);
+    let zero = b.setp(Cmp::Eq, It::U32, raw, 0);
+    let on = b.setp(Cmp::Ne, It::U32, c, DISABLED);
+    let wide = b.plogic(PLogic::And, zero, on);
+    Split { c, j, wide }
 }
 
 /// Stores the u32 `v` at element `i` of the u32 array `base`
+/// `acc += add` on u32s, held at `u32::MAX` once the sum passes it
+fn saturating_add(b: &mut Body, acc: Reg, add: Reg) {
+    let sum = b.op2(Op2::Add, It::U32, acc, add);
+    let wrapped = b.setp(Cmp::Lt, It::U32, sum, acc);
+    b.push(Inst::Selp {
+        t: It::U32,
+        d: acc,
+        a: Src::Imm(u64::from(u32::MAX)),
+        b: Src::Reg(sum),
+        p: wrapped,
+    });
+}
+
 fn store_u32(b: &mut Body, base: Reg, i: Reg, v: impl Into<Src>) {
     let off = b.op2(Op2::Mul, It::U64, i, 4);
     let a = b.op2(Op2::Add, It::U64, base, off);
@@ -230,11 +255,9 @@ fn store_u32(b: &mut Body, base: Reg, i: Reg, v: impl Into<Src>) {
     });
 }
 
-/// Whether a build `(c, j)` pruned at least one copy, the builds whose `pruned` code counts
-fn pruned_build(b: &mut Body, c: Reg, j: Reg) -> Reg {
-    let con = b.setp(Cmp::Eq, It::U32, c, CONSTRAINED);
-    let some = b.setp(Cmp::Ne, It::U32, j, 0);
-    b.plogic(PLogic::And, con, some)
+/// Whether a build with result `c` pruned its successor, the builds whose `pruned` code counts
+fn pruned_build(b: &mut Body, c: Reg) -> Reg {
+    b.setp(Cmp::Eq, It::U32, c, CONSTRAINED)
 }
 
 impl<'m> Kernels<'_, 'm> {
@@ -304,26 +327,29 @@ impl<'m> Kernels<'_, 'm> {
         };
         let cx = self.cx;
         let mut on_build = |b: &mut Body, data: &mut DataSet, bd: &Build| -> R<()> {
-            let (c, j) = split(b, bd.r);
+            let Split { c, j, wide } = split(b, bd.r);
             let enabled = b.setp(Cmp::Ne, It::U32, c, DISABLED);
             let add = b.selp(It::U32, j, 0, enabled);
-            update(b, Op2::Add, It::U32, generated, add);
+            // saturating, as `successors` counts, so builds that together count past a u32
+            // never wrap to a deadlock's 0
+            saturating_add(b, generated, add);
             let built = b.setp(Cmp::Eq, It::U32, c, BUILT);
             let add = b.selp(It::U32, j, 0, built);
-            update(b, Op2::Add, It::U32, kids, add);
+            // saturating, so the host refuses a state whose kept copies pass a u32 rather
+            // than lay out a wrapped count the emit pass writes past
+            saturating_add(b, kids, add);
             let ovf = b.setp(Cmp::Eq, It::U32, c, OVERFLOW);
-            let some = b.setp(Cmp::Ne, It::U32, j, 0);
-            let ovf = b.plogic(PLogic::And, ovf, some);
+            let ovf = b.plogic(PLogic::Or, ovf, wide);
             first_of(b, over, ovf, bd.k);
             if let Some(pruned) = slots.pruned {
                 let skip = b.label();
-                let checked = pruned_build(b, c, j);
+                let checked = pruned_build(b, c);
                 b.branch(checked, false, skip);
                 let code = pruned_code(cx, data, b, pruned, &s, bd)?;
                 let (truncated, inv) = codes.classify(b, code);
                 first_of(b, trunc, truncated, bd.k);
                 let add = b.selp(It::U32, 1, 0, inv);
-                update(b, Op2::Add, It::U32, npruned, add);
+                saturating_add(b, npruned, add);
                 b.place(skip);
             }
             Ok(())
@@ -385,11 +411,9 @@ impl<'m> Kernels<'_, 'm> {
         let pat = b.copy(pat);
         let (w, famw, codes, cx) = (self.w, slots.famw, self.pruned, self.cx);
         let mut on_build = |b: &mut Body, data: &mut DataSet, bd: &Build| -> R<()> {
-            let (c, j) = split(b, bd.r);
+            let Split { c, j, .. } = split(b, bd.r);
             let skip = b.label();
-            let built = b.setp(Cmp::Eq, It::U32, c, BUILT);
-            let some = b.setp(Cmp::Ne, It::U32, j, 0);
-            let kept = b.plogic(PLogic::And, built, some);
+            let kept = b.setp(Cmp::Eq, It::U32, c, BUILT);
             b.branch(kept, false, skip);
             let fp = b
                 .call(FINGERPRINT_FN, Some(Class::B64), bd.t.clone())
@@ -416,7 +440,7 @@ impl<'m> Kernels<'_, 'm> {
             b.place(skip);
             if let Some(pruned) = slots.pruned {
                 let skip = b.label();
-                let checked = pruned_build(b, c, j);
+                let checked = pruned_build(b, c);
                 b.branch(checked, false, skip);
                 let code = pruned_code(cx, data, b, pruned, &s, bd)?;
                 let (_, inv) = codes.classify(b, code);

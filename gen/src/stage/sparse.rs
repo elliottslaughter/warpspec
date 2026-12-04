@@ -7,7 +7,8 @@
 //! same and ranging over the slots follows value order. Operations that rebuild a set go
 //! through the generated `sp_build_K_L` and `sp_keep_K` helpers (`emit::sparse_helpers`),
 //! one per slot count, whose loops run over constant bounds, so they inline with no calls on
-//! the GPU and lower to MSL, which has no const generics
+//! the GPU and lower to MSL, which has no const generics. Each call records its sizes in
+//! `Gen::sparse` as it is staged, and the model defines the helpers from that record alone
 
 use super::*;
 use crate::ty::{KeySeg, MAX_SET_CAP};
@@ -24,6 +25,17 @@ pub(super) fn lit(s: &str) -> Option<u64> {
 /// The most members a set operand of a sparse set operation may list, past which no sparse
 /// set could hold the result
 const MAX_ITEMS: usize = 4 * MAX_SET_CAP;
+
+/// The sparse-set helpers the staged code calls: `sp_build_K_L` by (K slots, L candidates)
+/// and `sp_keep_K` by K slots. A call staged on a branch that is later dropped still counts,
+/// which only defines a helper nothing calls
+#[derive(Default)]
+pub struct SparseHelpers {
+    /// Each `sp_build_K_L` called, as (K, L)
+    pub build: BTreeSet<(usize, usize)>,
+    /// Each `sp_keep_K` called, as K
+    pub keep: BTreeSet<usize>,
+}
 
 fn key_perm(t: &Ty) -> R<Vec<(KeySeg, u32)>> {
     t.key_perm()
@@ -478,6 +490,7 @@ impl Gen<'_> {
         for (_, g) in &items {
             guards.push(bv(g)?);
         }
+        self.sparse.borrow_mut().build.insert((cap, l));
         let r = self.t(
             cx,
             &format!("([u64; {cap}], u64, bool)"),
@@ -520,6 +533,7 @@ impl Gen<'_> {
         for k in &keep {
             gs.push(bv(k)?);
         }
+        self.sparse.borrow_mut().keep.insert(cap);
         let r = self.t(
             cx,
             &format!("([u64; {cap}], u64)"),

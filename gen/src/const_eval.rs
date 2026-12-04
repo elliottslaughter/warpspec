@@ -310,8 +310,8 @@ fn apply_writes(writes: &[Write], before: &mut Snapshot) -> R<()> {
 }
 
 thread_local! {
-    /// What the round whose ASSUME failed printed and wrote: TLC has done both by then, so
-    /// they stand although the generation fails
+    /// What the failed round printed and wrote: TLC has done both by then, so they stand
+    /// although the generation fails
     static FAILED_IO: RefCell<Option<Io>> = const { RefCell::new(None) };
     /// What each process the generator started gave, by call key: the generator stages the
     /// model in several rounds, and TLC runs each call once
@@ -348,7 +348,35 @@ fn on_disk_now(p: &Path) -> FileWas {
     }
 }
 
-/// What the generation round that stopped on a failed ASSUME printed and wrote, emptied
+/// Holds a generation round's prints and writes from the constants TLC computes at startup
+/// on, the first thing it evaluates. Dropped on the round's failure, it keeps them for
+/// [`failed_io`], as TLC printed and wrote them before it stopped, wherever the round fails:
+/// an ASSUME, Init, a constant invariant or the generator's own refusal
+pub struct KeepIo<'b>(Option<&'b Builtins>);
+
+impl<'b> KeepIo<'b> {
+    pub fn new(builtins: &'b Builtins) -> Self {
+        // a stale round's would stand for this one's
+        FAILED_IO.with(|f| f.borrow_mut().take());
+        KeepIo(Some(builtins))
+    }
+
+    /// The round's prints and writes for its report, as the round succeeded
+    pub fn done(mut self) -> Io {
+        self.0.take().map(Builtins::take_io).unwrap_or_default()
+    }
+}
+
+impl Drop for KeepIo<'_> {
+    fn drop(&mut self) {
+        if let Some(b) = self.0.take() {
+            let io = b.take_io();
+            FAILED_IO.with(|f| *f.borrow_mut() = Some(io));
+        }
+    }
+}
+
+/// What the generation round that failed printed and wrote, emptied
 pub fn failed_io() -> Option<Io> {
     FAILED_IO.with(|f| f.borrow_mut().take())
 }
@@ -638,12 +666,6 @@ impl Builtins {
             self.failed.set(true);
         }
         m
-    }
-
-    /// Keeps what this round printed and wrote for [`failed_io`], as an ASSUME failed
-    pub fn stash_io(&self) {
-        let io = self.take_io();
-        FAILED_IO.with(|f| *f.borrow_mut() = Some(io));
     }
 
     /// Refuses constant `c`, which the cfg substitutes by definition `def`, when `def` drew

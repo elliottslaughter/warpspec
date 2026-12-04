@@ -136,6 +136,59 @@ const NATIVE: &[(&str, &str, Binding)] = &[
     ("Bags", "IsABag", Binding::Operator),
 ];
 
+/// Operators the evaluator computes itself, each with the module whose definition it
+/// reproduces: those of the standard modules, which are never lowered, and the CommunityModules
+/// folds, whose definitions recurse through CHOOSE, and Range
+const BUILTIN: &[(&str, &str)] = &[
+    ("Sequences", "Len"),
+    ("Sequences", "Head"),
+    ("Sequences", "Tail"),
+    ("Sequences", "Append"),
+    ("Sequences", "Seq"),
+    ("Sequences", "SubSeq"),
+    ("Sequences", "SelectSeq"),
+    ("FiniteSets", "Cardinality"),
+    ("FiniteSets", "IsFiniteSet"),
+    ("TLC", "Print"),
+    ("TLC", "PrintT"),
+    ("TLC", "Assert"),
+    ("Functions", "Range"),
+    ("Functions", "FoldFunctionOnSet"),
+    ("FiniteSetsExt", "FoldSet"),
+];
+
+/// The operators of `BUILTIN` that mean their module's definition where the spec calls them:
+/// those no lowered module defines, and those whose last definition, as a later one replaces
+/// an earlier one, is their module's own with its built-in text (`builtin_text`). A spec's
+/// own `Range`, a local `Functions.tla` or a nested module `Functions` that changes it, or,
+/// without Sequences, a spec's own `Len` is staged as written, as TLC evaluates it
+pub fn builtins(modules: &[Module], builtin_text: &HashSet<String>) -> HashSet<&'static str> {
+    BUILTIN
+        .iter()
+        .filter(|(owner, op)| {
+            let last = modules
+                .iter()
+                .rev()
+                .find(|m| m.defs.iter().any(|d| d.name == *op));
+            last.is_none_or(|m| {
+                // a definition a bare INSTANCE brought in is its module of origin's
+                let origin = m
+                    .origins
+                    .get(*op)
+                    .map_or(m.name.as_str(), |(om, _)| om.as_str());
+                origin == *owner && builtin_text.contains(*owner)
+            })
+        })
+        .map(|(_, op)| *op)
+        .collect()
+}
+
+/// Whether the evaluator computes an operator named `op` itself where it is in scope, rather
+/// than staging a definition of it
+pub fn evaluated_natively(op: &str) -> bool {
+    BUILTIN.iter().any(|(_, o)| *o == op) || NATIVE.iter().any(|(_, o, _)| *o == op)
+}
+
 /// Whether `src`, the source of module `name`, is the built-in text. Line endings are not
 /// compared, so a copy checked out with CRLF line endings, as git does on Windows, still is
 pub fn is_builtin_text(name: &str, src: &str) -> bool {

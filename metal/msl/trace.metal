@@ -19,6 +19,10 @@ struct TrArgs {
 /// The slot of no build
 constant uint WS_NO_SLOT = 0xffffffffu;
 
+/// Where ws_tr_count's counts stop: the host refuses a state that reaches it rather than lay
+/// out a wrapped count that ws_tr_emit would write past
+constant uint WS_TR_SATURATED = 0xffffffffu;
+
 /// Whether a pruned successor's failed check is a sequence cut short, which the trace reads
 /// as a successor that overflowed
 inline bool ws_tr_truncated(uint code) {
@@ -40,7 +44,9 @@ struct TrCount {
     uint pruned_n;
 
     void emit(uint k, thread const State& t) {
-        kids += 1;
+        if (kids != WS_TR_SATURATED) {
+            kids += 1;
+        }
     }
 
     void overflow(uint k) {
@@ -54,7 +60,7 @@ struct TrCount {
             if (trunc == WS_NO_SLOT) {
                 trunc = k;
             }
-        } else if (ws_tr_pruned_inv(code)) {
+        } else if (ws_tr_pruned_inv(code) && pruned_n != WS_TR_SATURATED) {
             pruned_n += 1;
         }
     }

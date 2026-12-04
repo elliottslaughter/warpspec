@@ -292,3 +292,106 @@ fn comparisons_whose_order_tlc_keeps_apart_stop_the_run() {
         "f = ((2 :> 0) :> 0): holds\nf = ((m :> 0) :> 0): holds, next stops\n"
     );
 }
+
+/// Generates `tla` and `cfg`, written as module `name`, and compiles the model on its own;
+/// returns its `invariants_hold`
+fn invariants_src(name: &str, tla: &str, cfg: &str) -> String {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("maps_src")
+        .join(name.to_lowercase());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (spec, conf) = (
+        dir.join(format!("{name}.tla")),
+        dir.join(format!("{name}.cfg")),
+    );
+    std::fs::write(&spec, format!("---- MODULE {name} ----\n{tla}====\n")).unwrap();
+    std::fs::write(&conf, cfg).unwrap();
+    let out = dir.join("model.rs");
+    let g = generate(&spec, &conf, &out);
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stderr));
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let built = Command::new(rustc)
+        .args(["--edition", "2024", "--crate-type", "lib", "--out-dir"])
+        .arg(&dir)
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "generated model does not compile:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let src = std::fs::read_to_string(&out).unwrap();
+    let start = src
+        .find("pub fn invariants_hold(")
+        .expect("invariants_hold");
+    let len = src[start..].find("\n}\n").expect("its end");
+    src[start..start + len].to_string()
+}
+
+const MERGE_VARS: &str = r"EXTENDS Integers, Sequences, TLC
+CONSTANT P
+VARIABLES s, m, k, n, b
+Init == s = <<>> /\ m = <<>> /\ k \in P /\ n \in 0..99 /\ b \in BOOLEAN
+Next == /\ s' = IF Len(s) < 2 THEN Append(s, 1) ELSE <<>>
+        /\ m' = (k :> 2) @@ m
+        /\ k' \in P
+        /\ n' = (n + 1) % 100
+        /\ b' = ~b
+";
+
+const MERGE_CFG: &str = "CONSTANT P = {p1, p2, p3}\nINIT Init\nNEXT Next\nINVARIANT Inv\n";
+
+#[test]
+fn runtime_singleton_keys_set_their_bit_by_index() {
+    // an enum, a Boolean and an integer key each shift one bit to their index, where
+    // comparing the key with each value it may take would list them all
+    let inv = invariants_src(
+        "OneHot",
+        &format!("{MERGE_VARS}Inv == (k :> 4)[k] = 4 /\\ (b :> 1)[b] = 1 /\\ (n :> 4)[n] = 4\n"),
+        MERGE_CFG,
+    );
+    assert!(inv.contains("1u64 << "), "{inv}");
+    assert!(!inv.contains(" as u64) << "), "{inv}");
+    // n's 100-odd keys span words, each set only where the index falls in it
+    assert!(inv.contains(">> 6) == 1 { 1u64 << ("), "{inv}");
+}
+
+#[test]
+fn merging_with_an_empty_function_adds_no_code() {
+    let merged = invariants_src(
+        "EmptyMerge",
+        &format!(
+            "{MERGE_VARS}Inv == /\\ Len(<<>> @@ s) = Len(s) /\\ Len(s @@ <<>>) = Len(s)\n       /\\ (<<>> @@ m) = (m @@ <<>>)\n"
+        ),
+        MERGE_CFG,
+    );
+    let plain = invariants_src(
+        "EmptyMergePlain",
+        &format!("{MERGE_VARS}Inv == /\\ Len(s) = Len(s) /\\ Len(s) = Len(s)\n       /\\ m = m\n"),
+        MERGE_CFG,
+    );
+    assert_eq!(merged, plain);
+}
+
+#[test]
+fn merges_check_only_key_classes_that_clash() {
+    let errors = |name: &str, f: &str| {
+        let inv = invariants_src(
+            name,
+            &format!("{MERGE_VARS}Inv == (({f} :> 1) @@ (7 :> 2))[7] \\in {{1, 2}}\n"),
+            MERGE_CFG,
+        );
+        // the checks one conjunct raises are joined into the test before its return
+        let lines: Vec<&str> = inv.lines().collect();
+        lines
+            .windows(2)
+            .filter(|w| w[1].contains("return INV_EVAL_ERROR"))
+            .map(|w| w[0].matches(") && (").count() + 1)
+            .sum::<usize>()
+    };
+    // both raise the check that 7 is in the domain; Boolean keys meeting 7 also TLC's
+    // error comparing them, while integer keys compare with it as TLC does
+    assert_eq!(errors("MergeInts", "n"), 1);
+    assert_eq!(errors("MergeMixed", "b"), 2);
+}

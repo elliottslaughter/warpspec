@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 pub use diag::{Diagnostic, Phase, Range};
-pub use sema::load::SourceFile;
+pub use sema::load::{SourceFile, standard_source};
 
 /// Parses the text of one module (and any modules nested in it) into a syntax tree
 ///

@@ -1,0 +1,174 @@
+//! Branch counts: a primeless `\E` or `\/` that forks one successor many times makes TLC
+//! generate it that many times, and `build` packs the count above its 2-bit outcome. A count
+//! past 2^30 - 1 once wrapped there to 0 copies, dropping the transition so a violated
+//! invariant passed with exit 0; it now emits one copy, enough to check it, and stops the run
+//! as an encoding overflow (exit 75) when the invariants hold. Also TLC's `i32::MIN \div -1`
+
+use serde_json::Value;
+
+use crate::harness::{json, run};
+use crate::support::{BACKENDS, arg, write_spec};
+
+const CFG: &str = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+
+/// A spec whose Next, from x = 0, forks one successor x' = 1 once per combination of `forks`
+fn forking(name: &str, forks: &str, inv: &str) -> String {
+    format!(
+        "---- MODULE {name} ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext ==\n    /\\ x = 0\n{forks}    /\\ x' = 1\nInv == {inv}\n====\n"
+    )
+}
+
+/// Three `\E` over 1..1024 whose bodies hold: 2^30 copies, one past what `build` packs
+const WIDE: &str = "    /\\ \\E a \\in 1..1024 : TRUE\n    /\\ \\E b \\in 1..1024 : TRUE\n    /\\ \\E c \\in 1..1024 : TRUE\n";
+
+/// The same 2^30 copies counted at run time, as each body reads the state
+const WIDE_RUNTIME: &str = "    /\\ \\E a \\in 1..1024 : a > x\n    /\\ \\E b \\in 1..1024 : b > x\n    /\\ \\E c \\in 1..1024 : c > x\n";
+
+/// 2^31 copies, past TLC's integers, which a branch count never raises an error over
+const NESTED: &str = "    /\\ \\A i \\in 1..31 : (TRUE \\/ TRUE)\n";
+
+fn check(tla: &std::path::Path, cfg: &std::path::Path, backend: &str) -> (Option<i32>, Value) {
+    let out = run(&[
+        "check",
+        arg(tla),
+        arg(cfg),
+        "--cpu",
+        "--cpu-backend",
+        backend,
+        "--json",
+    ]);
+    let v = json(&out);
+    (out.status.code(), v)
+}
+
+/// The values of `x` along the report's trace
+fn xs(v: &Value) -> Vec<i64> {
+    v["trace"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a trace: {v}"))
+        .iter()
+        .map(|s| s["vars"]["x"].as_i64().expect("x"))
+        .collect()
+}
+
+#[test]
+fn a_wide_fork_that_violates_an_invariant_fails_with_its_trace() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (name, forks) in [
+        ("WideConst", WIDE),
+        ("WideRuntime", WIDE_RUNTIME),
+        ("WideNested", NESTED),
+    ] {
+        let (tla, cfg) = write_spec(dir.path(), name, &forking(name, forks, "x = 0"), CFG);
+        for backend in BACKENDS {
+            let (code, v) = check(&tla, &cfg, backend);
+            assert_eq!(code, Some(12), "{name} {backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{name} {backend}: {v}");
+            assert_eq!(xs(&v), [0, 1], "{name} {backend}: {v}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_fork_whose_invariants_hold_stops_as_an_overflow() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (name, forks) in [
+        ("SafeConst", WIDE),
+        ("SafeRuntime", WIDE_RUNTIME),
+        ("SafeNested", NESTED),
+    ] {
+        let (tla, cfg) = write_spec(
+            dir.path(),
+            name,
+            &forking(name, forks, "x \\in {0, 1}"),
+            CFG,
+        );
+        for backend in BACKENDS {
+            let (code, v) = check(&tla, &cfg, backend);
+            assert_eq!(code, Some(75), "{name} {backend}: {v}");
+            assert_eq!(v["result"], "error", "{name} {backend}: {v}");
+            assert_eq!(
+                v["error"]["kind"], "encoding_overflow",
+                "{name} {backend}: {v}"
+            );
+            assert_eq!(xs(&v), [0], "{name} {backend}: {v}");
+        }
+    }
+}
+
+/// 32767 * 32769 = 2^30 - 1 copies, the most `build` packs, all counted as TLC counts them.
+/// Only on the rustc runner: the JIT's sink takes about two minutes for 2^30 emits
+#[test]
+fn the_widest_packed_fork_counts_every_copy() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let forks = "    /\\ \\E a \\in 1..32767 : TRUE\n    /\\ \\E b \\in 1..32769 : TRUE\n";
+    let (tla, cfg) = write_spec(
+        dir.path(),
+        "Widest",
+        &forking("Widest", forks, "x \\in {0, 1}"),
+        CFG,
+    );
+    let (code, v) = check(&tla, &cfg, "rustc");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 2, "{v}");
+    assert_eq!(v["stats"]["generated"], 1 + 1_073_741_823u64, "{v}");
+}
+
+/// Four slots of 2^30 - 1 copies and one of 4 generate 2^32 successors of x = 0, which a u32
+/// count of them once wrapped to 0, a deadlock TLC never reports
+#[test]
+fn slots_counting_past_a_u32_are_no_deadlock() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let tla = "---- MODULE CountSum ----\nEXTENDS Naturals\nVARIABLE x\nWide == (\\E a \\in 1..32767 : TRUE) /\\ (\\E b \\in 1..32769 : TRUE)\nInit == x = 0\nNext ==\n    \\/ x = 0 /\\ Wide /\\ x' = 1\n    \\/ x = 0 /\\ Wide /\\ x' = 2\n    \\/ x = 0 /\\ Wide /\\ x' = 3\n    \\/ x = 0 /\\ Wide /\\ x' = 4\n    \\/ x = 0 /\\ (\\E c \\in 1..4 : TRUE) /\\ x' = 5\n    \\/ x > 0 /\\ x' = x\n====\n";
+    let (tla, cfg) = write_spec(dir.path(), "CountSum", tla, "INIT Init\nNEXT Next\n");
+    let (code, v) = check(&tla, &cfg, "rustc");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 6, "{v}");
+    // Init, 2^32 successors of x = 0, and one of each other state
+    assert_eq!(v["stats"]["generated"], 1 + (1u64 << 32) + 5, "{v}");
+}
+
+/// TLC's integers are 32-bit, and `-2147483648 \div -1` leaves them: an ASSUME fails (exit
+/// 10), Next stops the run as an evaluation error (75, or TLC's own 255 under --tlc-ints)
+#[test]
+fn min_int_div_minus_one_is_tlc_s_overflow() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let (tla, cfg) = write_spec(
+        dir.path(),
+        "DivConst",
+        "---- MODULE DivConst ----\nEXTENDS Integers\nVARIABLE x\nASSUME ((-2147483647 - 1) \\div (-1)) > 0\nInit == x = 0\nNext == UNCHANGED x\n====\n",
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+    );
+    for backend in BACKENDS {
+        let (code, v) = check(&tla, &cfg, backend);
+        assert_eq!(code, Some(10), "{backend}: {v}");
+        let m = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            m.contains("Overflow when computing -2147483648 \\div -1"),
+            "{backend}: {v}"
+        );
+    }
+    let (tla, cfg) = write_spec(
+        dir.path(),
+        "DivRuntime",
+        "---- MODULE DivRuntime ----\nEXTENDS Integers\nVARIABLES x, y\nInit == x \\in {-2147483647 - 1, 0} /\\ y \\in {-1, 1}\nNext == x' = (IF (x \\div y) > 0 THEN 0 ELSE x) /\\ UNCHANGED y\n====\n",
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+    );
+    for backend in BACKENDS {
+        let (code, v) = check(&tla, &cfg, backend);
+        assert_eq!(code, Some(75), "{backend}: {v}");
+        assert_eq!(v["result"], "error", "{backend}: {v}");
+        let out = run(&[
+            "check",
+            arg(&tla),
+            arg(&cfg),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--tlc-ints",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(255), "{backend} --tlc-ints: {v}");
+    }
+}

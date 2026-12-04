@@ -43,20 +43,27 @@ const TRACED_FAMILY: &str = "            @CURSOR@ it = ws_fill<@U64@, @FAMW@>(0u
 ";
 /// What one build reports: `f.emit(k, t)` per copy of a successor the CONSTRAINT keeps,
 /// `f.overflow(k)` for a build that left the encoding, and `f.pruned(k, code, from)` for a
-/// pruned successor that fails a check TLC still makes on it (`@PRUNED@`)
-const TRACED_BODY: &str = "            if ((r & 3u) != m_DISABLED) {
-                n += r >> 2;
+/// pruned successor that fails a check TLC still makes on it (`@PRUNED@`). A count past
+/// `MULT_MAX`, which `build` packs as 0, is one copy and an overflow, as `successors` has it,
+/// and `n` saturates as there
+const TRACED_BODY: &str = "            @U32@ j = r >> 2;
+            bool wide = (r & 3u) != m_DISABLED && j == 0u;
+            if (wide) {
+                j = 1u;
+            }
+            if ((r & 3u) != m_DISABLED) {
+                n = n > 0xffffffffu - j ? 0xffffffffu : n + j;
             }
             if ((r & 3u) == m_BUILT) {
-                for (@U32@ j = r >> 2; j > 0u; j--) {
+                for (; j > 0u; j--) {
                     f.emit(k, t);
                 }
             }
-            if ((r & 3u) == m_OVERFLOW && (r >> 2) > 0u) {
+            if ((r & 3u) == m_OVERFLOW || wide) {
                 f.overflow(k);
             }
 @PRUNED@";
-const TRACED_PRUNED: &str = "            if ((r & 3u) == m_CONSTRAINED && (r >> 2) > 0u) {
+const TRACED_PRUNED: &str = "            if ((r & 3u) == m_CONSTRAINED) {
                 @U32@ code = m_pruned(s, k, from);
                 if (code != 0u) {
                     f.pruned(k, code, from);

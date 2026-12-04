@@ -963,6 +963,18 @@
       ]
     },
     {
+      "path": "specs/regress/SparseHostile.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseHostile.cfg",
+          "result": "success",
+          "distinctStates": 1593,
+          "totalStates": 11316,
+          "stateDepth": 11
+        }
+      ]
+    },
+    {
       "path": "specs/regress/ParamStateInst.tla",
       "models": [
         {

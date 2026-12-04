@@ -46,17 +46,142 @@ pub struct GenFlags {
     pub skip_liveness: bool,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
     pub all_init: bool,
-    /// Evaluate the constants without writing the files their CSV and Json operators write
-    /// or printing what they print (`--no-effects`), for a second generator run over inputs
-    /// a first run already did that for; not part of the input key, as the model is the same
-    pub no_effects: bool,
-    /// The first run's record of what the files it wrote held before (`--io-replay`), so a
-    /// second run reads what the first read
-    pub io_replay: Option<PathBuf>,
-    /// Where this run records what the files it writes held before (`--io-record`), a path
-    /// in warpspec's own scratch space; none for `warpspec gen`, which has no second run
-    pub io_record: Option<PathBuf>,
 }
+
+/// What one generator run does with the effects of evaluating the constants: TLC's prints, the
+/// files the IOUtils, CBOR, CSV and Json operators write and the processes IOUtils starts. Not
+/// part of the input key, as the model is the same
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum EffectMode {
+    /// Print and write them, as TLC does once before its search
+    #[default]
+    Perform,
+    /// Perform them, and record at this path in warpspec's own scratch space what each
+    /// written file held before (`--io-record`), for a second run over the same inputs
+    Record(PathBuf),
+    /// Skip them (`--no-effects`), for a run over inputs another run performs them for, or one
+    /// whose model may be set aside; the run's [`Effects`] still name them
+    Skip {
+        /// The record of a run that performed them (`--io-replay`), so this one reads the
+        /// files as that one found them
+        replay: Option<PathBuf>,
+    },
+}
+
+/// One thing evaluating the constants did outside the spec and cfg, as an `effects:` line
+/// from the generator names it
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Printed through TLC's Print or PrintT (`prints`)
+    Prints,
+    /// Wrote a file (`writes <path>`)
+    Writes(String),
+    /// Started an IOUtils process (`runs <command>`), which `--no-effects` refuses unless
+    /// its `--io-replay` record holds what it gave
+    Runs(String),
+    /// Read the environment, the time or a file (`reads <what>`)
+    Reads(String),
+    /// A line this warpspec does not know, from another generator
+    Other(String),
+}
+
+impl Effect {
+    fn parse(line: &str) -> Self {
+        if line == "prints" {
+            Effect::Prints
+        } else if let Some(p) = line.strip_prefix("writes ") {
+            Effect::Writes(p.to_string())
+        } else if let Some(c) = line.strip_prefix("runs ") {
+            Effect::Runs(c.to_string())
+        } else if let Some(w) = line.strip_prefix("reads ") {
+            Effect::Reads(w.to_string())
+        } else {
+            Effect::Other(line.to_string())
+        }
+    }
+
+    /// Whether `--no-effects` skips it; a read happens regardless, as evaluating needs its
+    /// value, and an effect this warpspec cannot name may be one it skips
+    fn skipped(&self) -> bool {
+        !matches!(self, Effect::Reads(_))
+    }
+}
+
+impl std::fmt::Display for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Effect::Prints => f.write_str("prints"),
+            Effect::Writes(p) => write!(f, "writes {p}"),
+            Effect::Runs(c) => write!(f, "runs {c}"),
+            Effect::Reads(w) => write!(f, "reads {w}"),
+            Effect::Other(l) => f.write_str(l),
+        }
+    }
+}
+
+/// What evaluating the constants read, printed or wrote outside the spec and cfg, in the
+/// generator's order, whether the run performed the prints and writes or skipped them
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<String>", into = "Vec<String>")]
+pub enum Effects {
+    /// Every one, as the generator said it named them all (`effects reported`); a recorded
+    /// generation is one of these, with none
+    Reported(Vec<Effect>),
+    /// Not known: the generator stopped before it said it named them all, or predates
+    /// saying so, which a generator that fails without naming them did
+    #[default]
+    Unknown,
+}
+
+impl Effects {
+    fn parse(text: &str) -> Self {
+        if !text.lines().any(|l| l == EFFECTS_REPORTED) {
+            return Effects::Unknown;
+        }
+        Effects::Reported(
+            text.lines()
+                .filter_map(|l| l.strip_prefix(EFFECTS))
+                .map(Effect::parse)
+                .collect(),
+        )
+    }
+
+    /// No effect at all, so another run over the same inputs sees and does the same
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Effects::Reported(es) if es.is_empty())
+    }
+
+    /// Whether a run with [`EffectMode::Skip`] may have left out something a run that
+    /// performs the effects does, so its outcome cannot stand for that run's
+    pub fn any_skipped(&self) -> bool {
+        match self {
+            Effects::Reported(es) => es.iter().any(Effect::skipped),
+            Effects::Unknown => true,
+        }
+    }
+}
+
+impl From<Vec<String>> for Effects {
+    fn from(lines: Vec<String>) -> Self {
+        Effects::Reported(lines.iter().map(|l| Effect::parse(l)).collect())
+    }
+}
+
+impl From<Effects> for Vec<String> {
+    fn from(e: Effects) -> Self {
+        match e {
+            Effects::Reported(es) => es.iter().map(Effect::to_string).collect(),
+            // never recorded, as it is not empty
+            Effects::Unknown => Vec::new(),
+        }
+    }
+}
+
+/// The prefix of the generator's lines naming an effect
+const EFFECTS: &str = "effects: ";
+
+/// The generator's line after its `effects:` lines, once it has named every effect
+const EFFECTS_REPORTED: &str = "effects reported";
 
 /// A model the generator wrote, recorded in the cache under its inputs' key so that a check
 /// whose inputs are unchanged skips the generator
@@ -82,11 +207,10 @@ pub struct Generated {
     /// TLC prints them before its search
     #[serde(default)]
     pub prints: Vec<String>,
-    /// What evaluating the constants read or wrote outside the spec and cfg (`effects:`
-    /// lines), such as the environment or a file; a generation with any is never recorded,
-    /// since another run may read or write differently
+    /// What evaluating the constants read, printed or wrote outside the spec and cfg; a
+    /// generation with any is never recorded, since another run may read or write differently
     #[serde(default)]
-    pub effects: Vec<String>,
+    pub effects: Effects,
     /// Next's actions in the order TLC's coverage lists them (`action:` lines), the ones the
     /// generator proved can never be taken among them, which no slot counts
     #[serde(default)]
@@ -174,35 +298,29 @@ pub fn generate(
     gpu: Option<&Path>,
     lowering: Option<(Lowering, &Path)>,
     flags: &GenFlags,
+    effects: &EffectMode,
     bundled: &Path,
     cancel: Option<&crate::proc::Cancel>,
 ) -> Result<Generated, Failed> {
-    let mut prints = Vec::new();
+    let mut said = Said::default();
     run(
-        bin,
-        spec,
-        cfg,
-        out,
-        gpu,
-        lowering,
-        flags,
-        bundled,
-        cancel,
-        &mut prints,
+        bin, spec, cfg, out, gpu, lowering, flags, effects, bundled, cancel, &mut said,
     )
     .map_err(|verdict| Failed {
         verdict: Box::new(verdict),
-        prints,
+        prints: said.prints,
+        effects: said.effects,
     })
 }
 
-/// A generator run that failed: why, and what the ASSUMEs and constants printed before the
-/// one that failed, as TLC prints it before stopping
+/// A generator run that failed: why, and what the ASSUMEs and constants printed and did
+/// before the one that failed, as TLC prints and does it before stopping
 #[derive(Debug)]
 pub struct Failed {
     // boxed, as a verdict is large and the failure is the rare path
     pub verdict: Box<Verdict>,
     pub prints: Vec<String>,
+    pub effects: Effects,
 }
 
 impl From<Verdict> for Failed {
@@ -210,11 +328,19 @@ impl From<Verdict> for Failed {
         Failed {
             verdict: Box::new(verdict),
             prints: Vec::new(),
+            effects: Effects::default(),
         }
     }
 }
 
-/// [`generate`], with what the run printed collected into `prints` whether it fails or not
+/// What a generator run said of the constants on stderr, whether it fails or not
+#[derive(Default)]
+struct Said {
+    prints: Vec<String>,
+    effects: Effects,
+}
+
+/// [`generate`], with what the run said of the constants collected into `said`
 #[allow(clippy::too_many_arguments)]
 fn run(
     bin: &Path,
@@ -224,9 +350,10 @@ fn run(
     gpu: Option<&Path>,
     lowering: Option<(Lowering, &Path)>,
     flags: &GenFlags,
+    effects: &EffectMode,
     bundled: &Path,
     cancel: Option<&crate::proc::Cancel>,
-    prints: &mut Vec<String>,
+    said: &mut Said,
 ) -> Result<Generated, Verdict> {
     let dir = spec_dir(spec);
     let mut cmd = Command::new(bin);
@@ -251,17 +378,21 @@ fn run(
     if flags.all_init {
         cmd.arg("--all-init");
     }
-    let record = flags.io_record.as_deref().filter(|_| !flags.no_effects);
-    if flags.no_effects {
-        cmd.arg("--no-effects");
-    }
-    if let Some(r) = record {
-        let _ = std::fs::remove_file(r);
-        cmd.arg("--io-record").arg(r);
-    }
-    if let Some(r) = &flags.io_replay {
-        cmd.arg("--io-replay").arg(r);
-    }
+    let record = match effects {
+        EffectMode::Perform => None,
+        EffectMode::Record(r) => {
+            let _ = std::fs::remove_file(r);
+            cmd.arg("--io-record").arg(r);
+            Some(r.as_path())
+        }
+        EffectMode::Skip { replay } => {
+            cmd.arg("--no-effects");
+            if let Some(r) = replay {
+                cmd.arg("--io-replay").arg(r);
+            }
+            None
+        }
+    };
     java_io_args(&mut cmd);
     if let Some(g) = gpu {
         cmd.arg("--gpu-eligibility").arg(g);
@@ -289,11 +420,16 @@ fn run(
     .map_err(|e| Stop::new(StopKind::Usage, format!("run {}: {e}", bin.display())))?;
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    *prints = strip_ansi(&stderr)
-        .lines()
-        .filter_map(|l| l.strip_prefix("print: "))
-        .map(str::to_string)
-        .collect();
+    let text = strip_ansi(&stderr);
+    // a failed run names what it printed and did before it stopped, as a finished one does
+    *said = Said {
+        prints: text
+            .lines()
+            .filter_map(|l| l.strip_prefix("print: "))
+            .map(str::to_string)
+            .collect(),
+        effects: Effects::parse(&text),
+    };
     if !output.status.success() {
         // a generator older than the zero-rustc CPU backend refuses the flag it needs
         if matches!(lowering, Some((Lowering::Lir, _))) && stderr.contains("'--emit-lir'") {
@@ -317,15 +453,16 @@ fn run(
         });
     }
 
-    let text = strip_ansi(&stderr);
     let notes = text
         .lines()
         .filter_map(|l| l.strip_prefix("note: "))
         .map(str::to_string)
         .collect();
-    // `<out>: 4 words, 45 slots, 1 initial states, deadlock check true`
+    // `<out>: 4 words, 45 slots, 1 initial states, deadlock check true`, which an effect's
+    // file name before it may resemble
     let summary = text
         .lines()
+        .filter(|l| !l.starts_with(EFFECTS))
         .find(|l| l.contains(" words, ") && l.contains(" slots, "))
         .and_then(|l| l.rsplit_once(": "))
         .map(|(_, s)| s.to_string());
@@ -344,11 +481,6 @@ fn run(
             format!("read the generated model {}: {e}", out.display()),
         )
     })?;
-    let effects = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("effects: "))
-        .map(str::to_string)
-        .collect();
     let actions = text
         .lines()
         .filter_map(|l| l.strip_prefix("action: "))
@@ -363,8 +495,8 @@ fn run(
         summary,
         gpu_blockers,
         lowered,
-        prints: prints.clone(),
-        effects,
+        prints: said.prints.clone(),
+        effects: said.effects.clone(),
         actions,
         under_symmetry,
         seconds,

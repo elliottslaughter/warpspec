@@ -12,7 +12,7 @@ use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
 use crate::eligibility::{self, Gpu};
-use crate::generator::{self, AfterCheck, GenFlags, Generated, Ints, Lowering};
+use crate::generator::{self, AfterCheck, EffectMode, GenFlags, Generated, Ints, Lowering};
 use crate::nvrtc_install;
 use crate::outcome::{Diagnostics, EvalError, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
@@ -471,10 +471,8 @@ pub(crate) struct Ready {
     /// How the liveness pass decides temporal PROPERTIES under a SYMMETRY, when it meets them
     pub symmetry_liveness: Option<SymmetryRun>,
     /// The generation's scratch space, where a `--no-cache` check keeps the model the runner
-    /// reads, and an earlier generation whose record this one replayed: both live until the
-    /// runner is done
+    /// reads, which lives until the runner is done
     _files: GenFiles,
-    _earlier: Option<Generation>,
 }
 
 /// Where preparing a check ends: a runner to run, or a verdict reached before one was needed
@@ -526,8 +524,8 @@ pub(crate) fn prepare(
         no_cache: opts.no_cache,
     };
     // the default backend probes for a GPU, and falls back to the CPU on a machine without a
-    // usable one; the CPU's generation runs beside the probe, and is dropped when a GPU is
-    // found
+    // usable one; the CPU's generation runs beside the probe, skipping the constants' prints
+    // and writes, as the check may not be the CPU's, and is dropped when a GPU is found
     let mut speculative = None;
     // checkpoints save the CPU search, so the default backend is the CPU's
     let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
@@ -540,7 +538,7 @@ pub(crate) fn prepare(
         let stop = cancel.clone();
         speculative = Some(Speculative {
             run: Some(std::thread::spawn(move || {
-                generate_for(&plan, &Backend::Cpu, true, Some(&stop))
+                generate_for(&plan, &Backend::Cpu, true, Run::Speculative(&stop))
             })),
             cancel,
         });
@@ -587,48 +585,11 @@ pub(crate) fn prepare(
     // a CPU check lowers the model for the zero-rustc backend unless rustc is asked for
     let zero = matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering();
     // the CPU's generation beside the probe is this check's when the probe fell back to it
-    let mut ready = None;
-    // one a GPU check stops, if it had already finished
-    let mut earlier = None;
-    if let Some(s) = speculative.as_mut()
-        && let Some(t) = s.run.take()
-    {
-        if zero {
-            ready = Some(t);
-        } else {
-            // a GPU check stops the CPU's generator now rather than waiting out its run
-            let finished = t.is_finished();
-            s.cancel.cancel();
-            let run = t.join();
-            if finished {
-                earlier = run.ok().and_then(Result::ok);
-            }
-        }
-    }
-    drop(speculative);
-    // a finished run already printed and wrote what the constants print and write, so this
-    // check's run does neither again and reads the files as that one found them; the earlier
-    // run's scratch space, which holds that record, lives until the check ends
-    let replayed = earlier
-        .as_ref()
-        .filter(|e: &&Generation| !e.generated.effects.is_empty());
-    let earlier_prints = replayed.map(|e| e.generated.prints.clone());
-    let plan = match replayed {
-        Some(e) => GenPlan {
-            flags: GenFlags {
-                no_effects: true,
-                io_replay: e.generated.io_record.clone(),
-                ..plan.flags.clone()
-            },
-            ..plan
-        },
-        None => plan,
-    };
-    let generation = match ready {
-        Some(t) => t
-            .join()
-            .unwrap_or_else(|_| generate_for(&plan, &backend, zero, None)),
-        None => generate_for(&plan, &backend, zero, None),
+    // and it skipped nothing; otherwise this check's own run prints and writes, once. A GPU
+    // check drops it, which stops its generator rather than waiting out its run
+    let generation = match speculative.filter(|_| zero).and_then(Speculative::finish) {
+        Some(g) => g,
+        None => generate_for(&plan, &backend, zero, Run::Check),
     };
     let Generation {
         files,
@@ -639,7 +600,7 @@ pub(crate) fn prepare(
         Ok(g) => g,
         // TLC prints what came before the ASSUME it stops on
         Err(f) => {
-            report.prints = earlier_prints.unwrap_or(f.prints);
+            report.prints = f.prints;
             return Ok(Prep::Done(*f.verdict));
         }
     };
@@ -685,7 +646,7 @@ pub(crate) fn prepare(
         .symmetry_liveness
         .filter(|_| liveness_pass)
         .and_then(|r| SymmetryRun::resolve(r, generated.under_symmetry.as_ref()));
-    report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
+    report.prints = generated.prints.clone();
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
     // it to the CPU before anything is built for the GPU
@@ -855,7 +816,6 @@ pub(crate) fn prepare(
         actions: generated.actions.clone(),
         symmetry_liveness,
         _files: files,
-        _earlier: earlier,
     })))
 }
 
@@ -882,7 +842,7 @@ struct GenFiles {
     eligible: PathBuf,
 }
 
-/// A model generated for a backend, by the generator or recorded from an earlier run
+/// A model generated for a backend, by the generator or recorded from an earlier check
 struct Generation {
     files: GenFiles,
     generated: Generated,
@@ -898,6 +858,29 @@ struct Generation {
 struct Speculative {
     run: Option<std::thread::JoinHandle<Result<Generation, generator::Failed>>>,
     cancel: crate::proc::Cancel,
+}
+
+impl Speculative {
+    /// Its outcome once the generator is done, when that stands for a run that performs the
+    /// constants' prints and writes: it had none to skip
+    fn finish(mut self) -> Option<Result<Generation, generator::Failed>> {
+        let outcome = self.run.take()?.join().ok()?;
+        let effects = match &outcome {
+            Ok(g) => &g.generated.effects,
+            Err(f) => &f.effects,
+        };
+        (!effects.any_skipped()).then_some(outcome)
+    }
+}
+
+/// Which run of the generator a check makes
+#[derive(Clone, Copy)]
+enum Run<'a> {
+    /// The CPU's, beside the GPU probe, which `Cancel` stops when a GPU takes the check; it
+    /// skips the constants' prints and writes, which the check may not be the one to make
+    Speculative(&'a crate::proc::Cancel),
+    /// The check's own, which prints and writes them as TLC does
+    Check,
 }
 
 impl Drop for Speculative {
@@ -918,7 +901,7 @@ fn generate_for(
     plan: &GenPlan,
     backend: &Backend,
     zero: bool,
-    cancel: Option<&crate::proc::Cancel>,
+    run: Run,
 ) -> Result<Generation, generator::Failed> {
     let cache = &plan.cache;
     let scratch = cache.scratch("gen").map_err(|e| {
@@ -991,11 +974,14 @@ fn generate_for(
             inputs_hit: true,
         });
     }
-    // what the constants' files held before this run wrote them stays in the scratch
-    // directory, for a second run that lowers the model for the CPU
-    let flags = GenFlags {
-        io_record: Some(files.scratch.path().join("io.json")),
-        ..plan.flags.clone()
+    let (effects, cancel) = match run {
+        Run::Speculative(c) => (EffectMode::Skip { replay: None }, Some(c)),
+        // what the constants' files held before this run wrote them stays in the scratch
+        // directory, for a second run that lowers the model for the CPU
+        Run::Check => (
+            EffectMode::Record(files.scratch.path().join("io.json")),
+            None,
+        ),
     };
     let generated = generator::generate(
         &plan.gen_bin,
@@ -1004,7 +990,8 @@ fn generate_for(
         &files.out,
         (backend.gpu().is_some() || zero).then_some(files.eligible.as_path()),
         lowering,
-        &flags,
+        &plan.flags,
+        &effects,
         &plan.modules,
         cancel,
     )?;
@@ -1068,14 +1055,9 @@ fn lower_for_cpu(
     let dir = files.lowering_dir();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     // the first run already wrote and printed what the constants write and print, and this
-    // one reads the files as that one, or the one it replayed, found them
-    let flags = GenFlags {
-        no_effects: true,
-        io_replay: first
-            .io_record
-            .clone()
-            .or_else(|| plan.flags.io_replay.clone()),
-        ..plan.flags.clone()
+    // one reads the files as that one found them
+    let effects = EffectMode::Skip {
+        replay: first.io_record.clone(),
     };
     let g = generator::generate(
         &plan.gen_bin,
@@ -1084,7 +1066,8 @@ fn lower_for_cpu(
         &files.rust,
         Some(&dir.join("gpu.json")),
         Some((Lowering::Lir, &files.lir)),
-        &flags,
+        &plan.flags,
+        &effects,
         &plan.modules,
         None,
     )
@@ -1532,6 +1515,7 @@ pub fn gen_only(
         None,
         None,
         flags,
+        &EffectMode::Perform,
         &bundled.modules_dir(),
         None,
     );
@@ -1623,7 +1607,7 @@ mod tests {
             gpu_blockers,
             lowered: None,
             prints: Vec::new(),
-            effects: Vec::new(),
+            effects: Default::default(),
             under_symmetry: None,
             seconds: 0.0,
             io_record: None,

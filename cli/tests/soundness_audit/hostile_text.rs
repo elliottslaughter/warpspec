@@ -1,0 +1,112 @@
+//! Spec text that spells a call of a sparse-set helper, or Rust comment, raw string and char
+//! syntax, in its strings, function keys, action names and comments: the generated model once
+//! defined a helper for each `sp_build_K_L(` or `sp_keep_K(` it found anywhere in its own text,
+//! so a string could add a 999,999-slot helper or one the real calls never needed
+
+use serde_json::json;
+use tempfile::tempdir;
+
+use crate::harness::{counts, json, run};
+use crate::support::{BACKENDS, arg, write_spec};
+
+const SPEC: &str = r##"---- MODULE SparseHostile ----
+\* sp_build_9_9(x, y) sp_keep_8(z) sp_build_999999_1( */ // r#"x"# "# 'a' '\''
+(* sp_build_9_9(x, y) /* sp_keep_8(z) */ sp_build_999999_1( // r#'a'# *)
+EXTENDS Naturals, FiniteSets
+VARIABLES sent, log
+Tags == {"sp_build_9_9(x, y)", "sp_keep_8(z)", "sp_build_999999_1(",
+         "*/ // r#\"raw\"# \"#", "'a' '\\''"}
+Keys == {"sp_build_9_9(x, y)", "sp_keep_8(z)", "*/ r#\"k\"#"}
+Msg == [from : 1..1000, tag : Tags]
+TypeOK == /\ sent \subseteq Msg
+          /\ Cardinality(sent) <= 3
+          /\ log \in [Keys -> 0..3]
+Init == /\ sent = {}
+        /\ log = [k \in Keys |-> 0]
+sp_build_999999_1(t) == /\ Cardinality(sent) < 3
+                        /\ sent' = sent \cup {[from |-> 1, tag |-> t]}
+                        /\ log' = [log EXCEPT !["sp_build_9_9(x, y)"] = Cardinality(sent')]
+sp_keep_8(z) == /\ \E m \in sent : m.tag = z
+                /\ sent' = {m \in sent : m.tag # z}
+                /\ log' = [log EXCEPT !["sp_keep_8(z)"] = Cardinality(sent')]
+sp_build_9_9 == /\ sent # {}
+                /\ \E m \in sent : sent' = (sent \ {m}) \cup {[from |-> 2, tag |-> m.tag]}
+                /\ log' = [log EXCEPT !["*/ r#\"k\"#"] = Cardinality(sent')]
+Next == \/ \E t \in Tags : sp_build_999999_1(t)
+        \/ \E z \in Tags : sp_keep_8(z)
+        \/ sp_build_9_9
+Inv == \A m \in sent : m.tag \in Tags
+Moved == ~\E m \in sent : m.tag = "sp_keep_8(z)" /\ m.from = 2
+====
+"##;
+
+/// The spec checks as TLC 2.19 does: no error, 1,593 distinct of 11,316 generated states, to
+/// depth 11, its sets rebuilt by `sp_build` and filtered by `sp_keep`
+#[test]
+fn sparse_sets_beside_helper_text_check_as_tlc() {
+    let dir = tempdir().unwrap();
+    let (tla, cfg) = write_spec(
+        dir.path(),
+        "SparseHostile",
+        SPEC,
+        "INIT Init\nNEXT Next\nINVARIANT TypeOK Inv\nCHECK_DEADLOCK FALSE\n",
+    );
+    for b in BACKENDS {
+        let out = run(&[
+            "check",
+            arg(&tla),
+            arg(&cfg),
+            "--cpu",
+            "--cpu-backend",
+            b,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{b}: {v}");
+        assert_eq!(v["result"], "ok", "{b}: {v}");
+        assert_eq!(counts(&v), (1593, 11316, 11), "{b}: {v}");
+    }
+}
+
+/// A violation's trace prints the hostile strings as values, in TLC 2.19's shortest
+/// counterexample: Init, then `sp_build_999999_1("sp_keep_8(z)")`, then `sp_build_9_9`
+#[test]
+fn helper_text_in_a_sparse_trace_prints_as_tlc() {
+    let dir = tempdir().unwrap();
+    let (tla, cfg) = write_spec(
+        dir.path(),
+        "SparseHostile",
+        SPEC,
+        "INIT Init\nNEXT Next\nINVARIANT TypeOK Inv Moved\nCHECK_DEADLOCK FALSE\n",
+    );
+    for b in BACKENDS {
+        let out = run(&[
+            "check",
+            arg(&tla),
+            arg(&cfg),
+            "--cpu",
+            "--cpu-backend",
+            b,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{b}: {v}");
+        assert_eq!(v["result"], "violation", "{b}: {v}");
+        assert_eq!(v["violation"]["property"], "Moved", "{b}: {v}");
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 3, "{b}: {v}");
+        assert_eq!(
+            trace[1]["call"], r#"sp_build_999999_1("sp_keep_8(z)")"#,
+            "{b}"
+        );
+        assert_eq!(trace[2]["action"], "sp_build_9_9", "{b}");
+        assert_eq!(
+            trace[2]["vars"],
+            json!({
+                "sent": [{"from": 2, "tag": "sp_keep_8(z)"}],
+                "log": {"*/ r#\"k\"#": 1, "sp_build_9_9(x, y)": 1, "sp_keep_8(z)": 0},
+            }),
+            "{b}"
+        );
+    }
+}

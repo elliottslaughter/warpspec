@@ -189,14 +189,16 @@ impl Expand for Tracer {
             n,
         )?;
         // SAFETY: the dispatch finished
-        let counted = unsafe {
-            Counted {
-                kids: read(&kids, n),
-                generated: read(&generated, n),
-                over: read(&over, n),
-                pruned: read(&npruned, n),
-            }
+        let counts = unsafe {
+            (
+                read(&kids, n),
+                read(&generated, n),
+                read(&over, n),
+                read(&npruned, n),
+            )
         };
+        // a saturated count stops here, before the emit pass's buffers are sized from it
+        let counted = Counted::new(counts.0, counts.1, counts.2, counts.3)?;
         let cw = self.cursor_words;
         // a successor's words, fingerprint, code and slot; a pruned record's code, slot and
         // cursor

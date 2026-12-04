@@ -1,0 +1,57 @@
+# Agent notes for warpspec
+
+warpspec must give TLC's verdict, counts and trace, or stop with an error. It must never
+answer differently from TLC. These rules come from soundness bugs that a fix in one
+place left open somewhere else.
+
+## Backend parity
+
+- A soundness fix in one engine or storage mode lands in every sibling, with a test on
+  each: the CPU search (exact, `--compact`, `--spill`), the Cranelift JIT, the rustc
+  runner, the LIR interpreter, Metal, and CUDA (direct PTX and NVRTC).
+- Anything that reads a value the generated model packs (`build`'s `(count << 2) | outcome`,
+  fault codes, invariant codes) has a reader in each of `gen/src/emit.rs` (`successors`,
+  the inline ablation, the `trace` module), `cranelift/src/traced.rs`, `lir/src/traced.rs`
+  and `ptx/src/trace.rs`. Change all of them together, and add a fixture
+  (`ptx/fixtures/`) so the trace-kernel parity test covers the new case.
+- `SYMMETRY` with an asymmetric invariant must agree under `--compact` and `--spill` too.
+
+## Typed codegen ownership
+
+- Never scan emitted Rust, MSL, CUDA or PTX text to find which helpers, features or names
+  it uses. Record them in typed sets when the call is emitted (see
+  `SparseHelpers` in `gen/src/stage/sparse.rs`). Spec text reaches generated code only through
+  `gen/src/text.rs`.
+- Counters and packed fields saturate or have a sentinel: no silent `u32` wrap, no
+  `as u32` of a product that can pass the field's width.
+
+## Effects and module ownership
+
+- A speculative or cancellable run (the CPU generation beside the GPU probe, any probe)
+  runs with no effects. Its output is reused only when it skipped no print or write.
+- The loader (`warpspec-syntax`) and the evaluator (`tla-gpu-gen`) must agree on every
+  module. A local copy of a standard or proof module is either the built-in text or
+  refused (`gen/src/shadow.rs`). It is never silently replaced by the built-in.
+
+## Tests
+
+- Keep `cli/tests/soundness_audit.rs` (one module per bug class) and
+  `gen/tests/hostile_text.rs` green. A new soundness bug gets a case there on both CPU
+  backends, with TLC's verdict, confirmed with a TLC jar where one is available.
+- Assert exit codes, counts and traces, not just "no error".
+
+## Before a release
+
+- Compare against the previous release on the corpus under both the default backend and
+  `--cpu-backend jit`. No verdict, count or trace may get worse.
+- Run the representation × storage × feature cross-product: packed, interned and sparse
+  values, under exact, `--compact` and `--spill`, with `SYMMETRY`, `VIEW`, `CONSTRAINT`,
+  liveness and `--tlc-ints`.
+- Run differential fuzzing (`cargo xtask fuzz`, `lir/tests/diff_fuzz`). Check that a GPU
+  run filling its fingerprint table stops with `ERR_TABLE_FULL` in under 15 s.
+- Check performance and peak RSS on fixed hardware against the previous release. Send
+  GPU work through the homebased queue.
+- Smoke-test the single release binary on a machine without `cargo`.
+- Audit whole subsystems adversarially, not just the PR diffs: bitfield and counter
+  wraps, codegen text scraping, state split between owners that can disagree, effects of
+  speculative runs, and saturation on failure paths.

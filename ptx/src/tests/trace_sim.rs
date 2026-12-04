@@ -175,21 +175,24 @@ fn interp_traced(m: &Module, it: &Interp, s: &[u64]) -> Option<Traced> {
         }
     }
     for (k, r, t, from) in builds {
-        let (c, j) = (r & 3, r >> 2);
+        // a count past MULT_MAX packs as 0: one copy, and an overflow
+        let (c, raw) = (r & 3, r >> 2);
+        let wide = c != 2 && raw == 0;
+        let j = raw.max(1);
         if c != 2 {
-            out.generated += j;
+            out.generated = out.generated.saturating_add(j);
         }
-        if c == 0 && j > 0 {
+        if c == 0 {
             let fp = one("fingerprint", &t)?;
             let code = one("invariants_hold", &t)? as u32;
             for _ in 0..j {
                 out.kept.push((k, t.clone(), fp, code));
             }
         }
-        if c == 3 && j > 0 && out.over == u32::MAX {
+        if (c == 3 || wide) && out.over == u32::MAX {
             out.over = k;
         }
-        if c == 1 && j > 0 && has("pruned") {
+        if c == 1 && has("pruned") {
             let kv = Value::Int(Int::U32, i128::from(k));
             let code = scalar(&call("pruned", &mut [words(s), kv, words(&from)])?) as u32;
             if trunc != 0 && code == trunc {
@@ -389,6 +392,64 @@ fn trace_kernels_report_trace_pruned_s_pruned_successors() {
     assert_eq!((got.kept.len(), got.generated, got.over), (0, 2, u32::MAX));
     let pruned: Vec<(u32, u32)> = got.pruned.iter().map(|p| (p.code, p.slot)).collect();
     assert_eq!(pruned, [(1, 0), (1, 1)]);
+}
+
+/// wide_fork from x = 0 and from x = 2 forks 2^30 copies of one successor, past what `build`
+/// packs: the kernels keep or check one copy and name the slot as the overflow, as
+/// `successors` emits one copy and overflows
+#[test]
+fn trace_kernels_count_a_wide_fork_once_and_overflow() {
+    let m = model("wide_fork");
+    let it = Interp::new(&m).expect("an interpreter");
+    let p = ptx(&m);
+    let x = |s: &[u64]| s[0] & 3;
+    let states = sample(&m, &it, 20);
+    // (x, successors kept, pruned failures)
+    for (at, kept, pruned) in [(0, 1, 0), (2, 0, 1)] {
+        let s = states
+            .iter()
+            .find(|s| x(s) == at)
+            .unwrap_or_else(|| panic!("a reachable x = {at}"));
+        let got = ptx_traced(&p, m.meta.words, 1, s).expect("no trap");
+        assert_eq!(
+            (got.kept.len(), got.generated, got.over, got.pruned.len()),
+            (kept, 1, 0, pruned),
+            "x = {at}"
+        );
+        let mut rec = Rec::default();
+        interp_call(&it, "successors", s, Some(&mut rec)).expect("successors runs");
+        assert_eq!((rec.generated, rec.overflow), (1, true), "x = {at}");
+    }
+}
+
+/// sum_count from x = 0 keeps 2^30 - 1 copies in each of four slots and 5 in a fifth, 2^32 + 1
+/// in all, which once wrapped to a count of 1 that the emit pass wrote past: the count pass
+/// holds kept successors and what `successors` returns at `u32::MAX`, which the host
+/// (`warpspec_trace::twopass::Counted::new`) refuses before it lays out the emit pass's
+/// buffers, and names no overflow, since every build fits in `build`'s packing
+///
+/// The model lives in ptx/fixtures/count_only, which the sweeps over every model skip: none
+/// could expand 2^32 successors
+#[test]
+fn trace_count_saturates_kept_successors_past_a_u32() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/count_only/sum_count.rs");
+    let src = std::fs::read_to_string(path).expect("read the model");
+    let m = crate::lower_model(&src).expect("lowers");
+    let p = ptx(&m);
+    let mut mc = Machine::new(&p);
+    // the model's one initial state, x = 0
+    let cur = mc.mem.buffer(m.meta.init.len() as u64);
+    mc.mem.write_words(cur, &m.meta.init);
+    let counts: Vec<u64> = (0..4).map(|_| mc.mem.buffer(1)).collect();
+    sim(mc.launch(
+        "ws_tr_count",
+        &[cur, 1, counts[0], counts[1], counts[2], counts[3]],
+        1,
+    ))
+    .expect("no trap");
+    let got = [0, 1, 2, 3].map(|k| u32s(&mc, counts[k], 1)[0]);
+    // kids, generated, over, npruned
+    assert_eq!(got, [u32::MAX, u32::MAX, u32::MAX, 0]);
 }
 
 // ---- the simulation kernels

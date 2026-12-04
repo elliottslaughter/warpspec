@@ -26,6 +26,7 @@ mod locate;
 mod pinst;
 mod postcondition;
 mod rt;
+mod shadow;
 mod stage;
 mod sym;
 mod text;
@@ -34,6 +35,7 @@ mod ty;
 use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
 use cv::{CV, EVAL_ERROR};
+use shadow::Loaded;
 use stage::{Cx, Env, Gen, V};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -114,8 +116,9 @@ struct Args {
     io_dir: Option<PathBuf>,
     /// Evaluate the constants without writing the files their IOUtils, CBOR, CSV and Json
     /// operators write, starting the processes IOUtils starts, or printing what they print,
-    /// for a second run over inputs a first run already did that for: a process the
-    /// --io-replay record does not hold is an error rather than run
+    /// for a second run over inputs a first run already did that for, or a run whose model may
+    /// be set aside: a process the --io-replay record does not hold is an error rather than
+    /// run, and the `effects:` lines still name what it skipped
     #[arg(long)]
     no_effects: bool,
     /// After performing the file writes, record here what a second run needs to see what
@@ -174,7 +177,8 @@ const INIT_EVAL_ERROR: &str = "Evaluating the initial states failed";
 /// The `--int-bits` an integer with an unbounded side gets when the flag is not given
 pub(crate) const DEFAULT_INT_BITS: u32 = 5;
 
-/// Modules TLC builds in, which are never read from source here
+/// Modules TLC builds in and the TLAPS proof modules, which are never lowered here; a local
+/// copy of one is accepted only where `shadow::Loaded` finds nothing the generator would ignore
 const STANDARD: &[&str] = &[
     "Naturals",
     "Integers",
@@ -314,6 +318,11 @@ fn init_failed(context: &str, m: String) -> color_eyre::Report {
 }
 
 /// How TLC's error evaluating Init is worded, before why it failed
+/// The end of the note on a slot whose branch count can pass `stage::MULT_MAX`, which the
+/// runner's overflow hint looks for
+const BRANCH_COUNT_NOTE: &str =
+    "which a run cannot count, so reaching that stops it as an encoding overflow";
+
 const INIT_FAILED: &str = "Evaluating Init failed: ";
 
 /// TLC's error evaluating Init, for `why`
@@ -427,7 +436,8 @@ struct Sources {
 
 /// Parses and checks the spec `args.spec` as SANY does, then lowers each module it loaded,
 /// except the `STANDARD` ones the generator evaluates natively. A spec SANY rejects is
-/// refused with SANY's messages
+/// refused with SANY's messages, and a local copy of a `STANDARD` module that holds what the
+/// generator would ignore is refused too (see `shadow`)
 fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     // the spec's directory, then each --lib directory, then the built-in modules, so a spec
     // or --lib copy wins over a built-in one
@@ -471,19 +481,23 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
         }
     }
     for file in checked.sources() {
-        if STANDARD.contains(&&*file.name) {
-            if let Ok(m) = warpspec_syntax::lower::lower(&file.module) {
-                uses.standard_defs
-                    .extend(m.defs.iter().map(|d| d.name.clone()));
-                sources.standard.insert(file.name.to_string(), m);
-            }
-            continue;
-        }
         // a module copied out of the root file has the root file's path
         let shown = file.path.as_ref().map_or_else(
             || format!("(built-in) {}.tla", file.name),
             |p| p.display().to_string(),
         );
+        match Loaded::of(file) {
+            Loaded::Lowered => {}
+            Loaded::BuiltIn | Loaded::Theorems => {
+                if let Ok(m) = warpspec_syntax::lower::lower(&file.module) {
+                    uses.standard_defs
+                        .extend(m.defs.iter().map(|d| d.name.clone()));
+                    sources.standard.insert(file.name.to_string(), m);
+                }
+                continue;
+            }
+            Loaded::Ignored(why) => bail!("{shown}: {why}"),
+        }
         if bundled::is_builtin_text(&file.name, &file.text) {
             uses.builtin_text.insert(file.name.to_string());
         }
@@ -1365,6 +1379,18 @@ fn startup_value(g: &Gen, body: &Ast) -> Startup {
     }
 }
 
+/// The body of definition `r` when TLC computes it once at startup as a constant: it has no
+/// parameters and its level is constant. TLC decides that by a bound on the level that counts
+/// every argument (`reach`), so `Inv == Range(<<x>>) # {0}` is evaluated on states though
+/// SANY finds it constant when Range ignores its argument
+fn startup_constant<'a>(g: &Gen<'a>, levels: &HashMap<String, Level>, r: &str) -> Option<&'a Ast> {
+    let d = g.defs.get(r)?;
+    (levels.get(r) == Some(&Level::Constant)
+        && d.params.is_empty()
+        && !reach(r, g, &mut HashMap::new()).1)
+        .then_some(&d.body)
+}
+
 /// Whether the cfg's INVARIANT or PROPERTY `n` is a constant-level definition, which TLC
 /// evaluates once at startup rather than on states
 fn constant_check<'a>(
@@ -1376,9 +1402,7 @@ fn constant_check<'a>(
     if constants.contains(n) {
         return None;
     }
-    let r = g.subst.get(n).map_or(n, String::as_str);
-    let d = g.defs.get(r)?;
-    (levels.get(r) == Some(&Level::Constant) && d.params.is_empty()).then_some(&d.body)
+    startup_constant(g, levels, g.subst.get(n).map_or(n, String::as_str))
 }
 
 /// Refuses a constant-level INVARIANT or PROPERTY whose value is not TRUE, as TLC does once,
@@ -1448,22 +1472,18 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
             // simply false, such as `Assert(FALSE, msg)`'s, is one TLC raises evaluating it,
             // whatever the staging met after it
             if cx.checks.iter().any(|(c, k)| c == "false" && k.raises()) {
-                // TLC printed and wrote what came before, and stops here
-                g.builtins.stash_io();
                 bail!("ASSUME at {at}: evaluating it fails (a false Assert or an evaluation error)")
             }
             let why = match v {
                 // a check raised while staging is an error TLC would report if it were reached
                 Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
                 Ok(V::C(CV::Bool(true))) => continue,
-                // TLC's words; TLC printed and wrote what came before, and stops here
+                // TLC's words
                 Ok(V::C(CV::Bool(false))) => {
-                    g.builtins.stash_io();
                     bail!("Assumption {at} is false")
                 }
                 // a constant TLC evaluates and finds no Boolean
                 Ok(V::C(c)) => {
-                    g.builtins.stash_io();
                     bail!("ASSUME at {at}: its value {c} is not a Boolean")
                 }
                 Ok(v) => format!("it is not a constant boolean: {v:?}"),
@@ -1473,7 +1493,6 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
             // TLC's does; one calling Java the generator does not reproduce is TLC's to decide,
             // so it is refused below rather than reported as TLC's failure
             if why.starts_with(EVAL_ERROR) || g.builtins.take_failed() {
-                g.builtins.stash_io();
                 bail!("ASSUME at {at}: {why}");
             }
             // not TLC's error, so the message must not start as `Assumption` or `ASSUME`,
@@ -1490,6 +1509,80 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
     Ok(())
 }
 
+/// The operators that print, draw, or read or write a file through TLC's Java
+const ACTS: &[&str] = &[
+    "Print",
+    "PrintT",
+    "RandomElement",
+    "JsonSerialize",
+    "ndJsonSerialize",
+    "CSVWrite",
+    "IOSerialize",
+    "Serialize",
+    "JsonDeserialize",
+    "ndJsonDeserialize",
+    "Deserialize",
+    "CSVWriteRecord",
+    "CSVRead",
+    "CSVRecords",
+    "CBORSerialize",
+    "CBORDeserialize",
+    "SVGSerialize",
+    "RandomSubset",
+    "RandomSetOfSubsets",
+    "TestRandomSetOfSubsets",
+];
+
+/// Whether the definition named `n` reaches an operator in ACTS, and whether it reaches
+/// one that is not at constant level, as TLC bounds a level (`getLevelBound`): through every
+/// name its body and its calls' arguments use, whether or not the callee reads them, and
+/// through a prime, UNCHANGED, `\cdot`, ENABLED or temporal form, which TLC counts above
+/// constant level even on a constant
+fn reach(n: &str, g: &Gen, seen: &mut HashMap<String, (bool, bool)>) -> (bool, bool) {
+    if let Some(r) = seen.get(n) {
+        return *r;
+    }
+    // a standard module is never lowered, so its operator is TLC's own only where no
+    // definition of that name is in scope: without EXTENDS TLC, a spec may define TLCGet
+    let tlcs = !(STANDARD_OPS.contains(&n) && g.defs.contains_key(n));
+    let r = if g.vars.iter().any(|v| v == n) || tlcs && matches!(n, "TLCGet" | "TLCSet") {
+        (false, true)
+    } else if tlcs && ACTS.contains(&n) {
+        (true, false)
+    } else if let Some(d) = g.defs.get(n) {
+        // a recursive definition reaches what it reaches without itself
+        seen.insert(n.to_string(), (false, false));
+        let mut names = BTreeSet::new();
+        let raised = idents(&d.body, &mut names);
+        names.iter().fold((false, raised), |(a, s), m| {
+            let (ma, ms) = reach(m, g, seen);
+            (a || ma, s || ms)
+        })
+    } else {
+        (false, false)
+    };
+    seen.insert(n.to_string(), r);
+    r
+}
+
+/// The names `a` uses, as identifiers or operators it applies, and whether it holds a form
+/// whose level TLC counts above constant whatever its operands are
+fn idents<'b>(a: &'b Ast, out: &mut BTreeSet<&'b str>) -> bool {
+    let mut raised = match a {
+        Ast::Ident(x) | Ast::Apply(x, _) => {
+            out.insert(x);
+            false
+        }
+        Ast::Prime(_) | Ast::Unchanged(_) | Ast::BoxAction(..) | Ast::Temporal(..) => true,
+        Ast::Bin(op, ..) => *op == act::CDOT,
+        _ => false,
+    };
+    for c in warpspec_syntax::lower::children(a) {
+        raised |= idents(c, out);
+    }
+    raised
+}
+
 /// The definitions TLC computes before the ASSUMEs that print, draw, or read or write a file
 /// through its Java, in module order. TLC evaluates every definition without parameters at
 /// constant level once at startup and keeps its value; only those reaching such an operator
@@ -1498,61 +1591,6 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
 /// reaches a variable, `TLCGet` or `TLCSet` is not at constant level, and TLC computes it at
 /// each use
 fn startup_defs<'a>(modules: &'a [Module], g: &Gen) -> Vec<&'a str> {
-    const ACTS: &[&str] = &[
-        "Print",
-        "PrintT",
-        "RandomElement",
-        "JsonSerialize",
-        "ndJsonSerialize",
-        "CSVWrite",
-        "IOSerialize",
-        "Serialize",
-        "JsonDeserialize",
-        "ndJsonDeserialize",
-        "Deserialize",
-        "CSVWriteRecord",
-        "CSVRead",
-        "CSVRecords",
-        "CBORSerialize",
-        "CBORDeserialize",
-        "SVGSerialize",
-        "RandomSubset",
-        "RandomSetOfSubsets",
-        "TestRandomSetOfSubsets",
-    ];
-    /// Whether the definition named `n` reaches an operator in ACTS, and whether it reaches
-    /// one that is not at constant level
-    fn reach(n: &str, g: &Gen, seen: &mut HashMap<String, (bool, bool)>) -> (bool, bool) {
-        if let Some(r) = seen.get(n) {
-            return *r;
-        }
-        let r = if ACTS.contains(&n) {
-            (true, false)
-        } else if matches!(n, "TLCGet" | "TLCSet") || g.vars.iter().any(|v| v == n) {
-            (false, true)
-        } else if let Some(d) = g.defs.get(n) {
-            // a recursive definition reaches what it reaches without itself
-            seen.insert(n.to_string(), (false, false));
-            let mut names = BTreeSet::new();
-            idents(&d.body, &mut names);
-            names.iter().fold((false, false), |(a, s), m| {
-                let (ma, ms) = reach(m, g, seen);
-                (a || ma, s || ms)
-            })
-        } else {
-            (false, false)
-        };
-        seen.insert(n.to_string(), r);
-        r
-    }
-    fn idents<'b>(a: &'b Ast, out: &mut BTreeSet<&'b str>) {
-        if let Ast::Ident(x) | Ast::Apply(x, _) = a {
-            out.insert(x);
-        }
-        for c in warpspec_syntax::lower::children(a) {
-            idents(c, out);
-        }
-    }
     let mut seen = HashMap::new();
     modules
         .iter()
@@ -1583,6 +1621,18 @@ fn perform_effects(args: &Args, io: &const_eval::Io) -> Result<()> {
         std::fs::write(p, text).map_err(|e| eyre!("{}: {e}", p.display()))?;
     }
     Ok(())
+}
+
+/// Names what evaluating the constants read, printed or wrote (`effects:` lines), with
+/// `--no-effects` too, which skips the prints and writes: a caller that ran this generation
+/// to see the model learns it cannot stand for one that performs them. The last line says
+/// they are all named, so a caller reads a run that stops before it, or a generator that
+/// never says so, as one whose effects are unknown
+fn report_effects(io: Option<&const_eval::Io>) {
+    for e in io.iter().flat_map(|io| &io.effects) {
+        eprintln!("effects: {e}");
+    }
+    eprintln!("effects reported");
 }
 
 /// Checks a cfg with no behavior, which TLC runs only to check the ASSUMEs: it names nothing
@@ -1793,6 +1843,8 @@ pub struct Model {
     pub interned: Vec<(String, String)>,
     /// what TLC's runtime operators need, for a model that runs them as the search does
     pub rt: Option<rt::RtModel>,
+    /// The sparse-set helpers the model's code calls, recorded as their calls were staged
+    pub sparse: stage::SparseHelpers,
 }
 
 /// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
@@ -2490,6 +2542,7 @@ fn new_gen<'a>(
         .chain(scoped_values.iter().map(|s| s.module.as_str()))
         .collect();
     let natives = bundled::natives(modules, &uses.builtin_text, &substituted, &scoped);
+    let evaluated = bundled::builtins(modules, &uses.builtin_text);
     // each final definition's fresh variables; a name two modules share is refused above
     let fresh_sets: HashMap<String, Rc<HashSet<String>>> = modules
         .iter()
@@ -2507,6 +2560,7 @@ fn new_gen<'a>(
     Gen {
         defs,
         natives,
+        evaluated,
         vars,
         consts: cfg
             .constants
@@ -2550,6 +2604,7 @@ fn new_gen<'a>(
         stops: Default::default(),
         builtins,
         seeds,
+        sparse: Default::default(),
         startup: Vec::new(),
         tlc_ints: false,
     }
@@ -2612,6 +2667,8 @@ fn compile_staged(
         .into_iter()
         .map(String::from)
         .collect();
+    // what the constants print and write from here on stands should the round fail
+    let io = const_eval::KeepIo::new(&g.builtins);
     check_assumes(&g, &modules)?;
     check_substitutes(&g, &cfg.substitutions, &root_constants)?;
     check_constant_checks(&g, &cfg, &levels, &root_constants)?;
@@ -2633,11 +2690,8 @@ fn compile_staged(
             // TLC computes a constant SPECIFICATION as it computes the initial states, and
             // refuses it with its value
             let r = g.subst.get(s.as_str()).map_or(s.as_str(), String::as_str);
-            if let Some(d) = g.defs.get(r)
-                && d.params.is_empty()
-                && levels.get(r) == Some(&Level::Constant)
-            {
-                match startup_value(&g, &d.body) {
+            if let Some(body) = startup_constant(&g, &levels, r) {
+                match startup_value(&g, body) {
                     Startup::Value(v) => {
                         return Err(config_error(format!("The value of {s} is equal to {v}")));
                     }
@@ -3782,6 +3836,24 @@ fn compile_staged(
             if live.actions.is_empty() { "" } else { " and [][A]_v conjuncts" }
         ));
     }
+    // TLC counts each copy of a successor a primeless fork generates, which `build` packs
+    // only up to MULT_MAX
+    let wide: BTreeSet<&str> = slots
+        .iter()
+        .filter(|s| {
+            let most = s.cx.mult.iter().fold(1i64, |m, v| {
+                m.saturating_mul(g.irange(v).map_or(stage::MULT_CAP, |(_, hi)| hi))
+            });
+            most > stage::MULT_MAX
+        })
+        .map(|s| s.cx.act.name.as_deref().unwrap_or("Next"))
+        .collect();
+    for action in wide {
+        notes.push(format!(
+            "{action}: its primeless forks may generate one successor more than {} times, {BRANCH_COUNT_NOTE}",
+            stage::MULT_MAX
+        ));
+    }
     for s in &slots {
         let Some(p) = &s.pruned else { continue };
         for (n, v) in &p.shown {
@@ -3853,6 +3925,7 @@ fn compile_staged(
         init_error,
         live,
         rt,
+        sparse: g.sparse.take(),
     };
     notes.extend(g.builtins.take_notes());
     let report = Report {
@@ -3860,7 +3933,7 @@ fn compile_staged(
         cfg: args.cfg.display().to_string(),
         notes,
         types: type_lines,
-        io: g.builtins.take_io(),
+        io: io.done(),
         // TLC lists an action that names a successor, or one a guard proves false; an operator
         // that only wraps others, Next among them, names neither
         actions: actions
@@ -4820,16 +4893,18 @@ fn run(args: &Args) -> Result<()> {
     let lowerings = lowerings(args);
     let (model, report, src) = generate_nullable(args).map_err(|e| {
         // TLC printed and wrote what the constants did before the ASSUME that failed
-        if let Some(io) = const_eval::failed_io() {
+        let io = const_eval::failed_io();
+        if let Some(io) = &io {
             if !args.no_effects {
                 for line in &io.printed {
                     eprintln!("print: {line}");
                 }
             }
-            if let Err(w) = perform_effects(args, &io) {
+            if let Err(w) = perform_effects(args, io) {
                 eprintln!("note: {w}");
             }
         }
+        report_effects(io.as_ref());
         // a refusal of an operator TLC evaluates for each state says where the spec calls it
         let msg = format!("{e}");
         if let Some(at) =
@@ -4845,6 +4920,8 @@ fn run(args: &Args) -> Result<()> {
             None => e,
         }
     })?;
+    // before the writes and the size check, either of which may fail the run
+    report_effects(Some(&report.io));
     // TLC prints and writes these before its search, once, so only the final round of
     // `generate` does
     perform_effects(args, &report.io)?;
@@ -4980,9 +5057,6 @@ fn run(args: &Args) -> Result<()> {
         for line in &report.io.printed {
             eprintln!("print: {line}");
         }
-    }
-    for e in &report.io.effects {
-        eprintln!("effects: {e}");
     }
     for a in &report.actions {
         eprintln!("action: {a}");
@@ -5935,6 +6009,171 @@ mod tests {
                 .contains("a nested module is named Naturals"),
             "{standard}"
         );
+    }
+
+    /// A local copy of a standard module the generator evaluates natively is refused unless
+    /// it is the built-in text, and a local proof module is refused when it holds anything TLC
+    /// evaluates or the generator would read as a standard operator; TLC loads the copy
+    #[test]
+    fn local_standard_and_proof_module_copies_are_refused_unless_skippable() {
+        let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+        let nat = "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x";
+        let tlaps = "EXTENDS TLAPS\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x";
+        let refused = [
+            (
+                "Naturals",
+                "Nat == {0}\na + b == 0",
+                "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x + 1",
+                "Naturals.tla: local copy of standard module Naturals differs from the built-in one",
+            ),
+            (
+                "Naturals",
+                "ASSUME FALSE",
+                nat,
+                "local copy of standard module Naturals differs",
+            ),
+            (
+                "Sequences",
+                "Len(s) == 7",
+                "EXTENDS Sequences\nVARIABLE x\nInit == x = Len(<<>>)\nNext == UNCHANGED x",
+                "local copy of standard module Sequences differs",
+            ),
+            (
+                "TLC",
+                "PrintT(v) == FALSE",
+                "EXTENDS TLC\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x",
+                "local copy of standard module TLC differs",
+            ),
+            (
+                "TLAPS",
+                "ASSUME FALSE",
+                tlaps,
+                "TLAPS.tla: local proof module TLAPS contains an ASSUME, which the generator skips",
+            ),
+            (
+                "TLAPS",
+                "AXIOM FALSE",
+                tlaps,
+                "local proof module TLAPS contains an ASSUME",
+            ),
+            (
+                "NaturalsInduction",
+                "ASSUME FALSE",
+                "EXTENDS NaturalsInduction\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x",
+                "local proof module NaturalsInduction contains an ASSUME",
+            ),
+            (
+                "TLAPS",
+                "Len(s) == 999",
+                tlaps,
+                "local proof module TLAPS defines Len, which shadows an operator the generator evaluates itself",
+            ),
+            (
+                "TLAPS",
+                "Range(s) == {0}",
+                "EXTENDS TLAPS\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nInv == Range(<<1>>) # {0}",
+                "local proof module TLAPS defines Range, which shadows an operator the generator evaluates itself",
+            ),
+            (
+                "TLAPS",
+                "EXTENDS TLC\nHello == PrintT(\"hi\")",
+                tlaps,
+                "local proof module TLAPS EXTENDS TLC, and TLC evaluates its definitions at startup",
+            ),
+            (
+                "TLAPS",
+                "a + b == 0",
+                "EXTENDS TLAPS\nVARIABLE x\nInit == x = 0\nNext == x' = x + 1",
+                "local proof module TLAPS defines operator +, which the generator only evaluates as a standard operator",
+            ),
+            (
+                "TLAPS",
+                "INSTANCE Helper",
+                tlaps,
+                "local proof module TLAPS contains an INSTANCE, which the generator skips",
+            ),
+            (
+                "TLAPS",
+                "H == INSTANCE Helper",
+                tlaps,
+                "local proof module TLAPS contains an INSTANCE",
+            ),
+            (
+                "TLAPS",
+                "EXTENDS Helper",
+                tlaps,
+                "local proof module TLAPS EXTENDS Helper, which the generator skips",
+            ),
+            (
+                "TLAPS",
+                "---- MODULE Inner ----\nASSUME FALSE\n====",
+                tlaps,
+                "local proof module TLAPS contains a nested module, which the generator skips",
+            ),
+            (
+                "TLAPS",
+                "CONSTANT C",
+                tlaps,
+                "local proof module TLAPS declares C, which the generator skips",
+            ),
+            (
+                "TLAPS",
+                "VARIABLE y",
+                tlaps,
+                "local proof module TLAPS declares y",
+            ),
+        ];
+        for (module, body, main, message) in refused {
+            let err = compile_main(
+                "local-copy",
+                &[(module, body), ("Helper", "ASSUME FALSE"), ("Main", main)],
+                cfg,
+            )
+            .expect_err(message)
+            .to_string();
+            assert!(err.contains(message), "{module} {body:?}: {err}");
+        }
+        // a theorem-only proof module holds nothing TLC evaluates
+        compile_main(
+            "local-theorems",
+            &[
+                ("TLAPS", "THEOREM T == TRUE = TRUE\nOBVIOUS\nZenon == TRUE"),
+                ("Main", tlaps),
+            ],
+            cfg,
+        )
+        .expect("a theorem-only local proof module compiles");
+        // the built-in text on disk, as is or with CRLF line endings, is the built-in module;
+        // any other change to its whitespace is refused, as it may move a junction's bullets
+        let naturals = warpspec_syntax::standard_source("Naturals").unwrap();
+        let tlaps_text = warpspec_modules::source("TLAPS").unwrap();
+        let copies = [
+            ("Naturals", naturals.to_string(), nat, true),
+            ("Naturals", naturals.replace('\n', "\r\n"), nat, true),
+            ("Naturals", naturals.replacen('\n', " \n", 1), nat, false),
+            ("TLAPS", tlaps_text.to_string(), tlaps, true),
+        ];
+        for (module, text, main, accepted) in copies {
+            let res = in_spec_dir("copy", &[("Main", main)], cfg, &[], |args| {
+                let dir = args.spec.parent().unwrap();
+                std::fs::write(dir.join(format!("{module}.tla")), &text).unwrap();
+                compile(
+                    args,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &mut BTreeSet::new(),
+                )
+            });
+            match res {
+                Ok(_) => assert!(accepted, "{module} {text:?} compiled"),
+                Err(e) => assert!(
+                    !accepted
+                        && e.to_string()
+                            .contains("local copy of standard module Naturals differs"),
+                    "{module}: {e}"
+                ),
+            }
+        }
     }
 
     /// Writes `files` (module name, body) and the cfg into a fresh directory and compiles Main
@@ -7654,6 +7893,85 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             out.to_str().unwrap(),
         ]);
         generate(&args).expect(name).1.types
+    }
+
+    /// A primeless fork past MULT_MAX copies of one successor packs as 0, constant or computed
+    /// at run time, rather than wrapping `build`'s u32 to a count it then emits that many
+    /// times; nested forks past i32 saturate rather than raise TLC's integer overflow, and the
+    /// traced successors of Metal and CUDA read the 0 as one copy and an overflow
+    #[test]
+    fn wide_branch_counts_pack_as_zero_on_every_dialect() {
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let fork = |n: u32, body: &str| {
+            (0..3)
+                .map(|i| {
+                    format!(
+                        "/\\ \\E a{i} \\in 1..{n} : {}",
+                        body.replace('@', &format!("a{i}"))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n    ")
+        };
+        let spec = |forks: &str| {
+            format!(
+                "EXTENDS Naturals\nVARIABLE x\nInit == x \\in 0..1\nNext ==\n    {forks}\n    /\\ x' = 1\nInv == x = 0"
+            )
+        };
+        // (case, spec, what `build` packs the count as, whether the count is noted as wide);
+        // `@` in a fork's body is its bound variable
+        let cases = [
+            // 1024^3 = 2^30, one past MULT_MAX
+            (
+                "const-wide",
+                spec(&fork(1024, "TRUE")),
+                "let k: u32 = 0u32;",
+                true,
+            ),
+            // 1023 * 1023 * 1023 fits
+            (
+                "const-fits",
+                spec(&fork(1023, "TRUE")),
+                "let k: u32 = 1070599167u32;",
+                false,
+            ),
+            // each count is known only at run time, up to 1024 each
+            (
+                "runtime",
+                spec(&fork(1024, "@ > x")),
+                "let k: u32 = if km3 > 1073741823u64 { 0u32 } else { km3 as u32 };",
+                true,
+            ),
+            // 2^31 branches: past i32, still no integer overflow
+            (
+                "nested",
+                spec("/\\ \\A i \\in 1..31 : (TRUE \\/ TRUE)"),
+                "let k: u32 = 0u32;",
+                true,
+            ),
+        ];
+        for (case, main, packed, noted) in cases {
+            let (m, r) = compile_model(case, &[("Main", &main)], cfg)
+                .unwrap_or_else(|e| panic!("{case}: {e}\n{main}"));
+            let src = emit::file(&m, &r);
+            assert!(src.contains(packed), "{case}: no `{packed}`\n{src}");
+            // the product `build` once packed, which wraps past u32
+            assert!(
+                !src.contains(") as u32) * (("),
+                "{case}: a wrapping u32 product"
+            );
+            assert_eq!(
+                r.notes.iter().any(|n| n.contains(crate::BRANCH_COUNT_NOTE)),
+                noted,
+                "{case}: {:?}",
+                r.notes
+            );
+            for d in [Dialect::Msl, Dialect::Cuda] {
+                let low = warpspec_lir::lower_model(&src, case, d)
+                    .unwrap_or_else(|e| panic!("{case} {d:?}: {}", e.reason));
+                assert!(low.code.contains("bool wide"), "{case} {d:?}");
+            }
+        }
     }
 
     /// Sparse sets lower to MSL for Metal and to CUDA C++ for NVRTC: their helpers are spelled
