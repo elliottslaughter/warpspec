@@ -70,6 +70,13 @@ fn renamed_symbols_are_reported() {
 }
 
 #[test]
+fn emoji_in_comment_keeps_utf16_columns() {
+    // pcal.trans blanks comments one UTF-16 unit at a time, so the bullets after an emoji
+    // must stay aligned with the lines below them
+    check("EmojiComment");
+}
+
+#[test]
 fn missing_label_is_an_error() {
     check("MissingLabel");
     let input = fs::read_to_string(fixtures().join("MissingLabel.tla")).unwrap();

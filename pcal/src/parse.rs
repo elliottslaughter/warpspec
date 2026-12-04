@@ -2604,6 +2604,12 @@ pub fn uncomment(lines: &mut [String], alg_line: usize, alg_col: usize) -> PcalR
                     in_string = true;
                 }
             } else {
+                // Java blanks a comment one UTF-16 unit at a time, so a character outside
+                // the BMP, such as an emoji, leaves two spaces and the columns after it
+                // stay where pcal.trans puts them
+                for _ in 1..in_char.len_utf16() {
+                    new_line.push(' ');
+                }
                 out_char = ' ';
             }
             new_line.push(out_char);
