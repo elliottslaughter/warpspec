@@ -151,6 +151,35 @@ impl Gen<'_> {
         Ok(out)
     }
 
+    /// A family slot's loop level over the members of sparse set `s`, and the member the
+    /// cursor `it[j]` is at: the slots in value order, as `\E x \in s` takes them unrolled,
+    /// each read by its index with a `match` over the slots, whose bound is constant
+    pub(crate) fn sp_level(&self, cx: &mut Cx, s: &V) -> R<(V, Level)> {
+        let V::Sparse(t, n, ks) = s else {
+            unreachable!()
+        };
+        let j = cx.family.len();
+        let at = self.t(
+            cx,
+            "u64",
+            format!("if it[{j}] == 0 {{ 0 }} else {{ it[{j}] - 1 }}"),
+        );
+        let arms: String = ks
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("{i} => {k}, "))
+            .collect();
+        let key = self.t(cx, "u64", format!("match {at} {{ {arms}_ => 0 }}"));
+        let level = Level {
+            cur: key.clone(),
+            has: format!("{n} > 0"),
+            next: format!("if {at} + 1 < {n} {{ {at} + 2 }} else {{ 0 }}"),
+        };
+        let e = Self::code_expr(t, &key)?;
+        let code = if e == key { e } else { self.t(cx, "u64", e) };
+        Ok((self.decode(cx, t, &code)?, level))
+    }
+
     /// Whether slot `i` of a set of `n` members holds one
     pub(super) fn slot_used(&self, cx: &mut Cx, n: &str, i: usize) -> V {
         match lit(n) {

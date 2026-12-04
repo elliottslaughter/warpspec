@@ -6167,6 +6167,18 @@
           "stateDepth": 14
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseFamily.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseFamily.cfg",
+          "result": "success",
+          "distinctStates": 295,
+          "totalStates": 943,
+          "stateDepth": 10
+        }
+      ]
     }
   ]
 }
