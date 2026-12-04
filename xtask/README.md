@@ -97,8 +97,9 @@ checkout's `tools/`), and compares the rewritten modules and `.cfg` files byte f
 `--extra DIR` adds a directory, `--only TEXT` keeps matching paths, `--sany` parses both
 translations with SANY and `--tlc` model-checks both with TLC (`--tlc-timeout` seconds
 each). It caches pcal.trans's results under `target/pcal-oracle-cache` (`--no-cache`
-reruns it), writes `results/pcal/parity.tsv` and exits 1 when a module has neither byte
-parity nor matching SANY and TLC results, unless `--no-fail` is given. `--manifest FILE`
+reruns it), writes `results/pcal/parity.tsv` and exits 1 when a module has no byte parity, unless
+SANY accepted both translations and TLC checked both to the same result (both failing to
+parse or to check never counts), or `--no-fail` is given. `--manifest FILE`
 rewrites the SHA-256 manifest `pcal/tests/corpus.rs` checks. See
 [docs/pcal.md](../docs/pcal.md#parity-with-pcaltrans).
 

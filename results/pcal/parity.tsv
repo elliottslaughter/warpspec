@@ -11,7 +11,7 @@ pcal/DetlefSpec.tla	ok	ok	same	same	same	same
 pcal/Detlefs.tla	ok	ok	same	same	same	same	
 pcal/Dijkstra1.tla	ok	ok	same	same	same	same	
 pcal/DiningPhilosophers.tla	ok	ok	same	same	same	same	
-pcal/DiningPhilosophers2.tla	ok	ok	same	same	same	same	
+pcal/DiningPhilosophers2.tla	ok	ok	same	same	oracle reject rust reject	oracle Error: Parsing or semantic analysis failed. | rust Error: Parsing or semantic analysis failed.	
 pcal/Either1.tla	ok	ok	same	same	same	same	
 pcal/Either2.tla	ok	ok	same	same	same	same	
 pcal/Either3.tla	ok	ok	same	same	same	same	
@@ -84,42 +84,42 @@ pcal/bug_05_12_10a.tla	ok	ok	same	same	same	same
 pcal/bug_05_12_16b.tla	ok	ok	same	same	same	same	
 pcal/bug_05_12_31.tla	ok	ok	same	same	same	same	
 pcal/bug_06_01_25.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/Bakery-Boulangerie/Bakery.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/Bakery-Boulangerie/Boulanger.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/Bakery-Boulangerie/Bakery.tla	ok	ok	same	same	same	oracle Error: The constant parameter N is not assigned a value by the configuration file. | rust Error: The constant parameter N is not assigned a value by the configuration file.	
+corpus/examples/specifications/Bakery-Boulangerie/Boulanger.tla	ok	ok	same	same	same	oracle Error: The constant parameter N is not assigned a value by the configuration file. | rust Error: The constant parameter N is not assigned a value by the configuration file.	
 corpus/examples/specifications/DiningPhilosophers/DiningPhilosophersPCal.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/KeyValueStore/KVsnap.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/LearnProofs/AddTwo.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/KeyValueStore/KVsnap.tla	ok	ok	same	same	same	oracle Error: The constant parameter TxId is not assigned a value by the configuration file. | rust Error: The constant parameter TxId is not assigned a value by the configuration file.	
+corpus/examples/specifications/LearnProofs/AddTwo.tla	ok	ok	same	same	same	timeout	
 corpus/examples/specifications/LearnProofs/FindHighest.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/LeastCircularSubstring/LeastCircularSubstring.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/LoopInvariance/BinarySearch.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/LoopInvariance/Quicksort.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/LoopInvariance/SumSequence.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/MisraReachability/ParReach.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/MisraReachability/Reachable.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/MultiPaxos-SMR/MultiPaxos.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/N-Queens/QueensPluscal.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/QueensPluscal.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/SlushProtocol/Slush.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/TLC/TLCMC.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/LeastCircularSubstring/LeastCircularSubstring.tla	ok	ok	same	same	same	oracle Error: The constant parameter CharacterSet is not assigned a value by the configuration file. | rust Error: The constant parameter CharacterSet is not assigned a value by the configuration file.	
+corpus/examples/specifications/LoopInvariance/BinarySearch.tla	ok	ok	same	same	same	oracle Error: The constant parameter Values is not assigned a value by the configuration file. | rust Error: The constant parameter Values is not assigned a value by the configuration file.	
+corpus/examples/specifications/LoopInvariance/Quicksort.tla	ok	ok	same	same	same	oracle Error: The constant parameter Values is not assigned a value by the configuration file. | rust Error: The constant parameter Values is not assigned a value by the configuration file.	
+corpus/examples/specifications/LoopInvariance/SumSequence.tla	ok	ok	same	same	same	oracle Error: The constant parameter Values is not assigned a value by the configuration file. | rust Error: The constant parameter Values is not assigned a value by the configuration file.	
+corpus/examples/specifications/MisraReachability/ParReach.tla	ok	ok	same	same	same	oracle Error: The constant parameter Root is not assigned a value by the configuration file. | rust Error: The constant parameter Root is not assigned a value by the configuration file.	
+corpus/examples/specifications/MisraReachability/Reachable.tla	ok	ok	same	same	same	oracle Error: The constant parameter Succ is not assigned a value by the configuration file. | rust Error: The constant parameter Succ is not assigned a value by the configuration file.	
+corpus/examples/specifications/MultiPaxos-SMR/MultiPaxos.tla	ok	ok	same	same	same	oracle Error: The constant parameter Reads is not assigned a value by the configuration file. | rust Error: The constant parameter Reads is not assigned a value by the configuration file.	
+corpus/examples/specifications/N-Queens/QueensPluscal.tla	ok	ok	same	same	same	oracle Error: The constant parameter N is not assigned a value by the configuration file. | rust Error: The constant parameter N is not assigned a value by the configuration file.	
+corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/QueensPluscal.tla	ok	ok	same	same	same	oracle Error: The constant parameter N is not assigned a value by the configuration file. | rust Error: The constant parameter N is not assigned a value by the configuration file.	
+corpus/examples/specifications/SlushProtocol/Slush.tla	ok	ok	same	same	same	oracle Error: The constant parameter SlushLoopProcess is not assigned a value by the configuration file. | rust Error: The constant parameter SlushLoopProcess is not assigned a value by the configuration file.	
+corpus/examples/specifications/TLC/TLCMC.tla	ok	ok	same	same	same	oracle Error: The constant parameter K is not assigned a value by the configuration file. | rust Error: The constant parameter K is not assigned a value by the configuration file.	
 corpus/examples/specifications/TeachingConcurrency/Simple.tla	ok	ok	same	same	same	same	
 corpus/examples/specifications/TeachingConcurrency/SimpleRegular.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/azure-cosmos-tla/general-model/cosmos_client.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/azure-cosmos-tla/scenario1/swscop.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/azure-cosmos-tla/scenario2/swscrw.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/azure-cosmos-tla/general-model/cosmos_client.tla	ok	ok	same	same	same	oracle Error: The constant parameter NumWriteRegions is not assigned a value by the configuration file. | rust Error: The constant parameter NumWriteRegions is not assigned a value by the configuration file.	
+corpus/examples/specifications/azure-cosmos-tla/scenario1/swscop.tla	ok	ok	same	same	same	oracle Error: The constant parameter NumClients is not assigned a value by the configuration file. | rust Error: The constant parameter NumClients is not assigned a value by the configuration file.	
+corpus/examples/specifications/azure-cosmos-tla/scenario2/swscrw.tla	ok	ok	same	same	same	oracle Error: The constant parameter NumClients is not assigned a value by the configuration file. | rust Error: The constant parameter NumClients is not assigned a value by the configuration file.	
 corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677PCal.tla	ok	ok	same	same	same	same	
 corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677simplePCal.tla	ok	ok	same	same	same	same	
 corpus/examples/specifications/barriers/Barriers.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/byzpaxos/BPConProof.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/byzpaxos/BPConProof.tla	ok	ok	same	same	same	timeout	
 corpus/examples/specifications/byzpaxos/Consensus.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/byzpaxos/PConProof.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/byzpaxos/PConProof.tla	ok	ok	same	same	same	timeout	
 corpus/examples/specifications/byzpaxos/VoteProof.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/chang_roberts/ChangRoberts.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/dag-consensus/Sailfish.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/DijkstraMutex.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/DijkstraMutex.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/echo/Echo.tla	ok	ok	same	same	same	same	
-corpus/examples/specifications/ewd687a/EWD687aPlusCal.tla	ok	ok	same	same	same	same	
+corpus/examples/specifications/chang_roberts/ChangRoberts.tla	ok	ok	same	same	same	oracle Error: The constant parameter Id is not assigned a value by the configuration file. | rust Error: The constant parameter Id is not assigned a value by the configuration file.	
+corpus/examples/specifications/dag-consensus/Sailfish.tla	ok	ok	same	same	same	oracle Error: The constant parameter GST is not assigned a value by the configuration file. | rust Error: The constant parameter GST is not assigned a value by the configuration file.	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.tla	ok	ok	same	same	same	oracle Error: The constant parameter Proc is not assigned a value by the configuration file. | rust Error: The constant parameter Proc is not assigned a value by the configuration file.	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/DijkstraMutex.tla	ok	ok	same	same	same	oracle Error: The constant parameter Proc is not assigned a value by the configuration file. | rust Error: The constant parameter Proc is not assigned a value by the configuration file.	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/DijkstraMutex.tla	ok	ok	same	same	same	oracle Error: The constant parameter Proc is not assigned a value by the configuration file. | rust Error: The constant parameter Proc is not assigned a value by the configuration file.	
+corpus/examples/specifications/echo/Echo.tla	ok	ok	same	same	same	oracle Error: The constant parameter Node is not assigned a value by the configuration file. | rust Error: The constant parameter Node is not assigned a value by the configuration file.	
+corpus/examples/specifications/ewd687a/EWD687aPlusCal.tla	ok	ok	same	same	same	oracle Error: The constant parameter Node is not assigned a value by the configuration file. | rust Error: The constant parameter Node is not assigned a value by the configuration file.	
 corpus/examples/specifications/ewd998/EWD998PCal.tla	ok	ok	same	same	same	same	
 corpus/examples/specifications/locks_auxiliary_vars/Lock.tla	ok	ok	same	same	same	same	
 corpus/examples/specifications/locks_auxiliary_vars/Peterson.tla	ok	ok	same	same	same	same	
