@@ -21,6 +21,9 @@
 //! of the model value `NEXT`. A list section given twice adds to the first; a single-name
 //! section may be given once, as TLC requires. `TYPE` and `TYPE_CONSTRAINT`, which TLC still
 //! reads but no longer uses, are refused
+//!
+//! An [`Error`] says where the config goes wrong and, as an [`ErrorKind`], which of the
+//! mistakes TLC gives a message code of its own it is
 
 use std::fmt;
 use std::path::Path;
@@ -240,37 +243,99 @@ fn write_list(f: &mut fmt::Formatter<'_>, open: &str, items: &[Value], close: &s
     f.write_str(close)
 }
 
+/// What kind of mistake makes a config unreadable, as TLC tells them apart by message code
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The file cannot be read
+    Unreadable,
+    /// A section keyword with no name after it, such as `INIT` at the end of the file
+    MissingName,
+    /// A single-name section given twice
+    Twice,
+    /// A token other than the one the grammar needs there, such as `CONSTANT N 3`
+    Expected,
+    /// Text that starts no token, such as an unterminated string
+    Lexical,
+    /// Anything else, such as a number outside TLC's 32-bit integers
+    General,
+}
+
+impl ErrorKind {
+    /// TLC's message code for the kind: `EC.CFG_ERROR_READING_FILE` (5001),
+    /// `CFG_MISSING_ID` (5003), `CFG_TWICE_KEYWORD` (5004), `CFG_EXPECTED_SYMBOL` (5006),
+    /// `CFG_LEXICAL_ERROR` (5007) and otherwise `CFG_GENERAL` (5002)
+    pub fn tlc_code(self) -> u16 {
+        match self {
+            ErrorKind::Unreadable => 5001,
+            ErrorKind::General => 5002,
+            ErrorKind::MissingName => 5003,
+            ErrorKind::Twice => 5004,
+            ErrorKind::Expected => 5006,
+            ErrorKind::Lexical => 5007,
+        }
+    }
+}
+
+/// Why a config cannot be read: where and what, and which kind of mistake it is
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub diagnostic: Diagnostic,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.diagnostic.fmt(f)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<Error> for Diagnostic {
+    fn from(e: Error) -> Self {
+        e.diagnostic
+    }
+}
+
 /// Parses the config text `src`; `file` names it in errors
-pub fn parse(file: &str, src: &str) -> Result<Config, Diagnostic> {
-    let tokens = lex(src).map_err(|(range, message)| error(file, range, message))?;
-    Parser {
+pub fn parse(file: &str, src: &str) -> Result<Config, Error> {
+    let at = |e: Fault| Error {
+        kind: e.kind,
+        diagnostic: Diagnostic::new(Phase::Config, file.to_owned(), Some(e.range), e.message),
+    };
+    let (tokens, lexical) = lex(src);
+    let parsed = Parser {
         tokens,
         pos: 0,
         config: Config::default(),
     }
-    .config()
-    .map_err(|(range, message)| error(file, range, message))
+    .config();
+    // TLC lexes as it parses, so an error before the one the lexer meets is the one it
+    // reports, and the parser's reaching the lexical error is the lexical error
+    match (parsed, lexical) {
+        (Ok(config), None) => Ok(config),
+        (Err(e), Some(l)) if e.range != l.range => Err(at(e)),
+        (Ok(_) | Err(_), Some(l)) => Err(at(l)),
+        (Err(e), None) => Err(at(e)),
+    }
 }
 
 /// Reads and parses the config in `path`, named in errors by its file name
-pub fn parse_file(path: &Path) -> Result<Config, Diagnostic> {
+pub fn parse_file(path: &Path) -> Result<Config, Error> {
     let file = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let src = std::fs::read_to_string(path).map_err(|err| {
-        Diagnostic::new(
+    let src = std::fs::read_to_string(path).map_err(|err| Error {
+        kind: ErrorKind::Unreadable,
+        diagnostic: Diagnostic::new(
             Phase::Config,
             file.clone(),
             None,
             format!("cannot read {}: {err}", path.display()),
-        )
+        ),
     })?;
     parse(&file, &src)
-}
-
-fn error(file: &str, range: Range, message: String) -> Diagnostic {
-    Diagnostic::new(Phase::Config, file.to_owned(), Some(range), message)
 }
 
 /// A token's kind
@@ -304,11 +369,40 @@ const SYMBOLS: &[&str] = &[
     "<<", ">>", "<-", "=", "[", "]", "{", "}", "(", ")", ",", "!", "-",
 ];
 
-type Error = (Range, String);
+/// A mistake the lexer or parser found
+struct Fault {
+    range: Range,
+    message: String,
+    kind: ErrorKind,
+}
 
-fn lex(src: &str) -> Result<Vec<Token>, Error> {
-    let chars: Vec<char> = src.chars().collect();
+fn fault(range: Range, message: impl Into<String>, kind: ErrorKind) -> Fault {
+    Fault {
+        range,
+        message: message.into(),
+        kind,
+    }
+}
+
+/// The tokens of `src`, ending at the end of the file or where a lexical error, also given,
+/// stops it
+fn lex(src: &str) -> (Vec<Token>, Option<Fault>) {
     let mut out = Vec::new();
+    let (end, fault) = match lex_into(src, &mut out) {
+        Ok(end) => (end, None),
+        Err(f) => (f.range, Some(f)),
+    };
+    out.push(Token {
+        tok: Tok::Eof,
+        range: end,
+    });
+    (out, fault)
+}
+
+/// Pushes the tokens of `src` onto `out` up to its end, whose place it gives, or up to a
+/// lexical error
+fn lex_into(src: &str, out: &mut Vec<Token>) -> Result<Range, Fault> {
+    let chars: Vec<char> = src.chars().collect();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
     let at = |line: u32, col: u32, end: u32| Range {
         begin_line: line,
@@ -360,9 +454,10 @@ fn lex(src: &str) -> Result<Vec<Token>, Error> {
                     }
                     (Some(_), _) => j += 1,
                     (None, _) => {
-                        return Err((
+                        return Err(fault(
                             at(start_line, start_col, start_col + 1),
-                            "unterminated comment".to_owned(),
+                            "unterminated comment",
+                            ErrorKind::Lexical,
                         ));
                     }
                 }
@@ -395,15 +490,17 @@ fn lex(src: &str) -> Result<Vec<Token>, Error> {
                     Some('\\') => {
                         // the string is on one line, so its characters are columns
                         let at_col = start_col + (j - i) as u32;
-                        return Err((
+                        return Err(fault(
                             at(start_line, at_col, at_col),
-                            "escape sequences are not supported in strings".to_owned(),
+                            "escape sequences are not supported in strings",
+                            ErrorKind::Lexical,
                         ));
                     }
                     Some('\n') | None => {
-                        return Err((
+                        return Err(fault(
                             at(start_line, start_col, start_col),
-                            "unterminated string".to_owned(),
+                            "unterminated string",
+                            ErrorKind::Lexical,
                         ));
                     }
                     Some(&other) => {
@@ -436,14 +533,14 @@ fn lex(src: &str) -> Result<Vec<Token>, Error> {
             let j = i + sym.len();
             advance(&mut i, j, &mut line, &mut col);
         } else {
-            return Err((at(line, col, col), format!("unexpected character {c:?}")));
+            return Err(fault(
+                at(line, col, col),
+                format!("unexpected character {c:?}"),
+                ErrorKind::Lexical,
+            ));
         }
     }
-    out.push(Token {
-        tok: Tok::Eof,
-        range: at(line, col, col),
-    });
-    Ok(out)
+    Ok(at(line, col, col))
 }
 
 fn starts_with(chars: &[char], i: usize, s: &str) -> bool {
@@ -555,16 +652,24 @@ impl Parser {
         t
     }
 
-    fn unexpected<T>(&self, wanted: &str) -> Result<T, Error> {
+    fn unexpected<T>(&self, wanted: &str) -> Result<T, Fault> {
+        self.unexpected_as(wanted, ErrorKind::Expected)
+    }
+
+    fn unexpected_as<T>(&self, wanted: &str, kind: ErrorKind) -> Result<T, Fault> {
         let t = self.peek();
-        Err((t.range, format!("expected {wanted}, found {}", t.tok)))
+        Err(fault(
+            t.range,
+            format!("expected {wanted}, found {}", t.tok),
+            kind,
+        ))
     }
 
     fn is(&self, sym: &str) -> bool {
         matches!(self.peek().tok, Tok::Sym(s) if s == sym)
     }
 
-    fn expect(&mut self, sym: &str) -> Result<(), Error> {
+    fn expect(&mut self, sym: &str) -> Result<(), Fault> {
         if self.is(sym) {
             self.bump();
             Ok(())
@@ -573,7 +678,7 @@ impl Parser {
         }
     }
 
-    fn name(&mut self) -> Result<Name, Error> {
+    fn name(&mut self) -> Result<Name, Fault> {
         match &self.peek().tok {
             Tok::Ident(s) => {
                 let name = Name {
@@ -587,7 +692,7 @@ impl Parser {
         }
     }
 
-    fn config(mut self) -> Result<Config, Error> {
+    fn config(mut self) -> Result<Config, Fault> {
         let mut current: Option<Section> = None;
         let mut given: Vec<Section> = Vec::new();
         // the single-name section just read, after which only a keyword may follow
@@ -602,11 +707,17 @@ impl Parser {
                     let keyword = word.clone();
                     self.bump();
                     if opened.takes_one() {
+                        // TLC reads the section's value before it finds the section repeated,
+                        // so a bad value is the error it reports
+                        self.single(opened, &keyword)?;
                         if given.contains(&opened) {
-                            return Err((range, format!("the section {keyword} is given twice")));
+                            return Err(fault(
+                                range,
+                                format!("the section {keyword} is given twice"),
+                                ErrorKind::Twice,
+                            ));
                         }
                         given.push(opened);
-                        self.single(opened, &keyword)?;
                         current = None;
                         closed = Some(keyword);
                     } else {
@@ -615,7 +726,12 @@ impl Parser {
                     }
                 }
                 Tok::Ident(word) if word == "TYPE" || word == "TYPE_CONSTRAINT" => {
-                    return Err((range, format!("the {word} section is not supported")));
+                    // TLC no longer reads it as a keyword
+                    return Err(fault(
+                        range,
+                        format!("the {word} section is not supported"),
+                        ErrorKind::Expected,
+                    ));
                 }
                 Tok::Ident(_) => match current {
                     None => {
@@ -652,11 +768,22 @@ impl Parser {
     }
 
     /// The one entry of a single-name section, after its keyword
-    fn single(&mut self, section: Section, keyword: &str) -> Result<(), Error> {
+    fn single(&mut self, section: Section, keyword: &str) -> Result<(), Fault> {
         // TLC takes the next name even when it is a keyword, as in `INIT NEXT`
         let name = match &self.peek().tok {
             Tok::Ident(_) => self.name()?,
-            _ => return self.unexpected(&format!("a name after {keyword}")),
+            // TLC wants TRUE or FALSE after CHECK_DEADLOCK, and a name after the rest
+            Tok::Eof => {
+                return self
+                    .unexpected_as(&format!("a name after {keyword}"), ErrorKind::MissingName);
+            }
+            _ if section == Section::CheckDeadlock => {
+                return self.unexpected(&format!("a name after {keyword}"));
+            }
+            _ => {
+                return self
+                    .unexpected_as(&format!("a name after {keyword}"), ErrorKind::MissingName);
+            }
         };
         let config = &mut self.config;
         match section {
@@ -672,9 +799,10 @@ impl Parser {
                     "TRUE" => true,
                     "FALSE" => false,
                     _ => {
-                        return Err((
+                        return Err(fault(
                             name.range,
                             format!("CHECK_DEADLOCK takes TRUE or FALSE, not {}", name.name),
+                            ErrorKind::Expected,
                         ));
                     }
                 });
@@ -685,7 +813,7 @@ impl Parser {
     }
 
     /// `[M]` before a value or a replacement's name
-    fn scope(&mut self) -> Result<Option<Name>, Error> {
+    fn scope(&mut self) -> Result<Option<Name>, Fault> {
         let scoped = self.is("[")
             && matches!(self.peek_at(1), Tok::Ident(_))
             && matches!(self.peek_at(2), Tok::Sym("]"));
@@ -699,7 +827,7 @@ impl Parser {
     }
 
     /// A name that may be qualified, `I!D`, as an entry's left side
-    fn qualified(&mut self) -> Result<Name, Error> {
+    fn qualified(&mut self) -> Result<Name, Fault> {
         let mut name = self.name()?;
         while self.is("!") {
             self.bump();
@@ -712,7 +840,7 @@ impl Parser {
         Ok(name)
     }
 
-    fn constant(&mut self) -> Result<Constant, Error> {
+    fn constant(&mut self) -> Result<Constant, Fault> {
         let name = self.qualified()?;
         if self.is("(") {
             self.bump();
@@ -759,7 +887,7 @@ impl Parser {
         })
     }
 
-    fn value(&mut self) -> Result<Value, Error> {
+    fn value(&mut self) -> Result<Value, Fault> {
         let range = self.peek().range;
         match self.peek().tok.clone() {
             Tok::Num(digits) => {
@@ -801,7 +929,7 @@ impl Parser {
     }
 
     /// The values of a set or tuple after its opening symbol, up to and with `close`
-    fn values(&mut self, close: &str) -> Result<Vec<Value>, Error> {
+    fn values(&mut self, close: &str) -> Result<Vec<Value>, Fault> {
         self.bump();
         let mut items = Vec::new();
         if !self.is(close) {
@@ -822,7 +950,7 @@ impl Parser {
 }
 
 /// The integer `digits`, negated when `negative`, if it is within TLC's 32-bit range
-fn int(digits: &str, negative: bool, range: Range) -> Result<Value, Error> {
+fn int(digits: &str, negative: bool, range: Range) -> Result<Value, Fault> {
     let sign = if negative { "-" } else { "" };
     format!("{sign}{digits}")
         .parse::<i32>()
@@ -834,9 +962,10 @@ fn int(digits: &str, negative: bool, range: Range) -> Result<Value, Error> {
             } else {
                 "larger than TLC's largest"
             };
-            (
+            fault(
                 range,
                 format!("the number {sign}{digits} is {side} integer, {bound}"),
+                ErrorKind::General,
             )
         })
 }

@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use crate::generated::{
     GenSink, PrunedFail, Spec, check, first_failure, init_error, init_pruned_inv, summary,
 };
-use crate::trace::{Lasso, render_action, render_lasso};
+use crate::trace::{Lasso, render_action, render_initial_property, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
 /// Fingerprints are hashes already, so the map uses them as they are
@@ -531,7 +531,18 @@ fn explore<P: Spec>(
                 property: name,
                 lasso: None,
             };
-            return Ok(report::<P>(tot, &g, start, v.json(), None));
+            let mut out = report::<P>(tot, &g, start, v.json(), None);
+            // the failing state is the trace, as TLC prints it and dumps it
+            if let Some(text) = text {
+                match render_initial_property::<P>(name, &g.states[s as usize]) {
+                    Ok(r) => {
+                        *text = Some(r.text);
+                        out["trace"] = r.json;
+                    }
+                    Err(e) => eprintln!("no counterexample trace: {e}"),
+                }
+            }
+            return Ok(out);
         }
     }
     for &c in P::meta().init_pruned.iter().filter(|_| safety) {

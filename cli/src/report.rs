@@ -118,6 +118,8 @@ pub struct Draft {
     pub diagnostics: Diagnostics,
     /// The cfg's ALIAS, which the traces are printed through
     pub alias: Option<AliasReport>,
+    /// The counterexample files `--dump-trace-json` and `--dump-trace-tla` wrote
+    pub trace_dumps: Vec<crate::trace_dump::Written>,
 }
 
 /// A finished check
@@ -154,6 +156,7 @@ impl Draft {
             stopped_dfid: None,
             diagnostics: Diagnostics::default(),
             alias: None,
+            trace_dumps: Vec::new(),
         }
     }
 }
@@ -266,6 +269,12 @@ impl Report {
         if let Some(c) = &d.coverage {
             out["coverage"] = json!(c.actions);
             out["coverage_constraint_pruned"] = json!(c.constraint_pruned);
+        }
+        if let Some(dump) = &d.dump_states {
+            out["dump_states"] = json!(dump);
+        }
+        if !self.draft.trace_dumps.is_empty() {
+            out["trace_dumps"] = json!(self.draft.trace_dumps);
         }
         if let Some(dump) = &d.dump_dot {
             out["dump_dot"] = json!(dump);
@@ -402,6 +411,12 @@ impl Report {
         }
 
         print_diagnostics(&self.draft.diagnostics);
+        for w in &self.draft.trace_dumps {
+            match &w.error {
+                None => println!("Wrote the counterexample to {}.", w.path.display()),
+                Some(e) => println!("Warning: no counterexample written: {e}."),
+            }
+        }
         let t = &self.draft.timings;
         if let Some(c) = &self.draft.cache {
             let compile = if c.hit {
@@ -604,6 +619,9 @@ fn print_diagnostics(d: &Diagnostics) {
                 c.constraint_pruned
             );
         }
+    }
+    if let Some(dump) = &d.dump_states {
+        println!("Wrote {} states to {}.", dump.states, dump.path.display());
     }
     if let Some(dump) = &d.dump_dot {
         println!(

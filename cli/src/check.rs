@@ -148,6 +148,8 @@ pub struct CheckOptions {
     /// Progress lines on stderr
     pub progress: bool,
     pub diagnostics: runner::Diagnostics,
+    /// `--diff-trace` and `--dump-trace-json`/`--dump-trace-tla`
+    pub trace_output: crate::trace_dump::TraceOutput,
 }
 
 /// The spec and cfg, absolute and checked to exist
@@ -231,6 +233,13 @@ pub fn run(opts: CheckOptions) -> Report {
     if let Some(a) = &alias {
         crate::alias::apply(a, &mut draft, &mut verdict);
     }
+    // the dumps hold the states as they print, through the ALIAS
+    opts.trace_output.apply(
+        &opts.generator.libs,
+        opts.simulate.is_some(),
+        &mut draft,
+        &mut verdict,
+    );
     draft.timings.total_s = start.elapsed().as_secs_f64();
     Report { draft, verdict }
 }
@@ -388,6 +397,10 @@ pub(crate) fn prepare(
 
     report.continue_search = opts.continue_search;
     diagnostics_conflict(opts)?;
+    let state_dump = opts.diagnostics.dump.as_ref().map(|d| d.path.as_path());
+    if let Some(why) = opts.trace_output.clone().collision(state_dump) {
+        return Err(Stop::new(StopKind::Usage, why).with_hint("give each dump a file of its own"));
+    }
     let plan = GenPlan {
         gen_bin,
         inputs: inputs.clone(),
@@ -1096,7 +1109,8 @@ fn zero_rustc_stage(
     }
 }
 
-/// `--dump-dot` and `--coverage` with a flag their labeled breadth-first search cannot take;
+/// `--dump-dot`, `--dump-states` and `--coverage` with a flag their labeled breadth-first
+/// search cannot take;
 /// clap refuses these combinations, and a caller building CheckOptions may not
 fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
     if !opts.diagnostics.any() {
@@ -1138,7 +1152,7 @@ fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
     match other.into_iter().find(|o| o.0) {
         Some((_, flag, why)) => Err(Stop::new(
             StopKind::Usage,
-            format!("--dump-dot and --coverage do not combine with {flag}: {why}"),
+            format!("--dump-dot, --dump-states and --coverage do not combine with {flag}: {why}"),
         )
         .with_hint(format!("drop {flag}"))),
         None => Ok(()),

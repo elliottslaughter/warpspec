@@ -1121,6 +1121,21 @@ pub fn render_action<P: Spec>(property: &str, states: &[P::St]) -> Result<Render
     Ok(Rendered { text, json: Value::Array(steps) })
 }
 
+/// The initial state `state` that falsifies the state-predicate conjunct of PROPERTY
+/// `property`, as TLC prints it inside its message, and its one-state trace
+pub fn render_initial_property<P: Spec>(property: &str, state: &P::St) -> Result<Rendered> {
+    let shown = Shown::Kept(state);
+    let text = format!(
+        "Error: Property {property} is violated by the initial state:\n{}\n\n",
+        shown.text::<P>()?
+    );
+    let step = step_json::<P>(&shown, 1, "Initial predicate", None)?;
+    Ok(Rendered {
+        text,
+        json: Value::Array(vec![step]),
+    })
+}
+
 // the tests run the trace fixtures, which a sweep build leaves out
 #[cfg(all(test, not(feature = "sweep")))]
 pub(crate) mod tests {

@@ -336,6 +336,7 @@ fn check_options(opts: &ConformOptions) -> CheckOptions {
         install_nvrtc: false,
         progress: opts.progress,
         diagnostics: runner::Diagnostics::default(),
+        trace_output: Default::default(),
     }
 }
 

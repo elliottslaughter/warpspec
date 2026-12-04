@@ -1846,7 +1846,7 @@ mod tests {
     fn labeled_search_needs_version_3() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         type P = generated::trace_diehard::Params;
-        let diag = crate::explore::DiagArgs { dump_dot: None, coverage: true };
+        let diag = crate::explore::DiagArgs { coverage: true, ..Default::default() };
         let spill = SpillArgs { spill: None, spill_ram: None };
         let want = outcome(generated::cpu_run::<generated::Models>(&args(Some(P::meta().name), false), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
         let labeled = outcome(crate::explore::run::<P>(&args(Some(P::meta().name), false), 4, &diag));

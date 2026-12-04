@@ -22,7 +22,7 @@ use color_eyre::eyre::{Report, Result, eyre};
 use serde_json::{Value, json};
 
 use crate::coverage::Coverage;
-use crate::dump::DotWriter;
+use crate::dump::{DumpWriter, Format};
 use crate::generated::{
     GenArgs, GenSink, PrunedFail, Spec, Stopped, check, first_failure, init_pruned_inv, summary,
 };
@@ -33,8 +33,19 @@ use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 pub struct DiagArgs {
     /// Write the explored state graph to PATH as Graphviz DOT, in the form TLC's
     /// `-dump dot,actionlabels` writes
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "dump_states")]
     pub dump_dot: Option<PathBuf>,
+    /// With --dump-dot, leave the edges unlabeled, as TLC's `-dump dot` without
+    /// `actionlabels` does
+    #[arg(long, requires = "dump_dot")]
+    pub dump_dot_unlabeled: bool,
+    /// With --dump-dot, color each edge by its action, as TLC's `-dump dot,colorize` does
+    #[arg(long, requires = "dump_dot")]
+    pub dump_dot_colorize: bool,
+    /// Write every distinct state to PATH as TLC's plain `-dump` does, `State n:` and its
+    /// variables, in the order the search meets them
+    #[arg(long, value_name = "PATH")]
+    pub dump_states: Option<PathBuf>,
     /// Count the states each action generates and how many of them are new, as TLC's
     /// `-coverage` does; an action the generator finds can never be taken has no row
     #[arg(long)]
@@ -44,7 +55,22 @@ pub struct DiagArgs {
 impl DiagArgs {
     /// Whether the run needs this search
     pub fn any(&self) -> bool {
-        self.dump_dot.is_some() || self.coverage
+        self.dump().is_some() || self.coverage
+    }
+
+    /// The file a dump goes to and its format, when one is asked for
+    fn dump(&self) -> Option<(&std::path::Path, Format)> {
+        match (&self.dump_dot, &self.dump_states) {
+            (Some(p), _) => Some((
+                p,
+                Format::Dot {
+                    labels: !self.dump_dot_unlabeled,
+                    colorize: self.dump_dot_colorize,
+                },
+            )),
+            (None, Some(p)) => Some((p, Format::States)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -324,7 +350,7 @@ fn expand<P: Spec>(
 
 /// The dump while it is still being written, and once it has stopped
 struct Dump {
-    w: Option<DotWriter>,
+    w: Option<DumpWriter>,
     /// The search passed the point where one-worker TLC stops
     stopped: bool,
 }
@@ -339,7 +365,7 @@ enum Ended {
 }
 
 impl Dump {
-    fn live(&mut self) -> Option<&mut DotWriter> {
+    fn live(&mut self) -> Option<&mut DumpWriter> {
         if self.stopped { None } else { self.w.as_mut() }
     }
 
@@ -359,7 +385,8 @@ fn diagnostics(cov: Option<&Coverage>, dump: Dump) -> Result<Value> {
     }
 
     if let Some(w) = dump.w {
-        out["dump_dot"] = w.finish()?;
+        let (field, report) = w.finish()?;
+        out[field] = report;
     }
 
     Ok(out)
@@ -478,9 +505,8 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs) -> Result<V
     let mut cov = diag.coverage.then(Coverage::new::<P>);
     let mut dump = Dump {
         w: diag
-            .dump_dot
-            .as_deref()
-            .map(DotWriter::create)
+            .dump()
+            .map(|(path, format)| DumpWriter::create(path, format))
             .transpose()?,
         stopped: false,
     };
@@ -740,6 +766,7 @@ mod tests {
         let cov = DiagArgs {
             dump_dot: None,
             coverage: true,
+            ..DiagArgs::default()
         };
         let one = run_model("ewd998_n3", 1, &cov);
         let four = run_model("ewd998_n3", 4, &cov);
@@ -824,6 +851,7 @@ mod tests {
                 &DiagArgs {
                     dump_dot: Some(dot.clone()),
                     coverage: true,
+                    ..DiagArgs::default()
                 },
             );
             let plain = run_model(model, 4, &DiagArgs::default());
@@ -861,9 +889,26 @@ mod tests {
                 &DiagArgs {
                     dump_dot: Some(one.clone()),
                     coverage: false,
+                    ..DiagArgs::default()
                 },
             );
             assert!(std::fs::read(&one).unwrap() == text.as_bytes(), "{model}");
+            // the plain dump lists the same states, numbered in the order the DOT meets them
+            let states = dir.join(format!("{model}.dump"));
+            let s = run_model(
+                model,
+                4,
+                &DiagArgs {
+                    dump_states: Some(states.clone()),
+                    ..DiagArgs::default()
+                },
+            );
+            assert_eq!(s["dump_states"]["states"], distinct, "{model}");
+            let listed = std::fs::read_to_string(&states).unwrap();
+            let heads: Vec<&str> = listed.lines().filter(|l| l.starts_with("State ")).collect();
+            assert_eq!(heads.len() as u64, distinct, "{model}");
+            assert_eq!((heads[0], heads[heads.len() - 1]), ("State 1:", &*format!("State {distinct}:")), "{model}");
+            assert!(listed.ends_with("\n\n"), "{model}");
             // the coverage counts the same transitions
             assert_eq!(
                 rows(&v)[1..].iter().map(|r| r.2).sum::<u64>(),
@@ -887,13 +932,14 @@ mod tests {
             &DiagArgs {
                 dump_dot: Some(whole.clone()),
                 coverage: true,
+                ..DiagArgs::default()
             },
         );
         // a budget of one byte merges each level a chunk a worker at a time
         let small = dir.join("small.dot");
         let mut cov = Coverage::new::<P>();
         let mut dump = Dump {
-            w: Some(DotWriter::create(&small).unwrap()),
+            w: Some(DumpWriter::create(&small, Format::Dot { labels: true, colorize: false }).unwrap()),
             stopped: false,
         };
         let Ended::Done(out) =
@@ -917,6 +963,7 @@ mod tests {
             &DiagArgs {
                 dump_dot: None,
                 coverage: true,
+                ..DiagArgs::default()
             },
         );
         assert_eq!(v["status"], "liveness_violated");

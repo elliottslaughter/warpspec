@@ -710,10 +710,18 @@ pub fn print(a: &Aliased, state: &[(String, CV)]) -> R<Printed> {
             None => text.push_str(&format!("/\\ {n} = {v}\n")),
         }
     }
+    // the record keeps its `_format` field, as TLC's `-dumpTrace` writes it
+    let kept: Vec<(String, Val)> = match format {
+        Some(f) => fields
+            .iter()
+            .cloned()
+            .chain([(FORMAT.to_string(), Val::Str(f.to_string()))])
+            .collect(),
+        None => fields.clone(),
+    };
     let object = |f: &dyn Fn(&Val) -> Value| {
         Value::Object(
-            fields
-                .iter()
+            kept.iter()
                 .map(|(n, v)| (n.clone(), f(v)))
                 .collect::<BTreeMap<_, _>>()
                 .into_iter()

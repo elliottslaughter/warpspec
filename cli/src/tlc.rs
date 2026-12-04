@@ -6,7 +6,7 @@
 //!
 //! A TLC option with no counterpart in warpspec is either ignored with a warning, when it only
 //! tunes TLC itself (`-fpmem`, `-gzip`), or refused with an error naming it, when ignoring it
-//! would lose what the user asked for (`-dump`)
+//! would lose what the user asked for (`-generateSpecTE`)
 
 use std::ffi::OsString;
 use std::fmt;
@@ -21,7 +21,8 @@ use crate::cpu_backend::{self, CpuBackendChoice};
 use crate::generator::GenFlags;
 use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict};
 use crate::report::{self, Draft, Mode, Report};
-use crate::runner;
+use crate::runner::{self, DumpFormat, StateDump};
+use crate::trace_dump::{ModuleName, SpecInfo, TraceDump, TraceFormat, TraceOutput};
 
 /// TLC's message code for a command line it cannot run
 const CODE_BAD_COMMAND_LINE: u16 = 1102;
@@ -29,8 +30,6 @@ const CODE_BAD_COMMAND_LINE: u16 = 1102;
 const CODE_GENERAL: u16 = 1000;
 /// TLC's code for a cfg it cannot read (`EC.CFG_ERROR_READING_FILE`)
 const CODE_CFG_UNREADABLE: u16 = 5001;
-/// TLC's code for a cfg it cannot parse (`EC.CFG_GENERAL`)
-const CODE_CFG_GENERAL: u16 = 5002;
 
 const USAGE: &str = "Usage: warpspec tlc [-option] SPEC[.tla]";
 
@@ -59,12 +58,21 @@ Options:
   -metadir DIR        where -checkpoint saves [default: SPEC's directory/states/TIME]
   -tool               frame each message for tools, as TLC's -tool does
   -nowarning          print no warnings
-  -cleanup, -terse, -gzip, -coverage MIN, -fp N, -fpbits N, -fpmem X, -maxSetSize N,
-  -noGenerateSpecTE, -teSpecOutDir DIR, -lncheck WHEN, -aril N, -difftrace, -view
+  -coverage MIN       report each action's coverage once the search ends (warpspec reports
+                      it once, not every MIN minutes)
+  -dump FILE          write every distinct state to FILE (.dump added)
+  -dump dot[,actionlabels][,colorize] FILE
+                      write the state graph to FILE as DOT (.dot added)
+  -dumpTrace json|tla FILE
+                      write the counterexample to FILE as JSON or as a TLA+ module; may be
+                      given once per format
+  -difftrace          print each counterexample state after the first with only the
+                      variables that changed
+  -cleanup, -terse, -gzip, -fp N, -fpbits N, -fpmem X, -maxSetSize N, -noGenerateSpecTE,
+  -teSpecOutDir DIR, -lncheck WHEN, -aril N, -view
                       accepted and ignored with a warning: they tune TLC itself
-  -dump, -dumpTrace, -generateSpecTE, -userFile, -debugger, -postcondition
-                      refused: warpspec has no counterpart yet; `warpspec check --dump-dot`
-                      writes the state graph and `warpspec check --coverage` the coverage
+  -generateSpecTE, -userFile, -debugger, -postcondition
+                      refused: warpspec has no counterpart yet
 
 The backend is chosen as `warpspec check` chooses it: the GPU when there is one, else the CPU.
 `warpspec check --help` lists warpspec's own options.";
@@ -104,22 +112,9 @@ const IGNORED: &[(&str, Takes, &str)] = &[
         "warpspec writes no trace-exploration spec",
     ),
     (
-        "-difftrace",
-        Takes::Nothing,
-        "warpspec prints every variable of every state",
-    ),
-    (
         "-view",
         Takes::Nothing,
         "warpspec prints states without the cfg's VIEW",
-    ),
-    (
-        "-coverage",
-        Takes::Integer {
-            min: 0,
-            max: i32::MAX as i64,
-        },
-        "`warpspec check --coverage` reports each action's coverage",
     ),
     (
         "-fp",
@@ -169,14 +164,6 @@ const IGNORED: &[(&str, Takes, &str)] = &[
 /// they ask for, with why
 const UNSUPPORTED: &[(&str, &str)] = &[
     (
-        "-dump",
-        "`warpspec check --dump-dot FILE` writes the state graph as DOT",
-    ),
-    (
-        "-dumpTrace",
-        "warpspec does not write the trace in TLC's formats yet",
-    ),
-    (
         "-generateSpecTE",
         "warpspec writes no trace-exploration spec",
     ),
@@ -205,6 +192,12 @@ pub struct Invocation {
     pub metadir: Option<PathBuf>,
     pub tool: bool,
     pub no_warning: bool,
+    /// `-coverage MIN`: report each action's coverage when the search ends
+    pub coverage: bool,
+    /// `-dump`: the states or state graph to write
+    pub dump: Option<StateDump>,
+    /// `-difftrace` and `-dumpTrace`
+    pub trace_output: TraceOutput,
     /// The options accepted with no effect, with why, which a warning names
     pub ignored: Vec<(String, &'static str)>,
 }
@@ -277,6 +270,9 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         metadir: None,
         tool: false,
         no_warning: false,
+        coverage: false,
+        dump: None,
+        trace_output: TraceOutput::default(),
         ignored: Vec::new(),
     };
     let (mut simulate, mut traces, mut depth, mut seed) = (false, None, None, None);
@@ -333,6 +329,56 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
             "-metadir" => inv.metadir = Some(PathBuf::from(value("-metadir")?)),
             "-tool" => inv.tool = true,
             "-nowarning" => inv.no_warning = true,
+            "-difftrace" => inv.trace_output.diff = true,
+            "-coverage" => {
+                // TLC reports every MIN minutes and once more at the end; warpspec at the end
+                let v = value("-coverage")?;
+                let ok = v
+                    .parse::<i64>()
+                    .is_ok_and(|n| (0..=i32::MAX as i64).contains(&n));
+                if !ok {
+                    return Err(bad(
+                        "-coverage",
+                        &v,
+                        format!("expected an integer from 0 to {}", i32::MAX),
+                    ));
+                }
+                inv.coverage = true;
+            }
+            "-dump" => {
+                let first = args
+                    .next()
+                    .ok_or_else(|| ArgError::MissingValue("-dump".into()))?;
+                // TLC reads a format only from an argument starting with `dot` that another
+                // argument follows, so a last `-dump dotfile` is a plain dump
+                let file = match first.starts_with("dot") {
+                    true => args.next(),
+                    false => None,
+                };
+                inv.dump = Some(match file {
+                    Some(file) => dot_dump(&first, &file)?,
+                    None => StateDump {
+                        path: absolute(with_extension(&first, ".dump")),
+                        format: DumpFormat::States,
+                    },
+                });
+            }
+            // TLC reads this option's name in any case
+            flag if flag.eq_ignore_ascii_case("-dumpTrace") => {
+                let format = value("-dumpTrace")?;
+                let file = value("-dumpTrace")?;
+                let Some(format) = TraceFormat::parse(&format) else {
+                    return Err(ArgError::Unsupported {
+                        flag: format!("-dumpTrace {format}"),
+                        why: "warpspec writes the trace as json or tla",
+                    });
+                };
+                inv.trace_output.dumps.push(TraceDump {
+                    format,
+                    path: PathBuf::from(file),
+                    module: ModuleName::AsTlc,
+                });
+            }
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 if let Some(&(name, takes, why)) = IGNORED.iter().find(|(name, ..)| *name == flag) {
                     // TLC still parses the value of an option it is told to apply
@@ -415,8 +461,77 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
                 .push(("-seed".into(), "it applies only to -simulate"));
         }
     }
+    // TLC writes no counterexample file under either
+    if (inv.continue_search || inv.dfid.is_some()) && !inv.trace_output.dumps.is_empty() {
+        inv.trace_output.dumps.clear();
+        inv.ignored.push((
+            "-dumpTrace".into(),
+            "TLC writes no counterexample file under -continue or -dfid",
+        ));
+    }
+    let state_dump = inv.dump.as_ref().map(|d| d.path.as_path());
+    if let Some(why) = inv.trace_output.collision(state_dump) {
+        return Err(ArgError::BadValue {
+            flag: "-dumpTrace".into(),
+            value: inv
+                .trace_output
+                .dumps
+                .last()
+                .map_or_else(String::new, |d| d.path.display().to_string()),
+            why: format!("{why}; TLC would overwrite one with the other"),
+        });
+    }
     conflicts(&inv)?;
     Ok(inv)
+}
+
+/// `-dump dot,...` to `file`: the options after `dot` and the file with `.dot` added, as TLC
+/// adds it
+fn dot_dump(format: &str, file: &str) -> Result<StateDump, ArgError> {
+    // TLC looks for each option anywhere in the argument, in any case, and skips the rest
+    let options = format.to_ascii_lowercase();
+    let refused = [
+        (
+            "constrained",
+            "warpspec does not write the states the CONSTRAINT prunes",
+        ),
+        (
+            "snapshot",
+            "warpspec writes no snapshot of the graph while it searches",
+        ),
+        ("stuttering", "warpspec draws no stuttering steps"),
+        (
+            "strict",
+            "warpspec writes every edge, under the strict digraph header",
+        ),
+    ];
+    if let Some((option, why)) = refused.iter().find(|(o, _)| options.contains(o)) {
+        return Err(ArgError::Unsupported {
+            flag: format!("-dump dot,{option}"),
+            why,
+        });
+    }
+    let (labels, colorize) = (
+        options.contains("actionlabels"),
+        options.contains("colorize"),
+    );
+    Ok(StateDump {
+        path: absolute(with_extension(file, ".dot")),
+        format: DumpFormat::Dot { labels, colorize },
+    })
+}
+
+/// `file` ending in `ext`, added when it lacks it, as TLC names its dumps
+fn with_extension(file: &str, ext: &str) -> PathBuf {
+    match file.ends_with(ext) {
+        true => PathBuf::from(file),
+        false => PathBuf::from(format!("{file}{ext}")),
+    }
+}
+
+/// `p` from the working directory, where TLC writes it, so the runner may run elsewhere
+fn absolute(p: PathBuf) -> PathBuf {
+    std::path::absolute(&p).unwrap_or(p)
 }
 
 fn bad(flag: &str, value: &str, why: String) -> ArgError {
@@ -439,7 +554,18 @@ fn conflicts(inv: &Invocation) -> Result<(), ArgError> {
     } else {
         "-checkpoint"
     };
+    // the dump and coverage's labeled breadth-first search stops at the first failure
+    let labeled = inv.dump.is_some() || inv.coverage;
+    let diagnostic = if inv.dump.is_some() {
+        "-dump"
+    } else {
+        "-coverage"
+    };
     let pairs = [
+        (labeled, diagnostic, inv.simulate.is_some(), "-simulate"),
+        (labeled, diagnostic, inv.dfid.is_some(), "-dfid"),
+        (labeled, diagnostic, inv.continue_search, "-continue"),
+        (labeled, diagnostic, checkpointing, checkpoint),
         (
             inv.simulate.is_some(),
             "-simulate",
@@ -498,8 +624,12 @@ impl Invocation {
         CheckOptions {
             spec: self.spec.clone(),
             cfg: self.config.as_ref().map(|c| config_path(c, &self.spec)),
-            // the depth-first search runs on the CPU only
-            backend: BackendChoice::from_flags(self.dfid.is_some(), false),
+            // the depth-first search, and the labeled search -dump and -coverage need, run on
+            // the CPU only
+            backend: BackendChoice::from_flags(
+                self.dfid.is_some() || self.dump.is_some() || self.coverage,
+                false,
+            ),
             cpu_backend,
             simulate: self.simulate,
             threads: self.workers,
@@ -525,7 +655,11 @@ impl Invocation {
             install_nvrtc: false,
             // -tool output is TLC's frames alone, so no notes on stderr and no NVRTC prompt
             progress: !self.tool,
-            diagnostics: Default::default(),
+            diagnostics: runner::Diagnostics {
+                dump: self.dump.clone(),
+                coverage: self.coverage,
+            },
+            trace_output: self.trace_output.clone(),
         }
     }
 }
@@ -744,8 +878,10 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
                     cfg.display()
                 ),
             )),
-            UnreadCfg::Malformed => {
-                out.push(Msg::new(CODE_CFG_GENERAL, Class::Error, s.message.clone()));
+            // TLC tells a missing name, a repeated section, an unexpected token and a lexical
+            // error apart by code
+            UnreadCfg::Malformed(kind) => {
+                out.push(Msg::new(kind.tlc_code(), Class::Error, s.message.clone()));
                 finish(out, clock);
             }
         }
@@ -906,6 +1042,19 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
         )),
         v => failure(out, v, draft.trace_text.as_deref(), dfid),
     }
+    // TLC prints its own PrintT line for each counterexample file it wrote
+    for w in &draft.trace_dumps {
+        out.push(match &w.error {
+            None => Line::Output(format!("\"CounterExample written: {}\"", w.path.display())),
+            Some(e) => Msg::new(
+                CODE_GENERAL,
+                Class::Warning,
+                format!("No counterexample written: {e}."),
+            )
+            .into(),
+        });
+    }
+    coverage(out, draft, clock);
     if let Some(s) = counted
         && dfid
     {
@@ -938,12 +1087,68 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
     finish(out, clock);
 }
 
+/// The coverage `-coverage` measured, as TLC reports it at the end: Init and each action with
+/// where the spec defines it and how many distinct states it found of those it generated.
+/// TLC's counts of each subexpression, variable and invariant have no counterpart
+fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
+    let Some(c) = &draft.diagnostics.coverage else {
+        return;
+    };
+    let info = draft
+        .spec
+        .as_deref()
+        .map(|spec| SpecInfo::load(spec, &[]))
+        .unwrap_or_default();
+    // the runner's row for the initial states is `Init`, where TLC names the cfg's INIT, or
+    // the initial predicate its SPECIFICATION opens with
+    let cfg = draft
+        .cfg
+        .as_deref()
+        .and_then(|cfg| warpspec_syntax::cfg::parse_file(cfg).ok());
+    let init = cfg.and_then(|cfg| match (cfg.init, cfg.specification) {
+        (Some(init), _) => Some(init.as_str().to_string()),
+        (None, Some(spec)) => info.initial_predicate(spec.as_str()).map(str::to_string),
+        (None, None) => None,
+    });
+    out.push(Msg::new(
+        2201,
+        Class::Info,
+        format!(
+            "The coverage statistics at {} (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).",
+            timestamp(clock.finished, ' ')
+        ),
+    ));
+    for (i, a) in c.actions.iter().enumerate() {
+        let (code, name) = match (i, &init) {
+            (0, Some(init)) => (2773, init.as_str()),
+            (0, None) => (2773, a.action.as_str()),
+            _ => (2772, a.action.as_str()),
+        };
+        let at = match info.definition(name) {
+            Some((loc, _)) => {
+                let r = &loc.range;
+                format!(
+                    "{name} line {}, col {} to line {}, col {} of module {}",
+                    r.begin_line, r.begin_col, r.end_line, r.end_col, loc.module
+                )
+            }
+            None => name.to_string(),
+        };
+        out.push(Msg::new(
+            code,
+            Class::Info,
+            format!("<{at}>: {}:{}", a.distinct, a.generated),
+        ));
+    }
+    out.push(Msg::new(2202, Class::Info, "End of statistics."));
+}
+
 /// A cfg TLC cannot read, which it reports before SANY parses the spec
 enum UnreadCfg {
     /// No file at the path, as `-config` or the spec name it
     Missing(PathBuf),
-    /// A file that does not parse
-    Malformed,
+    /// A file that does not parse, and why
+    Malformed(warpspec_syntax::cfg::ErrorKind),
 }
 
 /// Why the cfg `inv` checks cannot be read, when it cannot
@@ -959,8 +1164,8 @@ fn unread_cfg(inv: &Invocation) -> Option<UnreadCfg> {
         return Some(UnreadCfg::Missing(named));
     }
     warpspec_syntax::cfg::parse_file(&path)
-        .is_err()
-        .then_some(UnreadCfg::Malformed)
+        .err()
+        .map(|e| UnreadCfg::Malformed(e.kind))
 }
 
 /// TLC's first message, its version
@@ -993,12 +1198,19 @@ fn finish(out: &mut Lines, clock: &Clock) {
 /// runner's TLC-format trace, when there is one
 fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
     let steps = trace_text.map(steps).unwrap_or_default();
+    // the state a runner prints inside its message when an initial state fails
+    let initial = trace_text
+        .and_then(|t| t.split_once(" by the initial state:\n"))
+        .map(|(_, vars)| vars.trim_end());
     let error = |code: u16, text: String| Msg::new(code, Class::Error, text);
     let behavior = || error(2121, "The behavior up to this point is:".into());
     match v {
         // TLC prints a violating initial state inside the message
-        Verdict::Violated { property } => match steps.as_slice() {
-            [Step::State { vars, .. }] => out.push(error(
+        Verdict::Violated { property } => match initial.or(match steps.as_slice() {
+            [Step::State { vars, .. }] => Some(vars.as_str()),
+            _ => None,
+        }) {
+            Some(vars) => out.push(error(
                 2107,
                 format!("Invariant {property} is violated by the initial state:\n{vars}\n"),
             )),
@@ -1017,7 +1229,12 @@ fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
         }
         Verdict::PropertyViolated { kind, property, .. } if kind == "initial" => out.push(error(
             2108,
-            format!("Property {property} is violated by the initial state."),
+            match initial {
+                Some(vars) => {
+                    format!("Property {property} is violated by the initial state:\n{vars}\n")
+                }
+                None => format!("Property {property} is violated by the initial state."),
+            },
         )),
         Verdict::PropertyViolated { property, .. } => {
             out.push(error(
@@ -1242,8 +1459,6 @@ mod tests {
             "-tool",
             "-nowarning",
             "-cleanup",
-            "-coverage",
-            "1",
             "-fpmem",
             "0.5",
             "Spec",
@@ -1254,7 +1469,92 @@ mod tests {
         assert!(inv.no_deadlock && inv.continue_search && inv.tool && inv.no_warning);
         assert_eq!(inv.workers, Threads::Fixed(NonZeroUsize::new(4).unwrap()));
         let ignored: Vec<&str> = inv.ignored.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(ignored, ["-cleanup", "-coverage", "-fpmem"]);
+        assert_eq!(ignored, ["-cleanup", "-fpmem"]);
+        assert!(!inv.coverage && inv.dump.is_none());
+        assert!(parsed(&["-coverage", "1", "S"]).is_ok_and(|inv| inv.coverage));
+
+        // TLC adds the dump's extension when the file lacks it, and reads a format only from
+        // an argument starting with `dot`
+        let dump = |argv: &[&str]| parsed(argv).expect("a dump parses").dump.expect("a dump");
+        let plain = dump(&["-dump", "states", "S"]);
+        assert_eq!(
+            (plain.path.file_name(), plain.format),
+            (Some("states.dump".as_ref()), DumpFormat::States)
+        );
+        assert_eq!(
+            dump(&["-dump", "s.dump", "S"]).path.file_name(),
+            Some("s.dump".as_ref())
+        );
+        let dot = dump(&["-dump", "dot,colorize,actionlabels", "g", "S"]);
+        assert_eq!(
+            (dot.path.file_name(), dot.format),
+            (
+                Some("g.dot".as_ref()),
+                DumpFormat::Dot {
+                    labels: true,
+                    colorize: true
+                }
+            )
+        );
+        assert!(dot.path.is_absolute());
+        let bare = dump(&["-dump", "dot", "g.dot", "S"]);
+        assert_eq!(
+            (bare.path.file_name(), bare.format),
+            (
+                Some("g.dot".as_ref()),
+                DumpFormat::Dot {
+                    labels: false,
+                    colorize: false
+                }
+            )
+        );
+        // TLC reads the dot options in any case, and a last `-dump dot...` as a file name
+        let mixed = dump(&["-dump", "dot,Colorize,ActionLabels", "g", "S"]);
+        assert_eq!(
+            mixed.format,
+            DumpFormat::Dot {
+                labels: true,
+                colorize: true
+            }
+        );
+        let last = dump(&["S", "-dump", "dotfile"]);
+        assert_eq!(
+            (last.path.file_name(), last.format),
+            (Some("dotfile.dump".as_ref()), DumpFormat::States)
+        );
+        // TLC writes no counterexample file under -continue
+        let cont = parsed(&["-continue", "-dumpTrace", "json", "t.json", "S"])
+            .expect("-continue with -dumpTrace parses");
+        assert!(cont.trace_output.dumps.is_empty());
+        assert_eq!(cont.ignored[0].0, "-dumpTrace");
+        let traces = parsed(&[
+            "-difftrace",
+            "-dumptrace",
+            "JSON",
+            "t.json",
+            "-dumpTrace",
+            "tla",
+            "t.tla",
+            "S",
+        ])
+        .expect("trace dumps parse")
+        .trace_output;
+        assert!(traces.diff);
+        assert_eq!(
+            traces.dumps,
+            [
+                TraceDump {
+                    format: TraceFormat::Json,
+                    path: "t.json".into(),
+                    module: ModuleName::AsTlc,
+                },
+                TraceDump {
+                    format: TraceFormat::Tla,
+                    path: "t.tla".into(),
+                    module: ModuleName::AsTlc,
+                }
+            ]
+        );
 
         let sim = parsed(&["-simulate", "num=7", "-depth", "9", "-seed", "-3", "S.tla"])
             .expect("a simulation parses")
@@ -1293,10 +1593,31 @@ mod tests {
         let cases: &[(&[&str], ArgError)] = &[
             (&["-bogus", "S"], ArgError::Unknown("-bogus".into())),
             (
-                &["-dump", "dot", "g.dot", "S"],
+                &["-dumpTrace", "tlcplain", "t", "S"],
                 ArgError::Unsupported {
-                    flag: "-dump".into(),
-                    why: "`warpspec check --dump-dot FILE` writes the state graph as DOT",
+                    flag: "-dumpTrace tlcplain".into(),
+                    why: "warpspec writes the trace as json or tla",
+                },
+            ),
+            (
+                &["-dump", "dot,constrained", "g", "S"],
+                ArgError::Unsupported {
+                    flag: "-dump dot,constrained".into(),
+                    why: "warpspec does not write the states the CONSTRAINT prunes",
+                },
+            ),
+            (
+                &["-coverage", "1", "-simulate", "S"],
+                ArgError::Conflict {
+                    flag: "-coverage",
+                    with: "-simulate",
+                },
+            ),
+            (
+                &["-dump", "d", "-continue", "S"],
+                ArgError::Conflict {
+                    flag: "-dump",
+                    with: "-continue",
                 },
             ),
             (
@@ -1345,8 +1666,6 @@ mod tests {
         let accepted = [
             ("-fpbits", "0"),
             ("-fpbits", "30"),
-            ("-coverage", "0"),
-            ("-coverage", "2147483647"),
             ("-fp", "130"),
             ("-maxSetSize", "1"),
             ("-maxSetSize", "2147483647"),
@@ -1358,6 +1677,12 @@ mod tests {
         for (flag, v) in accepted {
             let inv = parsed(&[flag, v, "S"]).unwrap_or_else(|e| panic!("{flag} {v}: {e}"));
             assert_eq!(inv.ignored[0].0, flag);
+        }
+        for v in ["0", "2147483647"] {
+            assert!(
+                parsed(&["-coverage", v, "S"]).is_ok_and(|inv| inv.coverage),
+                "{v}"
+            );
         }
         let refused = [
             ("-fpbits", "-1"),

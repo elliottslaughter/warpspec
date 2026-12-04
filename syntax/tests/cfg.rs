@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use warpspec_syntax::Phase;
-use warpspec_syntax::cfg::{self, Config, Constant, Name, Value};
+use warpspec_syntax::cfg::{self, Config, Constant, ErrorKind, Name, Value};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -340,10 +340,49 @@ NEXT Step
 
 /// The error for `src`: its message and where it starts
 fn error(src: &str) -> (String, Option<(u32, u32)>) {
-    let err = cfg::parse("Bad.cfg", src).expect_err("the config is malformed");
+    let err = cfg::parse("Bad.cfg", src)
+        .expect_err("the config is malformed")
+        .diagnostic;
     assert_eq!(err.phase, Phase::Config);
     assert_eq!(err.module, "Bad.cfg");
     (err.message, err.range.map(|r| (r.begin_line, r.begin_col)))
+}
+
+#[test]
+fn malformed_configs_get_tlcs_message_codes() {
+    // the code TLC 2026.11.28 frames each with under -tool
+    let cases: &[(&str, ErrorKind, u16)] = &[
+        ("CONSTANT N 3\n", ErrorKind::Expected, 5006),
+        ("INIT Init\nFOO BAR\n", ErrorKind::Expected, 5006),
+        ("CONSTANT N = {1, 2\nINIT Init\n", ErrorKind::Expected, 5006),
+        ("CHECK_DEADLOCK 3\n", ErrorKind::Expected, 5006),
+        ("TYPE T\n", ErrorKind::Expected, 5006),
+        ("NEXT Next\nINIT\n", ErrorKind::MissingName, 5003),
+        ("VIEW\n", ErrorKind::MissingName, 5003),
+        ("INIT Init\nINIT Init\n", ErrorKind::Twice, 5004),
+        // TLC lexes as it parses, so an error before a lexical one is the error
+        (
+            "INIT Init\nINIT Init\nCONSTANT N = \"abc\n",
+            ErrorKind::Twice,
+            5004,
+        ),
+        ("INIT Init\nCONSTANT N = \"abc\n", ErrorKind::Lexical, 5007),
+        // TLC reads a repeated section's value before it finds the section repeated
+        ("INIT Init\nINIT", ErrorKind::MissingName, 5003),
+        (
+            "CHECK_DEADLOCK TRUE\nCHECK_DEADLOCK x\n",
+            ErrorKind::Expected,
+            5006,
+        ),
+        ("CONSTANT N = \"abc\n", ErrorKind::Lexical, 5007),
+        ("CONSTANT N = 99999999999\n", ErrorKind::General, 5002),
+    ];
+    for &(src, kind, code) in cases {
+        let err = cfg::parse("Bad.cfg", src).expect_err("the config is malformed");
+        assert_eq!((err.kind, err.kind.tlc_code()), (kind, code), "{src:?}");
+    }
+    let unread = cfg::parse_file(Path::new("/nonexistent/Missing.cfg")).unwrap_err();
+    assert_eq!(unread.kind.tlc_code(), 5001);
 }
 
 #[test]
@@ -461,7 +500,9 @@ fn malformed_configs_fail_where_they_go_wrong() {
 
 #[test]
 fn unreadable_file() {
-    let err = cfg::parse_file(Path::new("/nonexistent/Missing.cfg")).unwrap_err();
+    let err = cfg::parse_file(Path::new("/nonexistent/Missing.cfg"))
+        .unwrap_err()
+        .diagnostic;
     assert_eq!(err.phase, Phase::Config);
     assert_eq!(err.module, "Missing.cfg");
     assert_eq!(err.range, None);

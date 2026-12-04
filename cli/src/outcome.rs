@@ -819,6 +819,7 @@ fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
             || l.starts_with("Error: Action property ")
+            || (l.starts_with("Error: Property ") && l.ends_with(" by the initial state:"))
     });
     match start {
         Some(idx) => {
@@ -899,11 +900,19 @@ pub struct DumpDot {
     pub edges: u64,
 }
 
-/// What `--coverage` and `--dump-dot` reported, from the runner's JSON object
+/// The states `--dump-states` wrote
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DumpStates {
+    pub path: PathBuf,
+    pub states: u64,
+}
+
+/// What `--coverage`, `--dump-dot` and `--dump-states` reported, from the runner's JSON object
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     pub coverage: Option<Coverage>,
     pub dump_dot: Option<DumpDot>,
+    pub dump_states: Option<DumpStates>,
 }
 
 impl Diagnostics {
@@ -912,6 +921,7 @@ impl Diagnostics {
         Self {
             coverage: field("coverage").and_then(|v| serde_json::from_value(v).ok()),
             dump_dot: field("dump_dot").and_then(|v| serde_json::from_value(v).ok()),
+            dump_states: field("dump_states").and_then(|v| serde_json::from_value(v).ok()),
         }
     }
 }

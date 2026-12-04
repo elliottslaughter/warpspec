@@ -411,19 +411,36 @@ pub struct Checkpoint {
     pub recover: Option<PathBuf>,
 }
 
-/// `--dump-dot PATH` and `--coverage`, which the CPU driver alone reports
+/// `--dump-dot PATH`, `--dump-states PATH` and `--coverage`, which the CPU driver alone
+/// reports
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
-    /// Where to write the state graph, absolute so it does not depend on the runner's
-    /// directory
-    pub dump_dot: Option<PathBuf>,
+    pub dump: Option<StateDump>,
     pub coverage: bool,
 }
 
 impl Diagnostics {
     pub fn any(&self) -> bool {
-        self.dump_dot.is_some() || self.coverage
+        self.dump.is_some() || self.coverage
     }
+}
+
+/// The explored states written to a file, in one of the forms TLC's `-dump` writes
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateDump {
+    /// Absolute, so it does not depend on the runner's directory
+    pub path: PathBuf,
+    pub format: DumpFormat,
+}
+
+/// How a state dump is written
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpFormat {
+    /// The state graph as Graphviz DOT, its edges labeled by action or not, colored by
+    /// action or black: TLC's `-dump dot[,actionlabels][,colorize]`
+    Dot { labels: bool, colorize: bool },
+    /// Each distinct state as `State n:` and its variables: TLC's plain `-dump`
+    States,
 }
 
 /// How to run a runner
@@ -734,8 +751,26 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
                 cmd.arg("--continue");
             }
             if !bfs.gpu {
-                if let Some(p) = &bfs.diagnostics.dump_dot {
-                    cmd.arg("--dump-dot").arg(p);
+                match &bfs.diagnostics.dump {
+                    Some(StateDump {
+                        path,
+                        format: DumpFormat::Dot { labels, colorize },
+                    }) => {
+                        cmd.arg("--dump-dot").arg(path);
+                        if !labels {
+                            cmd.arg("--dump-dot-unlabeled");
+                        }
+                        if *colorize {
+                            cmd.arg("--dump-dot-colorize");
+                        }
+                    }
+                    Some(StateDump {
+                        path,
+                        format: DumpFormat::States,
+                    }) => {
+                        cmd.arg("--dump-states").arg(path);
+                    }
+                    None => {}
                 }
                 if bfs.diagnostics.coverage {
                     cmd.arg("--coverage");
@@ -952,7 +987,13 @@ mod tests {
                     trace_limit: None,
                     continue_search: false,
                     diagnostics: Diagnostics {
-                        dump_dot: Some("/d.dot".into()),
+                        dump: Some(StateDump {
+                            path: "/d.dot".into(),
+                            format: DumpFormat::Dot {
+                                labels: false,
+                                colorize: true,
+                            },
+                        }),
                         coverage: true,
                     },
                 })),
@@ -969,7 +1010,7 @@ mod tests {
         );
         assert_eq!(
             args(false),
-            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --dump-dot /d.dot --coverage --skip-liveness --no-deadlock"
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --dump-dot /d.dot --dump-dot-unlabeled --dump-dot-colorize --coverage --skip-liveness --no-deadlock"
         );
     }
 
@@ -1032,7 +1073,7 @@ mod tests {
                 false,
                 None,
                 Diagnostics {
-                    dump_dot: None,
+                    dump: None,
                     coverage: true,
                 }
             ),

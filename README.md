@@ -90,7 +90,8 @@ warpspec tlc -help
 | `--slots N`, `--compact BUCKETS` | A fixed fingerprint table (8 bytes a slot), or a compact visited set (about 6 bytes a state); without either, the CPU table grows as needed and spills to disk past half the available memory |
 | `--compact BUCKETS --spill DIR` | Move the visited set and frontier into host memory and then files under `DIR` once they outgrow the compact set or GPU memory (`--spill-ram BYTES` caps the host memory) |
 | `--frontier N` | GPU frontier buffer size, in states |
-| `--coverage`, `--dump-dot PATH` | Per-action generated and new state counts, as TLC's `-coverage` reports them, or the state graph as Graphviz DOT (CPU) |
+| `--coverage`, `--dump-dot PATH`, `--dump-states PATH` | Per-action generated and new state counts, as TLC's `-coverage` reports them, the state graph as Graphviz DOT, or every state as TLC's `-dump` writes them (CPU) |
+| `--dump-trace-json PATH`, `--dump-trace-tla PATH`, `--diff-trace` | Write the counterexample as TLC's `-dumpTrace json` or `tla` does, or print each trace state with only what changed, as `-difftrace` does |
 | `--skip-liveness`, `--no-deadlock` | Skip liveness, initial-state and `[][A]_v` `PROPERTY` checks, or turn deadlock checking off at run time |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
@@ -143,7 +144,7 @@ Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tla
 - Each variable needs a finite type, from a `TypeOK`-style `x \in S` invariant or inferred from its `Init` values and widened by `Next`. A value outside its type stops the run as an encoding overflow rather than being checked wrongly.
 - Unsupported constructs stop at generation with the construct named, and full tables stop the run. The visited set and frontier must fit in GPU memory or RAM unless `--spill` (or, on the CPU, the auto-sized table) moves them to disk.
 - Liveness runs on the CPU and on Metal and holds the state graph in memory. NVIDIA GPUs check safety, and the default backend runs a model with liveness `PROPERTIES` on the CPU. Liveness under `VIEW` is refused.
-- The GPU runs the plain breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, `--dump-dot`, `VIEW`, TLC's runtime operators (`TLCGet`, `TLCSet`, `Print`) and checks on states a `CONSTRAINT` prunes run on the CPU.
+- The GPU runs the plain breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, `--dump-dot`, `--dump-states`, `VIEW`, TLC's runtime operators (`TLCGet`, `TLCSet`, `Print`) and checks on states a `CONSTRAINT` prunes run on the CPU.
 - `POSTCONDITION` and TLC's state counters such as `TLCGet("distinct")` are refused.
 
 [docs/architecture.md](docs/architecture.md) covers the generator, the backends, the front end and the repository layout.

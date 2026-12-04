@@ -40,6 +40,7 @@ mod report;
 mod runner;
 mod runtime;
 mod tlc;
+mod trace_dump;
 mod zero_rustc;
 
 use std::ffi::OsString;
@@ -282,11 +283,31 @@ struct CheckArgs {
     /// CPU only; runs a deterministic search that labels every transition
     #[arg(long, value_name = "PATH", conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
     dump_dot: Option<PathBuf>,
+    /// Write every distinct state to PATH as TLC's plain `-dump` does: `State n:` and its
+    /// variables, numbered in the order the search meets them. CPU only; runs the same
+    /// deterministic search as --dump-dot
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["dump_dot", "gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
+    dump_states: Option<PathBuf>,
     /// Report how many states each action generated and how many were new, as TLC's
     /// `-coverage` does, flagging actions that generated none. An action the generator finds
     /// can never be taken has no row, where TLC lists it at 0:0. CPU only
     #[arg(long, conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
     coverage: bool,
+    /// Print each counterexample state after the first with only the variables whose values
+    /// changed, as TLC's `-difftrace` does; a trace that ends at a failing state prints that
+    /// state whole
+    #[arg(long)]
+    diff_trace: bool,
+    /// Write the counterexample to PATH as JSON, as TLC's `-dumpTrace json` does, when an
+    /// invariant or property is violated or the spec deadlocks. TLC writes no file under
+    /// `-continue` or `-dfid`, so neither combines with it
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["continue_search", "dfid"])]
+    dump_trace_json: Option<PathBuf>,
+    /// Write the counterexample to PATH as a TLA+ module defining `CounterExample`, as TLC's
+    /// `-dumpTrace tla` does, when an invariant or property is violated or the spec deadlocks;
+    /// the module is named after the file, so the file's name must be a TLA+ module name
+    #[arg(long, value_name = "PATH", value_parser = trace_dump::module_path, conflicts_with_all = ["continue_search", "dfid"])]
+    dump_trace_tla: Option<PathBuf>,
     /// Print one JSON object on stdout instead of the human-readable summary
     #[arg(long)]
     json: bool,
@@ -556,11 +577,39 @@ fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
 
 /// The options `warpspec check` runs with, from its arguments
 fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions {
+    // the runner may run elsewhere than here, and the report names the file it wrote
+    let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    let dump = match (args.dump_dot, args.dump_states) {
+        (Some(p), _) => Some(runner::StateDump {
+            path: absolute(p),
+            format: runner::DumpFormat::Dot {
+                labels: true,
+                colorize: false,
+            },
+        }),
+        (None, Some(p)) => Some(runner::StateDump {
+            path: absolute(p),
+            format: runner::DumpFormat::States,
+        }),
+        (None, None) => None,
+    };
     let diagnostics = runner::Diagnostics {
-        // the runner may run elsewhere than here, and the report names the file it wrote
-        dump_dot: args.dump_dot.map(|p| std::path::absolute(&p).unwrap_or(p)),
+        dump,
         coverage: args.coverage,
     };
+    let dumps = [
+        (trace_dump::TraceFormat::Json, args.dump_trace_json),
+        (trace_dump::TraceFormat::Tla, args.dump_trace_tla),
+    ]
+    .into_iter()
+    .filter_map(|(format, path)| {
+        Some(trace_dump::TraceDump {
+            format,
+            path: path?,
+            module: trace_dump::ModuleName::Stem,
+        })
+    })
+    .collect();
     CheckOptions {
         spec: args.spec,
         cfg: args.cfg,
@@ -611,6 +660,10 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         install_nvrtc: args.install_nvrtc,
         progress: !args.json,
         diagnostics,
+        trace_output: trace_dump::TraceOutput {
+            diff: args.diff_trace,
+            dumps,
+        },
     }
 }
 

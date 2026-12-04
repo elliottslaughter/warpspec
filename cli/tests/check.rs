@@ -402,8 +402,15 @@ fn invariant_violation_exits_12_and_names_the_invariant() {
     assert_eq!(v["exit_code"], 12);
     assert_eq!(v["violation"]["property"], "NotSolved");
     assert!(v["stats"].is_null());
-    // the report has these fields only when --coverage and --dump-dot ask for them
-    for key in ["coverage", "coverage_constraint_pruned", "dump_dot"] {
+    // the report has these fields only when --coverage, the dumps and the trace dumps ask
+    // for them
+    for key in [
+        "coverage",
+        "coverage_constraint_pruned",
+        "dump_dot",
+        "dump_states",
+        "trace_dumps",
+    ] {
         assert!(v.get(key).is_none(), "{key} in {v}");
     }
 
@@ -3242,6 +3249,13 @@ fn usage_error_with_json_prints_one_object() {
         &["--coverage", "--recover", "ck"],
         &["--coverage", "--slots", "1"],
         &["--dump-dot", "g.dot", "--slots", "2^20"],
+        &["--dump-states", "s.dump", "--continue"],
+        &["--dump-states", "s.dump", "--dump-dot", "g.dot"],
+        // a TLA+ file whose name is no module name, which SANY would not read back
+        &["--dump-trace-tla", "broken-name.tla"],
+        // TLC writes no counterexample file under -continue or -dfid
+        &["--dump-trace-json", "t.json", "--continue"],
+        &["--dump-trace-tla", "t.tla", "--dfid", "3"],
     ] {
         let out = run(&[&["check", "cli/tests/specs/Jugs.tla", "--json"][..], flags].concat());
         assert_eq!(out.status.code(), Some(1), "{flags:?}");
@@ -3251,6 +3265,26 @@ fn usage_error_with_json_prints_one_object() {
         let other = flags.iter().rfind(|f| f.starts_with("--")).expect("a flag");
         assert!(message.contains(other), "{flags:?}: {message}");
     }
+    // two dumps into one file, which TLC writes one over the other
+    let both = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--dump-trace-json",
+        "both",
+        "--dump-trace-tla",
+        "both",
+    ]);
+    assert_eq!(both.status.code(), Some(1));
+    let v = json(&both);
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with(
+            "the json counterexample and the tla counterexample would both be written to "
+        ),
+        "{message}"
+    );
 }
 
 #[test]
@@ -8367,4 +8401,81 @@ fn evaluation_failures_stop_the_dump_in_order_on_every_cpu_backend() {
             assert_eq!(r, rows, "{name}: {backend}'s coverage differs from rustc's");
         }
     }
+}
+
+#[test]
+fn writes_tlcs_state_dump_and_counterexample_files() {
+    let work = tempfile::tempdir().expect("a temporary directory");
+    let (json_path, tla_path, dump) = (
+        work.path().join("trace.json"),
+        work.path().join("trace.tla"),
+        work.path().join("states.dump"),
+    );
+    let path = |p: &Path| p.to_str().expect("a UTF-8 path").to_string();
+    let out = run(&[
+        "check",
+        "cli/tests/specs/tlc/Dumps.tla",
+        "cli/tests/specs/tlc/DumpsInvariant.cfg",
+        "--cpu",
+        "--diff-trace",
+        "--dump-trace-json",
+        &path(&json_path),
+        "--dump-trace-tla",
+        &path(&tla_path),
+    ]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(12), "{text}");
+    // --diff-trace prints only what each step changes, but the last state whole
+    assert!(
+        text.contains(
+            "State 2: <Step>\n/\\ a = 1\n/\\ s = {0}\n/\\ w = <<0>>\n\nState 3: <Step>\n/\\ a = 2\n/\\ r = [k |-> \"p\"]\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Wrote the counterexample to {}.",
+            json_path.display()
+        )),
+        "{text}"
+    );
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).expect("the json trace"))
+            .expect("json");
+    assert_eq!(written["vars"], serde_json::json!(["a", "r", "s", "w"]));
+    assert_eq!(
+        written["counterexample"]["state"][2],
+        serde_json::json!([3, {"a": 2, "r": {"k": "p"}, "s": [0, 1], "w": [0, 1]}])
+    );
+    let tla = std::fs::read_to_string(&tla_path).expect("the tla trace");
+    // named after the file, so it parses as a module wherever it is written
+    assert!(tla.starts_with("---- MODULE trace ----\n"), "{tla}");
+    assert!(
+        tla.ends_with(
+            "<<3, [a |-> 2, r |-> [k |-> \"p\"], s |-> {0, 1}, w |-> <<0, 1>>]>>}]\n\n===="
+        ),
+        "{tla}"
+    );
+
+    let states = run(&[
+        "check",
+        "cli/tests/specs/tlc/Dumps.tla",
+        "cli/tests/specs/tlc/Dumps.cfg",
+        "--cpu",
+        "--json",
+        "--dump-states",
+        &path(&dump),
+    ]);
+    let v = json(&states);
+    assert_eq!(states.status.code(), Some(0), "{v}");
+    assert_eq!(v["dump_states"]["states"], 6, "{v}");
+    let text = std::fs::read_to_string(&dump).expect("the state dump");
+    assert!(
+        text.starts_with(
+            "State 1:\n/\\ a = 0\n/\\ r = [k |-> \"p\"]\n/\\ s = {}\n/\\ w = <<>>\n\nState 2:\n"
+        ) && text.ends_with(
+            "State 6:\n/\\ a = 2\n/\\ r = [k |-> \"q\"]\n/\\ s = {0, 1}\n/\\ w = <<7, 0, 1>>\n\n"
+        ),
+        "{text}"
+    );
 }
