@@ -34,6 +34,27 @@ const TEMPORAL: [&str; 2] = [
     "cli/tests/specs/ConformTemporal.cfg",
 ];
 
+const INIT_ERROR: [&str; 2] = [
+    "cli/tests/specs/ConformChecks.tla",
+    "cli/tests/specs/ConformInitError.cfg",
+];
+const HIDDEN: [&str; 2] = [
+    "cli/tests/specs/ConformHidden.tla",
+    "cli/tests/specs/ConformHidden.cfg",
+];
+const RUNTIME_LEVEL: [&str; 2] = [
+    "specs/regress/RuntimeLevel.tla",
+    "specs/regress/RuntimeLevel.cfg",
+];
+const RUNTIME_REGISTERS: [&str; 2] = [
+    "specs/regress/RuntimeRegisters.tla",
+    "specs/regress/RuntimeRegisters.cfg",
+];
+const VIEW_INIT: [&str; 2] = [
+    "specs/regress/ViewInitCollapse.tla",
+    "specs/regress/ViewInitCollapse.cfg",
+];
+
 /// `lines` written as a log in `dir`
 fn log(dir: &Path, name: &str, lines: &[&str]) -> PathBuf {
     let path = dir.join(name);
@@ -375,13 +396,128 @@ fn action_property_holds_on_every_step_into_a_matched_state() {
 }
 
 #[test]
-fn an_error_in_an_unchecked_temporal_property_is_not_a_violation() {
+fn an_error_in_a_temporal_property_stops_the_run_before_an_unknown_initial_property() {
     let dir = tempfile::tempdir().expect("temp dir");
+    // Eventually's atom fails to evaluate before Small's is known
     let either = log(dir.path(), "either.jsonl", &[r#"{}"#, r#"{"x": 2}"#]);
     let (code, v) = conform_json(TEMPORAL, &either, &[]);
-    assert_eq!(code, Some(0), "{v}");
-    assert_eq!(v["checked"]["properties"], serde_json::json!(["Small"]));
+    assert_eq!(code, Some(22), "{v}");
+    assert_eq!(v["violation"]["kind"], "property evaluation error");
+    assert_eq!(v["violation"]["line"], 1);
     assert_eq!(v["unchecked_properties"], serde_json::json!(["Eventually"]));
+    // MustBeOne fails on x = 0, so the run must not conform, whatever stopped it
+    let zero = log(dir.path(), "zero.jsonl", &[r#"{"x": 0}"#]);
+    let (code, v) = conform_json(INIT_ERROR, &zero, &[]);
+    assert_eq!(code, Some(22), "{v}");
+    assert_eq!(v["violation"]["kind"], "property evaluation error");
+    assert!(
+        v["violation"]["name"]
+            .as_str()
+            .is_some_and(|n| n.contains("temporal property")),
+        "{v}"
+    );
+    // --no-invariants checks no property, so neither error nor MustBeOne stops it
+    let (code, v) = conform_json(INIT_ERROR, &zero, &["--no-invariants"]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["checked"]["properties"], serde_json::json!([]));
+}
+
+#[test]
+fn invariants_hold_on_every_hidden_path_to_a_match() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // 0 -> 1 -> 3 -> 4 and 0 -> 2 -> 3 -> 4 meet at 3, and the second breaks Inv at 2
+    let jump = log(dir.path(), "jump.jsonl", &[r#"{"x": 0}"#, r#"{"x": 4}"#]);
+    let (code, v) = conform_json(HIDDEN, &jump, &["--hidden", "2"]);
+    assert_eq!(code, Some(22), "{v}");
+    assert_eq!(v["violation"]["kind"], "invariant");
+    assert_eq!(v["violation"]["name"], "Inv");
+    assert_eq!(v["violation"]["hidden"], true);
+    assert_eq!(v["violation"]["line"], 2);
+    let path: Vec<&Value> = v["violation"]["trace"]
+        .as_array()
+        .expect("a trace")
+        .iter()
+        .map(|s| &s["vars"]["x"])
+        .collect();
+    assert_eq!(path, [0, 2]);
+    // a log that pins the path through 1 conforms
+    let through_one = log(
+        dir.path(),
+        "one.jsonl",
+        &[r#"{"x": 0}"#, r#"{"x": 1}"#, r#"{"x": 4}"#],
+    );
+    assert_eq!(
+        conform_json(HIDDEN, &through_one, &["--hidden", "1"]).0,
+        Some(0)
+    );
+}
+
+#[test]
+fn runtime_level_follows_the_behavior_and_bounds_it_by_the_constraint() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Con keeps the states below level 4: x = 0, 1 and 2
+    let three = log(
+        dir.path(),
+        "three.jsonl",
+        &[r#"{"x": 0}"#, r#"{"x": 1}"#, r#"{"x": 2}"#],
+    );
+    let (code, v) = conform_json(RUNTIME_LEVEL, &three, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    let four = log(
+        dir.path(),
+        "four.jsonl",
+        &[r#"{"x": 0}"#, r#"{"x": 1}"#, r#"{"x": 2}"#, r#"{"x": 3}"#],
+    );
+    let (code, v) = conform_json(RUNTIME_LEVEL, &four, &[]);
+    assert_eq!(code, Some(21), "{v}");
+    assert_eq!(v["mismatch"]["line"], 4);
+    // hidden steps count toward the level, so x = 3 is still out of reach
+    let skip = log(dir.path(), "skip.jsonl", &[r#"{"x": 0}"#, r#"{"x": 3}"#]);
+    assert_eq!(
+        conform_json(RUNTIME_LEVEL, &skip, &["--hidden", "2"]).0,
+        Some(21)
+    );
+    let near = log(dir.path(), "near.jsonl", &[r#"{"x": 0}"#, r#"{"x": 2}"#]);
+    assert_eq!(
+        conform_json(RUNTIME_LEVEL, &near, &["--hidden", "1"]).0,
+        Some(0)
+    );
+}
+
+#[test]
+fn init_register_writes_happen_before_the_log_is_checked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Init sets register 1 to 10, which Inv reads
+    let run = log(
+        dir.path(),
+        "run.jsonl",
+        &[r#"{"x": 0}"#, r#"{"x": 1}"#, r#"{"x": 2}"#, r#"{"x": 3}"#],
+    );
+    let out = conform(RUNTIME_REGISTERS, &run, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    // Init's and Next's prints are muted, so the report is all conform prints
+    assert!(!stdout(&out).contains("<<"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_view_keeps_no_initial_state_from_the_log() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // VIEW View is x alone, so a check keeps only tag = "a" of Init's states; conform keeps
+    // them all
+    let b = log(
+        dir.path(),
+        "b.jsonl",
+        &[r#"{"x": 0, "tag": "b"}"#, r#"{"x": 1, "tag": "b"}"#],
+    );
+    let c = log(dir.path(), "c.jsonl", &[r#"{"x": 0, "tag": "c"}"#]);
+    // only the rustc runner checks a VIEW, which the default backend picks for it
+    for extra in [&[][..], &["--cpu-backend", "rustc"]] {
+        let (code, v) = conform_json(VIEW_INIT, &b, extra);
+        assert_eq!(code, Some(0), "{extra:?}: {v}");
+        let (code, v) = conform_json(VIEW_INIT, &c, extra);
+        assert_eq!(code, Some(22), "{extra:?}: {v}");
+        assert_eq!(v["violation"]["name"], "Inv", "{extra:?}");
+    }
 }
 
 #[test]

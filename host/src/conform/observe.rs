@@ -217,8 +217,10 @@ impl Observed {
             Value::String(s) => Self::Text(s.clone()),
             Value::Array(xs) => Self::List(xs.iter().map(Self::parse).collect::<Result<_, _>>()?),
             Value::Object(m) => match m.iter().next() {
-                Some((tag, inner)) if m.len() == 1 && TAGS.contains(&tag.as_str()) => Self::tagged(tag, inner)?,
-                // any other key, `#` or not, is a record field or a function key
+                Some((tag, inner)) if m.len() == 1 && is_tag(tag, inner) => Self::tagged(tag, inner)?,
+                // any other key, `#` or not, is a record field or a function key, as is a tag's
+                // name holding what the tag does not take: `check --json` writes the function
+                // `"#set" :> 1` as `{"#set": 1}`
                 _ => Self::Object(m.iter().map(|(k, v)| Ok((k.clone(), Self::parse(v)?))).collect::<Result<_, String>>()?),
             },
         })
@@ -251,7 +253,7 @@ impl Observed {
                 Value::String(s) => Self::Int(s.parse().map_err(|_| format!("#bigint {s} is not a 64-bit integer"))?),
                 _ => return Err("#bigint takes a string of digits".to_string()),
             },
-            _ => unreachable!("only TAGS reach here"),
+            _ => unreachable!("only tags reach here"),
         })
     }
 
@@ -279,8 +281,7 @@ impl Observed {
             (Self::List(xs) | Self::Tuple(xs), Val::Seq(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.matches(y)),
             (Self::List(xs), Val::Fun(kv)) => on_one_to_n(xs, kv) || as_pairs(xs).is_some_and(|ps| map_matches(&ps, kv)),
             (Self::Tuple(xs), Val::Fun(kv)) => on_one_to_n(xs, kv),
-            (Self::List(xs), Val::Set(ys)) => paired(&distinct(xs.clone()), ys, |x, y| x.matches(y)),
-            (Self::Set(xs), Val::Set(ys)) => paired(xs, ys, |x, y| x.matches(y)),
+            (Self::List(xs) | Self::Set(xs), Val::Set(ys)) => covers(xs, ys),
             (Self::Object(fs), Val::Rec(gs)) => paired(fs, gs, |(m, x), (n, v)| m == n && x.matches(v)),
             (Self::Object(fs), Val::Fun(kv)) => paired(fs, kv, |(m, x), (k, v)| key_text(k).as_deref() == Some(m) && x.matches(v)),
             (Self::Object(fs), Val::Seq(ys)) => paired(fs, &indexed(ys), |(m, x), (i, v)| *m == i.to_string() && x.matches(v)),
@@ -292,8 +293,24 @@ impl Observed {
     }
 }
 
-/// The objects that are tags rather than records or functions
-const TAGS: &[&str] = &["#set", "#tup", "#map", "#bigint"];
+/// Whether the one-key object `{tag: inner}` is an Informal Trace Format tag rather than a
+/// record or function: a tag's name with what that tag takes, an array, or for `#bigint` a
+/// string
+fn is_tag(tag: &str, inner: &Value) -> bool {
+    match tag {
+        "#set" | "#tup" | "#map" => inner.is_array(),
+        "#bigint" => inner.is_string(),
+        _ => false,
+    }
+}
+
+/// Whether the observed elements `xs`, repeats allowed, are the set `ys`: every element of
+/// one matches an element of the other. Repeats are judged by the spec's elements, not by how
+/// the log writes them, so `[[1, 2], [2, 1]]` is the set `{{1, 2}}` whose element both arrays
+/// match
+fn covers(xs: &[Observed], ys: &[Val]) -> bool {
+    xs.len() >= ys.len() && ys.iter().all(|y| xs.iter().any(|x| x.matches(y))) && xs.iter().all(|x| ys.iter().any(|y| x.matches(y)))
+}
 
 /// `xs` without repeats, the first of each kept
 fn distinct(xs: Vec<Observed>) -> Vec<Observed> {
@@ -423,6 +440,32 @@ mod tests {
         assert!(obs(json!({"#set": [{"#set": [1, 2]}, {"#set": [2, 1]}]})).matches(&nested));
         let recs = Val::Set(vec![Val::Rec(vec![("a", Val::Int(1)), ("b", Val::Int(2))])]);
         assert!(obs(json!([{"a": 1, "b": 2}, {"b": 2, "a": 1}])).matches(&recs));
+    }
+
+    #[test]
+    fn a_tag_holding_what_it_does_not_take_is_a_function_key() {
+        // `check --json` writes `"#set" :> 123` as `{"#set": 123}`
+        let fun = Val::Fun(vec![(Val::Str("#set"), Val::Int(123))]);
+        assert!(obs(json!({"#set": 123})).matches(&fun));
+        assert!(obs(json!({"#bigint": 7})).matches(&Val::Fun(vec![(Val::Str("#bigint"), Val::Int(7))])));
+        assert!(obs(json!({"#tup": {"a": 1}})).matches(&Val::Fun(vec![(Val::Str("#tup"), Val::Rec(vec![("a", Val::Int(1))]))])));
+        // with an array it is still the Informal Trace Format's set
+        assert!(obs(json!({"#set": [1, 2]})).matches(&Val::Set(vec![Val::Int(2), Val::Int(1)])));
+        assert!(!obs(json!({"#set": [1, 2]})).matches(&Val::Fun(vec![(Val::Str("#set"), Val::Seq(vec![Val::Int(1), Val::Int(2)]))])));
+    }
+
+    #[test]
+    fn repeats_in_a_set_are_judged_by_the_spec_elements() {
+        let one = Val::Set(vec![Val::Set(vec![Val::Int(1), Val::Int(2)])]);
+        // both arrays are the set {1, 2}
+        assert!(obs(json!([[1, 2], [2, 1]])).matches(&one));
+        assert!(obs(json!({"#set": [[1, 2], [2, 1]]})).matches(&one));
+        assert!(obs(json!([[1, 2]])).matches(&one));
+        // every element of each must match one of the other
+        assert!(!obs(json!([[1, 2], [1, 3]])).matches(&one));
+        let two = Val::Set(vec![Val::Set(vec![Val::Int(1), Val::Int(2)]), Val::Set(vec![Val::Int(3)])]);
+        assert!(!obs(json!([[1, 2], [2, 1]])).matches(&two));
+        assert!(obs(json!([[3], [2, 1], [1, 2]])).matches(&two));
     }
 
     #[test]
