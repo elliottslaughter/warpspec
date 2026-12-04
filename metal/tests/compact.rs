@@ -20,6 +20,7 @@ fn lowered(name: &str) -> Model {
         meta: low.meta,
         msl: low.code,
         defines: Vec::new(),
+        pipeline_cache: None,
     }
 }
 

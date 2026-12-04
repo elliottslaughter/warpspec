@@ -1885,35 +1885,30 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
     let lir = Path::new(msl).with_extension("lir");
     std::fs::write(&lir, "not the generator's").expect("write the file");
 
-    // box's 15 records take 124 bits, which Metal's 64-bit integers cannot hold
+    // box's 15 records take 124 bits, which MSL holds in its prelude's two-word integers
     let v = generate(
         "specs/regress/VariantMsgs.tla",
         "specs/regress/VariantMsgsTrace.cfg",
         &["--emit-msl", msl],
     );
-    let b = &v["blockers"][0];
-    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
-    assert_eq!(
-        (&b["kind"], &b["bits"], &b["limit"]),
-        (&"wide_integer".into(), &124.into(), &64.into()),
-        "{v}"
-    );
-    assert_eq!(b["subject"]["kind"], "variable");
-    assert_eq!(b["subject"]["name"], "box");
-    assert_eq!(
-        (&b["location"]["line"], &b["location"]["column"]),
-        (&6.into(), &11.into())
-    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
     assert!(
-        b["hint"]
-            .as_str()
-            .expect("hint")
-            .contains("`Len(box) <= 7`"),
-        "{v}"
+        std::fs::read_to_string(msl)
+            .expect("the MSL")
+            .contains("ws_u128"),
+        "the 124-bit sequence is a ws_u128"
     );
+
+    // a model the MSL lowering refuses leaves no MSL, not even the last model's
+    let v = generate(
+        "specs/regress/PrunedChecks.tla",
+        "specs/regress/PrunedChecksAction.cfg",
+        &["--emit-msl", msl],
+    );
+    assert_eq!(v["blockers"][0]["kind"], "pruned_checks", "{v}");
     assert!(
         !Path::new(msl).exists() && !meta.exists(),
-        "no MSL, not even the last model's, for a model Metal cannot hold"
+        "no MSL, not even the last model's, for a model Metal cannot check"
     );
     assert_eq!(
         std::fs::read_to_string(&lir).expect("the file beside the MSL"),
@@ -1990,7 +1985,7 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         "{m}"
     );
 
-    // the CUDA lowering holds 128 bits, so without --emit-msl nothing keeps it off the GPU
+    // the CUDA lowering holds 128 bits too, so nothing keeps it off cuda-oxide either
     let v = generate(
         "specs/regress/VariantMsgs.tla",
         "specs/regress/VariantMsgsTrace.cfg",
@@ -2783,42 +2778,58 @@ State 6: <Send>
         );
     }
 
+    /// A state variable that packs into more than 64 bits is a 128-bit integer, which MSL
+    /// holds in its prelude's two-word structs: such a model checks on Metal with the CPU's
+    /// counts, and its counterexample decodes on the GPU to the CPU's trace
     #[test]
-    fn a_wide_sequence_names_its_variable_and_the_bound_that_fits() {
-        let auto = run(&[
-            "check",
-            "specs/regress/VariantMsgs.tla",
-            "specs/regress/VariantMsgsTrace.cfg",
-            "--json",
-            "--no-trace",
-        ]);
-        let v = json(&auto);
-        assert_eq!(v["backend"], "cpu", "{v}");
-        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
-        assert_eq!(
-            v["gpu_ineligible"]["blockers"][0]["kind"], "wide_integer",
-            "{v}"
-        );
+    fn wide_sequences_check_on_metal_as_on_the_cpu() {
+        for (spec, cfg, want) in [
+            ("VariantMsgs", "VariantMsgs", (78, 109, 13)),
+            ("DyadicMsgs", "DyadicMsgs", (10, 22, 6)),
+        ] {
+            let tla = format!("specs/regress/{spec}.tla");
+            let cfg = format!("specs/regress/{cfg}.cfg");
+            let both = ["--gpu", "--cpu"].map(|b| {
+                let out = run(&["check", &tla, &cfg, b, "--json"]);
+                assert_eq!(out.status.code(), Some(0), "{spec} {b}: {}", stdout(&out));
+                json(&out)
+            });
+            for v in &both {
+                let s = &v["stats"];
+                assert_eq!(
+                    (&s["distinct"], &s["generated"], &s["depth"]),
+                    (&want.0.into(), &want.1.into(), &want.2.into()),
+                    "{v}"
+                );
+                assert_eq!(v["gpu_ineligible"], Value::Null, "{v}");
+            }
+            assert_eq!(both[0]["backend"], "metal", "{}", both[0]);
+        }
 
-        let gpu = run(&[
-            "check",
-            "specs/regress/VariantMsgs.tla",
-            "specs/regress/VariantMsgsTrace.cfg",
-            "--gpu",
-            "--json",
-        ]);
-        assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
-        let v = json(&gpu);
-        assert_eq!(v["error"]["kind"], "generation", "{v}");
-        let hint = v["error"]["hint"].as_str().expect("hint");
-        assert!(
-            hint.contains("`Len(box) <= 7`") && hint.ends_with(", or rerun with --cpu"),
-            "{v}"
-        );
-        assert_eq!(
-            v["gpu_ineligible"]["blockers"][0]["subject"]["name"], "box",
-            "{v}"
-        );
+        // box's 124 bits decode for the trace on the GPU, as the CPU decodes them
+        let traces = ["--gpu", "--cpu"].map(|b| {
+            let out = run(&[
+                "check",
+                "specs/regress/VariantMsgs.tla",
+                "specs/regress/VariantMsgsTrace.cfg",
+                b,
+                "--json",
+            ]);
+            assert_eq!(out.status.code(), Some(12), "{b}: {}", stdout(&out));
+            json(&out)
+        });
+        assert_eq!(traces[0]["backend"], "metal", "{}", traces[0]);
+        assert_eq!(traces[0]["violation"]["property"], "Inv");
+        let tla = |v: &Value| -> Vec<Value> {
+            v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["tla"].clone())
+                .collect()
+        };
+        assert_eq!(tla(&traces[0]).len(), 4, "{}", traces[0]);
+        assert_eq!(tla(&traces[0]), tla(&traces[1]));
     }
 
     #[test]
@@ -2858,6 +2869,65 @@ State 6: <Send>
         let v = json(&out);
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    }
+
+    /// `--simulate --build-only` builds the simulation kernels' pipelines into the model's
+    /// archive and says so, where the search's `--build-only` only compiles the MSL
+    #[test]
+    fn simulate_build_only_on_metal_keeps_its_pipelines() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let build = |extra: &[&str]| {
+            let args = [
+                &[
+                    "check",
+                    "cli/tests/specs/Jugs.tla",
+                    "--gpu",
+                    "--build-only",
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat();
+            // a cache of its own, so the archive count is this test's alone
+            let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+                .args(&args)
+                .arg("--cache-dir")
+                .arg(dir.path())
+                .env("WARPSPEC_GEN", generator())
+                .env_remove("WARPSPEC_CACHE_DIR")
+                .env_remove("WARPSPEC_NO_GPU")
+                .current_dir(repo())
+                .output()
+                .expect("run warpspec");
+            assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+            json(&out)["notes"].to_string()
+        };
+        let archives = || {
+            let mut n = 0;
+            for model in std::fs::read_dir(dir.path().join("models"))
+                .into_iter()
+                .flatten()
+            {
+                let files = std::fs::read_dir(model.expect("an entry").path());
+                n += files
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| {
+                        f.as_ref().is_ok_and(|f| {
+                            f.path().extension().is_some_and(|x| x == "metalarchive")
+                        })
+                    })
+                    .count();
+            }
+            n
+        };
+
+        let search = build(&[]);
+        assert!(search.contains("nothing was cached"), "{search}");
+        assert_eq!(archives(), 0);
+        let sim = build(&["--simulate"]);
+        assert!(sim.contains("kept their pipelines in the cache"), "{sim}");
+        assert_eq!(archives(), 1);
     }
 
     /// `--simulate` walks the CPU runner's behaviors from the same seed, so the failure, its

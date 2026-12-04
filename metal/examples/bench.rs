@@ -30,6 +30,7 @@ fn main() {
         meta: low.meta,
         msl: low.code,
         defines: Vec::new(),
+        pipeline_cache: None,
     };
     for _ in 0..runs {
         let out = bfs::run(&model, &opts).expect("search");

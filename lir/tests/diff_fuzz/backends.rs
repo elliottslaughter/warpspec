@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use warpspec_lir::interp::{Interp, Value};
-use warpspec_lir::ir::{Int, Module, Ty};
+use warpspec_lir::ir::{Int, Module};
 use warpspec_lir::{Dialect, emit};
 
 use crate::case::{Case, PRELUDE, Ret, rust_name};
@@ -302,7 +302,11 @@ pub fn c_family(d: Dialect, m: &Module, cases: &[Case], dir: &Path) -> Result<Re
             .params
             .iter()
             .enumerate()
-            .map(|(j, p)| format!("({})ws_arg(r[{}], r[{}])", c_int(d, *p), 2 * j, 2 * j + 1))
+            .map(|(j, p)| match (d, p.bits()) {
+                // MSL's 128-bit integers are structs built from their low and high halves
+                (Dialect::Msl, 128) => format!("{}(r[{}], r[{}])", c_int(d, *p), 2 * j + 1, 2 * j),
+                _ => format!("({})ws_arg(r[{}], r[{}])", c_int(d, *p), 2 * j, 2 * j + 1),
+            })
             .collect();
         writeln!(
             drv,
@@ -315,20 +319,17 @@ pub fn c_family(d: Dialect, m: &Module, cases: &[Case], dir: &Path) -> Result<Re
         .unwrap();
     }
     drv.push_str("    return 0;\n}\n");
+    if d == Dialect::Msl {
+        // a 128-bit result prints its halves, a signed one's already its sign-extended bits
+        drv.insert_str(
+            0,
+            "\nstatic void ws_put(unsigned c, unsigned k, ws_u128 v) {\n    printf(\"%u %u %016llx%016llx\\n\", c, k, (unsigned long long)v.hi, (unsigned long long)v.lo);\n}\nstatic void ws_put(unsigned c, unsigned k, ws_i128 v) { ws_put(c, k, ws_u128_of(v)); }\n",
+        );
+    }
     let tu = format!("{}{code}\n{drv}", c_head(d, m.meta.words));
     let name = match d {
         Dialect::Msl => "cases-msl",
         Dialect::Cuda => "cases-cuda",
     };
     parse(&sanitized(&tu, dir, name)?)
-}
-
-/// Whether a type needs 128-bit integers, which MSL lacks
-pub fn wide(t: &Ty) -> bool {
-    match t {
-        Ty::Int(i) => i.bits() == 128,
-        Ty::Array(e, _) => wide(e),
-        Ty::Tuple(ts) => ts.iter().any(wide),
-        Ty::Bool | Ty::Unit => false,
-    }
 }

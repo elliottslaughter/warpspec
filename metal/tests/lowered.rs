@@ -21,6 +21,7 @@ fn lowered(name: &str) -> Model {
         meta: low.meta,
         msl: low.code,
         defines: Vec::new(),
+        pipeline_cache: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn every_model_lowers_and_compiles() {
                     meta: low.meta,
                     msl: low.code,
                     defines: Vec::new(),
+                    pipeline_cache: None,
                 };
                 gpu.compile(&m.source())
                     .map(|_| ())

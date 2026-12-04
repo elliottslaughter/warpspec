@@ -49,6 +49,7 @@ fn main() {
         meta: low.meta,
         msl: low.code,
         defines: Vec::new(),
+        pipeline_cache: None,
     };
     let out = compact::run(&model, &opts).expect("search");
     let t = out.totals;

@@ -261,24 +261,23 @@ fn probes_match_rustc_on_the_host() {
 }
 
 #[test]
-fn msl_refuses_wide_integers_with_a_blocker() {
+fn msl_lowers_wide_integers_to_its_two_word_structs() {
     let src = format!(
-        "{}\nfn wide(x: u64) -> u64 {{ ((x as u128) << 64 >> 64) as u64 }}\n",
+        "{}\nfn wide(x: u64) -> u64 {{ ((x as u128) << 64 >> 64) as u64 }}\nfn swide(x: i64) -> i128 {{ (x as i128).wrapping_mul(-3) }}\n",
         model("ewd998_n3")
     );
     let m = lower(&src).expect("lowers");
     assert_eq!(m.widest_int(), 128);
-    let b = emit(&m, Dialect::Msl).expect_err("Metal has no u128");
-    assert_eq!(
-        b.kind,
-        warpspec_lir::gpu::Kind::WideInteger {
-            bits: 128,
-            limit: 64
-        }
+    let msl = emit(&m, Dialect::Msl).expect("Metal takes 128-bit integers");
+    assert!(
+        msl.contains("ulong(ws_lo(((ws_u128_of(ulong(x)) << 64) >> 64)))"),
+        "{msl}"
     );
     assert!(
-        b.reason.contains("Metal's integers hold at most 64 bits"),
-        "{b}"
+        msl.contains(
+            "ws_wmul(ws_i128_of(long(x)), ws_i128(18446744073709551613ul, 18446744073709551615ul))"
+        ),
+        "{msl}"
     );
     assert!(emit(&m, Dialect::Cuda).is_ok());
     assert_eq!(lower(&model("ewd998_n3")).unwrap().widest_int(), 64);

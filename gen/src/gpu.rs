@@ -1,12 +1,11 @@
 //! What keeps a model off the GPU backends: the blockers the lowering finds, made specific
-//! with what only the generator knows (which state variable a wide value is, which PROPERTIES
-//! need the liveness pass) and where the spec declares them
+//! with what only the generator knows (which constraints prune checked states, which
+//! PROPERTIES need the liveness pass) and where the spec declares them
 
 use warpspec_lir::LiveOff;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::locate::Source;
-use crate::ty::{Lay, Ty, seq_fit};
 use crate::{Model, Target};
 
 /// The backend that runs no liveness pass for the cfg's PROPERTIES
@@ -94,26 +93,15 @@ pub(crate) fn view(model: &Model, src: Option<&Source>, target: Target) -> Optio
     )
 }
 
-/// The blockers for `backend` behind the lowering's blocker `b`: a wide integer becomes one
-/// blocker per state variable that packs wider than the backend's integers, named and with
-/// the length bound that would fit it, and the checks on pruned states one per constraint,
-/// named with the checks it leaves to the CPU
+/// The blockers for `backend` behind the lowering's blocker `b`: the checks on pruned states
+/// become one per constraint, named with the checks it leaves to the CPU
 pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
-    let limit = match b.kind {
-        Kind::WideInteger { limit, .. } => limit,
+    match b.kind {
         Kind::PrunedChecks => {
-            return pruned_checks(&format!("the {backend} lowering skips"), b, model, src);
+            pruned_checks(&format!("the {backend} lowering skips"), b, model, src)
         }
-        _ => return vec![b],
-    };
-    let mut wide = Vec::new();
-    for (name, lay) in &model.layout.vars {
-        wides(lay, name, &mut |path, ty, bits| {
-            wide.push(wide_var(backend, limit, name, path, ty, bits, src))
-        });
+        _ => vec![b],
     }
-    // a 128-bit value the layout does not explain is still the lowering's to report
-    if wide.is_empty() { vec![b] } else { wide }
 }
 
 /// The blockers that keep a model whose pruned states have checks off cuda-oxide, whose
@@ -173,58 +161,4 @@ fn pruned_checks(skips: &str, b: Blocker, model: &Model, src: Option<&Source>) -
             .at(src.and_then(|s| s.definition(c)))
         })
         .collect()
-}
-
-/// Calls `f` with the path, type and width of every wide sequence under `lay`
-fn wides(lay: &Lay, path: &str, f: &mut impl FnMut(&str, &Ty, u32)) {
-    match lay {
-        Lay::Wide(lo, hi, t) => f(path, t, lo.width + hi.width),
-        Lay::Rec(fs) => fs
-            .iter()
-            .for_each(|(n, l)| wides(l, &format!("{path}.{n}"), f)),
-        Lay::Fun(kv) => kv
-            .iter()
-            .for_each(|(k, l)| wides(l, &format!("{path}[{k}]"), f)),
-        // a map's values sit in one leaf each, and a sparse set's slots hold one-word keys
-        Lay::Leaf(..) | Lay::Set(..) | Lay::Map { .. } | Lay::Sparse(..) => {}
-    }
-}
-
-fn wide_var(
-    backend: &str,
-    limit: u32,
-    name: &str,
-    path: &str,
-    ty: &Ty,
-    bits: u32,
-    src: Option<&Source>,
-) -> Blocker {
-    let (ew, cap) = match ty {
-        Ty::Seq { elem, cap, .. } => (elem.width().unwrap_or(64), *cap),
-        _ => (64, None),
-    };
-    let what = match cap {
-        Some(c) => format!("a sequence of up to {c} elements packed into {bits} bits"),
-        None => format!("a sequence packed into {bits} bits"),
-    };
-    let reason = if path == name {
-        format!("variable `{name}` is {what}, and {backend}'s integers hold at most {limit}")
-    } else {
-        format!(
-            "variable `{name}`: `{path}` is {what}, and {backend}'s integers hold at most {limit}"
-        )
-    };
-    let fit = seq_fit(ew, limit);
-    let hint = if fit > 0 {
-        format!(
-            "if `{path}` never holds more than {fit} elements, say so with `Len({path}) <= {fit}` in an invariant such as TypeOK, so it packs into {limit} bits"
-        )
-    } else {
-        format!(
-            "its {ew}-bit elements leave no room for a length in {limit} bits: narrow their range in an invariant such as TypeOK"
-        )
-    };
-    Blocker::new(Kind::WideInteger { bits, limit }, reason, hint)
-        .about(SubjectKind::Variable, name)
-        .at(src.and_then(|s| s.variable(name)))
 }

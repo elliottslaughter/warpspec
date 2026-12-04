@@ -71,6 +71,10 @@ pub struct Model {
     pub meta: ModelMeta,
     pub msl: String,
     pub defines: Vec<(String, String)>,
+    /// Where the compiled pipelines of its programs are kept between runs, as binary archives
+    /// (`runtime::Gpu::compile_cached`); None compiles them each run, leaving reuse to the OS's
+    /// shader cache
+    pub pipeline_cache: Option<std::path::PathBuf>,
 }
 
 impl Model {

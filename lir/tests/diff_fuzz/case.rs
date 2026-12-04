@@ -16,7 +16,7 @@ pub const INTS: [Int; 10] = [
     Int::U128,
 ];
 
-/// The integer types MSL has
+/// The integer types every dialect has natively, without MSL's two-word 128-bit structs
 pub const NARROW_INTS: [Int; 8] = [
     Int::I8,
     Int::I16,
@@ -225,6 +225,3 @@ fn h_neg8(x: &mut i8) {
     *x = x.wrapping_neg();
 }
 "#;
-
-/// The prelude's functions besides the entry points, which every MSL build keeps
-pub const PRELUDE_FNS: [&str; 6] = ["h_bump", "h_put", "h_mix", "h_sum", "h_pair", "h_neg8"];

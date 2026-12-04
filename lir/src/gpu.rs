@@ -3,10 +3,10 @@
 //! when known, and what to change so the model runs on the GPU
 //!
 //! The lowering produces the blockers it finds itself ([`crate::lower`] and [`crate::emit`]);
-//! the generator adds the ones only it can see (liveness PROPERTIES, which variable a wide
-//! value is) and the checker CLI those of the machine and the command line (no device, a
-//! flag the backend lacks). The JSON form, `{"kind": "wide_integer", "bits": 124, ...}`, is
-//! what `tla-gpu-gen --gpu-eligibility` writes and `warpspec check --json` reports
+//! the generator adds the ones only it can see (liveness PROPERTIES, the constraints that
+//! prune checked states) and the checker CLI those of the machine and the command line (no
+//! device, a flag the backend lacks). The JSON form, `{"kind": "liveness", "subject": ...}`, is what
+//! `tla-gpu-gen --gpu-eligibility` writes and `warpspec check --json` reports
 
 use std::fmt;
 

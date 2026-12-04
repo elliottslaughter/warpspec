@@ -29,7 +29,7 @@ use warpspec_metal::bfs::{
 };
 use warpspec_metal::compact::{self, Full, Limit, MAX_CANDS, SpillOptions};
 use warpspec_metal::live;
-use warpspec_metal::runtime::{AllocError, CompileError, Gpu as MetalGpu};
+use warpspec_metal::runtime::{AllocError, ArchiveUse, CompileError, Gpu as MetalGpu};
 use warpspec_metal::sim::{CHUNK, Options as SimOptions, Simulator};
 use warpspec_metal::trace::Tracer;
 use warpspec_metal::{InvFailure, Liveness, Model, ModelMeta};
@@ -149,6 +149,7 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
         meta,
         msl: read(msl)?,
         defines: Vec::new(),
+        pipeline_cache: None,
     };
     Ok((model, layout))
 }
@@ -1065,19 +1066,29 @@ fn action_trace(
     })
 }
 
+/// The cache key of the model directory, `models/<key>/`, that keeps the compiled Metal
+/// pipelines of the generated model whose source has SHA-256 `digest`; each archive in it is
+/// named by its program's MSL and the machine, so another lowering or OS build never loads it
+pub fn cache_key(digest: &str) -> String {
+    crate::cache::hash_parts([b"metal-pipelines".as_slice(), digest.as_bytes()])[..20].to_string()
+}
+
 /// Runs the Metal search of a check on `backend`, from the generator's lowering at `msl`,
-/// which the check's GPU eligibility already cleared. Under the auto choice, MSL that Metal
-/// fails to compile and tables too large for the GPU go to the CPU; `--gpu` refuses them
+/// which the check's GPU eligibility already cleared, keeping its compiled pipelines under
+/// `pipelines` when given. Under the auto choice, MSL that Metal fails to compile and tables
+/// too large for the GPU go to the CPU; `--gpu` refuses them
 pub fn stage(
     opts: &CheckOptions,
     msl: &Path,
+    pipelines: Option<std::path::PathBuf>,
     report: &mut Draft,
     backend: Backend,
 ) -> Result<Stage, Stop> {
     if !backend.is_metal() {
         return Ok(Stage::Then(backend));
     }
-    let (model, layout) = load(msl)?;
+    let (mut model, layout) = load(msl)?;
+    model.pipeline_cache = pipelines;
     if let Some(plan) = &opts.simulate {
         return simulate(opts, plan, &model, &layout, report);
     }
@@ -1307,13 +1318,18 @@ fn simulate(
     };
     report.timings.build_s = sim.compile_s;
     if opts.build_only {
-        note_to(
-            report,
-            opts,
-            "Metal compiles the model in-process on every check, so --build-only only confirmed \
-             that its simulation kernels compile; nothing was cached"
-                .to_string(),
-        );
+        let note = match sim.archive {
+            ArchiveUse::On { stored: true, .. } => {
+                "Metal compiles the model's MSL in-process on every check; --build-only \
+                 confirmed that its simulation kernels compile and kept their pipelines in the \
+                 cache, which the next --simulate check loads"
+            }
+            _ => {
+                "Metal compiles the model in-process on every check, so --build-only only \
+                 confirmed that its simulation kernels compile; nothing was cached"
+            }
+        };
+        note_to(report, opts, note.to_string());
         return Ok(Stage::Done(Verdict::Built));
     }
     // the runner's own words, which parse to the same stop

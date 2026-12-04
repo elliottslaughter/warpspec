@@ -38,5 +38,6 @@ template <typename T> inline T reverse_bits(T x) {
     }
     return r;
 }
+inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }
 template <typename T> inline T min(T a, T b) { return b < a ? b : a; }
 template <typename T> inline T max(T a, T b) { return a < b ? b : a; }

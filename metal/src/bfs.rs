@@ -211,7 +211,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
 
     let gpu = Gpu::new()?;
     let t_compile = Instant::now();
-    let lib = gpu.compile(&model.source())?;
+    let lib = gpu.compile_cached(&model.source(), model.pipeline_cache.as_deref())?;
     let seed = gpu.kernel(&lib, "ws_seed")?;
     let seed_ordered = gpu.kernel(&lib, "ws_seed_ordered")?;
     let expand = gpu.kernel(&lib, "ws_expand")?;

@@ -2,22 +2,33 @@
 //! time, shared-storage buffers and command buffers whose status is checked before their
 //! results are read
 //!
+//! A program compiled with a pipeline cache directory keeps its compute pipelines' GPU code in
+//! an `MTLBinaryArchive` there, one file per program, device and OS build, so a later run
+//! loads them instead of compiling them again even when the OS's own shader cache has dropped
+//! them. The archive is only ever a cache: one that fails to load, misses or cannot be written
+//! leaves the pipeline compiled from the library as before
+//!
 //! Apple silicon memory is unified, so every buffer uses shared storage: the host reads and
 //! writes a buffer's contents directly, and only ever while no queued command can touch it
 
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use eyre::{Result, bail, eyre};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSString};
+use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo, NSString, NSURL};
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBuffer, MTLCommandBuffer,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLComputePipelineDescriptor, MTLComputePipelineState,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLanguageVersion, MTLLibrary,
-    MTLMathMode, MTLResourceOptions, MTLSize,
+    MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
 };
+use sha2::{Digest, Sha256};
 
 /// Metal refused to compile the MSL or to build a kernel's pipeline from it, a failure of
 /// the lowering or of Metal's compiler rather than of the search, which a caller can route to
@@ -57,6 +68,214 @@ pub struct Gpu {
 pub struct Library {
     lib: Retained<ProtocolObject<dyn MTLLibrary>>,
     pub compile_s: f64,
+    /// The binary archive its pipelines come from and go to, when compiled with a cache
+    archive: Option<Archive>,
+}
+
+impl Library {
+    /// Writes back the pipelines the binary archive gained, as dropping the library does,
+    /// and gives how the archive served them
+    pub fn finish(self) -> ArchiveUse {
+        let Some(a) = &self.archive else {
+            return ArchiveUse::Off;
+        };
+        if a.status.get() == Status::Unsaved {
+            a.save();
+        }
+        ArchiveUse::On {
+            loaded: a.loaded,
+            hits: a.hits.get(),
+            misses: a.misses.get(),
+            stored: a.status.get() == Status::Saved,
+        }
+    }
+}
+
+/// How a library's binary archive served its pipelines
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveUse {
+    /// Compiled without a pipeline cache directory
+    Off,
+    On {
+        /// An archive from an earlier run was there and loaded
+        loaded: bool,
+        /// Pipelines the archive held
+        hits: u32,
+        /// Pipelines compiled and added to it
+        misses: u32,
+        /// The archive file holds every pipeline the library built, so the next run with
+        /// the same program loads them all
+        stored: bool,
+    },
+}
+
+impl ArchiveUse {
+    /// `off`, `warm` when every pipeline came from the archive, else `cold`
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArchiveUse::Off => "off",
+            ArchiveUse::On {
+                misses: 0, hits, ..
+            } if hits > 0 => "warm",
+            ArchiveUse::On { .. } => "cold",
+        }
+    }
+}
+
+/// What a library still does with its binary archive
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    /// The file holds every pipeline the archive does
+    Saved,
+    /// The archive holds pipelines the file lacks, written when the library is dropped
+    Unsaved,
+    /// Adding to the archive or writing it failed, so it is only read from
+    ReadOnly,
+    /// A pipeline build that read the archive failed, so it is left out of every later one
+    Off,
+}
+
+/// A program's binary archive and the file it lives in
+struct Archive {
+    raw: Retained<ProtocolObject<dyn MTLBinaryArchive>>,
+    path: PathBuf,
+    loaded: bool,
+    hits: Cell<u32>,
+    misses: Cell<u32>,
+    status: Cell<Status>,
+}
+
+/// The extension of a binary archive in a pipeline cache directory
+const ARCHIVE_EXT: &str = "metalarchive";
+
+/// A pipeline that took this long to compile is written back at once, so a run stopped
+/// before its library is dropped keeps it; quicker ones are written together at the drop,
+/// as rewriting the growing archive after each costs more than compiling them
+const SAVE_NOW_S: f64 = 0.1;
+
+/// Numbers this process's temporary archive files, so two libraries never share one
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        if let Some(a) = &self.archive
+            && a.status.get() == Status::Unsaved
+        {
+            a.save();
+        }
+    }
+}
+
+/// What the compiled code depends on besides the source: the GPU and its architecture, the
+/// OS build (which ships the Metal compiler and the GPU driver), and the compile options, as a
+/// hex prefix every archive file of this machine shares
+fn environment_key(device: &ProtocolObject<dyn MTLDevice>) -> String {
+    let os = NSProcessInfo::processInfo()
+        .operatingSystemVersionString()
+        .to_string();
+    let key = hex(&[
+        device.name().to_string().as_bytes(),
+        device.architecture().name().to_string().as_bytes(),
+        os.as_bytes(),
+        COMPILE_OPTIONS.as_bytes(),
+    ]);
+    key[..16].to_string()
+}
+
+/// The options every program compiles with, folded into the archive key
+const COMPILE_OPTIONS: &str = "msl-3.2 math-safe";
+
+/// Lowercase hex SHA-256 of `parts`, each length-prefixed so no two lists collide
+fn hex(parts: &[&[u8]]) -> String {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The archive file for `source` under `dir` on this machine
+pub fn archive_path(device: &ProtocolObject<dyn MTLDevice>, dir: &Path, source: &str) -> PathBuf {
+    let prog = hex(&[source.as_bytes()]);
+    dir.join(format!(
+        "{}-{}.{ARCHIVE_EXT}",
+        environment_key(device),
+        &prog[..24]
+    ))
+}
+
+impl Archive {
+    /// The archive for `source` in `dir`: the one an earlier run wrote, else an empty one,
+    /// or None when Metal cannot make even that
+    fn open(device: &ProtocolObject<dyn MTLDevice>, dir: &Path, source: &str) -> Option<Self> {
+        let path = archive_path(device, dir, source);
+        let load = |url: Option<&NSURL>| {
+            let d = MTLBinaryArchiveDescriptor::new();
+            d.setUrl(url);
+            device.newBinaryArchiveWithDescriptor_error(&d).ok()
+        };
+        let found = path
+            .is_file()
+            .then(|| {
+                load(Some(&NSURL::fileURLWithPath(&NSString::from_str(
+                    &path.to_string_lossy(),
+                ))))
+            })
+            .flatten();
+        let loaded = found.is_some();
+        // a file Metal refuses, truncated or from another driver the key missed, goes now, so
+        // any file there when this archive is written is another run's good one
+        if !loaded {
+            let _ = std::fs::remove_file(&path);
+        }
+        let raw = found.or_else(|| load(None))?;
+        Some(Archive {
+            raw,
+            path,
+            loaded,
+            hits: Cell::new(0),
+            misses: Cell::new(0),
+            status: Cell::new(Status::Saved),
+        })
+    }
+
+    /// Writes the archive beside its file and renames it over, so a reader never sees half
+    /// of one. A larger file another run wrote in the meantime holds more pipelines than
+    /// this one adds, and is kept
+    fn save(&self) {
+        let Some(dir) = self.path.parent() else {
+            self.status.set(Status::ReadOnly);
+            return;
+        };
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .path
+            .with_extension(format!("{ARCHIVE_EXT}.partial-{}-{n}", std::process::id()));
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&tmp.to_string_lossy()));
+        let written =
+            std::fs::create_dir_all(dir).is_ok() && self.raw.serializeToURL_error(&url).is_ok();
+        let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+        let fuller = written && size(&self.path) > size(&tmp);
+        let ok = written && (fuller || std::fs::rename(&tmp, &self.path).is_ok());
+        let _ = std::fs::remove_file(&tmp);
+        self.status
+            .set(if ok { Status::Saved } else { Status::ReadOnly });
+    }
+}
+
+/// The pipeline `with` builds reading the archive, or, when Metal refuses that, the one
+/// `without` builds: the archive is left out of every later build, so a fault in it costs only
+/// the reuse
+fn past_archive<T, E>(
+    archive: &Archive,
+    with: impl FnOnce() -> Result<T, E>,
+    without: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    with().or_else(|_| {
+        archive.status.set(Status::Off);
+        without()
+    })
 }
 
 /// A compute pipeline for one kernel function
@@ -168,6 +387,11 @@ impl Gpu {
     /// Compiles `source` as MSL 3.2 with IEEE-safe math. The OS caches compiled shaders per
     /// source, so a repeat compile of the same text is much cheaper than the first
     pub fn compile(&self, source: &str) -> Result<Library> {
+        self.compile_cached(source, None)
+    }
+
+    /// `compile`, with the pipelines kept in a binary archive under `cache` when one is given
+    pub fn compile_cached(&self, source: &str, cache: Option<&Path>) -> Result<Library> {
         let start = Instant::now();
         let opts = MTLCompileOptions::new();
         opts.setLanguageVersion(MTLLanguageVersion::Version3_2);
@@ -191,27 +415,81 @@ impl Gpu {
                     }
                 )))
             })?;
+        let archive = cache.and_then(|dir| Archive::open(&self.device, dir, source));
         Ok(Library {
             lib,
             compile_s: start.elapsed().as_secs_f64(),
+            archive,
         })
     }
 
-    /// The pipeline for kernel `name` of `lib`
+    /// The pipeline for kernel `name` of `lib`: from the library's binary archive when it
+    /// holds it, else compiled and added to the archive. A pipeline Metal fails to build
+    /// with the archive is built without it, as is every later one of the library
     pub fn kernel(&self, lib: &Library, name: &str) -> Result<Kernel> {
         let f = lib
             .lib
             .newFunctionWithName(&NSString::from_str(name))
             .ok_or_else(|| eyre!("the MSL library has no kernel {name}"))?;
-        let pso = self
-            .device
-            .newComputePipelineStateWithFunction_error(&f)
-            .map_err(|e| {
-                eyre::Report::new(CompileError(format!(
-                    "pipeline for {name}: {}",
-                    e.localizedDescription()
-                )))
-            })?;
+        let refused = |e: Retained<objc2_foundation::NSError>| {
+            eyre::Report::new(CompileError(format!(
+                "pipeline for {name}: {}",
+                e.localizedDescription()
+            )))
+        };
+        let plain = || {
+            self.device
+                .newComputePipelineStateWithFunction_error(&f)
+                .map_err(refused)
+        };
+        let Some(archive) = lib
+            .archive
+            .as_ref()
+            .filter(|a| a.status.get() != Status::Off)
+        else {
+            return Ok(Kernel {
+                pso: plain()?,
+                name: name.to_string(),
+            });
+        };
+        let desc = MTLComputePipelineDescriptor::new();
+        desc.setComputeFunction(Some(&f));
+        desc.setBinaryArchives(Some(&NSArray::from_retained_slice(std::slice::from_ref(
+            &archive.raw,
+        ))));
+        let build = |opts: MTLPipelineOption| {
+            self.device
+                .newComputePipelineStateWithDescriptor_options_reflection_error(&desc, opts, None)
+        };
+        // a lookup that only succeeds when the archive holds the pipeline
+        if let Ok(pso) = build(MTLPipelineOption::FailOnBinaryArchiveMiss) {
+            archive.hits.set(archive.hits.get() + 1);
+            return Ok(Kernel {
+                pso,
+                name: name.to_string(),
+            });
+        }
+        archive.misses.set(archive.misses.get() + 1);
+        if archive.status.get() != Status::ReadOnly {
+            // adding compiles the pipeline into the archive, so the build after it finds it
+            let start = Instant::now();
+            if archive
+                .raw
+                .addComputePipelineFunctionsWithDescriptor_error(&desc)
+                .is_err()
+            {
+                archive.status.set(Status::ReadOnly);
+            } else if start.elapsed().as_secs_f64() >= SAVE_NOW_S {
+                archive.save();
+            } else {
+                archive.status.set(Status::Unsaved);
+            }
+        }
+        let pso = past_archive(
+            archive,
+            || build(MTLPipelineOption::None).map_err(refused),
+            plain,
+        )?;
         Ok(Kernel {
             pso,
             name: name.to_string(),
@@ -366,5 +644,46 @@ impl InFlight {
                 bail!("Metal command buffer failed ({s:?}): {why}")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
+        kernel void one(device uint* x [[buffer(0)]]) { x[0] = 1u; }\n\
+        kernel void two(device uint* x [[buffer(0)]]) { x[0] = 2u; }\n";
+
+    /// A pipeline build that fails with an archive Metal had opened falls back to one
+    /// without it, and the library leaves the archive alone from then on
+    #[test]
+    fn a_build_the_archive_breaks_falls_back_to_the_plain_pipeline() {
+        let gpu = Gpu::new().expect("a Metal device");
+        let dir = std::env::temp_dir().join(format!("ws-archive-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = gpu.compile_cached(SOURCE, Some(&dir)).expect("compiles");
+        gpu.kernel(&lib, "one").expect("the first pipeline");
+        let archive = lib.archive.as_ref().expect("an archive");
+        assert_eq!(archive.status.get(), Status::Unsaved);
+
+        let built = past_archive(archive, || Err("refused"), || Ok(7));
+        assert_eq!(built, Ok(7));
+        assert_eq!(archive.status.get(), Status::Off);
+        // later pipelines are built without the archive, which counts them neither way
+        let k = gpu.kernel(&lib, "two").expect("the plain pipeline");
+        assert!(k.max_threads() > 0);
+        assert_eq!(
+            lib.finish(),
+            ArchiveUse::On {
+                loaded: false,
+                hits: 0,
+                misses: 1,
+                stored: false,
+            }
+        );
+        // nothing the broken archive held is written
+        assert!(!archive_path(&gpu.device, &dir, SOURCE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

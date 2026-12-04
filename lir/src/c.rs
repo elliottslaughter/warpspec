@@ -19,9 +19,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-use crate::gpu::{Blocker, Kind};
+use crate::gpu::Blocker;
 use crate::ir::{
-    Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Liveness,
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Liveness,
     Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
@@ -30,7 +30,8 @@ type R<T> = Result<T, String>;
 /// The language the emitter writes
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
-    /// Metal Shading Language, for metal/msl/bfs.metal; it has no 128-bit integers
+    /// Metal Shading Language, for metal/msl/bfs.metal; its 128-bit integers are the
+    /// prelude's two-word `ws_u128` and `ws_i128`
     Msl,
     /// CUDA C++ for NVRTC; the same text compiles as host C++ under `WS_HOST`, where the
     /// prelude's `WS_FN` and `WS_CONST` drop the device qualifiers
@@ -43,17 +44,6 @@ impl Dialect {
         match self {
             Dialect::Msl => "Metal",
             Dialect::Cuda => "CUDA",
-        }
-    }
-
-    /// The widest integer type the dialect has, in bits
-    pub fn max_int_bits(self) -> u32 {
-        match self {
-            Dialect::Msl => 64,
-            // the CUDA C++ is the same on every platform; NVRTC on Windows, which cannot
-            // compile its __int128, refuses a wider model itself (warpspec_cuda), so the
-            // direct PTX backend still runs it from the same lowering
-            Dialect::Cuda => 128,
         }
     }
 }
@@ -76,8 +66,8 @@ impl Cxx {
             (Cxx::Msl, Int::U16) => "ushort",
             (Cxx::Msl, Int::U32) => "uint",
             (Cxx::Msl, Int::U64) => "ulong",
-            (Cxx::Msl, Int::I128) => return Err("unsupported type i128".into()),
-            (Cxx::Msl, Int::U128) => return Err("unsupported type u128".into()),
+            (Cxx::Msl, Int::I128) => "ws_i128",
+            (Cxx::Msl, Int::U128) => "ws_u128",
             (Cxx::Cuda, Int::I8) => "ws_i8",
             (Cxx::Cuda, Int::I16) => "ws_i16",
             (Cxx::Cuda, Int::I32) => "ws_i32",
@@ -167,6 +157,11 @@ impl Cxx {
             Int::I32 if v == i.min() => "(-2147483647 - 1)".into(),
             Int::I32 => format!("{v}"),
             Int::I8 | Int::I16 => self.cast(name, &v.to_string()),
+            // MSL's 128-bit integers are the prelude's structs, built from their halves
+            Int::U128 | Int::I128 if self == Cxx::Msl => {
+                let bits = v as u128;
+                format!("{name}({}ul, {}ul)", bits as u64, (bits >> 64) as u64)
+            }
             // C has no 128-bit literals: build one from its 64-bit halves
             Int::U128 | Int::I128 => {
                 let bits = v as u128;
@@ -186,24 +181,11 @@ impl Cxx {
     }
 }
 
-/// Emits `m` in dialect `d`, or gives the blocker that keeps it from that dialect's backend: a
-/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write
+/// Emits `m` in dialect `d`, or gives the blocker for the construct it cannot write. Both
+/// dialects hold the IR's 128-bit integers: CUDA C++ as `__int128` (NVRTC on Windows, which
+/// cannot compile it, refuses such a model itself in warpspec_cuda), MSL as its prelude's
+/// two-word structs
 pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
-    let widest = m.widest_int();
-    let limit = d.max_int_bits();
-    if widest > limit {
-        return Err(Blocker::new(
-            Kind::WideInteger {
-                bits: widest,
-                limit,
-            },
-            format!(
-                "the model holds {widest}-bit integers, and {}'s integers hold at most {limit} bits",
-                d.backend()
-            ),
-            format!("narrow the state so every value packs into {limit} bits"),
-        ));
-    }
     let cxx = match d {
         Dialect::Msl => Cxx::Msl,
         Dialect::Cuda => Cxx::Cuda,
@@ -638,6 +620,9 @@ impl<'a> FnEmitter<'a> {
             Stmt::Switch { scrutinee, arms } => {
                 let it = scrutinee.ty.int().ok_or("switch on a non-integer")?;
                 let c = self.expr(scrutinee)?;
+                if self.d == Cxx::Msl && it.bits() == 128 {
+                    return self.wide_switch(it, c, arms);
+                }
                 self.line(&format!("switch ({c}) {{"));
                 for arm in arms {
                     for v in &arm.cases {
@@ -654,6 +639,43 @@ impl<'a> FnEmitter<'a> {
                 self.line("}");
             }
         }
+        Ok(())
+    }
+
+    /// A switch on `c`, an MSL 128-bit struct, which C++ cannot switch on: an if chain over
+    /// the value read once, the same since no arm falls through, with the default arm last
+    fn wide_switch(&mut self, it: Int, c: String, arms: &[Arm]) -> R<()> {
+        let t = self.d.int(it)?;
+        let v = format!("ws_sw{}", self.ind);
+        self.line("{");
+        self.ind += 1;
+        self.line(&format!("{t} {v} = {c};"));
+        let mut open = "if";
+        for arm in arms.iter().filter(|a| !a.default) {
+            let tests = arm
+                .cases
+                .iter()
+                .map(|k| Ok(format!("{v} == {}", self.d.lit(it, *k)?)))
+                .collect::<R<Vec<_>>>()?;
+            if tests.is_empty() {
+                continue;
+            }
+            self.nested(
+                &format!("{open} ({}) {{", tests.join(" || ")),
+                &arm.body,
+                "}",
+            )?;
+            open = "else if";
+        }
+        if let Some(arm) = arms.iter().find(|a| a.default) {
+            if open == "if" {
+                self.nested("{", &arm.body, "}")?;
+            } else {
+                self.nested("else {", &arm.body, "}")?;
+            }
+        }
+        self.ind -= 1;
+        self.line("}");
         Ok(())
     }
 
@@ -697,6 +719,8 @@ impl<'a> FnEmitter<'a> {
         let nc = self.expr(n)?;
         let mut amount = if n.ty == Ty::Int(Int::U32) {
             nc
+        } else if self.d == Cxx::Msl && wide(&n.ty) {
+            self.wide_cast(&n.ty, &Ty::Int(Int::U32), nc)?
         } else {
             self.d.cast(u32_, &nc)
         };
@@ -749,6 +773,8 @@ impl<'a> FnEmitter<'a> {
                 let c = self.expr(x)?;
                 if x.ty == e.ty {
                     c
+                } else if self.d == Cxx::Msl && (wide(&x.ty) || wide(&e.ty)) {
+                    self.wide_cast(&x.ty, &e.ty, c)?
                 } else {
                     let t = self.e.ty(&e.ty)?;
                     self.d.cast(&t, &c)
@@ -857,6 +883,24 @@ impl<'a> FnEmitter<'a> {
                 let pad = "    ".repeat(self.ind);
                 format!("[&]() -> {t} {{\n{body}{pad}}}()")
             }
+        })
+    }
+
+    /// `c`, of type `from`, cast to `to` where one is MSL's 128-bit struct: widening goes
+    /// through a 64-bit value of the source's signedness, which the prelude zero- or
+    /// sign-extends, and narrowing keeps the low half, then C++'s own conversion truncates it
+    fn wide_cast(&self, from: &Ty, to: &Ty, c: String) -> R<String> {
+        let to_int = to.int().ok_or("a cast to a non-integer")?;
+        Ok(match (from, to_int.bits()) {
+            (Ty::Int(f), 128) if f.bits() == 128 => format!("{}_of({c})", self.d.int(to_int)?),
+            (_, 128) => {
+                let via = match from {
+                    Ty::Int(f) if f.signed() => "long",
+                    _ => "ulong",
+                };
+                format!("{}_of({})", self.d.int(to_int)?, self.d.cast(via, &c))
+            }
+            _ => self.d.cast(self.d.int(to_int)?, &format!("ws_lo({c})")),
         })
     }
 
@@ -1073,6 +1117,11 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
         }
     }
+}
+
+/// Whether `t` is a 128-bit integer, a struct in MSL
+fn wide(t: &Ty) -> bool {
+    t.int().is_some_and(|i| i.bits() == 128)
 }
 
 /// Whether `e` reads a module constant through indices only, which the emitter keeps as a

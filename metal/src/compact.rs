@@ -501,7 +501,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
 
     let gpu = Gpu::new()?;
     let t_compile = Instant::now();
-    let lib = gpu.compile(&model.compact_source())?;
+    let lib = gpu.compile_cached(&model.compact_source(), model.pipeline_cache.as_deref())?;
     let compile_s = t_compile.elapsed().as_secs_f64();
     let t_setup = Instant::now();
     let mut eng = Metal::new(&gpu, &lib, model, opts, threads)?;
@@ -569,6 +569,7 @@ mod tests {
             },
             msl: GOLDEN_EWD998.to_string(),
             defines: vec![("EWD_N".into(), "3".into())],
+            pipeline_cache: None,
         }
     }
 

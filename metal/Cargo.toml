@@ -17,12 +17,14 @@ eyre = "0.6"
 warpspec-trace = { path = "../trace" }
 serde_json = { version = "1", features = ["preserve_order"] }
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSError", "NSProcessInfo", "NSURL"] }
+sha2 = "0.10"
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2-core-foundation",
     "MTLAllocation",
     "MTLArgument",
+    "MTLBinaryArchive",
     "MTLBuffer",
     "MTLCommandBuffer",
     "MTLCommandEncoder",

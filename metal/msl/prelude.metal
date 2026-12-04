@@ -120,3 +120,181 @@ inline int ws_reverse_bits(int x) { return as_type<int>(reverse_bits(as_type<uin
 // Rust's abs wraps at the most negative value in release builds
 inline long ws_abs(long a) { return a < 0 ? ws_wneg(a) : a; }
 inline int ws_abs(int a) { return a < 0 ? as_type<int>(0u - as_type<uint>(a)) : a; }
+
+// 128-bit integers, which MSL lacks: two ulong halves with the operators and helpers the
+// lowering writes, wrapping as Rust's release builds do. ws_u128 and ws_i128 share one layout
+// and differ where the sign matters: comparisons, division, `>>`, widening and min/max. The
+// helpers take operands by value, so a constant's value works as well as a thread's
+struct ws_u128 {
+    ulong lo, hi;
+    ws_u128() = default;
+    constexpr ws_u128(ulong l, ulong h) : lo(l), hi(h) {}
+};
+struct ws_i128 {
+    ulong lo, hi;
+    ws_i128() = default;
+    constexpr ws_i128(ulong l, ulong h) : lo(l), hi(h) {}
+};
+
+// casts: widening zero- or sign-extends, as `as` does, and narrowing keeps the low half
+inline ws_u128 ws_u128_of(ulong x) { return ws_u128(x, 0ul); }
+inline ws_u128 ws_u128_of(long x) { return ws_u128(as_type<ulong>(x), x < 0 ? ~0ul : 0ul); }
+inline ws_u128 ws_u128_of(ws_i128 x) { return ws_u128(x.lo, x.hi); }
+inline ws_i128 ws_i128_of(ulong x) { return ws_i128(x, 0ul); }
+inline ws_i128 ws_i128_of(long x) { return ws_i128(as_type<ulong>(x), x < 0 ? ~0ul : 0ul); }
+inline ws_i128 ws_i128_of(ws_u128 x) { return ws_i128(x.lo, x.hi); }
+inline ulong ws_lo(ws_u128 x) { return x.lo; }
+inline ulong ws_lo(ws_i128 x) { return x.lo; }
+
+inline bool operator==(ws_u128 a, ws_u128 b) { return ((a.lo ^ b.lo) | (a.hi ^ b.hi)) == 0ul; }
+inline bool operator!=(ws_u128 a, ws_u128 b) { return !(a == b); }
+inline bool operator<(ws_u128 a, ws_u128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }
+inline bool operator>(ws_u128 a, ws_u128 b) { return b < a; }
+inline bool operator<=(ws_u128 a, ws_u128 b) { return !(b < a); }
+inline bool operator>=(ws_u128 a, ws_u128 b) { return !(a < b); }
+inline bool operator==(ws_i128 a, ws_i128 b) { return ws_u128_of(a) == ws_u128_of(b); }
+inline bool operator!=(ws_i128 a, ws_i128 b) { return !(a == b); }
+inline bool operator<(ws_i128 a, ws_i128 b) {
+    long ah = as_type<long>(a.hi), bh = as_type<long>(b.hi);
+    return ah < bh || (ah == bh && a.lo < b.lo);
+}
+inline bool operator>(ws_i128 a, ws_i128 b) { return b < a; }
+inline bool operator<=(ws_i128 a, ws_i128 b) { return !(b < a); }
+inline bool operator>=(ws_i128 a, ws_i128 b) { return !(a < b); }
+
+inline ws_u128 operator+(ws_u128 a, ws_u128 b) {
+    ulong lo = a.lo + b.lo;
+    return ws_u128(lo, a.hi + b.hi + (lo < a.lo ? 1ul : 0ul));
+}
+inline ws_u128 operator-(ws_u128 a, ws_u128 b) {
+    return ws_u128(a.lo - b.lo, a.hi - b.hi - (a.lo < b.lo ? 1ul : 0ul));
+}
+// the low 128 bits of the product: the cross terms only reach the high half
+inline ws_u128 operator*(ws_u128 a, ws_u128 b) {
+    return ws_u128(a.lo * b.lo, mulhi(a.lo, b.lo) + a.lo * b.hi + a.hi * b.lo);
+}
+inline ws_u128 operator&(ws_u128 a, ws_u128 b) { return ws_u128(a.lo & b.lo, a.hi & b.hi); }
+inline ws_u128 operator|(ws_u128 a, ws_u128 b) { return ws_u128(a.lo | b.lo, a.hi | b.hi); }
+inline ws_u128 operator^(ws_u128 a, ws_u128 b) { return ws_u128(a.lo ^ b.lo, a.hi ^ b.hi); }
+inline ws_u128 operator~(ws_u128 a) { return ws_u128(~a.lo, ~a.hi); }
+inline ws_i128 operator&(ws_i128 a, ws_i128 b) { return ws_i128(a.lo & b.lo, a.hi & b.hi); }
+inline ws_i128 operator|(ws_i128 a, ws_i128 b) { return ws_i128(a.lo | b.lo, a.hi | b.hi); }
+inline ws_i128 operator^(ws_i128 a, ws_i128 b) { return ws_i128(a.lo ^ b.lo, a.hi ^ b.hi); }
+inline ws_i128 operator~(ws_i128 a) { return ws_i128(~a.lo, ~a.hi); }
+
+// shifts mask the amount to 0..127 as Rust's release builds do, and select between the
+// in-half and cross-half results rather than branch. `(x >> 1) >> (63 - s)` is x's top s
+// bits without the undefined shift by 64 when s is 0
+inline ws_u128 operator<<(ws_u128 a, uint n) {
+    uint s = n & 63u;
+    ulong lo = a.lo << s;
+    ulong hi = (a.hi << s) | ((a.lo >> 1) >> (63u - s));
+    return (n & 64u) != 0u ? ws_u128(0ul, lo) : ws_u128(lo, hi);
+}
+inline ws_u128 operator>>(ws_u128 a, uint n) {
+    uint s = n & 63u;
+    ulong hi = a.hi >> s;
+    ulong lo = (a.lo >> s) | ((a.hi << 1) << (63u - s));
+    return (n & 64u) != 0u ? ws_u128(hi, 0ul) : ws_u128(lo, hi);
+}
+inline ws_i128 operator<<(ws_i128 a, uint n) { return ws_i128_of(ws_u128_of(a) << n); }
+// arithmetic: the vacated bits copy the sign
+inline ws_i128 operator>>(ws_i128 a, uint n) {
+    uint s = n & 63u;
+    long top = as_type<long>(a.hi);
+    ulong hi = as_type<ulong>(top >> s);
+    ulong lo = (a.lo >> s) | ((a.hi << 1) << (63u - s));
+    ulong fill = as_type<ulong>(top >> 63);
+    return (n & 64u) != 0u ? ws_i128(hi, fill) : ws_i128(lo, hi);
+}
+inline ws_u128 ws_shl(ws_u128 a, uint n) { return a << n; }
+inline ws_u128 ws_shr(ws_u128 a, uint n) { return a >> n; }
+inline ws_i128 ws_shl(ws_i128 a, uint n) { return a << n; }
+inline ws_i128 ws_shr(ws_i128 a, uint n) { return a >> n; }
+
+inline ws_i128 ws_wadd(ws_i128 a, ws_i128 b) { return ws_i128_of(ws_u128_of(a) + ws_u128_of(b)); }
+inline ws_i128 ws_wsub(ws_i128 a, ws_i128 b) { return ws_i128_of(ws_u128_of(a) - ws_u128_of(b)); }
+inline ws_i128 ws_wmul(ws_i128 a, ws_i128 b) { return ws_i128_of(ws_u128_of(a) * ws_u128_of(b)); }
+inline ws_i128 ws_wneg(ws_i128 a) { return ws_i128_of(ws_u128(0ul, 0ul) - ws_u128_of(a)); }
+inline ws_u128 ws_wadd(ws_u128 a, ws_u128 b) { return a + b; }
+inline ws_u128 ws_wsub(ws_u128 a, ws_u128 b) { return a - b; }
+inline ws_u128 ws_wmul(ws_u128 a, ws_u128 b) { return a * b; }
+
+inline uint ws_count_ones(ws_u128 x) { return uint(popcount(x.lo) + popcount(x.hi)); }
+inline uint ws_trailing_zeros(ws_u128 x) { return x.lo != 0ul ? uint(ctz(x.lo)) : 64u + uint(ctz(x.hi)); }
+inline uint ws_leading_zeros(ws_u128 x) { return x.hi != 0ul ? uint(clz(x.hi)) : 64u + uint(clz(x.lo)); }
+inline ws_u128 ws_reverse_bits(ws_u128 x) { return ws_u128(reverse_bits(x.hi), reverse_bits(x.lo)); }
+inline uint ws_count_ones(ws_i128 x) { return ws_count_ones(ws_u128_of(x)); }
+inline uint ws_trailing_zeros(ws_i128 x) { return ws_trailing_zeros(ws_u128_of(x)); }
+inline uint ws_leading_zeros(ws_i128 x) { return ws_leading_zeros(ws_u128_of(x)); }
+inline ws_i128 ws_reverse_bits(ws_i128 x) { return ws_i128_of(ws_reverse_bits(ws_u128_of(x))); }
+
+// division by restoring shift-and-subtract over just the quotient bits the operands can have,
+// with a 64-bit fast path. The IR's Div and Rem take a nonzero divisor, as Rust panics on 0
+// and the generated models check first, but one here still gives a quotient of 0 and leaves
+// `a` as the remainder, so a broken contract cannot hang the kernel
+inline void ws_divmod(ws_u128 a, ws_u128 b, thread ws_u128& q, thread ws_u128& r) {
+    q = ws_u128(0ul, 0ul);
+    r = a;
+    if ((b.lo | b.hi) == 0ul || a < b) {
+        return;
+    }
+    if ((a.hi | b.hi) == 0ul) {
+        q = ws_u128(a.lo / b.lo, 0ul);
+        r = ws_u128(a.lo % b.lo, 0ul);
+        return;
+    }
+    uint shift = ws_leading_zeros(b) - ws_leading_zeros(a);
+    ws_u128 d = b << shift;
+    for (uint i = 0u; i <= shift; i++) {
+        bool take = r >= d;
+        r = take ? r - d : r;
+        q = (q << 1u) | ws_u128(take ? 1ul : 0ul, 0ul);
+        d = d >> 1u;
+    }
+}
+inline ws_u128 operator/(ws_u128 a, ws_u128 b) {
+    ws_u128 q, r;
+    ws_divmod(a, b, q, r);
+    return q;
+}
+inline ws_u128 operator%(ws_u128 a, ws_u128 b) {
+    ws_u128 q, r;
+    ws_divmod(a, b, q, r);
+    return r;
+}
+// signed division truncates toward zero and the remainder takes the dividend's sign; the IR
+// excludes MIN / -1 as it does a zero divisor, and here it wraps to MIN, as wrapping_div does
+inline bool ws_neg(ws_i128 a) { return as_type<long>(a.hi) < 0; }
+inline ws_u128 ws_mag(ws_i128 a) { return ws_neg(a) ? ws_u128_of(ws_wneg(a)) : ws_u128_of(a); }
+inline ws_i128 operator/(ws_i128 a, ws_i128 b) {
+    ws_u128 q, r;
+    ws_divmod(ws_mag(a), ws_mag(b), q, r);
+    ws_i128 s = ws_i128_of(q);
+    return ws_neg(a) != ws_neg(b) ? ws_wneg(s) : s;
+}
+inline ws_i128 operator%(ws_i128 a, ws_i128 b) {
+    ws_u128 q, r;
+    ws_divmod(ws_mag(a), ws_mag(b), q, r);
+    ws_i128 s = ws_i128_of(r);
+    return ws_neg(a) ? ws_wneg(s) : s;
+}
+inline ws_u128 ws_div_euclid(ws_u128 a, ws_u128 b) { return a / b; }
+inline ws_u128 ws_rem_euclid(ws_u128 a, ws_u128 b) { return a % b; }
+inline ws_i128 ws_rem_euclid(ws_i128 a, ws_i128 b) {
+    ws_i128 r = a % b;
+    // |b| may be MIN, so the sum wraps, as Rust's does
+    return ws_neg(r) ? ws_wadd(r, ws_i128_of(ws_mag(b))) : r;
+}
+inline ws_i128 ws_div_euclid(ws_i128 a, ws_i128 b) {
+    ws_i128 q = a / b;
+    if (ws_neg(a % b)) {
+        return ws_wadd(q, ws_neg(b) ? ws_i128(1ul, 0ul) : ws_i128(~0ul, ~0ul));
+    }
+    return q;
+}
+inline ws_i128 ws_abs(ws_i128 a) { return ws_neg(a) ? ws_wneg(a) : a; }
+inline ws_u128 min(ws_u128 a, ws_u128 b) { return b < a ? b : a; }
+inline ws_u128 max(ws_u128 a, ws_u128 b) { return a < b ? b : a; }
+inline ws_i128 min(ws_i128 a, ws_i128 b) { return b < a ? b : a; }
+inline ws_i128 max(ws_i128 a, ws_i128 b) { return a < b ? b : a; }

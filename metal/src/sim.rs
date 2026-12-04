@@ -17,7 +17,7 @@ use eyre::{Result, bail, eyre};
 
 use crate::Model;
 use crate::bfs::bytes_of;
-use crate::runtime::{Arg, Buffer, Gpu, Kernel};
+use crate::runtime::{ArchiveUse, Arg, Buffer, Gpu, Kernel};
 
 /// The error bits a walk fails with, the search's codes
 pub use crate::bfs::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT};
@@ -140,6 +140,8 @@ pub struct Simulator {
     words: usize,
     /// MSL compile and pipeline creation
     pub compile_s: f64,
+    /// How the model's pipeline cache served the kernels
+    pub archive: ArchiveUse,
 }
 
 impl Simulator {
@@ -147,11 +149,12 @@ impl Simulator {
     pub fn new(model: &Model) -> Result<Self> {
         let gpu = Gpu::new()?;
         let t = Instant::now();
-        let lib = gpu.compile(&model.sim_source())?;
+        let lib = gpu.compile_cached(&model.sim_source(), model.pipeline_cache.as_deref())?;
         let start = gpu.kernel(&lib, "ws_sim_start")?;
         let walk = gpu.kernel(&lib, "ws_sim_walk")?;
         let replay = gpu.kernel(&lib, "ws_sim_replay")?;
         let init_codes = gpu.kernel(&lib, "ws_sim_init")?;
+        let archive = lib.finish();
         let compile_s = t.elapsed().as_secs_f64();
         let init = gpu.buffer(model.meta.init.len() * 8, "Init's states")?;
         // SAFETY: a new buffer no command uses yet, as long as Init's words
@@ -169,6 +172,7 @@ impl Simulator {
             n_init: model.init_states() as u64,
             words: model.meta.words,
             compile_s,
+            archive,
         })
     }
 

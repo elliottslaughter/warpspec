@@ -3,7 +3,7 @@
 //! semantics, the ground truth), the reference interpreter (on the module as lowered and as
 //! `warpspec_lir::opt::optimize` rewrites it), and the MSL and CUDA C++ the emitter writes,
 //! both built for the host with UBSan and ASan so any C++ undefined behavior fails the run.
-//! MSL skips functions that need 128-bit integers, which it lacks. The checked-in models'
+//! MSL's 128-bit integers are its prelude's two-word structs. The checked-in models'
 //! searches also run under the sanitizers in both dialects.
 //!
 //! The random cases come from a seeded generator: `WARPSPEC_LIR_FUZZ_SEED` picks the seed
@@ -20,13 +20,11 @@ mod random;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use warpspec_lir::gpu::Kind;
 use warpspec_lir::interp::{Interp, Sink, Value};
-use warpspec_lir::ir::Module;
 use warpspec_lir::{Dialect, emit, lower};
 
-use backends::{Results, c_family, c_head, device_source, interp, rustc, sanitized, scratch, wide};
-use case::{Case, PRELUDE_FNS};
+use backends::{c_family, c_head, device_source, interp, rustc, sanitized, scratch};
+use case::Case;
 
 const DEFAULT_SEED: u64 = 0x5eed_1a5e_d1ff_f022;
 const DEFAULT_CASES: usize = 300;
@@ -41,48 +39,6 @@ fn env_num(name: &str) -> Option<u64> {
         None => v.parse(),
     };
     Some(parsed.unwrap_or_else(|_| panic!("{name}={v} is not a number")))
-}
-
-/// The model for MSL: the batch without the cases and constants that need 128-bit
-/// integers. Each case is tried alone first, so only a case MSL lacks the types for is left
-/// out and any other emitter error fails the run
-fn msl_subset(m: &Module, cases: &[Case]) -> (Module, Vec<usize>) {
-    let case_names: HashSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
-    let mut base = m.clone();
-    base.consts.retain(|c| !wide(&c.ty));
-    base.funcs.retain(|f| !case_names.contains(f.name.as_str()));
-    let mut keep = Vec::new();
-    let mut full = base.clone();
-    for (ci, c) in cases.iter().enumerate() {
-        let f = m.func(&c.name).expect("every case lowers").clone();
-        let mut alone = base.clone();
-        alone.funcs.push(f.clone());
-        match emit(&alone, Dialect::Msl) {
-            Ok(_) => {
-                keep.push(ci);
-                full.funcs.push(f);
-            }
-            Err(e) if matches!(e.kind, Kind::WideInteger { .. }) => {}
-            Err(e) if e.reason.contains("constant ") && e.reason.contains("128") => {}
-            Err(e) if e.reason.contains("unknown") || e.reason.contains("no ") => {
-                // a case reading a constant left out for being wide
-                assert!(
-                    c.src.contains("128"),
-                    "{}: MSL refused it: {e}\n{}",
-                    c.name,
-                    c.src
-                );
-            }
-            Err(e) => panic!("{}: MSL refused it: {e}\n{}", c.name, c.src),
-        }
-    }
-    for f in PRELUDE_FNS {
-        assert!(
-            full.func(f).is_some(),
-            "the prelude's {f} is in the MSL build"
-        );
-    }
-    (full, keep)
 }
 
 /// Which emitted dialects a batch runs on besides rustc and the interpreter
@@ -107,12 +63,6 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
     std::fs::write(dir.join("device.rs"), &src).unwrap();
     let m = lower(&src).unwrap_or_else(|e| panic!("{tag}: the cases do not lower: {e}"));
     let cxx = dialects == Dialects::All;
-    let (msl_m, msl_cases) = if cxx {
-        msl_subset(&m, cases)
-    } else {
-        (m.clone(), Vec::new())
-    };
-    let msl_batch: Vec<Case> = msl_cases.iter().map(|&i| cases[i].clone()).collect();
     let (want, cuda, msl, it) = std::thread::scope(|s| {
         let want = s.spawn(|| rustc(cases, &dir));
         let cuda = s.spawn(|| {
@@ -120,7 +70,7 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
                 .transpose()
         });
         let msl = s.spawn(|| {
-            cxx.then(|| c_family(Dialect::Msl, &msl_m, &msl_batch, &dir))
+            cxx.then(|| c_family(Dialect::Msl, &m, cases, &dir))
                 .transpose()
         });
         let it = interp(&m, cases);
@@ -136,12 +86,6 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
     let want = want.unwrap_or_else(|e| panic!("{tag}: {e}"));
     let cuda = cuda.unwrap_or_else(|e| panic!("{tag}: CUDA: {e}"));
     let msl = msl.unwrap_or_else(|e| panic!("{tag}: MSL: {e}"));
-    // MSL's results are numbered within its own batch
-    let msl: Option<Results> = msl.map(|msl| {
-        msl.into_iter()
-            .map(|((ci, k), v)| ((msl_cases[ci], k), v))
-            .collect()
-    });
     let mut bad = Vec::new();
     for (ci, c) in cases.iter().enumerate() {
         let mut seen = HashSet::new();
@@ -160,8 +104,8 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
                 (
                     "msl",
                     match &msl {
-                        Some(msl) if msl_cases.contains(&ci) => msl.get(&(ci, k)).cloned(),
-                        _ => w.clone(),
+                        Some(msl) => msl.get(&(ci, k)).cloned(),
+                        None => w.clone(),
                     },
                 ),
             ];

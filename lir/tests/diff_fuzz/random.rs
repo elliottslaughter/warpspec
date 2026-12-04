@@ -764,7 +764,7 @@ pub fn cases(seed: u64, count: usize, prefix: &str, rows: usize) -> Vec<Case> {
 }
 
 fn one(rng: &mut Rng, name: &str, nrows: usize) -> Case {
-    // most functions keep to the widths MSL has, so its build sees them too
+    // most functions keep to the native widths, so 128-bit arithmetic stays a minority
     let pool: &[Int] = if rng.below(5) < 3 {
         &NARROW_INTS
     } else {

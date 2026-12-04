@@ -46,6 +46,7 @@ fn golden(n: u32) -> Model {
         },
         msl: GOLDEN_EWD998.to_string(),
         defines: vec![("EWD_N".into(), n.to_string())],
+        pipeline_cache: None,
     }
 }
 

@@ -570,7 +570,10 @@ pub(crate) fn prepare(
     // the CPU one only to reconstruct the trace of a violation it found, with its verdict in
     // hand
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let backend = match crate::metal::stage(opts, &files.msl, report, backend)? {
+    let pipelines =
+        (!opts.no_cache).then(|| cache.model_dir(&crate::metal::cache_key(&generated.digest)));
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let backend = match crate::metal::stage(opts, &files.msl, pipelines, report, backend)? {
         crate::metal::Stage::Done(v) => return Ok(Prep::Done(v)),
         crate::metal::Stage::Then(b) => b,
     };
