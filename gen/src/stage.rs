@@ -4079,7 +4079,12 @@ impl<'a> Gen<'a> {
             (Var(..), _) | (_, Var(..)) => self.var_select(cx, c, &cs, &a, &b)?,
             (Map { .. }, _) | (_, Map { .. }) => self.map_select(cx, c, a, b)?,
             (Sparse(..), _) | (_, Sparse(..)) => {
-                let (a, b) = (self.materialize(cx, &a)?, self.materialize(cx, &b)?);
+                // guarded members key into the sparse arm's slots as they are
+                let mat = |cx: &mut Cx, v: &V| match v {
+                    X(sx) if matches!(**sx, SetX::Guarded(_)) => Ok(v.clone()),
+                    _ => self.materialize(cx, v),
+                };
+                let (a, b) = (mat(cx, &a)?, mat(cx, &b)?);
                 self.sp_select(cx, &cs, &a, &b)?
             }
             (RtFun(..), _) | (_, RtFun(..)) => self.rtfun_select(cx, c, &a, &b)?,
@@ -4865,6 +4870,13 @@ impl<'a> Gen<'a> {
             return self.h_set_op(cx, op, &a, &b);
         }
         let guarded = |v: &V| matches!(v, V::X(sx) if matches!(**sx, SetX::Guarded(_)));
+        // guarded members meet a sparse set as its own members do, each keyed where its
+        // guard holds, so a message record with runtime fields joins a set of messages
+        if (guarded(&a) || guarded(&b))
+            && (matches!(a, V::Sparse(..)) || matches!(b, V::Sparse(..)))
+        {
+            return self.sp_set_op(cx, op, a, b);
+        }
         if op == "\\cup" && (guarded(&a) || guarded(&b)) {
             // members with no listing join a bitset in its universe, which files each value
             // they take to widen it, or stay guarded beside listed constants
@@ -5611,6 +5623,13 @@ impl<'a> Gen<'a> {
         for (img, g) in sets {
             let inner = match img {
                 V::Elems(xs) => xs.into_iter().map(|y| (y, V::C(CV::Bool(true)))).collect(),
+                // an image such as `IF c THEN {e} ELSE {}` whose members have no listing
+                V::X(sx) if matches!(*sx, SetX::Guarded(_)) => {
+                    let SetX::Guarded(ms) = *sx else {
+                        unreachable!()
+                    };
+                    ms
+                }
                 img => self.domain_vals_of(cx, &img, false)?,
             };
             for (y, h) in inner {

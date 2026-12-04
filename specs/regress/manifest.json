@@ -6155,6 +6155,18 @@
           "stateDepth": 8
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseGuardedCup.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseGuardedCup.cfg",
+          "result": "success",
+          "distinctStates": 25,
+          "totalStates": 100,
+          "stateDepth": 14
+        }
+      ]
     }
   ]
 }
