@@ -188,19 +188,55 @@ fn floor_pow2(n: u64, lo: u64) -> u64 {
     1 << (63 - n.leading_zeros())
 }
 
+/// Load at most at which the table's keys go into a hot tier of their own: the hot tier
+/// flushes at 0.85, so this leaves room for the search to go on in memory
+const HOT_TAKES_LOAD: f64 = 0.7;
+
 /// Carries on with the compact set and the spill tier a plain CPU search (`gen-cpu-bfs`
-/// without `--slots`) whose table can grow no further within `a.ram`: the table's keys become
-/// sorted runs a piece at a time, then the table is freed for a level table of `a.ram / 16`
-/// bytes (2^20..=2^26 slots) and a hot tier of `a.ram / 4` bytes, and runs and frontier chunks may take
-/// `a.ram / 4` before they go to files under `a.dir`. The table and the frontier filled the
-/// budget, so while the keys move the runs in memory come on top of it `start` is when the search began, and
-/// `extra` its summary's extra fields so far
-pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: Handed<P>, a: &Auto, start: Instant, mut extra: Value) -> Result<Value> {
-    let cfg = Config { dir: a.dir.clone(), ram: a.ram / 4 };
+/// without `--slots`) whose table can grow no further within `a.ram`, under a level table of
+/// `a.ram / 16` bytes (2^20..=2^26 slots).
+///
+/// When the budget leaves room beside the table, the frontier, the level table and the level
+/// loop's working memory for a hot tier that holds the table's keys at most `HOT_TAKES_LOAD`
+/// full, as it does when the table filled at its most slots with memory to spare, the hot tier
+/// takes that room, up to what leaves a quarter of the budget for runs and frontier chunks, and
+/// the keys go into it, so the visited set stays in memory at about 6
+/// bytes a state rather than the table's 8 bytes a slot; a key it finds no entry for goes to a
+/// run. Otherwise the table's keys become sorted runs a piece at a time and the hot tier takes
+/// `a.ram / 4`; while the keys move, the runs stay in host memory within what the table and
+/// the frontier leave of the budget, or a quarter of it if that is more, and the rest go to
+/// files under `a.dir`.
+///
+/// Either way the table is then freed, and runs and frontier chunks may take what the budget
+/// leaves beside the hot tier, the level table and the level loop's working memory, at least a
+/// quarter of it, before they go to files. `start` is when the
+/// search began, and `extra` its summary's extra fields so far
+pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value) -> Result<Value> {
+    // the level loop sizes its batches of misses and its flush pieces from a quarter of the
+    // budget, as before the store's share of it was more
+    let sizing = a.ram / 4;
+    // 8 bytes a slot
+    let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
+    let chunk = slots / 8;
+    let table_bytes = table.0.len() as u64 * 8;
+    let keys: u64 = par_over(&[&table.0[..]], threads, || 0u64, |n, s| *n += u64::from(s.load(Ordering::Relaxed) != 0)).into_iter().sum();
+    // the hot tier is allocated while the table still holds its keys, and leaves runs and
+    // frontier chunks at least a quarter of the budget once the table is freed, as the frontier
+    // grows level by level
+    let loop_ram = working(slots, 0, chunk, P::W, sizing);
+    let room = a.ram.saturating_sub(table_bytes + r.frontier_bytes() + loop_ram).min(a.ram.saturating_sub(sizing + loop_ram));
+    let nb = (room / (cset::WORDS as u64 * 8)).min(1 << 32);
+    let takes = nb >= cset::MIN_NB && keys as f64 <= (nb * cset::Geo::new(nb).per as u64) as f64 * HOT_TAKES_LOAD;
+    if takes {
+        return resume_hot::<P>(inline, threads, table, keys, nb, slots, r, a, start, extra);
+    }
+
+    let moving = a.ram.saturating_sub(table.0.len() as u64 * 8 + r.frontier_bytes()).max(sizing);
+    let cfg = Config { dir: a.dir.clone(), ram: moving };
     let mut store = Store::new(&cfg, threads)?;
     // each slot holds its key at most once, so the pieces need no dedup, and runs that share
     // no key never drop one merging
-    let piece = (cfg.ram / 4 / 8).max(MIN_PIECE) as usize;
+    let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
     let t_runs = Instant::now();
     for slots in table.0.chunks(piece) {
         let mut keys: Vec<u64> = par_over(&[slots], threads, Vec::new, |v, s| {
@@ -216,19 +252,71 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
 
     drop(table);
     let runs_s = t_runs.elapsed().as_secs_f64();
-    // 8 bytes a slot
-    let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
-    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8) as usize, grow: true, _p: PhantomData };
-    let (tot, spill) = super::resume::<P, _>(&mut eng, store, cfg.ram, threads, r)?;
+    store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, P::W, sizing)).max(sizing));
+    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: chunk as usize, grow: true, _p: PhantomData };
+    r.held = 0;
+    let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
+    extra["auto"]["table_to_runs_s"] = json!(runs_s);
+    Ok(finish::<P>(&eng, slots, tot, spill, start, extra))
+}
+
+/// `resume` with a hot tier of `nb` buckets that takes the table's `keys` keys
+#[allow(clippy::too_many_arguments)]
+fn resume_hot<P: Spec>(inline: bool, threads: usize, table: FpTable, keys: u64, nb: u64, slots: u64, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value) -> Result<Value> {
+    let sizing = a.ram / 4;
+    let chunk = slots / 8;
+    let t_hot = Instant::now();
+    let hot = CSet::new(nb)?;
+    // the table's keys are distinct, as the hot tier's inserts need; one it finds no entry for
+    // goes to a run, which the level loop looks up as any other
+    let lost: Vec<u64> = par_over(&[&table.0[..]], threads, Vec::new, |v, s| {
+        let k = s.load(Ordering::Relaxed);
+        if k != 0 && !hot.add(k) {
+            v.push(k);
+        }
+    })
+    .concat();
+    drop(table);
+    // at least a quarter of the budget, as the hot tier left it
+    let cfg = Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(working(slots, nb, chunk, P::W, sizing)) };
+    let mut store = Store::new(&cfg, threads)?;
+    let mut lost = lost;
+    let n_lost = lost.len() as u64;
+    par_sort(&mut lost, |&k| k, threads);
+    store.add_run(lost)?;
+    // the successors kept aside are misses of the table, which the level loop sifts through
+    // the runs only, so those the hot tier now holds are dropped here
+    r.pending.retain(|s| !hot.has(P::fingerprint(s)));
+    r.held = keys - n_lost;
+    let hot_s = t_hot.elapsed().as_secs_f64();
+    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot, threads, inline, chunk: chunk as usize, grow: true, _p: PhantomData };
+    let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
+    extra["auto"]["table_to_hot_s"] = json!(hot_s);
+    extra["auto"]["hot_keys"] = json!(keys - n_lost);
+    Ok(finish::<P>(&eng, slots, tot, spill, start, extra))
+}
+
+/// The summary of a search `resume` carried on
+fn finish<P: Spec>(eng: &Cpu<P>, slots: u64, tot: crate::Totals, spill: Value, start: Instant, mut extra: Value) -> Value {
     let secs = start.elapsed().as_secs_f64();
     let g = eng.hot.g;
     extra["level_slots"] = json!(slots);
-    extra["auto"]["table_to_runs_s"] = json!(runs_s);
     extra["compact"] = json!({"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes()});
     extra["spill"] = spill;
     extra["peak_rss"] = json!(peak_rss());
-    Ok(summary::<P>("cpu", &tot, secs, extra))
+    summary::<P>("cpu", &tot, secs, extra)
+}
+
+/// The host memory the spill tier's level loop takes beside its store, for a level table of
+/// `slots` slots, a hot tier of `nb` buckets, chunks of `chunk` states of `w` words, and a
+/// loop that sizes its batches and flush pieces from `sizing` bytes: the two tables, one chunk
+/// of whole states being expanded, a batch of misses with up to one more span's worth past it
+/// (their words and 16 bytes each to sort them), and one flush piece
+fn working(slots: u64, nb: u64, chunk: u64, w: usize, sizing: u64) -> u64 {
+    let per_miss = w as u64 * 8 + 16;
+    let batch = (chunk * per_miss).max(sizing / 4);
+    slots * 8 + nb * cset::WORDS as u64 * 8 + chunk * w as u64 * 8 + batch + chunk * per_miss + sizing / 4
 }
 
 /// `gen-cpu-bfs --compact <nb> --spill`: the hot tier holds `nb` buckets and the level table

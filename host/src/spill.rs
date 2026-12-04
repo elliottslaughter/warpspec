@@ -117,13 +117,25 @@ pub(crate) struct Handed<P: Spec> {
     pub acc: Counts,
     /// Whether the run reports a state with no successor as a deadlock
     pub deadlock: bool,
+    /// Keys the engine's hot tier holds already, the table's keys it took; the rest of the
+    /// visited states are in the store's runs
+    pub held: u64,
 }
 
-/// Carries on the search `r` hands over on `eng`, whose `store` holds every state visited so
-/// far in its runs while the hot tier is empty; the totals and the tier's report
+impl<P: Spec> Handed<P> {
+    /// Bytes the frontier handed over holds: this level's states, the next level's so far and
+    /// the successors kept aside
+    pub fn frontier_bytes(&self) -> u64 {
+        let packed: u64 = self.cur.iter().chain(&self.next).map(crate::packed::Block::bytes).sum();
+        packed + self.pending.len() as u64 * std::mem::size_of::<P::St>() as u64
+    }
+}
+
+/// Carries on the search `r` hands over on `eng`, whose `store`'s runs and hot tier (with
+/// `r.held` keys) hold every state visited so far; the totals and the tier's report
 pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, threads: usize, r: Handed<P>) -> Result<(Totals, Value)> {
-    // the waiting successors are misses of the empty hot tier, whose invariants the tier checks
-    // once the runs show which are new
+    // the waiting successors are misses of the hot tier (the engine dropped those it holds),
+    // whose invariants the tier checks once the runs show which are new
     let mut pending = Misses::default();
     for st in &r.pending {
         pending.words.extend_from_slice(st.as_ref());
@@ -141,6 +153,7 @@ pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, th
         next: Box::new(move |out| put_blocks::<P>(out, next)),
         pending,
         acc: r.acc,
+        held: r.held,
     };
     let deadlock = r.deadlock;
     let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);

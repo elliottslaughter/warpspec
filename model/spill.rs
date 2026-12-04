@@ -388,6 +388,12 @@ impl Store {
         Ok(Self { dir, budget: cfg.ram, used: 0, seq: 0, runs: Vec::new(), threads: threads.max(1), stats: Stats::default() })
     }
 
+    /// Sets the host memory runs and frontier chunks may take from now on. What is held past
+    /// it stays where it is; later runs and chunks go to files until the store is back under it
+    pub fn set_budget(&mut self, ram: u64) {
+        self.budget = ram;
+    }
+
     /// Takes `bytes` of the host-memory budget if it has room
     fn reserve(&mut self, bytes: u64) -> bool {
         if self.used + bytes > self.budget {
@@ -1096,7 +1102,7 @@ pub type Fill<'a> = Box<dyn FnOnce(&mut dyn Put) -> Result<()> + 'a>;
 
 /// A search another engine began and hands over partway through a level: the plain CPU search,
 /// once its auto-sized table can grow no further within its memory budget. Its visited states
-/// are already in the store's runs, and the hot tier is empty
+/// are already in the store's runs and the engine's hot tier, which holds `held` of them
 pub struct Handover<'a> {
     /// The levels before this one, with this one's depth and width counted
     pub tot: SpillTotals,
@@ -1111,6 +1117,8 @@ pub struct Handover<'a> {
     pub pending: Misses,
     /// What expanding the level's states before `cur` counted
     pub acc: Counts,
+    /// Keys the engine's hot tier holds already
+    pub held: u64,
 }
 
 /// Puts states into a frontier
@@ -1164,6 +1172,7 @@ pub fn search<E: Engine + ?Sized>(eng: &mut E, shape: &Shape, cfg: &Config, thre
 pub fn resume<E: Engine + ?Sized>(eng: &mut E, shape: &Shape, store: Store, ram: u64, threads: usize, h: Handover) -> Result<(SpillTotals, Value)> {
     let w = shape.w;
     let mut s = Search::new(eng, shape, store, ram, threads);
+    s.held = h.held;
     let mut tot = h.tot;
     let mut cur = Frontier::new(w, s.chunk);
     (h.cur)(&mut Filling { f: &mut cur, store: &mut s.store })?;
