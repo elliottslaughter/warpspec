@@ -50,6 +50,10 @@ pub struct GenFlags {
     /// successor the CONSTRAINT prunes keeps the element TLC reads on it
     pub seq_cap_room: bool,
     pub skip_liveness: bool,
+    /// The most generated Rust, in MB (`--max-code-mb`), or None for the generator's default
+    pub max_code_mb: Option<u64>,
+    /// The most temporaries staging makes (`--max-temps`), or None for the generator's default
+    pub max_temps: Option<u64>,
     /// Which of the states Init emits the model keeps
     pub init: InitStates,
 }
@@ -634,6 +638,12 @@ fn run(
             cmd.arg("--emitted-init");
         }
     }
+    if let Some(mb) = flags.max_code_mb {
+        cmd.arg("--max-code-mb").arg(mb.to_string());
+    }
+    if let Some(n) = flags.max_temps {
+        cmd.arg("--max-temps").arg(n.to_string());
+    }
     let record = match effects {
         EffectMode::Perform => None,
         EffectMode::Record(r) => {
@@ -885,10 +895,13 @@ impl AfterCheck {
             .current_dir(spec_dir(&self.spec))
             .env("RUST_BACKTRACE", "0")
             .env("RUST_LIB_BACKTRACE", "0");
-        // each evaluates as the generation that checked the model did: with its integers, and
-        // reading files and the environment
+        // each evaluates as the generation that checked the model did: with its integers, its
+        // staging limit, and reading files and the environment
         if self.flags.ints == Ints::Tlc {
             cmd.arg("--tlc-ints");
+        }
+        if let Some(n) = self.flags.max_temps {
+            cmd.arg("--max-temps").arg(n.to_string());
         }
         java_io_args(&mut cmd);
         for lib in absolute(&self.flags.lib_first) {
@@ -1044,10 +1057,17 @@ pub fn input_key(
     part(spec.as_os_str().as_encoded_bytes());
     part(cfg.as_os_str().as_encoded_bytes());
     part(&read(cfg)?);
+    // the limits decide whether a set is packed or interned, or the model refused
     part(
         format!(
-            "{:?} {:?} {} {} {:?}",
-            flags.ints, flags.seq_words, flags.seq_cap_room, flags.skip_liveness, flags.init
+            "{:?} {:?} {} {} {:?} {:?} {:?}",
+            flags.ints,
+            flags.seq_words,
+            flags.seq_cap_room,
+            flags.skip_liveness,
+            flags.init,
+            flags.max_code_mb,
+            flags.max_temps
         )
         .as_bytes(),
     );
