@@ -1,6 +1,6 @@
 {
-  "name": "warpspec-win32-x64-msvc",
-  "version": "0.2.0",
+  "name": "@warpspec/win32-x64-msvc",
+  "version": "0.2.1",
   "description": "The Windows x64 binaries for warpspec: warpspec.exe and its generator, tla-gpu-gen.exe",
   "os": [
     "win32"
@@ -15,6 +15,9 @@
     "THIRD_PARTY_LICENSES.md"
   ],
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "preferUnplugged": true,
   "repository": {
     "type": "git",

@@ -36,8 +36,8 @@ setInterval(() => {}, 1000);
 /** The platform package the shim looks for, as its packageName picks it on glibc */
 function platformPackage() {
   const { platform, arch } = process;
-  if (platform === "darwin") return `warpspec-darwin-${arch}`;
-  return `warpspec-linux-${arch}-gnu`;
+  if (platform === "darwin") return `@warpspec/darwin-${arch}`;
+  return `@warpspec/linux-${arch}-gnu`;
 }
 
 /** A copy of the shim beside a node_modules holding the fake binary */

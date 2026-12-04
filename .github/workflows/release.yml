@@ -19,9 +19,9 @@
 #   install.sh
 #   install.ps1
 #
-# npm gets the same binaries once the release is published: warpspec-linux-x64-gnu,
-# warpspec-linux-arm64-gnu, warpspec-darwin-arm64, warpspec-darwin-x64 and
-# warpspec-win32-x64-msvc each hold one archive's warpspec and tla-gpu-gen, and the unscoped
+# npm gets the same binaries once the release is published: @warpspec/linux-x64-gnu,
+# @warpspec/linux-arm64-gnu, @warpspec/darwin-arm64, @warpspec/darwin-x64 and
+# @warpspec/win32-x64-msvc each hold one archive's warpspec and tla-gpu-gen, and the unscoped
 # warpspec package lists them as optionalDependencies and runs the right one from a Node
 # shim (npm/README.md). npm trusts this workflow and its npm environment through OIDC, so
 # no token is stored; each publish skips versions npm already has, so "Re-run failed jobs"
