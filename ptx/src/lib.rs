@@ -8,7 +8,9 @@
 //! search runs them unchanged ([`kernels`] has the details), its counterexample kernels
 //! included; [`emit_simulation`] writes cu/sim.cuh's simulation kernels the same way. A model
 //! that checks the states its CONSTRAINT prunes needs the lowering that keeps those checks
-//! ([`lower_model`] picks it), whose failures the kernels report as TLC does
+//! ([`lower_model`] picks it), whose failures the kernels report as TLC does. [`emit_live`]
+//! writes the liveness pass's kernels ([`live`]), which check the cfg's temporal PROPERTIES
+//! on the state graph they record
 //!
 //! The PTX is generated as an instruction list ([`isa`]) and printed, every model function
 //! inlined into its caller ([`lower`]). Integers keep Rust's release semantics, and what a
@@ -17,12 +19,15 @@
 
 mod isa;
 mod kernels;
+pub mod live;
 mod lower;
 mod sim;
 mod trace;
 mod wide;
 
-#[cfg(test)]
+#[cfg(feature = "host")]
+pub mod host;
+#[cfg(any(test, feature = "host"))]
 mod test_support;
 #[cfg(test)]
 mod tests;
@@ -139,6 +144,24 @@ pub fn emit_simulation(m: &Module, target: Target) -> Result<String, Blocker> {
     refuse_dropped_checks(m)?;
     let ptx = sim::module(&warpspec_lir::opt::optimize(m), target)
         .map_err(|why| Blocker::construct(BACKEND, why))?;
+    Ok(ptx.print())
+}
+
+/// The liveness module of the model `m` for `target`: the kernels [`live`] describes, which
+/// record the state graph and check each of the cfg's temporal PROPERTIES on it, as Metal's
+/// liveness pass does. A model whose liveness atoms did not lower, that has a SYMMETRY, or
+/// that checks pruned states is refused, as is a tableau too large to unroll
+pub fn emit_live(m: &Module, target: Target) -> Result<String, Blocker> {
+    if m.meta.pruned_checks {
+        return Err(Blocker::pruned_checks_in_liveness(BACKEND));
+    }
+    if m.meta.symmetry {
+        return Err(Blocker::construct(
+            BACKEND,
+            "the liveness pass does not check the temporal PROPERTIES of a cfg with a SYMMETRY over every state",
+        ));
+    }
+    let ptx = live::module(m, target).map_err(|why| Blocker::construct(BACKEND, why))?;
     Ok(ptx.print())
 }
 

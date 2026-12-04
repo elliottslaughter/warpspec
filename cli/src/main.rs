@@ -27,6 +27,7 @@ mod check;
 mod conform;
 mod cpu_backend;
 mod cuda;
+mod cuda_live;
 mod doctor;
 mod download;
 mod eligibility;
@@ -274,7 +275,8 @@ struct GeneratorFlags {
     #[arg(long, conflicts_with = "int_bits")]
     tlc_ints: bool,
     /// Skip liveness, action and initial-state PROPERTY checks (required for --compact, and
-    /// for --gpu on NVIDIA; Metal checks them on the GPU)
+    /// for --gpu on NVIDIA when NVRTC builds the kernels; Metal and the direct PTX build check
+    /// them on the GPU)
     #[arg(long)]
     skip_liveness: bool,
 }

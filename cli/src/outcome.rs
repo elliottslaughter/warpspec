@@ -445,6 +445,20 @@ impl Verdict {
         }
     }
 
+    /// This verdict with `other`'s counts and timings in place of its own, where both carry
+    /// them: a GPU search's failure that the CPU runner reran for its trace reports the GPU
+    /// search, as the check's timings do
+    pub fn with_stats_of(mut self, other: &Verdict) -> Self {
+        if let (
+            Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. },
+            Some(s),
+        ) = (&mut self, other.stats())
+        {
+            *stats = Some(s.clone());
+        }
+        self
+    }
+
     pub fn stats(&self) -> Option<&Stats> {
         match self {
             Self::Passed(s) | Self::Violations { stats: s, .. } | Self::Paused { stats: s, .. } => {

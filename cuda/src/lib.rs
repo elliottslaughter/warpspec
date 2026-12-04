@@ -15,6 +15,7 @@
 
 pub mod compile;
 pub mod driver;
+pub mod live;
 // the host memory the spill tier's default --spill-ram is half of, shared with host/
 #[rustfmt::skip]
 #[path = "../../host/src/memory.rs"]
@@ -90,5 +91,13 @@ impl Model {
             u8::from(self.meta.symmetry),
             self.cu
         )
+    }
+
+    /// The tables of the liveness pass the PROPERTIES need, when its atoms lowered
+    pub fn live_meta(&self) -> Option<&warpspec_lir::meta::LiveMeta> {
+        match &self.meta.liveness {
+            Some(warpspec_lir::meta::Liveness::Lowered(m)) => Some(m),
+            _ => None,
+        }
     }
 }

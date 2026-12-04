@@ -11,8 +11,8 @@ use crate::{Model, Target};
 /// The backend that runs no liveness pass for the cfg's PROPERTIES
 #[derive(Clone, Copy, Debug)]
 pub enum NoPass<'a> {
-    /// A GPU backend, for the reason given
-    Gpu(&'a LiveOff),
+    /// A GPU backend, named second, for the reason given
+    Gpu(&'a LiveOff, &'a str),
     /// The CPU lowering (`--emit-lir`), which the CPU runs without rustc, that cannot translate
     /// the liveness atoms, for the reason given: only the rustc runner, which runs the
     /// generated Rust atoms, can check them
@@ -45,17 +45,18 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
              PROPERTIES unchecked"
                 .to_string(),
         ),
-        NoPass::Gpu(LiveOff::Backend) => {
+        NoPass::Gpu(LiveOff::Backend, _) => {
             ("which runs on the CPU only".to_string(), skip.to_string())
         }
-        NoPass::Gpu(LiveOff::Atoms(w)) => (
-            format!("and the Metal lowering cannot translate its atoms: {w}"),
+        NoPass::Gpu(LiveOff::Atoms(w), backend) => (
+            format!("and the {backend} lowering cannot translate its atoms: {w}"),
             skip.to_string(),
         ),
-        NoPass::Gpu(LiveOff::Symmetry) => (
-            "which the Metal backend does not run under the cfg's SYMMETRY: its pass keeps \
-             every state, not one per symmetry class"
-                .to_string(),
+        NoPass::Gpu(LiveOff::Symmetry, backend) => (
+            format!(
+                "which the {backend} backend does not run under the cfg's SYMMETRY: its pass \
+                 keeps every state, not one per symmetry class"
+            ),
             format!("{skip}, or drop SYMMETRY from the cfg"),
         ),
     };

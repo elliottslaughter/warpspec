@@ -4763,7 +4763,7 @@ fn run(args: &Args) -> Result<()> {
                 blockers.extend(gpu::liveness(
                     &model,
                     spec_src.as_ref(),
-                    gpu::NoPass::Gpu(&LiveOff::Backend),
+                    gpu::NoPass::Gpu(&LiveOff::Backend, "CUDA"),
                 ));
                 blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
                 if let Some(r) = &model.rt {
@@ -4842,7 +4842,7 @@ fn lower_gpu(
             }
             std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
             Ok(low.live_off.as_ref().map_or_else(Vec::new, |off| {
-                gpu::liveness(model, spec_src, gpu::NoPass::Gpu(off))
+                gpu::liveness(model, spec_src, gpu::NoPass::Gpu(off, dialect.backend()))
             }))
         }
         Err(b) => {

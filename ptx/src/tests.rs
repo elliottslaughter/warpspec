@@ -1268,3 +1268,40 @@ pub fn tabled_oob(x: u64) -> u64 {
     drop(mc);
     assembles(&p, "literal-indices");
 }
+
+/// Every checked-in model whose PROPERTIES need the liveness pass gets its liveness module:
+/// the recording kernels and every check's sweeps, each named as the host launches them,
+/// assembled by ptxas where there is one; a SYMMETRY model is refused, as the pass keeps
+/// every state
+#[test]
+fn liveness_modules_emit_and_assemble() {
+    let target = Target::new(89).expect("sm_89");
+    let mut emitted = 0;
+    for (name, m) in models() {
+        let warpspec_lir::ir::Liveness::Lowered(l) = &m.live else {
+            continue;
+        };
+        if m.meta.pruned_checks {
+            continue;
+        }
+        if m.meta.symmetry {
+            let e = crate::emit_live(&m, target).expect_err("a SYMMETRY model is refused");
+            assert!(e.reason.contains("SYMMETRY"), "{name}: {e}");
+            continue;
+        }
+        let p = crate::live::module(&m, target).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let checks = l.meta().expect("the tables").checks.len();
+        let names: HashSet<&str> = p.funcs.iter().map(|f| f.name.as_str()).collect();
+        for k in [crate::live::SEED, crate::live::EXPAND, crate::live::RESOLVE] {
+            assert!(names.contains(k), "{name}: {k}");
+        }
+        for c in 0..checks {
+            for s in crate::live::Sweep::ALL {
+                assert!(names.contains(s.kernel(c).as_str()), "{name}: {s:?}");
+            }
+        }
+        assembles(&p, &format!("live-{name}"));
+        emitted += 1;
+    }
+    assert!(emitted >= 15, "{emitted} liveness modules");
+}

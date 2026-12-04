@@ -42,7 +42,7 @@ pub enum Kind {
     WideInteger { bits: u32, limit: u32 },
     /// Generated code the lowering does not translate
     UnsupportedConstruct,
-    /// A PROPERTY that needs the liveness pass, which runs on the CPU only
+    /// A PROPERTY that needs the liveness pass, which the backend cannot run
     Liveness,
     /// A command-line mode the backend does not support
     Mode,

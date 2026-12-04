@@ -291,20 +291,7 @@ pub fn compile_direct_program(
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
     let start = Instant::now();
-    let target = Target::parse(arch).ok_or_else(|| {
-        CompileError::Direct(
-            Blocker::new(
-                Kind::Device,
-                format!(
-                    "the {} backend targets sm_{} and newer, not {arch}",
-                    warpspec_ptx::BACKEND,
-                    warpspec_ptx::MIN_SM
-                ),
-                "install NVRTC (`warpspec install-nvrtc`), or set WARPSPEC_ARCH if the GPU is not this arch",
-            )
-            .about(SubjectKind::Env, "WARPSPEC_ARCH"),
-        )
-    })?;
+    let target = target(arch)?;
     let words = model.meta.words.to_string();
     let which = match program {
         Program::Search => "search",
@@ -367,6 +354,24 @@ pub fn compile_direct_program(
     Ok(kernels(ptx, false))
 }
 
+/// The direct PTX emitter's target for `arch`, or the blocker of an arch older than it
+pub(crate) fn target(arch: &str) -> Result<Target, CompileError> {
+    Target::parse(arch).ok_or_else(|| {
+        CompileError::Direct(
+            Blocker::new(
+                Kind::Device,
+                format!(
+                    "the {} backend targets sm_{} and newer, not {arch}",
+                    warpspec_ptx::BACKEND,
+                    warpspec_ptx::MIN_SM
+                ),
+                "install NVRTC (`warpspec install-nvrtc`), or set WARPSPEC_ARCH if the GPU is not this arch",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_ARCH"),
+        )
+    })
+}
+
 /// The compute capability a target names, such as 120 for `sm_120`, `compute_120` or
 /// `sm_120a`
 fn capability(arch: &str) -> Option<u32> {
@@ -384,7 +389,7 @@ type Cached = (Option<Vec<u8>>, Option<String>);
 /// The cached CUBIN and PTX under `key`, when there is at least one. An empty CUBIN, or PTX
 /// with no `.version` directive, as a full disk or another tool may leave, reads as absent,
 /// so the caller compiles again and renames a whole file over it
-fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
+pub(crate) fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
     let cubin = std::fs::read(dir.join(format!("{key}.cubin")))
         .ok()
         .filter(|c| !c.is_empty());
@@ -396,7 +401,7 @@ fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
 
 /// Stores what NVRTC made under `key`; each file goes in under a temporary name and is
 /// renamed into place, so a concurrent check never reads half a file
-fn write_cached(
+pub(crate) fn write_cached(
     dir: &Path,
     key: &str,
     cubin: Option<&[u8]>,

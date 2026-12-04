@@ -19,7 +19,7 @@ use crate::isa::{
 
 /// Why a run stopped short: a trap, or something PTX leaves undefined
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Stop {
+pub enum Stop {
     Trap,
     Undefined(String),
     OutOfFuel,
@@ -230,6 +230,13 @@ impl<'m, 'h> Machine<'m, 'h> {
     }
 
     /// Runs `hook` in place of every call to the device function `name`
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the crate's own tests hook functions; sim users do not"
+        )
+    )]
     pub fn hook(&mut self, name: &str, hook: Hook<'h>) {
         self.hooks.insert(name.to_string(), hook);
     }
@@ -529,29 +536,40 @@ impl<'m, 'h> Machine<'m, 'h> {
                 } => {
                     self.atomics += 1;
                     let at = regs.get(*a).wrapping_add(*off as u64);
-                    let old = self.mem.load(at, 8, Space::Global)?;
-                    let x = Self::src(regs, *b, 64);
+                    let (n, bits) = if d.class == Class::B64 {
+                        (8, 64)
+                    } else {
+                        (4, 32)
+                    };
+                    let old = self.mem.load(at, n, Space::Global)?;
+                    let x = Self::src(regs, *b, bits);
                     let new = match op {
-                        Atom::Add => old.wrapping_add(x),
+                        Atom::Add => old.wrapping_add(x) & mask(bits),
                         Atom::Or => old | x,
                         Atom::Max => old.max(x),
                         Atom::Min => old.min(x),
                         Atom::Cas => {
                             let c = c.ok_or_else(|| Stop::Undefined("cas: no value".into()))?;
                             if old == x {
-                                Self::src(regs, c, 64)
+                                Self::src(regs, c, bits)
                             } else {
                                 old
                             }
                         }
                     };
-                    self.mem.store(at, 8, Space::Global, new)?;
+                    self.mem.store(at, n, Space::Global, new)?;
                     regs.set(*d, old);
                 }
                 Inst::LdRelaxed { d, a, off } => {
                     let at = regs.get(*a).wrapping_add(*off as u64);
-                    let v = self.mem.load(at, 8, Space::Global)?;
+                    let n = if d.class == Class::B64 { 8 } else { 4 };
+                    let v = self.mem.load(at, n, Space::Global)?;
                     regs.set(*d, v);
+                }
+                Inst::StRelaxed { mt, a, off, v } => {
+                    let at = regs.get(*a).wrapping_add(*off as u64);
+                    let x = Self::src(regs, *v, 64);
+                    self.mem.store(at, bytes(*mt), Space::Global, x)?;
                 }
                 // every other lane of the warp is absent
                 Inst::Shfl { d, .. } => regs.set(*d, 0),

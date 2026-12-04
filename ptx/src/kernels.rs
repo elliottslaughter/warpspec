@@ -46,7 +46,7 @@ pub(crate) const ERR_DEADLOCK: u64 = 16;
 pub(crate) const ERR_SET_FULL: u64 = 32;
 
 /// A probe sequence this long means the table is effectively full
-const MAX_PROBE: u64 = 1 << 16;
+pub(crate) const MAX_PROBE: u64 = 1 << 16;
 
 /// The words and flags the batched search's kernels share with the host, as cu/bfs.cuh
 /// defines them too
@@ -376,7 +376,7 @@ pub(crate) fn shfl64(b: &mut Body, a: Reg, lane: u32) -> Reg {
 
 /// Warp-reduces the four counters and adds them into stats[0..4] from lane 0; every lane of
 /// the warp must reach this, so callers guard work with branches around it, never a return
-fn flush(b: &mut Body, stats: Reg, counts: [Reg; 4]) {
+pub(crate) fn flush(b: &mut Body, stats: Reg, counts: [Reg; 4]) {
     let [a, g, c, e] = counts;
     for o in [16, 8, 4, 2, 1] {
         for (r, op) in [(a, Op2::Add), (g, Op2::Add), (c, Op2::Add), (e, Op2::Or)] {
@@ -417,7 +417,7 @@ fn flush(b: &mut Body, stats: Reg, counts: [Reg; 4]) {
 
 /// Adds a thread's lowest failed-invariant code to stats[4] as `u32::MAX - inv`, so the most
 /// of them is the lowest code and zero means none
-fn flush_inv(b: &mut Body, stats: Reg, inv: Reg) {
+pub(crate) fn flush_inv(b: &mut Body, stats: Reg, inv: Reg) {
     let none = b.setp(Cmp::Eq, It::U32, inv, 0);
     let done = b.label();
     b.branch(none, true, done);
@@ -545,7 +545,7 @@ fn cset_mix(b: &mut Body, x: Reg) -> Reg {
 }
 
 /// `((fp >> 32) * n) >> 32`, the start slot of `fp` among `n`, n <= 2^32
-fn slot_of(b: &mut Body, fp: Reg, n: impl Into<Src>) -> Reg {
+pub(crate) fn slot_of(b: &mut Body, fp: Reg, n: impl Into<Src>) -> Reg {
     let hi = b.op2(Op2::Shr, It::U64, fp, 32);
     let p = b.op2(Op2::Mul, It::U64, hi, n);
     b.op2(Op2::Shr, It::U64, p, 32)

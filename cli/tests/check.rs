@@ -2452,6 +2452,23 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         Some(3),
         "{m}"
     );
+    // and so does CUDA, with the kernels warpspec-ptx writes
+    let cu_live = dir.path().join("live.cu");
+    let v = generate(
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        &["--emit-cuda", cu_live.to_str().expect("utf-8 path")],
+    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(cu_live.with_extension("json")).expect("metadata"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        m["liveness"]["lowered"]["checks"].as_array().map(Vec::len),
+        Some(3),
+        "{m}"
+    );
 
     // but not under a SYMMETRY, whose classes its pass does not reduce by
     let spec = dir.path().join("SymOwner.tla");
@@ -2487,6 +2504,25 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
     );
     assert!(
         b["hint"].as_str().expect("hint").contains("drop SYMMETRY"),
+        "{v}"
+    );
+    // nor CUDA's
+    let v = generate(
+        spec.to_str().expect("utf-8 path"),
+        cfg.to_str().expect("utf-8 path"),
+        &["--emit-cuda", cu_live.to_str().expect("utf-8 path")],
+    );
+    let b = &v["blockers"][0];
+    assert_eq!(
+        (&b["kind"], &b["subject"]["name"]),
+        (&"liveness".into(), &"Owned".into()),
+        "{v}"
+    );
+    assert!(
+        b["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("CUDA backend does not run"),
         "{v}"
     );
 

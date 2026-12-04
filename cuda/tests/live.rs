@@ -1,0 +1,451 @@
+//! The CUDA liveness pass on the checked-in liveness models in model/gen, its PTX run on
+//! warpspec-ptx's host simulator with no GPU: the host driver (`warpspec_cuda::live::run`)
+//! against the CPU pass's verdicts (host/src/liveness.rs), as metal/tests/live.rs checks the
+//! Metal pass, with the safety search's counts from `warpspec_lir::interp`. On a machine with
+//! an NVIDIA GPU, the same models also run on device 0
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::Path;
+
+use warpspec_cuda::live::{self, Arg, Device, LiveError, Options, Verdict};
+use warpspec_cuda::search::Totals;
+use warpspec_cuda::{Model, ModelMeta};
+use warpspec_lir::Dialect;
+use warpspec_lir::interp::{self, Interp, Value};
+use warpspec_lir::ir::Int;
+use warpspec_lir::meta::Liveness;
+use warpspec_ptx::Target;
+use warpspec_ptx::host::{Machine, Program};
+
+/// A buffer of the simulator's memory
+#[derive(Clone, Copy)]
+struct Buf {
+    a: u64,
+    words: u64,
+}
+
+/// The simulated GPU: threads one after another over memory that checks every access
+struct Sim<'p>(RefCell<Machine<'p>>);
+
+// SAFETY: every buffer is simulator memory of the words asked for, which the simulator checks
+// each access against, and the kernels are the liveness module the program was written as
+unsafe impl Device for Sim<'_> {
+    type Buf = Buf;
+
+    fn name(&self) -> String {
+        "simulator".into()
+    }
+
+    fn free_bytes(&self) -> Result<u64, LiveError> {
+        Ok(1 << 34)
+    }
+
+    fn alloc(&self, words: u64) -> Result<Buf, LiveError> {
+        // fresh simulator memory is zeroed, which the driver must not count on
+        let a = self.0.borrow_mut().buffer(words);
+        self.0
+            .borrow_mut()
+            .write_words(a, &vec![0xa5a5_a5a5_a5a5_a5a5; words as usize]);
+        Ok(Buf { a, words })
+    }
+
+    fn zero(&self, b: &mut Buf) -> Result<(), LiveError> {
+        self.0.borrow_mut().zero(b.a, b.words);
+        Ok(())
+    }
+
+    fn upload(&self, b: &mut Buf, at: u64, data: &[u64]) -> Result<(), LiveError> {
+        assert!(at + data.len() as u64 <= b.words, "an upload past a buffer");
+        self.0.borrow_mut().write_words(b.a + 8 * at, data);
+        Ok(())
+    }
+
+    fn download(&self, b: &Buf, at: u64, n: u64) -> Result<Vec<u64>, LiveError> {
+        assert!(at + n <= b.words, "a download past a buffer");
+        Ok(self.0.borrow().words(b.a + 8 * at, n))
+    }
+
+    unsafe fn launch(&self, name: &str, args: &[Arg<'_, Buf>], n: u64) -> Result<(), LiveError> {
+        let params: Vec<u64> = args
+            .iter()
+            .map(|a| match a {
+                Arg::U64(v) => *v,
+                Arg::Buf(b) => b.a,
+            })
+            .collect();
+        self.0
+            .borrow_mut()
+            .launch(name, &params, n)
+            .map_err(|e| LiveError::Failed(format!("{name}: {e:?}")))
+    }
+}
+
+fn source(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
+    std::fs::read_to_string(&path).expect("read the model")
+}
+
+fn lowered(name: &str, src: &str) -> Model {
+    let low = warpspec_lir::lower_model(src, name, Dialect::Cuda)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(low.live_off, None, "{name}");
+    assert!(
+        matches!(low.meta.liveness, Some(Liveness::Lowered(_))),
+        "{name}: {:?}",
+        low.meta.liveness
+    );
+    Model {
+        meta: low.meta,
+        cu: low.code,
+    }
+}
+
+fn state(s: &[u64]) -> Value {
+    Value::Array(
+        s.iter()
+            .map(|&w| Value::Int(Int::U64, i128::from(w)))
+            .collect(),
+    )
+}
+
+/// The successors `successors` emits
+#[derive(Default)]
+struct Rec {
+    generated: u64,
+    emitted: Vec<Vec<u64>>,
+}
+
+impl interp::Sink for Rec {
+    fn generated(&mut self) {
+        self.generated += 1;
+    }
+
+    fn overflow(&mut self) {
+        panic!("a liveness fixture overflows its encoding");
+    }
+
+    fn emit(&mut self, s: Value) {
+        let Value::Array(ws) = s else {
+            panic!("a state: {s:?}")
+        };
+        self.emitted.push(
+            ws.iter()
+                .map(|w| w.bits().expect("a word") as u64)
+                .collect(),
+        );
+    }
+
+    fn pruned(&mut self, _: u32) {
+        unreachable!("the liveness fixtures check no pruned state")
+    }
+}
+
+/// The safety search's counts, as the interpreter runs the model: TLC's totals, and the
+/// steps Next generated past Init
+fn safety(meta: &ModelMeta, src: &str) -> (Totals, u64) {
+    let m = warpspec_lir::lower(src).expect("the module");
+    let it = Interp::new(&m).expect("an interpreter");
+    let w = meta.words;
+    let mut seen = HashSet::new();
+    let mut level: Vec<Vec<u64>> = meta
+        .init
+        .chunks(w)
+        .filter(|s| seen.insert(s.to_vec()))
+        .map(<[u64]>::to_vec)
+        .collect();
+    let mut tot = Totals {
+        gen_all: meta.init_generated,
+        gen_in: meta.init_states() as u64,
+        ..Totals::default()
+    };
+    let mut edges = 0;
+    while !level.is_empty() {
+        tot.depth += 1;
+        tot.widest = tot.widest.max(level.len() as u64);
+        let mut next = Vec::new();
+        for s in &level {
+            let mut rec = Rec::default();
+            it.call("successors", &mut [state(s)], Some(&mut rec))
+                .expect("successors");
+            tot.gen_all += rec.generated;
+            tot.gen_in += rec.emitted.len() as u64;
+            edges += rec.emitted.len() as u64;
+            for t in rec.emitted {
+                if seen.insert(t.clone()) {
+                    next.push(t);
+                }
+            }
+        }
+        level = next;
+    }
+    tot.distinct = seen.len() as u64;
+    (tot, edges)
+}
+
+/// The safety search, then the liveness pass sized by it on `dev`, checking deadlock as the
+/// cfg says
+fn check_on<D: Device>(dev: &D, name: &str, model: &Model, src: &str) -> live::Outcome {
+    check_on_with(dev, name, model, src, model.meta.check_deadlock)
+}
+
+fn check_on_with<D: Device>(
+    dev: &D,
+    name: &str,
+    model: &Model,
+    src: &str,
+    deadlock: bool,
+) -> live::Outcome {
+    let (pre, edges) = safety(&model.meta, src);
+    let opts = Options {
+        states: pre.distinct,
+        edges,
+        deadlock,
+        device: 0,
+    };
+    let out = live::run(dev, model, &opts).unwrap_or_else(|e| panic!("{name}: {e}"));
+    eprintln!("{name}: {:?} {:?}", out.totals, out.verdict);
+    // a run that reached the checks recorded what the safety search counted
+    if matches!(out.verdict, Verdict::Holds | Verdict::Temporal { .. }) {
+        assert_eq!(out.totals, pre, "{name}");
+        assert_eq!(out.steps, edges, "{name}");
+    }
+    out
+}
+
+/// `name`'s liveness pass on the simulator
+fn check(name: &str) -> live::Outcome {
+    check_with(name, None)
+}
+
+/// `name`'s liveness pass on the simulator, checking deadlock as `deadlock` says, or as the
+/// cfg says when it is None
+fn check_with(name: &str, deadlock: Option<bool>) -> live::Outcome {
+    let src = source(name);
+    let model = lowered(name, &src);
+    let m = warpspec_lir::lower(&src).expect("the module");
+    let prog = Program::live(&m, Target::new(89).expect("sm_89"))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let sim = Sim(RefCell::new(prog.machine()));
+    let deadlock = deadlock.unwrap_or(model.meta.check_deadlock);
+    check_on_with(&sim, name, &model, &src, deadlock)
+}
+
+/// The property a temporal verdict names, and its lasso's lengths
+fn violated(out: &live::Outcome) -> (&str, u64, u64) {
+    match &out.verdict {
+        Verdict::Temporal {
+            property, lasso, ..
+        } => (property.as_str(), lasso.stem_steps(), lasso.cycle_steps()),
+        v => panic!("not a liveness violation: {v:?}"),
+    }
+}
+
+#[test]
+fn live_models_fail_their_properties_as_on_the_cpu() {
+    for (name, property) in [
+        ("live_stayslow", "StaysLow"),
+        ("live_loop", "BackHome"),
+        ("live_anglestutter", "RepeatedAngle"),
+        ("live_weak", "EventuallyHit"),
+        ("live_unfair", "ReachesN"),
+        ("live_eachdone", "EachDone"),
+    ] {
+        let out = check(name);
+        let (p, _, cycle) = violated(&out);
+        assert_eq!(p, property, "{name}");
+        assert!(cycle >= 1, "{name}");
+    }
+}
+
+/// Behaviors of an unfair counter stop anywhere and stutter forever: the only cycles are
+/// stuttering steps, a cycle of one state
+#[test]
+fn a_stuttering_cycle_is_one_state() {
+    let out = check("live_unfair");
+    assert_eq!(violated(&out).2, 1);
+}
+
+/// Toggle flips x forever, disabling Hit every other step: weak fairness of Hit lets that
+/// two-state cycle starve it, strong fairness does not
+#[test]
+fn strong_fairness_prunes_the_cycle_weak_fairness_keeps() {
+    let weak = check("live_weak");
+    let (property, _, cycle) = violated(&weak);
+    assert_eq!((property, cycle), ("EventuallyHit", 2));
+    let strong = check("live_strong");
+    assert_eq!(strong.verdict, Verdict::Holds);
+    assert_eq!(strong.totals.distinct, weak.totals.distinct);
+}
+
+/// Deadlock is the run's flag, not the cfg's constant compiled in: LiveTermEachDone's cfg
+/// turns it off and its pass finds the liveness failure, which stutters in a terminal state,
+/// and the same kernels with the flag on stop at that state first
+#[test]
+fn deadlock_is_a_run_time_flag() {
+    assert!(
+        !lowered("live_eachdone", &source("live_eachdone"))
+            .meta
+            .check_deadlock
+    );
+    assert_eq!(
+        violated(&check_with("live_idle", Some(false))).0,
+        "ReachesTwo"
+    );
+    match check_with("live_eachdone", Some(true)).verdict {
+        Verdict::Stopped(stop) => assert_ne!(stop.err & warpspec_cuda::search::ERR_DEADLOCK, 0),
+        v => panic!("not a deadlock: {v:?}"),
+    }
+}
+
+/// Every other checked-in liveness model reaches the verdict and counts the CPU pass gives it
+/// (host/src/fair.rs `passes_agree_on_fixtures`), or, where steps of one level fail different
+/// `[][A]_v` conjuncts, hands the order TLC would meet them in to the CPU
+#[test]
+fn the_other_live_models_reach_the_cpu_verdicts() {
+    let property = |kind: live::PropertyKind, p: &str| Verdict::PropertyViolated {
+        kind,
+        property: p.into(),
+    };
+    use live::PropertyKind::{Action, Initial};
+    for (name, want, distinct, generated) in [
+        ("live_counter", Verdict::Holds, 4, 5),
+        ("live_counter_action", property(Action, "OnlyInc"), 4, 5),
+        ("live_counter_init", property(Initial, "StartsHigh"), 1, 1),
+        ("live_term", Verdict::Holds, 7, 10),
+        ("live_review_enabled", Verdict::Holds, 2, 3),
+        ("live_review_mixed", property(Action, "NoStep"), 2, 3),
+        (
+            "live_action_order",
+            Verdict::Unordered(
+                "at depth 1 one step violates First and another violates Second".into(),
+            ),
+            3,
+            3,
+        ),
+    ] {
+        let out = check(name);
+        assert_eq!(out.verdict, want, "{name}");
+        assert_eq!(
+            (out.totals.distinct, out.totals.gen_all),
+            (distinct, generated),
+            "{name}"
+        );
+    }
+    for (name, property) in [
+        ("live_strong_only", "EventuallyHit"),
+        ("live_idle", "ReachesTwo"),
+    ] {
+        assert_eq!(violated(&check(name)).0, property, "{name}");
+    }
+}
+
+/// The same models on device 0, when this machine has an NVIDIA GPU and driver; the
+/// simulator runs them everywhere else
+#[test]
+fn live_models_on_the_gpu() {
+    let probe = warpspec_cuda::driver::Driver::load().and_then(|d| d.device(0));
+    let dev = match probe {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("skipped: no CUDA device ({e})");
+            return;
+        }
+    };
+    let arch = dev.arch();
+    drop(dev);
+    for (name, want) in [
+        ("live_stayslow", Some("StaysLow")),
+        ("live_weak", Some("EventuallyHit")),
+        ("live_unfair", Some("ReachesN")),
+        ("live_eachdone", Some("EachDone")),
+        ("live_strong", None),
+    ] {
+        let src = source(name);
+        let model = lowered(name, &src);
+        let k = live::compile_direct_live(&model, &src, &arch, None)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let gpu = live::Cuda::open(&k, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = check_on(&gpu, name, &model, &src);
+        match want {
+            Some(p) => assert_eq!(violated(&out).0, p, "{name}"),
+            None => assert_eq!(out.verdict, Verdict::Holds, "{name}"),
+        }
+    }
+}
+
+/// The host walks the checks by the metadata's liveness tables and the kernels index by the
+/// tables they were written from, so the cache keys the PTX by the metadata's tables and a
+/// cached file must carry that key, and metadata whose tables are not the IR's is refused
+#[test]
+fn cached_liveness_kernels_match_the_metadata_tables() {
+    let name = "live_weak";
+    let src = source(name);
+    let model = lowered(name, &src);
+    let dir = tempfile::tempdir().expect("a cache directory");
+    let fresh = live::compile_direct_live(&model, &src, "sm_89", Some(dir.path()))
+        .expect("the liveness kernels");
+    assert!(!fresh.cached);
+    assert!(
+        fresh
+            .ptx
+            .starts_with(&format!("// warpspec liveness tables {}\n", fresh.key)),
+        "{}",
+        &fresh.ptx[..80]
+    );
+    let hit = live::compile_direct_live(&model, &src, "sm_89", Some(dir.path())).expect("a hit");
+    assert!(hit.cached);
+    assert_eq!(
+        (hit.key.as_str(), hit.ptx.as_str()),
+        (fresh.key.as_str(), fresh.ptx.as_str())
+    );
+
+    // a file under the key without its header, such as another writer's, is written again
+    let file = dir.path().join(format!("{}.ptx", fresh.key));
+    let body = fresh.ptx.split_once('\n').expect("the header line").1;
+    std::fs::write(&file, body).expect("overwrite the entry");
+    let rewritten =
+        live::compile_direct_live(&model, &src, "sm_89", Some(dir.path())).expect("a rewrite");
+    assert!(!rewritten.cached);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the entry"),
+        fresh.ptx
+    );
+
+    // other tables are another key, and the IR does not have them
+    let mut other = model.clone();
+    let Some(Liveness::Lowered(t)) = &mut other.meta.liveness else {
+        unreachable!("lowered above")
+    };
+    t.fair.clear();
+    let err = live::compile_direct_live(&other, &src, "sm_89", Some(dir.path()))
+        .expect_err("tables the IR does not have");
+    assert!(
+        err.to_string()
+            .contains("not the ones in the model's metadata"),
+        "{err}"
+    );
+}
+
+/// The driver reads one argument per parameter a kernel declares, so the counts the CUDA
+/// device checks each launch against are the ones the PTX declares
+#[test]
+fn launch_parameter_counts_are_the_kernels() {
+    for name in ["live_weak", "live_eachdone", "live_review_mixed"] {
+        let src = source(name);
+        let model = lowered(name, &src);
+        let k = live::compile_direct_live(&model, &src, "sm_89", None).expect("the kernels");
+        let want = live::kernel_params(model.live_meta().expect("tables"));
+        assert!(want.len() > 3, "{name}");
+        for (kernel, params) in want {
+            let decl = format!(".entry {kernel}(");
+            let at = k
+                .ptx
+                .find(&decl)
+                .unwrap_or_else(|| panic!("{name}: no {kernel}"));
+            let list = &k.ptx[at + decl.len()..];
+            let list = &list[..list.find(')').expect("the parameter list")];
+            assert_eq!(list.matches(".param").count(), params, "{name} {kernel}");
+        }
+    }
+}

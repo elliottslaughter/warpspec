@@ -47,11 +47,11 @@ pub struct Lowered {
 /// Why a backend cannot run a model's liveness pass
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveOff {
-    /// The backend has no liveness pass (CUDA, whose checks hand liveness to the CPU)
+    /// The backend has no liveness pass (cuda-oxide, whose checks hand liveness to the CPU)
     Backend,
     /// The atoms are outside what the lowering translates, for the reason given
     Atoms(String),
-    /// The cfg has a SYMMETRY: Metal's pass does not search twice, by orbits for the counts and
+    /// The cfg has a SYMMETRY: the GPU passes do not search twice, by orbits for the counts and
     /// by states for the temporal checks, as the CPU's does
     Symmetry,
 }
@@ -62,26 +62,28 @@ impl LiveOff {
         match self {
             LiveOff::Backend => format!("the {} backend has no liveness pass", dialect.backend()),
             LiveOff::Atoms(why) => why.clone(),
-            LiveOff::Symmetry => {
-                "the Metal liveness pass does not check the temporal PROPERTIES of a cfg with a SYMMETRY over every state".into()
-            }
+            LiveOff::Symmetry => format!(
+                "the {} liveness pass does not check the temporal PROPERTIES of a cfg with a SYMMETRY over every state",
+                dialect.backend()
+            ),
         }
     }
 }
 
-/// Whether `dialect`'s backend runs the liveness pass: Metal's GPU pass does, and CUDA hands
-/// liveness to the CPU
+/// Whether `dialect`'s backend runs the liveness pass: Metal's runs msl/live.metal, and
+/// CUDA's the liveness kernels warpspec-ptx writes from the Rust model (NVRTC's kernels have
+/// none, so a model with liveness PROPERTIES that NVRTC compiles checks on the CPU)
 pub fn has_liveness_pass(dialect: Dialect) -> bool {
-    dialect == Dialect::Msl
+    matches!(dialect, Dialect::Msl | Dialect::Cuda)
 }
 
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
-/// what keeps it off that backend. Metal runs the liveness pass, and atoms the dialect cannot
+/// what keeps it off that backend. Metal and CUDA run the liveness pass, and atoms the dialect cannot
 /// write leave the safety lowering intact, saying why in [`Lowered::live_off`]. Metal's text
 /// and CUDA's carry the traced successors their counterexample traces are rebuilt from. A model that
 /// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes is lowered with those checks
 /// ([`rust::lower_checking_pruned`]), each failure reported to the kernels' `sink.pruned`;
-/// only Metal's liveness pass, which does not check pruned steps, refuses such a model with a
+/// Metal's and CUDA's liveness passes, which do not check pruned steps, refuse such a model with a
 /// [`gpu::Kind::PrunedChecks`] blocker, as a search on it would pass a violation only a pruned
 /// state shows
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
@@ -133,10 +135,8 @@ fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<
         _ if !has_pass => unsupported(LiveOff::Backend),
         ir::Liveness::Unsupported(why) => unsupported(LiveOff::Atoms(why.clone())),
         // the CPU pass counts a SYMMETRY model by orbits and checks its temporal PROPERTIES
-        // over every state, which Metal's does not do
-        ir::Liveness::Lowered(_) if module.meta.symmetry && dialect == Dialect::Msl => {
-            unsupported(LiveOff::Symmetry)
-        }
+        // over every state, which the GPU passes do not do
+        ir::Liveness::Lowered(_) if module.meta.symmetry => unsupported(LiveOff::Symmetry),
         // the tables serialize as the host reads them
         ir::Liveness::Lowered(l) => match l.meta() {
             Ok(l) => (None, Some(meta::Liveness::Lowered(l))),

@@ -223,7 +223,7 @@ pub(crate) enum Sreg {
     NctaidX,
 }
 
-/// An atomic read-modify-write on a global u64
+/// An atomic read-modify-write on a global word, a u64 or, for a 32-bit destination, a u32
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Atom {
     Add,
@@ -380,11 +380,18 @@ pub(crate) enum Inst {
         b: Src,
         c: Option<Src>,
     },
-    /// A relaxed atomic read of a word other threads change with atomics
+    /// A relaxed atomic read of a word other threads change with atomics, as wide as `d`
     LdRelaxed {
         d: Reg,
         a: Reg,
         off: i64,
+    },
+    /// A relaxed atomic write of a u32 or u64 other threads read while it runs
+    StRelaxed {
+        mt: Mt,
+        a: Reg,
+        off: i64,
+        v: Src,
     },
     /// The 32-bit value of the lane whose id is this one's xor `lane`
     Shfl {
@@ -1032,29 +1039,42 @@ impl<'a> Printer<'a> {
                 b,
                 c,
             } => {
-                let op = match op {
-                    Atom::Add => "add.u64",
-                    Atom::Or => "or.b64",
-                    Atom::Max => "max.u64",
-                    Atom::Min => "min.u64",
-                    Atom::Cas => "cas.b64",
+                let w = d.class == Class::B64;
+                let op = match (op, w) {
+                    (Atom::Add, true) => "add.u64",
+                    (Atom::Or, true) => "or.b64",
+                    (Atom::Max, true) => "max.u64",
+                    (Atom::Min, true) => "min.u64",
+                    (Atom::Cas, true) => "cas.b64",
+                    (Atom::Add, false) => "add.u32",
+                    (Atom::Or, false) => "or.b32",
+                    (Atom::Max, false) => "max.u32",
+                    (Atom::Min, false) => "min.u32",
+                    (Atom::Cas, false) => "cas.b32",
                 };
                 let mut s = format!(
                     "atom.global.{op} {}, {}, {}",
                     self.reg(*d),
                     self.addr(*a, *off),
-                    self.src(*b, true)
+                    self.src(*b, w)
                 );
                 if let Some(c) = c {
-                    write!(s, ", {}", self.src(*c, true)).unwrap();
+                    write!(s, ", {}", self.src(*c, w)).unwrap();
                 }
                 s.push(';');
                 s
             }
             Inst::LdRelaxed { d, a, off } => format!(
-                "ld.relaxed.gpu.global.u64 {}, {};",
+                "ld.relaxed.gpu.global.{} {}, {};",
+                if d.class == Class::B64 { "u64" } else { "u32" },
                 self.reg(*d),
                 self.addr(*a, *off)
+            ),
+            Inst::StRelaxed { mt, a, off, v } => format!(
+                "st.relaxed.gpu.global.{} {}, {};",
+                mt.name(),
+                self.addr(*a, *off),
+                self.src(*v, *mt == Mt::U64)
             ),
             Inst::Shfl { d, a, lane } => format!(
                 "shfl.sync.bfly.b32 {}, {}, {lane}, 31, -1;",
