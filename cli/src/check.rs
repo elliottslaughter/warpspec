@@ -144,6 +144,8 @@ pub struct CheckOptions {
     pub gpu_device: Option<usize>,
     /// `--spill`, which needs `compact`
     pub spill: Option<runner::Spill>,
+    /// `--auto-ram`: the memory budget of a CPU search without `--slots` or `--compact`
+    pub auto_ram: Option<u64>,
     /// `--checkpoint` and `--recover`, which run on the CPU
     pub checkpoint: Option<runner::Checkpoint>,
     pub generator: GenFlags,
@@ -1706,6 +1708,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
             frontier: opts.frontier,
             spill: opts.spill.clone(),
             auto_spill_dir: None,
+            auto_ram: opts.auto_ram,
             checkpoint: opts.checkpoint.clone(),
             gpu,
             trace_limit: opts.trace_limit,
