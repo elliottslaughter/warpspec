@@ -505,12 +505,21 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         });
     }
     let start = std::time::Instant::now();
-    let src = std::fs::read_to_string(&files.rust)
-        .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
-    let desc = Description::read(&files.description)?;
-    let module = module(&src, &files.description)?;
-    CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
-    compile_live(&module, desc.meta.liveness.as_ref())?;
+    {
+        let src = std::fs::read_to_string(&files.rust)
+            .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
+        let desc = Description::read(&files.description)?;
+        let module = module(&src, &files.description)?;
+        CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
+        compile_live(&module, desc.meta.liveness.as_ref())?;
+    }
+    // everything the compile built is dropped, but glibc keeps the heap it grew to, which for a
+    // large model is tens of GB this process would hold while the runner it waits on checks
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free memory to the system
+    unsafe {
+        libc::malloc_trim(0);
+    }
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing
         let _ = std::fs::write(&marker, stamp);
