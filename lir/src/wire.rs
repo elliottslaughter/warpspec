@@ -75,10 +75,19 @@ pub fn to_string(module: &Module, src: &str) -> Option<String> {
 }
 
 /// The module a file's `text` holds for the generated Rust `src`, or why it cannot be read:
-/// another build's IR, a lowering of other Rust, or text that is not such a file
+/// another build's IR, a lowering of other Rust, or text that is not such a file. The file
+/// nests as deeply as the model's expressions, past serde_json's default limit of 128 levels
+/// on a chain of 64 `|` terms, so it is read with no limit, on a stack that holds that depth:
+/// the JIT reads it on the thread it compiles the model on, whose recursion is as deep
 pub fn from_str(text: &str, src: &str) -> Result<Module, String> {
-    let wire: In =
-        serde_json::from_str(text).map_err(|e| format!("read the lowered model: {e}"))?;
+    let read = || -> serde_json::Result<In> {
+        let mut de = serde_json::Deserializer::from_str(text);
+        de.disable_recursion_limit();
+        let wire = In::deserialize(&mut de)?;
+        de.end()?;
+        Ok(wire)
+    };
+    let wire = read().map_err(|e| format!("read the lowered model: {e}"))?;
     if wire.format != format() {
         return Err(format!(
             "the lowered model is of IR {}, and this build reads IR {}",

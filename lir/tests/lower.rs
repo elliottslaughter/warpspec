@@ -322,6 +322,26 @@ fn every_safety_model_round_trips_through_the_wire_format() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert!(read >= 20, "only {read} safety models");
 
+    // an expression nested past serde_json's default limit of 128 levels, as a chain of 64
+    // `|` terms that repacks a bitset nests in PaxosCommit's slots, reads back, on a stack as
+    // large as the JIT's compile thread, which reads the file
+    let terms: Vec<String> = (0..200).map(|i| format!("((x >> {i}) & 1)")).collect();
+    let src = format!(
+        "{}\n#[inline(always)]\nfn deep(x: u64) -> u64 {{\n    {}\n}}\n",
+        model("trace_overflow"),
+        terms.join(" | ")
+    );
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let m = lower(&src).expect("lowers");
+            let text = warpspec_lir::wire::to_string(&m, &src).expect("a safety model");
+            assert_eq!(warpspec_lir::wire::from_str(&text, &src), Ok(m));
+        })
+        .expect("a thread")
+        .join()
+        .expect("the deep model reads back");
+
     let src = model("ewd998_n3");
     let text = warpspec_lir::wire::to_string(&lower(&src).unwrap(), &src).unwrap();
     let other = text.replacen(&warpspec_lir::wire::format(), "0000000000000000", 1);
