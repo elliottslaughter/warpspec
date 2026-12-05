@@ -224,8 +224,29 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     roots.extend(fam.iter().map(|s| s.as_str()));
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
-    for s in needed(&sl.cx.stmts, &roots) {
-        writeln!(o, "{ind}    {s}").unwrap();
+    let all = needed(&sl.cx.stmts, &roots);
+    // the guards a slot checks in its body, each as soon as the statements it reads are, so
+    // a branch whose guard fails, as most of a family slot's members do, stages no more of
+    // its successor. The statements are pure, so leaving some unrun changes nothing; a model
+    // with TLC's runtime operators runs them all first, as its effects come before its guards
+    let fam_roots: Vec<&str> = fam.iter().map(|s| s.as_str()).collect();
+    let head = needed(&sl.cx.stmts, &fam_roots);
+    let early = !rt && !all.iter().any(|s| s.contains("it[") && !head.contains(s));
+    let mut done: HashSet<String> = HashSet::new();
+    let emit = |o: &mut String, rs: &[&str], done: &mut HashSet<String>| {
+        for s in needed(&sl.cx.stmts, rs) {
+            if done.insert(s.clone()) {
+                writeln!(o, "{ind}    {s}").unwrap();
+            }
+        }
+    };
+    if early {
+        emit(&mut o, &fam_roots, &mut done);
+    } else {
+        for s in &all {
+            done.insert(s.clone());
+            writeln!(o, "{ind}    {s}").unwrap();
+        }
     }
     // what a block that builds no successor and stops no run yields: DISABLED to `build`, and
     // no fault to `fault`
@@ -260,7 +281,13 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         }
         writeln!(o, "{ind}    if !fok{} {none}", lv.len() - 1).unwrap();
     }
-    if !post.is_empty() {
+    if early {
+        for g in &post {
+            emit(&mut o, &[g.as_str()], &mut done);
+            writeln!(o, "{ind}    if !{g} {none}").unwrap();
+        }
+        emit(&mut o, &roots, &mut done);
+    } else if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {none}", conj(&post)).unwrap();
     }
     // a probe holds only the checks that stop the run, a value cut short among them
@@ -1400,54 +1427,55 @@ fn sparse_helpers(o: &str) -> String {
 }
 
 /// The helper sparse sets (`Ty::Sparse`) are built with, for `SP_K` slots and `SP_L`
-/// candidates. Its loops run over constant bounds and index arrays only below them, so it
-/// inlines into straight-line code with no calls or panics on the GPU
+/// candidates. A candidate past the largest member so far, as each of an already sorted set's
+/// keys is, appends; any other is placed by a scan and the members above it move up one. It
+/// indexes its slots only below the count, which stays at most `SP_K`, so it has no panics on
+/// the GPU, where the slots may live in local memory
 const SP_BUILD: &str = r#"
 /// The distinct keys of `xs` whose `ok` holds, sorted ascending into SP_K slots with the rest
 /// 0; their count; and whether any were left out for want of room
 #[inline(always)]
 fn sp_build_SP_KL(xs: [u64; SP_L], ok: [bool; SP_L]) -> ([u64; SP_K], u64, bool) {
     let mut a = [0u64; SP_K];
-    let mut n = 0u64;
+    let mut n = 0usize;
+    let mut last = 0u64;
     let mut over = false;
     let mut j = 0;
     while j < SP_L {
         let x = xs[j];
-        let mut has = false;
-        let mut i = 0;
-        while i < SP_K {
-            has |= (i as u64) < n && a[i] == x;
-            i += 1;
-        }
-        if ok[j] && !has {
-            if n == SP_K as u64 {
-                over = true;
+        if ok[j] {
+            if n == 0 || last < x {
+                if n < SP_K {
+                    a[n] = x;
+                    n += 1;
+                    last = x;
+                } else {
+                    over = true;
+                }
             } else {
-                // x goes after every member below it, and the members above it move up one
-                let mut b = [0u64; SP_K];
+                // last >= x, so the scan stops below n
                 let mut i = 0;
-                while i < SP_K {
-                    let iu = i as u64;
-                    let below = iu < n && a[i] < x;
-                    let after = i > 0 && iu - 1 < n && a[i - 1] < x;
-                    b[i] = if below {
-                        a[i]
-                    } else if i == 0 || after {
-                        x
-                    } else if i > 0 && iu <= n {
-                        a[i - 1]
-                    } else {
-                        0
-                    };
+                while a[i] < x {
                     i += 1;
                 }
-                a = b;
-                n += 1;
+                if a[i] != x {
+                    if n < SP_K {
+                        let mut m = n;
+                        while m > i {
+                            a[m] = a[m - 1];
+                            m -= 1;
+                        }
+                        a[i] = x;
+                        n += 1;
+                    } else {
+                        over = true;
+                    }
+                }
             }
         }
         j += 1;
     }
-    (a, n, over)
+    (a, n as u64, over)
 }
 "#;
 
@@ -1458,22 +1486,17 @@ const SP_KEEP: &str = r#"
 #[inline(always)]
 fn sp_keep_SP_K(a: [u64; SP_K], keep: [bool; SP_K]) -> ([u64; SP_K], u64) {
     let mut b = [0u64; SP_K];
-    let mut n = 0u64;
+    let mut n = 0usize;
     let mut j = 0;
     while j < SP_K {
+        // n <= j, so the slot written is below SP_K
         if keep[j] {
-            let mut i = 0;
-            while i < SP_K {
-                if i as u64 == n {
-                    b[i] = a[j];
-                }
-                i += 1;
-            }
+            b[n] = a[j];
             n += 1;
         }
         j += 1;
     }
-    (b, n)
+    (b, n as u64)
 }
 "#;
 

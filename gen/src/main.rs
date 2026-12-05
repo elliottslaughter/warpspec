@@ -2025,6 +2025,10 @@ impl<'a> Gen<'a> {
     /// (path, what it bounds, lo, hi)
     fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
+        // only a comparison bounds, so `msgs \subseteq Msgs` evaluates neither side here
+        if !matches!(*op, "<=" | "=<" | "\\leq" | "<" | ">=" | "\\geq" | ">") {
+            return None;
+        }
         let flip = |op: &str| match op {
             "<=" | "=<" | "\\leq" => ">=",
             "<" => ">",
@@ -2569,6 +2573,8 @@ fn new_gen<'a>(
         ibounds: Default::default(),
         card_bounds: Default::default(),
         sp_parts: Default::default(),
+        sp_keys: Default::default(),
+        sp_walked: Default::default(),
         intervals: Default::default(),
         state_reads: Default::default(),
         guarded_code: Default::default(),
@@ -4552,6 +4558,8 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
 
 /// Generates the model, regenerating while inferred universes or invariant bounds widen
 fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
+    // the rounds share the constant definitions they compute
+    let _consts = stage::ConstScope::new();
     // inferred universes grow until no successor stores a value outside them
     let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
     let mut round = 0;
@@ -8116,6 +8124,28 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
             );
             assert!(err.contains("TLC orders the sets"), "{name}: {err}");
         }
+    }
+
+    /// A later round reads the constants the first one computed (`stage::ConstScope`), so it
+    /// must refuse a CHOOSE among sets TLC orders by members too many to list as the first
+    /// round does: here `z`'s universe widens past Init's `{}`, so a second round runs, and
+    /// with the order taken as decided it reported `y = 2` violating Inv, which TLC never
+    /// reaches
+    #[test]
+    fn a_later_round_refuses_an_order_the_first_could_not_decide() {
+        let body = "EXTENDS Naturals\nVARIABLES z, y\nS == {(1..512) \\X (1..256), (2..257) \\X (1..512)}\nC == CHOOSE T \\in S : TRUE\nInit == z = {} /\\ y = 0\nNext == \\/ z = {} /\\ z' = {1} /\\ y' = IF <<1, 1>> \\in C THEN 1 ELSE 2\n        \\/ UNCHANGED <<z, y>>\nInv == y # 2";
+        let err = format!(
+            "{:?}",
+            generate_with(
+                "orderrounds",
+                &[("Main", body)],
+                "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+                &[],
+            )
+            .map(|_| ())
+            .expect_err("the order is not TLC's")
+        );
+        assert!(err.contains("TLC orders the sets"), "{err}");
     }
 
     /// Each Main defines a name that a LOCAL definition elsewhere also has; TLC v1.8.0 finds

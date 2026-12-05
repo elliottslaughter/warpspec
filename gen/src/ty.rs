@@ -14,7 +14,7 @@
 //! like any leaf
 
 use crate::cv::{CV, R, Sym, Univ};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -362,7 +362,7 @@ impl Ty {
                         cap: None,
                     }
                 }
-                Sym::Subset(b) => Ty::Set(Rc::new(Univ::new(b.elems()?))),
+                Sym::Subset(b) => Ty::Set(wide_univ(b)?),
                 Sym::RecSet(fs) => {
                     let mut out = Vec::new();
                     for (n, s) in fs {
@@ -1297,6 +1297,80 @@ impl Ty {
     }
 }
 
+thread_local! {
+    /// While the generator's rounds run (`stage::ConstScope`), the universes of the wide
+    /// constant sets types were built from and the member type of each such universe, so a
+    /// later round, staging the same TypeOK, lists and types half a million messages once.
+    /// Each keeps the set order building it could not decide (`cv::noting_order`), which a
+    /// round that reads it records again
+    static WIDE: RefCell<Option<Vec<WideEntry>>> = const { RefCell::new(None) };
+}
+
+/// A wide universe with the order its listing could not decide, and its member type with the
+/// order typing them could not decide, once worked out
+type WideEntry = (Rc<Univ>, Option<String>, Option<(Ty, Option<String>)>);
+
+/// Starts or ends the rounds `WIDE` serves
+pub fn wide_scope(on: bool) {
+    WIDE.with(|w| *w.borrow_mut() = on.then(Vec::new));
+}
+
+/// The universe of `b`'s elements, that of an earlier round when `b` is a wide listed set it
+/// was built from
+fn wide_univ(b: &CV) -> R<Rc<Univ>> {
+    let CV::Set(xs) = b else {
+        return Ok(Rc::new(Univ::new(b.elems()?)));
+    };
+    if xs.len() <= MAX_SET_BITS {
+        return Ok(Rc::new(Univ::new(xs.clone())));
+    }
+    // a listed set is sorted and free of duplicates, so its universe lists it as it is
+    let hit = WIDE.with(|w| {
+        w.borrow().as_ref().and_then(|v| {
+            v.iter()
+                .find(|(u, _, _)| u.list == *xs)
+                .map(|(u, order, _)| (u.clone(), order.clone()))
+        })
+    });
+    if let Some((u, order)) = hit {
+        crate::cv::renote_order(&order);
+        return Ok(u);
+    }
+    let (u, order) = crate::cv::noting_order(|| Rc::new(Univ::new(xs.clone())));
+    WIDE.with(|w| {
+        if let Some(v) = w.borrow_mut().as_mut() {
+            v.push((u.clone(), order, None));
+        }
+    });
+    Ok(u)
+}
+
+/// `Ty::elem_of` of a wide universe's members, worked out once for a universe `wide_univ`
+/// shares between rounds
+fn wide_elem(u: &Rc<Univ>) -> R<Ty> {
+    let hit = WIDE.with(|w| {
+        w.borrow().as_ref().and_then(|v| {
+            v.iter()
+                .find(|(x, _, _)| Rc::ptr_eq(x, u))
+                .and_then(|(_, _, t)| t.clone())
+        })
+    });
+    if let Some((t, order)) = hit {
+        crate::cv::renote_order(&order);
+        return Ok(t);
+    }
+    let (t, order) = crate::cv::noting_order(|| Ty::elem_of(&u.list));
+    let t = t?;
+    WIDE.with(|w| {
+        if let Some(v) = w.borrow_mut().as_mut()
+            && let Some(e) = v.iter_mut().find(|(x, _, _)| Rc::ptr_eq(x, u))
+        {
+            e.2 = Some((t.clone(), order));
+        }
+    });
+    Ok(t)
+}
+
 impl Ty {
     /// Whether a sparse set is part of this type
     pub fn holds_sparse(&self) -> bool {
@@ -1332,7 +1406,7 @@ impl Ty {
     pub fn sparsify(&mut self, path: &str) -> R<()> {
         match self {
             Ty::Set(u) if u.len() > MAX_SET_BITS => {
-                let elem = Ty::elem_of(&u.list).map_err(|m| {
+                let elem = wide_elem(u).map_err(|m| {
                     format!(
                         "{path}: a set over {} values is too wide for a bitset (limit {MAX_SET_BITS}), and its members have no packed type for a sparse set: {m}",
                         u.len()
