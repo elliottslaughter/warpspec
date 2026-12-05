@@ -1,0 +1,36 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 89 and seed 5125042048464898981 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 2091988] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/SparseLive.tla
+Parsing file /tmp/tlc-17210901917655292961/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-17210901917655292961/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-17210901917655292961/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-17210901917655292961/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-17210901917655292961/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-17210901917655292961/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-17210901917655292961/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module SparseLive
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module SparseLive
+Starting... (2026-12-04 19:19:11)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-04 19:19:11.
+Progress(6) at 2026-12-04 19:19:11: 25 states generated, 15 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 30 total distinct states at (2026-12-04 19:19:11)
+Finished checking temporal properties in 00s at 2026-12-04 19:19:11
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 8.1E-18
+25 states generated, 15 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 01s at (2026-12-04 19:19:11)

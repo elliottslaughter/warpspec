@@ -8397,6 +8397,49 @@ TypeOK == x \\in ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ s \\subseteq ((SU
         );
     }
 
+    /// The fairness of `\E m \in msgs : A(m)` over a sparse set of 16 slots: its ENABLED and
+    /// step atoms walk the slots in one witness loop, reading the member from the slot at the
+    /// cursor, also where the slots' order is not TLC's, while a bound that leaves 3 slots
+    /// unrolls them; both lower to the GPU dialects with their liveness atoms
+    #[test]
+    fn sparse_fairness_loops_over_its_slots() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let live = |cfg: &str| {
+            let spec = if cfg == "SparseLiveOrder" {
+                "SparseLiveOrder"
+            } else {
+                "SparseLive"
+            };
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-{cfg}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/{spec}.tla"),
+                &format!("{dir}/{cfg}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, report) = generate(&args).expect(cfg);
+            let src = crate::emit::file(&model, &report);
+            for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+                let low = warpspec_lir::lower_model(&src, cfg, d)
+                    .unwrap_or_else(|e| panic!("{cfg} {d:?}: {}", e.reason));
+                assert!(low.code.contains("live_state"), "{cfg} {d:?}");
+            }
+            let at = src.find("pub mod live {").expect("a live module");
+            src[at..].to_string()
+        };
+        let looped = live("SparseLive");
+        assert!(looped.contains("'w:"), "no witness loop:\n{looped}");
+        assert!(looped.contains("15 => "), "no read of slot 15:\n{looped}");
+        // strings TLC orders otherwise than their packing: the loop walks sorted keys
+        let ordered = live("SparseLiveOrder");
+        assert!(ordered.contains("'w:"), "no witness loop:\n{ordered}");
+        let unrolled = live("SparseLiveSmall");
+        assert!(
+            !unrolled.contains("'w:"),
+            "a loop over 3 slots:\n{unrolled}"
+        );
+    }
+
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
     /// the members the generator packed, in slot order and up to the count
     #[test]

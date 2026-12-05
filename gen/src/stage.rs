@@ -10473,6 +10473,9 @@ impl<'a> Gen<'a> {
         Ok(dom)
     }
 
+    /// The members `s` may hold, each with the condition that it does, however many: a set
+    /// operation's operands, which Next and a liveness atom stage alike, unlike a quantifier's
+    /// domain, which a liveness atom unrolls into branches of its own (`domain_of`)
     fn domain_all(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
         match s {
             // ranging over a value that is no set is TLC's error

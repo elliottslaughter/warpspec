@@ -1,13 +1,13 @@
 TLC2 Version 2026.12.04.215226 (rev: faafd17)
-Running breadth-first search Model-Checking with fp 84 and seed -4042416853329868509 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1778351] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 72 and seed -9178331125244880041 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 2091930] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file <repo>/specs/regress/SparseLive.tla
-Parsing file /tmp/tlc-4811943872472939044/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-4811943872472939044/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-4811943872472939044/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-4811943872472939044/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /tmp/tlc-4811943872472939044/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-4811943872472939044/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-4811943872472939044/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-3869798815535129637/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-3869798815535129637/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-3869798815535129637/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-3869798815535129637/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-3869798815535129637/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-3869798815535129637/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-3869798815535129637/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
@@ -19,12 +19,12 @@ Semantic processing of module SparseLive
 Linting of module TLCExt
 Linting of module _TLCTrace
 Linting of module SparseLive
-Starting... (2026-12-04 14:25:56)
+Starting... (2026-12-04 19:19:08)
 Implied-temporal checking--satisfiability problem has 1 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-04 14:25:57.
-Progress(4) at 2026-12-04 14:25:57: 6 states generated, 5 distinct states found, 0 states left on queue.
-Checking temporal properties for the complete state space with 5 total distinct states at (2026-12-04 14:25:57)
+Finished computing initial states: 1 distinct state generated at 2026-12-04 19:19:09.
+Progress(4) at 2026-12-04 19:19:09: 6 states generated, 5 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 5 total distinct states at (2026-12-04 19:19:09)
 Error: Temporal property Drained was violated.
 
 Error: The following behavior constitutes a counter-example:
@@ -33,22 +33,22 @@ State 1: <Initial predicate>
 /\ msgs = {[id |-> 1, sv |-> 2]}
 /\ drops = <<0, 0>>
 
-State 2: <Next line 22, col 12 to line 22, col 36 of module SparseLive>
+State 2: <Next line 23, col 12 to line 23, col 36 of module SparseLive>
 /\ msgs = {[id |-> 2, sv |-> 1]}
 /\ drops = <<0, 0>>
 
-State 3: <Next line 22, col 12 to line 22, col 36 of module SparseLive>
+State 3: <Next line 23, col 12 to line 23, col 36 of module SparseLive>
 /\ msgs = {[id |-> 1, sv |-> 0]}
 /\ drops = <<0, 0>>
 
-State 4: <Next line 22, col 12 to line 22, col 36 of module SparseLive>
+State 4: <Next line 23, col 12 to line 23, col 36 of module SparseLive>
 /\ msgs = {[id |-> 2, sv |-> 0]}
 /\ drops = <<0, 0>>
 
-Back to state 3: <Next line 22, col 12 to line 22, col 36 of module SparseLive>
+Back to state 3: <Next line 23, col 12 to line 23, col 36 of module SparseLive>
 
-Finished checking temporal properties in 00s at 2026-12-04 14:25:57
+Finished checking temporal properties in 00s at 2026-12-04 19:19:09
 6 states generated, 5 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 4.
-Finished in 00s at (2026-12-04 14:25:57)
-Trace exploration spec path: specs/regress/SparseLive_TTrace_1796423156.tla
+Finished in 02s at (2026-12-04 19:19:09)
+Trace exploration spec path: specs/regress/SparseLive_TTrace_1796440747.tla
