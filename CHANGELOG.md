@@ -50,6 +50,7 @@
 
 ### Fixes
 
+- `[A]_v` inside a temporal formula, such as `<>[][A]_v`, evaluates A first, on stuttering steps too, and v only where A is false, as TLC does. It compared v first, so it missed TLC's errors in A and raised errors in v that TLC never reaches.
 - A liveness step atom (`<<A>>_v`, `[A]_v` on a step, a `PROPERTY`'s `[][A]_v`) raises only the errors TLC's evaluation of A reaches, stopping at the first disjunct or witness that decides A. It used to raise every branch's errors, or stop generation on one TLC never evaluates.
 - GPU `--compact` and `--spill` checks under `SYMMETRY` no longer report a false invariant violation (thanks to Pablo Opazo).
 - A CUDA check whose fingerprint table fills stops promptly instead of spinning, and Metal still reports a deadlock on a level whose table filled (thanks to Pablo Opazo).

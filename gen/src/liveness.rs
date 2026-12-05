@@ -499,7 +499,8 @@ enum Form {
     Enabled,
     /// `<<A>>_v` on a step
     Angle,
-    /// `[A]_v` on a step, inside a temporal formula: v compared first
+    /// `[A]_v` on a step, inside a temporal formula: `A \/ UNCHANGED v`, A evaluated first,
+    /// on every edge, a stuttering one included (Tool.java eval, OPCODE_sa)
     Box,
     /// `[A]_v` as a PROPERTY conjunct TLC checks on each transition: `A \/ UNCHANGED v`,
     /// A evaluated first
@@ -554,11 +555,12 @@ fn action<'a>(
     };
     let mut acc = V::C(CV::Bool(false));
     let mut oks = Vec::new();
-    // on a step TLC compares v first: a step leaving v unchanged makes [A]_v true and
-    // <<A>>_v false without evaluating A
+    // on a step TLC compares v first for <<A>>_v (LNAction.eval): a step leaving v unchanged
+    // makes it false without evaluating A. [A]_v evaluates A first, and v only where A is
+    // false (`implied_tail`)
     let step = form != Form::Enabled;
     let mut moved = V::C(CV::Bool(true));
-    if matches!(form, Form::Angle | Form::Box) {
+    if form == Form::Angle {
         let mut b = base.clone();
         let same = g.ev(&mut b, &at.env, unch)?;
         merge(out, seen, &b.stmts);
@@ -568,10 +570,7 @@ fn action<'a>(
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
                 .map(|(ok, k)| (format!("({ok})"), *k)),
         );
-        moved = g.not(out, same.clone())?;
-        if form == Form::Box {
-            acc = same;
-        }
+        moved = g.not(out, same)?;
     }
     let base_after = base.clone();
     // on a step every primed variable holds the successor's value, so A is a Boolean, which
@@ -610,8 +609,8 @@ fn action<'a>(
     };
     if let (true, Some(r)) = (staged, r) {
         merge(out, seen, &b.stmts);
-        // A is evaluated only where the step changes v, except under [][A]_v; its checks hold
-        // where its evaluation reaches them
+        // A is evaluated only where the step changes v under <<A>>_v, and on every step
+        // otherwise; its checks hold where its evaluation reaches them
         let open = code(moved.clone())?;
         let reached = |ok: &str| format!("(!({open}) || ({ok}))");
         oks.extend(
@@ -725,7 +724,8 @@ fn action<'a>(
 }
 
 /// The value and checks of the atom whose A evaluates to `acc` with checks `oks`: under
-/// `[][A]_v`, `UNCHANGED v` joins A, evaluated only where A is false
+/// `[A]_v`, a PROPERTY's `[][A]_v` or one in a temporal formula, `UNCHANGED v` joins A,
+/// evaluated only where A is false
 #[allow(clippy::too_many_arguments)]
 fn implied_tail<'a>(
     g: &Gen<'a>,
@@ -739,7 +739,7 @@ fn implied_tail<'a>(
     seen: &mut std::collections::HashSet<crate::stage::Stmt>,
     merge: impl Fn(&mut Cx, &mut std::collections::HashSet<crate::stage::Stmt>, &[crate::stage::Stmt]),
 ) -> R<(String, Vec<(String, Kind)>)> {
-    if form == Form::Implied {
+    if matches!(form, Form::Implied | Form::Box) {
         let mut b = base;
         let same = g.ev(&mut b, &at.env, unch)?;
         merge(out, seen, &b.stmts);
