@@ -16,49 +16,72 @@ use std::rc::Rc;
 
 /// The statements of `stmts` that `roots` depend on, in order
 pub fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
-    fn temps(s: &str) -> Vec<String> {
-        let b = s.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'v' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
-                let mut j = i + 1;
-                while j < b.len() && b[j].is_ascii_digit() {
-                    j += 1;
+    Deps::new(stmts)
+        .needed(roots)
+        .into_iter()
+        .map(|i| stmts[i].clone())
+        .collect()
+}
+
+/// Where each temp of a list of statements is defined, to find the statements code depends on
+/// without reading the whole list again for each root
+struct Deps<'a> {
+    stmts: &'a [String],
+    def: HashMap<&'a str, usize>,
+}
+
+impl<'a> Deps<'a> {
+    fn new(stmts: &'a [String]) -> Self {
+        let mut def: HashMap<&str, usize> = HashMap::new();
+        for (i, s) in stmts.iter().enumerate() {
+            let name = s.trim_start_matches("let ").split(':').next().unwrap();
+            def.entry(name).or_insert(i);
+        }
+        Deps { stmts, def }
+    }
+
+    /// The indices of the statements `roots` depend on, in order
+    fn needed(&self, roots: &[&str]) -> Vec<usize> {
+        fn temps(s: &str) -> impl Iterator<Item = &str> {
+            let b = s.as_bytes();
+            let mut i = 0;
+            std::iter::from_fn(move || {
+                while i < b.len() {
+                    if b[i] == b'v'
+                        && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+                    {
+                        let mut j = i + 1;
+                        while j < b.len() && b[j].is_ascii_digit() {
+                            j += 1;
+                        }
+                        let start = i;
+                        i = j;
+                        if j > start + 1
+                            && (j == b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_'))
+                        {
+                            return Some(&s[start..j]);
+                        }
+                    } else {
+                        i += 1;
+                    }
                 }
-                if j > i + 1 && (j == b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_')) {
-                    out.push(s[i..j].to_string());
-                }
-                i = j;
-            } else {
-                i += 1;
+                None
+            })
+        }
+        let mut want: HashSet<usize> = HashSet::new();
+        let mut stack: Vec<&str> = roots.iter().flat_map(|r| temps(r)).collect();
+        while let Some(t) = stack.pop() {
+            if let Some(&i) = self.def.get(t)
+                && want.insert(i)
+            {
+                let rhs = self.stmts[i].split_once('=').map(|x| x.1).unwrap_or("");
+                stack.extend(temps(rhs));
             }
         }
-        out
+        let mut idx: Vec<usize> = want.into_iter().collect();
+        idx.sort();
+        idx
     }
-    let mut def: HashMap<String, usize> = HashMap::new();
-    for (i, s) in stmts.iter().enumerate() {
-        let name = s
-            .trim_start_matches("let ")
-            .split(':')
-            .next()
-            .unwrap()
-            .to_string();
-        def.entry(name).or_insert(i);
-    }
-    let mut want: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<String> = roots.iter().flat_map(|r| temps(r)).collect();
-    while let Some(t) = stack.pop() {
-        if let Some(&i) = def.get(&t)
-            && want.insert(i)
-        {
-            let rhs = stmts[i].split_once('=').map(|x| x.1).unwrap_or("");
-            stack.extend(temps(rhs));
-        }
-    }
-    let mut idx: Vec<usize> = want.into_iter().collect();
-    idx.sort();
-    idx.into_iter().map(|i| stmts[i].clone()).collect()
 }
 
 /// Whether `root`, through the statements it depends on, reads temp `t`
@@ -1449,9 +1472,37 @@ fn sp_keep_SP_K(a: [u64; SP_K], keep: [bool; SP_K]) -> ([u64; SP_K], u64) {
 }
 "#;
 
+/// Bytes of code up to which consecutive liveness atoms share one part of `live::state` or
+/// `live::step`; an atom larger than this is a part alone
+const LIVE_PART_BYTES: usize = 16 << 10;
+
+/// The atoms of `sizes` bytes of code each, in their order, cut into runs of at most
+/// `LIVE_PART_BYTES`, or of one larger atom
+fn live_parts(sizes: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (k, &n) in sizes.iter().enumerate() {
+        if k > start && bytes + n > LIVE_PART_BYTES {
+            out.push(start..k);
+            (start, bytes) = (k, 0);
+        }
+        bytes += n;
+    }
+    if start < sizes.len() {
+        out.push(start..sizes.len());
+    }
+    out
+}
+
 /// The `live` module: the liveness pass's atoms, fairness and tableaux. The host's liveness
 /// pass reads all of it; the GPU's (host/src/fair.rs, kernels/src/lib.rs) evaluates the atoms
-/// on the device, so they are inlined like the successor function
+/// on the device, so they are inlined like the successor function. `state` and `step` call
+/// their atoms in parts, `live_state_<p>` and `live_step_<p>`, of about `LIVE_PART_BYTES`
+/// each: a model's atoms can be tens of MB, which the Cranelift JIT compiles part by part, in
+/// parallel (cranelift/src/live.rs), rather than as one function of every atom. The parts
+/// read only `s`, `t`, `init`, `real` and `out`, and every statement in them is pure and
+/// total, so a part recomputing a statement another part also reads changes nothing but the
+/// time
 fn live(o: &mut String, l: &crate::liveness::LiveCode) {
     let strs = |xs: &[String]| {
         xs.iter()
@@ -1489,34 +1540,22 @@ pub mod live {{
     )
     .unwrap();
 
-    // state atoms
-    writeln!(
-        o,
-        "    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
-    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
-    /// read are evaluated where `init` is set
-    #[inline(always)]
-    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {{"
-    )
-    .unwrap();
-    let mut roots: Vec<&str> = Vec::new();
-    for (h, oks) in &l.state {
-        roots.push(h);
-        roots.extend(oks.iter().map(|c| c.as_str()));
-    }
-    for st in needed(&l.state_stmts, &roots) {
-        writeln!(o, "        {st}").unwrap();
-    }
+    // state atoms, in parts that `state` calls in order
+    let deps = Deps::new(&l.state_stmts);
+    let mut atoms: Vec<(Vec<usize>, String)> = Vec::new();
     for (k, (h, oks)) in l.state.iter().enumerate() {
+        let mut roots: Vec<&str> = vec![h];
+        roots.extend(oks.iter().map(|c| c.as_str()));
         // TLC evaluates an initial-state conjunct on the initial states alone
         let only = if l.init_only.get(k).copied().unwrap_or(false) {
             "init && "
         } else {
             ""
         };
+        let mut code = String::new();
         if !oks.is_empty() {
             writeln!(
-                o,
+                code,
                 "        if {only}!({}) {{\n            return {};\n        }}",
                 conj(oks),
                 k + 1
@@ -1524,26 +1563,66 @@ pub mod live {{
             .unwrap();
         }
         writeln!(
-            o,
+            code,
             "        if {only}{h} {{\n            out[{}] |= 1 << {};\n        }}",
             k / 64,
             k % 64
         )
         .unwrap();
+        atoms.push((deps.needed(&roots), code));
     }
-    writeln!(o, "        0\n    }}\n").unwrap();
-
-    // step atoms, each staged on its own
+    let sizes: Vec<usize> = atoms
+        .iter()
+        .map(|(idx, code)| code.len() + idx.iter().map(|&i| l.state_stmts[i].len()).sum::<usize>())
+        .collect();
+    let parts = live_parts(&sizes);
+    for (p, r) in parts.iter().enumerate() {
+        writeln!(
+            o,
+            "    /// State atoms {} to {} of `state`, over the statements they read
+    #[inline(always)]
+    fn live_state_{p}(s: &State, init: bool, out: &mut [u64]) -> u32 {{",
+            r.start,
+            r.end - 1
+        )
+        .unwrap();
+        // the statements in the order the atoms were staged, which is an order they define in
+        let idx: BTreeSet<usize> = atoms[r.clone()]
+            .iter()
+            .flat_map(|(idx, _)| idx.iter().copied())
+            .collect();
+        for i in idx {
+            writeln!(o, "        {}", l.state_stmts[i]).unwrap();
+        }
+        for (_, code) in &atoms[r.clone()] {
+            o.push_str(code);
+        }
+        writeln!(o, "        0\n    }}\n").unwrap();
+    }
+    // a part returns as `state` and `step` do, and the first error stops the parts after it
+    let calls = |o: &mut String, name: &str, n: usize, args: &str| {
+        for p in 0..n {
+            writeln!(
+                o,
+                "        let e{p} = {name}_{p}({args});\n        if e{p} != 0 {{\n            return e{p};\n        }}"
+            )
+            .unwrap();
+        }
+        writeln!(o, "        0\n    }}\n").unwrap();
+    };
     writeln!(
         o,
-        "    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
-    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
-    /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
-    /// generated
+        "    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
+    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
+    /// read are evaluated where `init` is set. The atoms are in parts, `live_state_<p>`, which
+    /// a backend may compile apart
     #[inline(always)]
-    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {{"
+    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
+    calls(o, "live_state", parts.len(), "s, init, out");
+
+    // step atoms, each staged on its own, in parts that `step` calls in order
     // TLC checks [][A]_v conjuncts as it generates each transition, before any liveness
     // predicate, so their errors must come before any other atom's
     let mut order: Vec<usize> = Vec::new();
@@ -1555,32 +1634,64 @@ pub mod live {{
     // the [][A]_v conjuncts' atoms come first
     let actions = order.len();
     order.extend((0..l.step.len()).filter(|k| !l.actions.iter().any(|&(_, a)| a == *k)));
+    let mut steps: Vec<String> = Vec::new();
     for &k in &order {
         let (stmts, h, oks) = &l.step[k];
         let oks: Vec<String> = oks.iter().map(|(c, _)| c.clone()).collect();
         let mut roots: Vec<&str> = vec![h];
         roots.extend(oks.iter().map(|c| c.as_str()));
+        let mut code = String::new();
         // TLC checks a PROPERTY's [][A]_v only on the transitions it generates
         if l.real_only.get(k).copied().unwrap_or(false) {
-            writeln!(o, "        if real {{").unwrap();
+            writeln!(code, "        if real {{").unwrap();
         } else {
-            writeln!(o, "        {{").unwrap();
+            writeln!(code, "        {{").unwrap();
         }
         for st in needed(stmts, &roots) {
-            writeln!(o, "            {st}").unwrap();
+            writeln!(code, "            {st}").unwrap();
         }
         if !oks.is_empty() {
             writeln!(
-                o,
+                code,
                 "            if !({}) {{\n                return {};\n            }}",
                 conj(&oks),
                 k + 1
             )
             .unwrap();
         }
-        writeln!(o, "            if {h} {{\n                out[{}] |= 1 << {};\n            }}\n        }}", k / 64, k % 64).unwrap();
+        writeln!(code, "            if {h} {{\n                out[{}] |= 1 << {};\n            }}\n        }}", k / 64, k % 64).unwrap();
+        steps.push(code);
     }
-    writeln!(o, "        0\n    }}\n").unwrap();
+    let parts = live_parts(&steps.iter().map(String::len).collect::<Vec<_>>());
+    for (p, r) in parts.iter().enumerate() {
+        writeln!(
+            o,
+            "    /// Step atoms {} of `step`, in its order
+    #[inline(always)]
+    fn live_step_{p}(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {{",
+            order[r.clone()]
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .unwrap();
+        for code in &steps[r.clone()] {
+            o.push_str(code);
+        }
+        writeln!(o, "        0\n    }}\n").unwrap();
+    }
+    writeln!(
+        o,
+        "    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
+    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
+    /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
+    /// generated. The atoms are in parts, `live_step_<p>`, as `state`'s are
+    #[inline(always)]
+    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {{"
+    )
+    .unwrap();
+    calls(o, "live_step", parts.len(), "s, t, real, out");
 
     // step_fault: the [][A]_v conjuncts' checks again, told apart, on the cold path a run
     // takes once `step` reported one of them raised an error
@@ -2758,3 +2869,125 @@ pub mod trace {
     }
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The body of function `name` in `o`, up to its closing brace
+    fn body<'a>(o: &'a str, name: &str) -> &'a str {
+        let start = o
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("no fn {name} in\n{o}"));
+        let len = o[start..].find("\n    }\n").expect("the function ends");
+        &o[start..start + len]
+    }
+
+    #[test]
+    fn needed_follows_dependencies_in_order() {
+        let stmts: Vec<String> = [
+            "let v1: u64 = s[0];",
+            "let v2: u64 = v1 + 1;",
+            "let v3: u64 = s[1];",
+            "let v4: bool = v2 == v12;",
+            "let v1: u64 = 7;",
+        ]
+        .map(String::from)
+        .to_vec();
+        // the first definition of a temp is the one read, as the code reads it
+        assert_eq!(
+            needed(&stmts, &["v4"]),
+            [
+                "let v1: u64 = s[0];",
+                "let v2: u64 = v1 + 1;",
+                "let v4: bool = v2 == v12;"
+            ]
+        );
+        assert_eq!(needed(&stmts, &["(v3 && v33)"]), ["let v3: u64 = s[1];"]);
+        assert!(needed(&stmts, &["v10", "xv1", "v1x"]).is_empty());
+    }
+
+    #[test]
+    fn live_parts_cut_at_the_limit() {
+        let big = LIVE_PART_BYTES + 1;
+        assert_eq!(live_parts(&[]), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(live_parts(&[1, 2, 3]), vec![0..3]);
+        assert_eq!(live_parts(&[big]), vec![0..1]);
+        assert_eq!(live_parts(&[1, big, 1, 1]), [0..1, 1..2, 2..4]);
+        let half = LIVE_PART_BYTES / 2;
+        assert_eq!(live_parts(&[half, half, 1, half]), [0..2, 2..4]);
+    }
+
+    /// `state` and `step` call their atoms in parts, in order, each part with the statements
+    /// its atoms read, its atoms' error codes and `init` and `real` guards as one function had
+    #[test]
+    fn live_atoms_come_in_parts() {
+        let pad = |v: usize| format!("let v{v}: u64 = s[0] ^ {};", "1 ^ ".repeat(LIVE_PART_BYTES));
+        let l = crate::liveness::LiveCode {
+            state_stmts: vec![
+                "let v1: bool = s[0] == 1;".into(),
+                pad(2),
+                "let v3: bool = v2 == 0;".into(),
+                "let v4: bool = s[1] == 0;".into(),
+            ],
+            state: vec![
+                ("v1".into(), vec![]),
+                ("v3".into(), vec!["(v1)".into()]),
+                ("v4".into(), vec![]),
+            ],
+            step: vec![
+                (
+                    vec!["let v5: bool = t[0] == 1;".into()],
+                    "v5".into(),
+                    vec![],
+                ),
+                (
+                    vec![pad(6), "let v7: bool = v6 == s[0];".into()],
+                    "v7".into(),
+                    vec![("(v7)".into(), Kind::Error)],
+                ),
+            ],
+            init_only: vec![false, false, true],
+            real_only: vec![false, true],
+            actions: vec![("P".into(), 1)],
+            ..Default::default()
+        };
+        let mut o = String::new();
+        live(&mut o, &l);
+        // a part per atom here: the middle atoms are larger than a part, and the others fit
+        // beside nothing but them
+        let state = body(&o, "state");
+        let calls: Vec<&str> = state
+            .lines()
+            .filter(|l| l.contains("= live_state_"))
+            .collect();
+        assert_eq!(calls.len(), 3, "{state}");
+        assert!(calls[0].contains("live_state_0(s, init, out)"), "{state}");
+        assert!(
+            state.contains("if e2 != 0 {\n            return e2;"),
+            "{state}"
+        );
+        let p0 = body(&o, "live_state_0");
+        assert!(p0.contains("let v1:") && !p0.contains("let v2:"), "{p0}");
+        // part 1 reads v1 for its check again
+        let p1 = body(&o, "live_state_1");
+        assert!(p1.contains("let v1:") && p1.contains("let v2:"), "{p1}");
+        assert!(p1.contains("if !((v1)) {\n            return 2;"), "{p1}");
+        assert!(p1.contains("out[0] |= 1 << 1;"), "{p1}");
+        let p2 = body(&o, "live_state_2");
+        assert!(
+            p2.contains("if init && v4 {") && !p2.contains("let v1:"),
+            "{p2}"
+        );
+        // the [][A]_v conjunct's atom comes first, behind `real`
+        let s0 = body(&o, "live_step_0");
+        assert!(s0.contains("if real {") && s0.contains("return 2;"), "{s0}");
+        let s1 = body(&o, "live_step_1");
+        assert!(
+            s1.contains("let v5:") && s1.contains("out[0] |= 1 << 0;"),
+            "{s1}"
+        );
+        assert!(body(&o, "step").contains("live_step_1(s, t, real, out)"));
+        assert!(!o.contains("fn live_state_3") && !o.contains("fn live_step_2"));
+    }
+}

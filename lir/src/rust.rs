@@ -113,10 +113,10 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
     };
     // the atoms only the liveness pass reads: outside the subset, they are left out with the
     // reason, so the safety search still lowers
-    let live = match m.live.as_ref() {
+    let live = match m.live.take() {
         None => Liveness::Off,
-        Some(Err(why)) => Liveness::Unsupported(why.clone()),
-        Some(Ok(code)) => match code.lower(&m) {
+        Some(Err(why)) => Liveness::Unsupported(why),
+        Some(Ok(code)) => match code.lower(&mut m) {
             Ok(live) => Liveness::Lowered(live),
             Err(why) => Liveness::Unsupported(format!("live::{why}")),
         },
@@ -311,9 +311,23 @@ struct LiveCode {
     state_atoms: u64,
     step_atoms: u64,
     /// `state` and `step`, renamed `live_state` and `live_step`, with `out` given its length,
-    /// and `step_fault`, renamed `live_step_fault`, where the model has it
+    /// the parts of their atoms they call, `live_state_<p>` and `live_step_<p>`, with their
+    /// caller's `out`, and `step_fault`, renamed `live_step_fault`, where the model has it
     fns: Vec<(ItemFn, Sig)>,
     tables: BTreeMap<String, Table>,
+}
+
+/// Whether `name` is a part of the live module's atoms, `live_state_<p>` (`Some(true)`) or
+/// `live_step_<p>` (`Some(false)`), which `state` or `step` calls
+fn live_part(name: &str) -> Option<bool> {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if name.strip_prefix("live_state_").is_some_and(digits) {
+        Some(true)
+    } else if name.strip_prefix("live_step_").is_some_and(digits) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 impl LiveCode {
@@ -352,17 +366,12 @@ impl LiveCode {
         }
         let mut fns = Vec::new();
         let words = |n: u64| n.div_ceil(64).max(1);
-        for (name, words) in [("state", words(state_atoms)), ("step", words(step_atoms))] {
-            let f = items
-                .iter()
-                .find_map(|it| match it {
-                    Item::Fn(f) if f.sig.ident == name => Some(f),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("the live module has no fn {name}"))?;
-            let mut f = (*f).clone();
-            f.sig.ident = syn::Ident::new(&format!("live_{name}"), f.sig.ident.span());
-            // `out: &mut [u64]` holds the atom bits, one fixed-length array in the IR
+        let (state_words, step_words) = (words(state_atoms), words(step_atoms));
+        // `out: &mut [u64]` holds the atom bits, one fixed-length array in the IR
+        let with_out = |f: &ItemFn, ident: String, words: u64| -> R<(ItemFn, Sig)> {
+            let mut f = f.clone();
+            let name = f.sig.ident.to_string();
+            f.sig.ident = syn::Ident::new(&ident, f.sig.ident.span());
             let out = f
                 .sig
                 .inputs
@@ -377,7 +386,26 @@ impl LiveCode {
             *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {words}]"))
                 .map_err(|e| e.to_string())?;
             let sig = m.sig(&f)?;
-            fns.push((f, sig));
+            Ok((f, sig))
+        };
+        for (name, words) in [("state", state_words), ("step", step_words)] {
+            let f = items
+                .iter()
+                .find_map(|it| match it {
+                    Item::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("the live module has no fn {name}"))?;
+            fns.push(with_out(f, format!("live_{name}"), words)?);
+        }
+        // the parts keep their names, already apart from the model's functions
+        for it in items {
+            if let Item::Fn(f) = it
+                && let Some(state) = live_part(&f.sig.ident.to_string())
+            {
+                let words = if state { state_words } else { step_words };
+                fns.push(with_out(f, f.sig.ident.to_string(), words)?);
+            }
         }
         // the [][A]_v conjuncts' checks told apart, which a model generated before it lacks
         if let Some(f) = items.iter().find_map(|it| match it {
@@ -397,15 +425,33 @@ impl LiveCode {
         })
     }
 
-    fn lower(&self, m: &ModuleCx) -> R<Live> {
+    fn lower(&self, m: &mut ModuleCx) -> R<Live> {
+        // `state` and `step` call their parts by name, as the model's functions are called,
+        // for the atoms' lowering alone
+        let parts: Vec<(String, &Sig)> = self
+            .fns
+            .iter()
+            .map(|(f, sig)| (f.sig.ident.to_string(), sig))
+            .filter(|(n, _)| live_part(n).is_some())
+            .collect();
+        for (name, sig) in &parts {
+            if m.fns.contains_key(name) {
+                return Err(format!("{name} shares the name of a model function"));
+            }
+            m.fns.insert(name.clone(), (*sig).clone());
+        }
+        let funcs = self
+            .fns
+            .iter()
+            .map(|(f, sig)| FnCx::lower(m, f, sig))
+            .collect::<R<_>>();
+        for (name, _) in &parts {
+            m.fns.remove(name);
+        }
         Ok(Live {
             state_atoms: self.state_atoms,
             step_atoms: self.step_atoms,
-            funcs: self
-                .fns
-                .iter()
-                .map(|(f, sig)| FnCx::lower(m, f, sig))
-                .collect::<R<_>>()?,
+            funcs: funcs?,
             tables: self.tables.clone(),
         })
     }
