@@ -550,13 +550,18 @@ fn action<'a>(
         }
     }
     let base_after = base.clone();
-    for mut b in g.enumerate(at.ast, &at.env, base)? {
+    // a search over a set of interned values assigns inside its loop, so ENABLED compares v
+    // there, on each witness, and returns a `moved` branch
+    let outer = g.live_unch.replace((!step).then(|| (unch, at.env.clone())));
+    let brs = g.enumerate(at.ast, &at.env, base);
+    *g.live_unch.borrow_mut() = outer;
+    for mut b in brs? {
         if b.ghost || b.over.is_some() {
             return Err("\\cdot in a liveness action".into());
         }
         let mut error_only = b.dead || b.failed.is_some();
         let mut changed = None;
-        if !error_only && !step {
+        if !error_only && !step && !b.moved {
             let (n, ne) = (b.checks.len(), b.err_at.len());
             match g.ev(&mut b, &at.env, unch) {
                 Ok(same) => changed = Some(g.not(&mut b, same)?),
