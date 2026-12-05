@@ -380,6 +380,13 @@ fn ready(model_rs: &Path, description: &Path, code: Option<&CodeCache>) -> Resul
     }
     let (module, artifact) =
         build(&src, lir.as_deref(), &desc).wrap_err("compile the model with Cranelift")?;
+    // everything the compile built but the module and the code is dropped, but glibc keeps the
+    // heap it grew to, which for a large model is tens of GB the search would run beside
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free memory to the system
+    unsafe {
+        libc::malloc_trim(0);
+    }
     if let (Some(code), Some(key)) = (code, &key) {
         // only spares the next check this compile, so failing to file it fails nothing
         let _ = code.put(key, &artifact);
