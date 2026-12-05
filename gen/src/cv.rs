@@ -812,7 +812,6 @@ impl fmt::Display for CV {
 }
 
 /// A finite universe of constants with an index, for enums and bitsets
-#[derive(Debug)]
 pub struct Univ {
     /// The members in value order, so that ranging over a bitset's members, and `CHOOSE`
     /// taking the first that fits, follow TLC's order
@@ -821,6 +820,22 @@ pub struct Univ {
     /// For a universe inferred from Init rather than declared by TypeOK, the name that
     /// a request to widen it is filed under (see `stage::WIDEN`)
     pub tag: Option<String>,
+    /// The class of TLC value all members share, as `stage::sparse` numbers its classes,
+    /// worked out once: comparing a value with an enum's members asks it for every member a
+    /// sparse set operation lists, and a universe may hold half a million records
+    pub class: std::cell::OnceCell<Option<u8>>,
+}
+
+/// As derived, without `class`: types print as keys (such as the helpers one member type
+/// shares), so a universe prints the same whether or not its class was asked for yet
+impl std::fmt::Debug for Univ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Univ")
+            .field("list", &self.list)
+            .field("idx", &self.idx)
+            .field("tag", &self.tag)
+            .finish()
+    }
 }
 
 impl Univ {
@@ -837,6 +852,7 @@ impl Univ {
             list,
             idx,
             tag: None,
+            class: std::cell::OnceCell::new(),
         }
     }
 
