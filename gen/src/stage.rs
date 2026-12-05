@@ -977,12 +977,14 @@ thread_local! {
     pub static CONSTS: RefCell<Option<HashMap<String, CV>>> = const { RefCell::new(None) };
 }
 
-/// Holds `CONSTS` for the rounds of one generation, dropping it when they end however they do
+/// Holds `CONSTS`, and the wide universes `ty` shares, for the rounds of one generation,
+/// dropping them when the rounds end however they do
 pub struct ConstScope;
 
 impl ConstScope {
     pub fn new() -> Self {
         CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
+        crate::ty::wide_scope(true);
         ConstScope
     }
 }
@@ -990,6 +992,7 @@ impl ConstScope {
 impl Drop for ConstScope {
     fn drop(&mut self) {
         CONSTS.with(|c| *c.borrow_mut() = None);
+        crate::ty::wide_scope(false);
     }
 }
 
