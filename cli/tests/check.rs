@@ -5945,6 +5945,15 @@ fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
         "InternLivePost",
         "InternLiveDeadlock",
         "InternLivePruned",
+        "InternEnabledSome",
+        "InternEnabledNone",
+        "InternEnabledOr",
+        "InternEnabledStay",
+        "InternEnabledStrong",
+        "InternEnabledWeak",
+        "InternEnabledMerge",
+        "InternEnabledMergeSF",
+        "InternEnabledBad",
     ];
     for name in models {
         let (spec, cfg, result, want) = regress_verdict(name);

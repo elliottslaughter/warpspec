@@ -1382,7 +1382,7 @@ enum Startup {
     Unknown,
 }
 
-fn startup_value(g: &Gen, body: &Ast) -> Startup {
+fn startup_value<'a>(g: &Gen<'a>, body: &'a Ast) -> Startup {
     let mut cx = Cx::default();
     match g.ev(&mut cx, &None, body) {
         Err(m) if m.starts_with(EVAL_ERROR) => Startup::Error(format!(": {m}")),
@@ -1461,7 +1461,9 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
     // and write comes first; one it cannot compute is computed at its use instead
     g.builtins.set_startup(true);
     for n in &g.startup {
-        let _ = g.ev(&mut Cx::default(), &None, &Ast::Ident(n.clone()));
+        // a formula `g` stages lives as long as `g` (`Gen::live_unch`)
+        let id = Box::leak(Box::new(Ast::Ident(n.clone())));
+        let _ = g.ev(&mut Cx::default(), &None, id);
     }
     g.builtins.set_startup(false);
     for m in modules {
@@ -2584,6 +2586,7 @@ fn new_gen<'a>(
         dead_actions: Default::default(),
         quiet_sets: Default::default(),
         cont: Default::default(),
+        live_unch: Default::default(),
         cdot,
         bits: Default::default(),
         rt: Default::default(),
@@ -3202,7 +3205,7 @@ fn compile_staged(
         if !ok {
             // whether the check fails on the state: Some(true) where evaluating it raises
             // TLC's error, which a value that is no Boolean is too
-            let mut fails = |what: &str, env: &Env, p: &Ast| -> Result<Option<bool>> {
+            let mut fails = |what: &str, env, p| -> Result<Option<bool>> {
                 let mut cx = Cx {
                     init: true,
                     when: rt::When::InitState,

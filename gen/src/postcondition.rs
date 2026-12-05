@@ -147,7 +147,10 @@ fn eval_one(g: &stage::Gen, name: &str) -> Outcome {
     let mut cx = Cx::default();
     g.builtins.take_failed();
     g.builtins.enter(FrameKind::Postcondition, &frame);
-    let v = g.ev(&mut cx, &None, &Ast::Ident(name.to_string()));
+    // a formula `g` stages lives as long as `g` (`Gen::live_unch`), and the generator runs
+    // once, so leaking it is free
+    let id = Box::leak(Box::new(Ast::Ident(name.to_string())));
+    let v = g.ev(&mut cx, &None, id);
     if let Err(m) = g.builtins.leave(true, &frame) {
         return Outcome::Refused(m);
     }
