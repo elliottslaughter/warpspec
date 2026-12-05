@@ -6697,6 +6697,80 @@ fn interned_loops_follow_tlc() {
     }
 }
 
+/// An action's `\E` over a set of interned values that assigns inside walks the members as a
+/// loop level of one slot, beside a second bound or inside another `\E`, with the members'
+/// parts indexing packed functions, through a nested EXCEPT path too, and deciding IFs and
+/// CASEs; an error in the body stops the run at the state and action where TLC stops,
+/// whether a member raises it or every member does. Each verdict and count is TLC's
+/// (specs/regress/manifest.json), on one worker and on four
+#[test]
+fn interned_action_exists_follows_tlc() {
+    for (cfg, action) in [
+        ("InternActionExists", None),
+        ("InternActionNest", None),
+        ("InternActionRecords", None),
+        ("InternActionError", Some("Past")),
+        ("InternActionErrorNone", Some("None")),
+    ] {
+        let (spec, cfg_path, result, want) = regress_verdict(cfg);
+        for threads in ["1", "4"] {
+            let out = run_without_toolchain(&[
+                "check",
+                &spec,
+                &cfg_path,
+                "--cpu",
+                "--threads",
+                threads,
+                "--json",
+            ]);
+            let v = json(&out);
+            let tag = format!("{cfg} {threads}");
+            assert_eq!(v["cpu_backend"], "jit", "{tag}: {v}");
+            // the loop runs over the arena's members, so the set must be interned; SYMMETRY
+            // keeps InternActionRecords's records packed as a sparse set, which permutes them
+            if cfg != "InternActionRecords" {
+                assert!(
+                    v["notes"].to_string().contains("msgs: held as handles"),
+                    "{tag}: {v}"
+                );
+            }
+            let Some(action) = action else {
+                assert_tlc_verdict(&tag, &out, &v, &result, want);
+                continue;
+            };
+            assert_eq!(result, "evaluation error", "{tag}");
+            // TLC's exit for an error computing a successor, after Init and one Grow
+            assert_eq!(out.status.code(), Some(75), "{tag}: {v}");
+            assert_eq!(v["error"]["kind"], "next_evaluation", "{tag}: {v}");
+            assert_eq!(v["error"]["action"], action, "{tag}: {v}");
+            let steps: Vec<&str> = v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["action"].as_str().expect("an action"))
+                .collect();
+            assert_eq!(steps, ["Initial predicate", "Grow"], "{tag}: {v}");
+        }
+    }
+    // a body that forks at a member would walk the members out of TLC's order, one arm's loop
+    // before the other's, and a set only the arena lists cannot unroll: it is refused, where
+    // TLC finds 49 distinct states of 80 generated
+    let out = run_without_toolchain(&[
+        "check",
+        "cli/tests/specs/InternActionFork.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("forks inside")),
+        "{v}"
+    );
+}
+
 /// `warpspec check` where `cargo` and `rustc` name nothing, so a check that reached for either
 /// fails rather than finding the toolchain on PATH
 fn run_without_toolchain(args: &[&str]) -> Output {
@@ -6774,6 +6848,9 @@ fn assert_tlc_verdict(
 #[test]
 fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
     let models = [
+        "InternActionExists",
+        "InternActionNest",
+        "InternActionRecords",
         "InternChooseStrings",
         "InternDomainKinds",
         "InternFunDomain",

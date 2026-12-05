@@ -5803,6 +5803,7 @@ impl<'a> Gen<'a> {
     /// IF c THEN a ELSE b, with c a runtime boolean
     pub fn select(&self, cx: &mut Cx, c: &V, a: V, b: V) -> R<V> {
         use V::*;
+        let c = &self.unh_bool(cx, c.clone());
         let cs = match c {
             C(CV::Bool(true)) => return Ok(a),
             C(CV::Bool(false)) => return Ok(b),
@@ -12017,7 +12018,9 @@ impl<'a> Gen<'a> {
         arm: &dyn Fn(&mut Cx, &'a Ast) -> R<V>,
     ) -> R<V> {
         use V::*;
+        // a condition read from the arena is TLC's error where it is no Boolean
         let cv = self.ev(cx, env, c)?;
+        let cv = self.unh_bool(cx, cv);
         Ok(match cv {
             C(CV::Bool(true)) => arm(cx, a)?,
             C(CV::Bool(false)) => arm(cx, b)?,
@@ -12075,6 +12078,7 @@ impl<'a> Gen<'a> {
                 none_before = C(CV::Bool(false));
                 break;
             };
+            let cv = self.unh_bool_reached(cx, &none_before, cv)?;
             let here = self.and(cx, none_before.clone(), cv.clone())?;
             taken.push((cv.clone(), here));
             let ncv = self.not(cx, cv)?;
@@ -12976,6 +12980,7 @@ impl<'a> Gen<'a> {
             }
             Ast::If(c, a, b) => {
                 let cv = self.ev(cx, env, c)?;
+                let cv = self.unh_bool(cx, cv);
                 match cv {
                     C(CV::Bool(true)) => self.mult(cx, env, a)?,
                     C(CV::Bool(false)) => self.mult(cx, env, b)?,
@@ -12993,6 +12998,7 @@ impl<'a> Gen<'a> {
                 let mut taken = Vec::new();
                 for (c, _) in arms {
                     let cv = self.ev_after(cx, env, &none_before, true, c)?;
+                    let cv = self.unh_bool_reached(cx, &none_before, cv)?;
                     let here = self.and(cx, none_before.clone(), cv.clone())?;
                     taken.push((cv.clone(), here));
                     let ncv = self.not(cx, cv)?;
@@ -14440,13 +14446,15 @@ impl<'a> Gen<'a> {
                 }
                 self.domain_x(cx, sx)
             }
-            // the arena lists it only at run time, where a quantifier loops over it; an
-            // action that assigns inside would fork per member, which no loop holds
-            V::H(_) => Err(
-                "an action quantifies over a set of interned values and assigns inside: \
-                 one runtime loop cannot fork into a successor per member"
-                    .into(),
-            ),
+            // the arena lists it only at run time, where a quantifier loops over it, and an
+            // action's \E that assigns inside walks it as a loop level of its slot
+            // (`act::family`); elsewhere a fork per member has no slot to run in
+            V::H(_) => Err(format!(
+                "an action quantifies over a set of interned values and assigns inside where \
+                 no loop level of its slot can walk the members: in Init or \\cdot, over a \
+                 tuple or a bound of several names, after a bound over another set, past the \
+                 {FAMILY_LEVELS} levels of an action, or in an \\A"
+            )),
             V::Sparse(..) => {
                 Err("cannot list the members of a sparse set as constants here".into())
             }
@@ -16614,6 +16622,24 @@ impl<'a> Gen<'a> {
         if let Some(t) = top(key) {
             if stops(t) {
                 self.check(cx, "false".into(), kind);
+            }
+            return Ok(());
+        }
+        // a key read from the arena is of a kind known only at run time: where every kind
+        // but an integer stops TLC, as a function built on an interval does, the arena tells
+        // whether it holds one
+        if let V::H(h) = key {
+            let kinds = [
+                Top::Int,
+                Top::Bool,
+                Top::Str,
+                Top::Model(None),
+                Top::Fcn,
+                Top::Set,
+            ];
+            if kinds.iter().all(|&t| stops(t) == (t != Top::Int)) {
+                let t = self.h_try(cx, "i64", "get_int", h);
+                self.check(cx, format!("{t}.1"), kind);
             }
             return Ok(());
         }

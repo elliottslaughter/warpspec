@@ -39,6 +39,7 @@
 
 ### Language and TLC parity
 
+- An action's `\E m \in msgs` over a set of interned values whose body assigns, the message-passing idiom `\E m \in msgs : ... /\ msgs' = msgs \ {m}`, is a loop over the members, where generation stopped with "an action quantifies over a set of interned values and assigns inside".
 - `POSTCONDITION` is evaluated once the check is done, as in TLC, and TLCExt's `CounterExample`, `ToTrace` and `Trace` work.
 - Recursive operators and functions that recurse on a state's values run as loops instead of being unrolled, so `MCbtree` and `TLCSailfish1` now generate.
 - Subexpression selectors (`Q!(2)`, `Q!@`, labels, `!<<`, `!:`) evaluate as in TLC. Operator symbols a spec defines, binds or substitutes with `WITH` are the ones called, and named instances of standard modules (`Q == INSTANCE Sequences`) work.
