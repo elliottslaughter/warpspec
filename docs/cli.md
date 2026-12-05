@@ -9,6 +9,7 @@
 - [`warpspec pcal` and `warpspec conform`](#warpspec-pcal-and-warpspec-conform)
 - [`warpspec doctor`](#warpspec-doctor)
 - [`warpspec cache`](#warpspec-cache)
+- [`warpspec upgrade`](#warpspec-upgrade)
 - [Exit codes](#exit-codes)
 
 ## `warpspec check`
@@ -125,7 +126,7 @@ It skips JVM options such as `-XX:+UseParallelGC`, and looks up specs and module
 
 `warpspec doctor` (or `warpspec doctor --json`) reports what this machine has: warpspec and `tla-gpu-gen` with their versions and paths, CPU cores and whether Cranelift compiles for them, the GPU (Metal on macOS; the NVIDIA driver and NVRTC elsewhere), `cargo` and `rustc` if installed, and the cache directory. It prints a hint for each problem it finds.
 
-It exits 0 when CPU checks can run, which needs no GPU and no Rust toolchain, and exits 1 only when `tla-gpu-gen` is missing or broken or the cache directory is not writable.
+It exits 0 when CPU checks can run, which needs no GPU and no Rust toolchain, and exits 1 only when `tla-gpu-gen` is missing or broken, the cache directory is not writable, or this `warpspec` was built from a packaged crate without the runtime sources a check writes into the cache (`runtime.embedded` is `false` in `--json`, with a hint to install a release binary), which `check` refuses too.
 
 ## `warpspec cache`
 
@@ -140,6 +141,32 @@ A CPU check keeps the code Cranelift compiled for each model in `code/`, so chec
 ### Locking
 
 Every `warpspec` process that uses the cache, such as a running check or `install-nvrtc`, holds a shared lock on `cache.lock` in it. `clean` and `prune` need that lock to themselves, so while anything else holds it they delete nothing and exit 1 with a message saying the cache is in use. `clean` also skips `nvrtc/` while an NVRTC install holds `nvrtc/install.lock`, and exits 1 after cleaning the other areas.
+
+## `warpspec upgrade`
+
+```bash
+warpspec upgrade            # install the latest release over this one
+warpspec upgrade --check    # only report whether a newer release exists
+warpspec upgrade --version v0.3.0
+```
+
+`warpspec upgrade` downloads this platform's archive from the GitHub release and checks its SHA-256 against the release's `SHA256SUMS.txt`. Only a release that has no `SHA256SUMS.txt` (the server answers 404), as releases before 0.3 have none, is checked against the archive's own `.sha256` instead; any other failure to fetch `SHA256SUMS.txt` stops the upgrade. It then runs the new `warpspec --version` and `tla-gpu-gen --version`, and only replaces the installed binaries if both report the release's version. A `tla-gpu-gen` from before 0.3 has no `--version`, so for those releases its `--help` must print its usage instead. A checksum mismatch, an archive the checksums do not list, or a `tla-gpu-gen` that fails to run or is not a regular file stops it before anything is replaced. A tag must be `vMAJOR.MINOR.PATCH` with an optional `-PRERELEASE`, and `--check --version TAG` fails unless that release is published. When a newer release is available, `--check` prints the command that installs it, with `--version TAG` when the check named one.
+
+Both new binaries are written beside the old ones before either is replaced. If `warpspec` cannot be replaced, the old `tla-gpu-gen` is put back. Upgrades of one install directory take turns through a lock file there, `.warpspec-upgrade.lock`. A running `warpspec check` holds the same lock shared for as long as it runs the `tla-gpu-gen` in that directory, so an upgrade prints that it is waiting and replaces the pair only once those checks finish; a check never evaluates its trace, ALIAS, POSTCONDITIONs or `--tlc-ints` errors with a generator other than the one that generated its model. A check also records the generator file it started with, and if that file is replaced anyway (through `WARPSPEC_GEN`, a copy, or a directory without the lock) it stops with an error instead of reporting a result. An upgrade killed between its two renames can still leave `tla-gpu-gen` from the new release beside the old `warpspec`; running the same command again installs both. After an interrupted `warpspec upgrade --version TAG`, repeat it with the same `--version TAG`: a bare `warpspec upgrade` does nothing when the installed `warpspec` is already at or past the latest release.
+
+Each upgrade stages its files in a directory of its own in the install directory, `.warpspec-staging-PID-TIME-N`, which it creates exclusively, only the user can enter, and marks with a `warpspec-staging` file. The new binaries are written there as `warpspec.new` and `tla-gpu-gen.new`, and the old ones are kept there as `warpspec.previous` and `tla-gpu-gen.previous` until the swap commits. An upgrade removes only those names inside marked staging directories, and a directory only once nothing else is left in it, so files of the user's own, such as `warpspec.old` or anything else beside the binaries, are never touched. What an interrupted upgrade left in its staging directory stays until a later upgrade has installed a working pair. On Windows, because a running executable cannot be renamed over in place, `warpspec.exe` is moved to `warpspec.exe.previous` in the staging directory before the staged binary is renamed into place, and stays there while it runs. If an upgrade is killed between those two renames and leaves `warpspec.exe` absent, restore the backup in the install directory (for example `Move-Item -Force .warpspec-staging-*\warpspec.exe.previous warpspec.exe` in PowerShell) and repeat the upgrade command, or reinstall with `install.ps1`. If replacing `warpspec.exe` fails and restoring the backup also fails, the error reports both failures and the exact backup path.
+
+It asks before replacing anything when run at a terminal; `--yes` (`-y`) skips the question. Without `--version` it does nothing when the installed version is already the latest release, and it checks again once it holds the install's lock, so a newer release another upgrade installed meanwhile stays. `--version TAG` installs that release even if it is older. The release files are downloaded and unpacked in a new directory only the user can enter, and the new binaries are written in the upgrade's own staging directory beside the old ones, never through a file or link already there.
+
+An install a package manager owns is left to it, and `upgrade` prints the command that upgrades that install where it is: `brew upgrade warpspec` for Homebrew; `npm install -g --prefix PREFIX warpspec@latest` for a global npm install (`PREFIX/bin/warpspec` links into the package under `PREFIX/lib/node_modules`; a project in a directory named `lib` is a project), `npm --prefix PROJECT install warpspec@latest` for a project's own (with `--no-save --package-lock=false` when the project has no `package.json`, or `--workspace=MEMBER` when hoisted under an npm workspace root, with brace patterns such as `packages/{a,b}` expanded and `*`, `?`, `**` and bracket classes such as `packages/[ab]` matched as npm matches them; when the root and members, or several members, declare `warpspec`, it names them all, and a workspace pattern it cannot read, such as an extglob, makes it say it cannot tell which members declare it instead of naming one), and `npx warpspec@latest` for npx's cache; and `cargo install --locked --force --root ROOT ...` for cargo. With `--version TAG` the command names that release (`warpspec@VERSION` for npm, `--tag TAG` for cargo). A binary in the Nix store (`/nix/store`, or `$NIX_STORE_DIR`) is upgraded through the Nix profile or configuration that installed it. Cargo installs are found in `~/.cargo/bin` (or `$CARGO_HOME/bin`), `$CARGO_INSTALL_ROOT/bin`, the `install.root` in cargo's `config.toml`, and any `bin` directory whose parent's install records (`.crates.toml` or `.crates2.json`) list a `warpspec` binary, as `cargo install --root` writes them. The printed root is the one cargo was given, even when its `bin` is a link. When two roots link `bin` to one directory, the root whose records list the install it was started through wins over a configured one. `--force` replaces a cargo install anyway; Homebrew, Nix and npm installs are never replaced.
+
+A release whose archive has no `tla-gpu-gen` is installed only if its `warpspec` reports that it has the generator built in; otherwise nothing is replaced. Such an upgrade leaves the old `tla-gpu-gen` beside `warpspec`. `--remove-legacy-gen` removes it, and at a terminal `upgrade` asks; `--yes` never removes it. `tla-gpu-gen` is removed only when the `warpspec` installed beside it reports a built-in generator, so on an install already at the latest release, `warpspec upgrade --remove-legacy-gen` keeps the generator that installed `warpspec` still runs and exits 1.
+
+`WARPSPEC_UPGRADE_API` and `WARPSPEC_UPGRADE_DOWNLOAD` point the release lookup (`{api}/releases/latest` and `{api}/releases/tags/{tag}`) and the downloads (`{download}/{tag}/{asset}`) at a mirror.
+
+### Homebrew
+
+`packaging/homebrew/warpspec.rb.in` is the formula template for the `praveenperera/tap` tap, and `packaging/homebrew/render.sh vX.Y.Z SHA256SUMS.txt` fills in a release's version and checksums. The tap is not published yet; it will be published with a release. A Homebrew install is upgraded with `brew upgrade warpspec`, never by `warpspec upgrade`.
 
 ## Exit codes
 

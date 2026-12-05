@@ -47,7 +47,7 @@ env:
   RUST_BACKTRACE: "1"
   # warpspec's integration suites that read only cli/tests/specs and specs/, not the corpus;
   # tlc.rs skips its TLC comparisons without tla2tools.jar
-  CLI_TESTS: --test alias --test conform --test dfid --test metamorphic --test progress --test schema --test seq_errors --test tlc
+  CLI_TESTS: --test alias --test conform --test dfid --test metamorphic --test progress --test schema --test seq_errors --test tlc --test upgrade
 
 jobs:
   lint:

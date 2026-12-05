@@ -21,6 +21,7 @@
 - `warpspec pcal` translates PlusCal as pcal.trans 1.12 does, byte for byte, with no Java. See [docs/pcal.md](docs/pcal.md).
 - `warpspec sany` checks specs as SANY does, and `warpspec java` stands in for `java` when scripts run `tlc2.TLC`, `tla2sany.SANY` or `pcal.trans`.
 - `warpspec doctor` reports whether this machine can check specs, and `warpspec cache status|clean|prune` manages the cache.
+- `warpspec upgrade` installs the latest release (or `--version TAG`) after checking its SHA-256, and `--check` only reports whether one is newer. Releases include a `SHA256SUMS.txt`. See [docs/cli.md](docs/cli.md#warpspec-upgrade).
 - `warpspec check` shows a long search's progress on stderr (`--quiet` turns it off), and `warpspec tlc` prints TLC's progress reports. `--json` reports carry a `schema_version`, with a JSON Schema in [docs/schema/check-v1.json](docs/schema/check-v1.json).
 - `--tlc-ints` uses TLC's 32-bit integers and reports overflow as TLC does; `warpspec tlc` always uses it.
 - `--unsafe-symmetry-liveness` checks liveness over the symmetry-reduced graph, as TLC does. `warpspec tlc` does this by default, and `--sound-symmetry-liveness` checks every state.

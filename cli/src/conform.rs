@@ -263,7 +263,12 @@ fn run_into(opts: &ConformOptions, draft: &mut Draft) -> Result<Box<Run>, Stop> 
     let mut after = None;
     // the prepared check owns the scratch space a `--no-cache` model lives in, so it stays
     // until the runner is done
-    let ready: Box<Ready> = match check::prepare(&check, draft, &mut after)? {
+    let ready: Box<Ready> = match check::prepare(
+        &check,
+        &mut crate::generator::CheckGenerator::default(),
+        draft,
+        &mut after,
+    )? {
         Prep::Ready(r) => r,
         // a false ASSUME, or anything else the spec stops on before a runner runs
         Prep::Done(v) => {

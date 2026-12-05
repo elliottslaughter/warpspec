@@ -17,7 +17,7 @@
 
 use serde_json::{Value, json};
 
-use crate::generator::{After, AfterCheck};
+use crate::generator::{After, AfterCheck, EvalFailure};
 use crate::outcome::{Stats, Stop, StopKind, Verdict};
 use crate::report::{Draft, Mode};
 
@@ -139,8 +139,14 @@ pub fn configured(path: &std::path::Path) -> Vec<String> {
 }
 
 /// Evaluates the POSTCONDITIONs over the finished check, when TLC would, putting what they
-/// came to into `draft` and, when the check found nothing else, `verdict`
-pub fn apply(check: &AfterCheck, run: &RunSettings, draft: &mut Draft, verdict: &mut Verdict) {
+/// came to into `draft` and, when the check found nothing else, `verdict`; stops when the
+/// check's generator can no longer evaluate them
+pub fn apply(
+    check: &AfterCheck,
+    run: &RunSettings,
+    draft: &mut Draft,
+    verdict: &mut Verdict,
+) -> Result<(), Stop> {
     let simulate = draft.mode == Mode::Simulate;
     let evaluated = match &*verdict {
         Verdict::Passed(_)
@@ -160,11 +166,12 @@ pub fn apply(check: &AfterCheck, run: &RunSettings, draft: &mut Draft, verdict: 
         | Verdict::PostconditionFailed { .. } => false,
     };
     if !evaluated {
-        return;
+        return Ok(());
     }
     let report = match evaluate(check, &request(run, draft, verdict)) {
         Ok(r) => r,
-        Err(e) => PostconditionReport {
+        Err(EvalFailure::Generator(stop)) => return Err(stop),
+        Err(EvalFailure::Failed(e)) => PostconditionReport {
             error: Some(e),
             ..PostconditionReport::default()
         },
@@ -184,6 +191,7 @@ pub fn apply(check: &AfterCheck, run: &RunSettings, draft: &mut Draft, verdict: 
         }
     }
     draft.postcondition = Some(report);
+    Ok(())
 }
 
 /// What the generator reads: `{"mode", "config", "counters", "stats", "missing",
@@ -326,7 +334,7 @@ fn counter_example(draft: &Draft, verdict: &Verdict) -> Value {
 }
 
 /// The generator's verdict on each POSTCONDITION
-fn evaluate(check: &AfterCheck, req: &Value) -> Result<PostconditionReport, String> {
+fn evaluate(check: &AfterCheck, req: &Value) -> Result<PostconditionReport, EvalFailure> {
     let scratch = check
         .cache
         .scratch("postcondition")
@@ -340,7 +348,7 @@ fn evaluate(check: &AfterCheck, req: &Value) -> Result<PostconditionReport, Stri
         .map_err(|e| format!("POSTCONDITION: read {}: {e}", out.display()))?;
     let v: Value = serde_json::from_str(&text)
         .map_err(|e| format!("POSTCONDITION: the generator's output: {e}"))?;
-    parse(&v)
+    Ok(parse(&v)?)
 }
 
 /// The generator's `{"results": [{name, location, outcome, message}], "printed": [line]}`

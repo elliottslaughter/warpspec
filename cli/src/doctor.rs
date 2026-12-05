@@ -1,6 +1,7 @@
 //! `warpspec doctor`: whether this machine can check specs, and what to fix when it cannot.
-//! A check needs `tla-gpu-gen` and a writable cache, so only those fail the doctor; the GPU,
-//! Cranelift and a Rust toolchain each only widen what a check can do
+//! A check needs `tla-gpu-gen`, the runtime sources embedded in this build and a writable
+//! cache, so only those fail the doctor; the GPU, Cranelift and a Rust toolchain each only
+//! widen what a check can do
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +17,7 @@ pub struct Report {
     pub ok: bool,
     pub warpspec: Warpspec,
     pub generator: Generator,
+    pub runtime: Runtime,
     pub cpu: Cpu,
     pub gpu: Gpu,
     pub rust: Rust,
@@ -36,6 +38,13 @@ pub struct Generator {
     pub path: Option<String>,
     /// What `tla-gpu-gen --version` reports; None for a generator too old to say
     pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+/// The runtime sources a check writes into the cache, which a build from a packaged crate lacks
+#[derive(Debug, Serialize)]
+pub struct Runtime {
+    pub embedded: bool,
     pub error: Option<String>,
 }
 
@@ -111,12 +120,18 @@ const RUST_NOTE: &str =
 
 /// Looks over this machine, with the cache at `cache_dir` or where checks put it
 pub fn run(cache_dir: Option<&Path>) -> Report {
+    run_with(cache_dir, crate::runtime::embedded())
+}
+
+/// [`run`], with `embedded` as whether this build has its runtime sources
+fn run_with(cache_dir: Option<&Path>, embedded: Result<(), &'static str>) -> Report {
     let mut hints = Vec::new();
     let warpspec = Warpspec {
         version: env!("CARGO_PKG_VERSION"),
         path: std::env::current_exe().ok().map(|p| shown(&p)),
     };
     let generator = generator(&mut hints);
+    let runtime = runtime(embedded, &mut hints);
     let cpu = cpu(&mut hints);
     let (cache, root) = cache(cache_dir, &mut hints);
     let gpu = gpu(root.as_deref(), &mut hints);
@@ -126,14 +141,34 @@ pub fn run(cache_dir: Option<&Path>) -> Report {
         note: RUST_NOTE,
     };
     Report {
-        ok: generator.ok && cache.writable,
+        ok: generator.ok && runtime.embedded && cache.writable,
         warpspec,
         generator,
+        runtime,
         cpu,
         gpu,
         rust,
         cache,
         hints,
+    }
+}
+
+/// Whether a check can write its runtime sources, as `check` decides it
+fn runtime(embedded: Result<(), &'static str>, hints: &mut Vec<String>) -> Runtime {
+    match embedded {
+        Ok(()) => Runtime {
+            embedded: true,
+            error: None,
+        },
+        Err(why) => {
+            hints.push(
+                "install a release binary (https://github.com/praveenperera/warpspec/releases), which embeds the runtime sources, or build warpspec from the repository".to_string(),
+            );
+            Runtime {
+                embedded: false,
+                error: Some(why.to_string()),
+            }
+        }
     }
 }
 
@@ -468,6 +503,10 @@ pub fn print(r: &Report) {
         ),
         Some(e) => println!("[{}] tla-gpu-gen: {e}", mark(false)),
     }
+    match &r.runtime.error {
+        None => println!("[ok  ] runtime sources embedded"),
+        Some(e) => println!("[{}] runtime: {e}", mark(false)),
+    }
 
     let c = &r.cpu;
     let jit = match (&c.cranelift.target, &c.cranelift.error) {
@@ -561,7 +600,36 @@ pub fn print(r: &Report) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_version;
+    use super::{parse_version, run_with};
+
+    /// A build without the runtime sources, which `check` refuses, fails the doctor too and
+    /// says to install a release binary
+    #[test]
+    fn missing_runtime_fails_the_doctor() {
+        let t = tempfile::tempdir().unwrap();
+        let report = run_with(Some(t.path()), Err(crate::runtime::NOT_EMBEDDED));
+        assert!(!report.ok);
+        assert!(!report.runtime.embedded);
+        assert_eq!(
+            report.runtime.error.as_deref(),
+            Some(crate::runtime::NOT_EMBEDDED)
+        );
+        assert!(
+            report
+                .hints
+                .iter()
+                .any(|h| h.contains("https://github.com/praveenperera/warpspec/releases")),
+            "{:?}",
+            report.hints
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["runtime"]["embedded"], false);
+        // the same cache, with the runtime there, is no reason to fail
+        let report = run_with(Some(t.path()), Ok(()));
+        assert!(report.runtime.embedded);
+        assert_eq!(report.runtime.error, None);
+    }
 
     #[test]
     fn only_tla_gpu_gen_s_version_line_is_a_version() {

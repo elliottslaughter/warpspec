@@ -1,0 +1,49 @@
+# Homebrew formula for the praveenperera/tap tap, rendered from this template by render.sh;
+# the rendered file is Formula/warpspec.rb in the tap, which is published with a release
+class Warpspec < Formula
+  desc "Explicit-state TLA+ model checker for NVIDIA and Apple silicon GPUs, or every CPU core"
+  homepage "https://github.com/praveenperera/warpspec"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/praveenperera/warpspec/releases/download/v@VERSION@/warpspec-v@VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_AARCH64_APPLE_DARWIN@"
+    end
+    on_intel do
+      url "https://github.com/praveenperera/warpspec/releases/download/v@VERSION@/warpspec-v@VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_X86_64_APPLE_DARWIN@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/praveenperera/warpspec/releases/download/v@VERSION@/warpspec-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_AARCH64_UNKNOWN_LINUX_GNU@"
+    end
+    on_intel do
+      url "https://github.com/praveenperera/warpspec/releases/download/v@VERSION@/warpspec-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_X86_64_UNKNOWN_LINUX_GNU@"
+    end
+  end
+
+  def install
+    # warpspec runs the tla-gpu-gen beside it, so both go in bin
+    bin.install "warpspec", "tla-gpu-gen"
+  end
+
+  test do
+    assert_match "warpspec #{version}", shell_output("#{bin}/warpspec --version")
+    (testpath/"Lock.tla").write <<~TLA
+      ---- MODULE Lock ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1 - x
+      ====
+    TLA
+    (testpath/"Lock.cfg").write "INIT Init\nNEXT Next\n"
+    system bin/"warpspec", "check", "Lock.tla", "--cpu", "--cache-dir", testpath/"cache"
+  end
+end

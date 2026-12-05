@@ -4852,13 +4852,70 @@ fn main() -> Result<()> {
     out
 }
 
+/// Identifies this running `tla-gpu-gen` executable so `warpspec` can verify every generation
+/// and post-search evaluation in one check ran the same generator binary, even behind a
+/// `WARPSPEC_GEN` launcher
+fn generator_identity() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(target_os = "linux")]
+    let meta = std::fs::metadata("/proc/self/exe")
+        .or_else(|_| std::fs::metadata(&exe))
+        .ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let meta = std::fs::metadata(&exe).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let path_hex: String = exe
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "v1:{}:{}:{}:{modified}:{}.{}:{path_hex}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Some(format!(
+            "v1:{}:{}:{}:{modified}:{path_hex}",
+            meta.creation_time(),
+            meta.last_write_time(),
+            meta.file_size(),
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Some(format!("v1:{}:{modified}:{path_hex}", meta.len()))
+    }
+}
+
 /// Reads the command line and checks its outputs, then generates on a thread with
 /// `GEN_STACK` of stack
 fn dispatch() -> Result<()> {
     let mut args = Args::parse();
     // first, so warpspec reads it even from a run that fails
     if args.contract {
-        eprintln!("contract: {}", warpspec_trace::GENERATOR_CONTRACT);
+        match generator_identity() {
+            Some(id) => eprintln!(
+                "contract: {}\ngenerator-id: {id}",
+                warpspec_trace::GENERATOR_CONTRACT
+            ),
+            None => eprintln!("contract: {}", warpspec_trace::GENERATOR_CONTRACT),
+        }
     }
     // TLC's integers are 32-bit, so an open side gets as many bits, clamped to TLC's range
     if args.tlc_ints {

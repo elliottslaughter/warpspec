@@ -15,8 +15,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::generator::{After, AfterCheck};
-use crate::outcome::Verdict;
+use crate::generator::{After, AfterCheck, EvalFailure};
+use crate::outcome::{Stop, Verdict};
 use crate::report::Draft;
 
 /// What the report says about the ALIAS
@@ -147,8 +147,9 @@ fn findings(name: &str, found: Vec<Unaliased>) -> (Vec<String>, Option<String>) 
     (warnings, (!errors.is_empty()).then(|| errors.join(". ")))
 }
 
-/// Rewrites every trace in `draft` and `verdict` through the ALIAS
-pub fn apply(run: &AliasRun, draft: &mut Draft, verdict: &mut Verdict) {
+/// Rewrites every trace in `draft` and `verdict` through the ALIAS; stops when the check's
+/// generator can no longer evaluate it
+pub fn apply(run: &AliasRun, draft: &mut Draft, verdict: &mut Verdict) -> Result<(), Stop> {
     let mut report = AliasReport {
         name: run.name.clone(),
         ..AliasReport::default()
@@ -190,16 +191,18 @@ pub fn apply(run: &AliasRun, draft: &mut Draft, verdict: &mut Verdict) {
                     }
                 }
             }
-            Err(e) => {
+            Err(EvalFailure::Generator(stop)) => return Err(stop),
+            Err(EvalFailure::Failed(e)) => {
                 report.error = Some(format!("{e}; the trace prints the states' variables"));
             }
         }
     }
     draft.alias = Some(report);
+    Ok(())
 }
 
 /// The generator's aliased steps, one per step of `req`
-fn evaluate(run: &AliasRun, req: &Request) -> Result<Vec<Value>, String> {
+fn evaluate(run: &AliasRun, req: &Request) -> Result<Vec<Value>, EvalFailure> {
     let scratch = run
         .check
         .cache
@@ -222,7 +225,8 @@ fn evaluate(run: &AliasRun, req: &Request) -> Result<Vec<Value>, String> {
             run.name,
             steps.len(),
             req.steps.len()
-        ));
+        )
+        .into());
     }
     Ok(steps)
 }

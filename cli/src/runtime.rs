@@ -16,6 +16,16 @@ pub fn hash() -> &'static str {
     HASH
 }
 
+/// Why this build cannot check specs: a packaged crate built outside the repository embeds no
+/// runtime sources
+pub const NOT_EMBEDDED: &str = "this warpspec was built from a packaged crate without the runtime sources; install a release binary (https://github.com/praveenperera/warpspec/releases) or build from the repository";
+
+/// Whether this build embedded the runtime sources every check writes into the cache, or why
+/// not; `check` and `doctor` both ask this
+pub fn embedded() -> Result<(), &'static str> {
+    if EMBEDDED { Ok(()) } else { Err(NOT_EMBEDDED) }
+}
+
 /// A directory holding the embedded files in the repository's layout
 #[derive(Clone, Debug)]
 pub struct Tree {
@@ -195,6 +205,7 @@ pub fn write_into(dir: &Path) -> Result<Tree> {
 
 /// Writes the embedded files `keep` picks under `dir`
 fn write_files(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Tree> {
+    embedded().map_err(|e| eyre!(e))?;
     for (rel, contents) in FILES.iter().filter(|(rel, _)| keep(rel)) {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().expect("a file has a parent"))
