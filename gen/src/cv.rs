@@ -701,6 +701,36 @@ fn undecided(a: &CV, b: &CV) {
     });
 }
 
+/// `f`'s result and the pair it recorded in `UNDECIDED_ORDER`, if any, leaving the first pair
+/// recorded before or by `f` in place. A value the generator's rounds share is computed in
+/// one round only, so it keeps that pair to record again in each round that reads it
+/// (`renote_order`), and a later round refuses the model as the first one did
+pub fn noting_order<T>(f: impl FnOnce() -> T) -> (T, Option<String>) {
+    let before = UNDECIDED_ORDER.with(|u| u.take());
+    let v = f();
+    let own = UNDECIDED_ORDER.with(|u| {
+        let mut u = u.borrow_mut();
+        let own = u.clone();
+        if before.is_some() {
+            *u = before;
+        }
+        own
+    });
+    (v, own)
+}
+
+/// Records again the pair a shared value's computation recorded (`noting_order`)
+pub fn renote_order(pair: &Option<String>) {
+    if let Some(p) = pair {
+        UNDECIDED_ORDER.with(|u| {
+            let mut u = u.borrow_mut();
+            if u.is_none() {
+                *u = Some(p.clone());
+            }
+        });
+    }
+}
+
 /// The members of a finite set of `n` members in order, when few enough to list
 fn listing(s: &CV, n: u128) -> Option<Vec<CV>> {
     match s {

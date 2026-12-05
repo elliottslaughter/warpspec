@@ -97,9 +97,14 @@ type RecGroup = (Vec<String>, Vec<CV>, Option<Vec<Vec<CV>>>);
 /// `msgs \subseteq Msgs` over each slot of a sparse `msgs`, builds it once for all of them
 pub struct Listed {
     pub xs: Vec<CV>,
-    product: std::cell::OnceCell<Result<Option<(Vec<CV>, Vec<CV>)>, String>>,
-    groups: std::cell::OnceCell<Result<Option<Vec<RecGroup>>, String>>,
+    /// each part with the set order building it could not decide (`cv::noting_order`),
+    /// recorded again at each use, as the rounds share a `Listed`
+    product: std::cell::OnceCell<(ListedProduct, Option<String>)>,
+    groups: std::cell::OnceCell<(ListedGroups, Option<String>)>,
 }
+
+type ListedProduct = Result<Option<(Vec<CV>, Vec<CV>)>, String>;
+type ListedGroups = Result<Option<Vec<RecGroup>>, String>;
 
 impl Listed {
     pub fn new(xs: Vec<CV>) -> Self {
@@ -135,59 +140,65 @@ impl Listed {
     /// The keys every element's graph has and each key's column, when the elements are every
     /// combination of the columns
     fn product(&self) -> R<Option<&(Vec<CV>, Vec<CV>)>> {
-        let r = self.product.get_or_init(|| {
-            let xs = &self.xs;
-            let Some(keys) = xs
-                .first()
-                .and_then(|x| x.graph())
-                .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
-            else {
-                return Ok(None);
-            };
-            let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
-            for y in xs {
-                let Some(g) = y.graph() else { return Ok(None) };
-                if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+        let (r, order) = self.product.get_or_init(|| {
+            crate::cv::noting_order(|| {
+                let xs = &self.xs;
+                let Some(keys) = xs
+                    .first()
+                    .and_then(|x| x.graph())
+                    .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+                else {
                     return Ok(None);
+                };
+                let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
+                for y in xs {
+                    let Some(g) = y.graph() else { return Ok(None) };
+                    if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+                        return Ok(None);
+                    }
+                    for (c, (_, v)) in cols.iter_mut().zip(g) {
+                        c.push(v);
+                    }
                 }
-                for (c, (_, v)) in cols.iter_mut().zip(g) {
-                    c.push(v);
+                let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
+                let mut total = 1usize;
+                for c in &cols {
+                    total = total.saturating_mul(c.elems()?.len());
                 }
-            }
-            let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
-            let mut total = 1usize;
-            for c in &cols {
-                total = total.saturating_mul(c.elems()?.len());
-            }
-            Ok((total == xs.len()).then_some((keys, cols)))
+                Ok((total == xs.len()).then_some((keys, cols)))
+            })
         });
+        crate::cv::renote_order(order);
         r.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 
     /// The records grouped by field set, each with its columns and, unless they are every
     /// combination of those, the records; None when an element is no record
     fn groups(&self) -> R<Option<&Vec<RecGroup>>> {
-        let r = self.groups.get_or_init(|| {
-            let mut by: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
-            for y in &self.xs {
-                let CV::Rec(fs) = y else { return Ok(None) };
-                let (names, vals) = fs.iter().cloned().unzip();
-                by.entry(names).or_default().push(vals);
-            }
-            let mut out = Vec::new();
-            for (names, rows) in by {
-                let cols: Vec<CV> = (0..names.len())
-                    .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
-                    .collect();
-                let mut total = 1usize;
-                for c in &cols {
-                    total = total.saturating_mul(c.elems()?.len());
+        let (r, order) = self.groups.get_or_init(|| {
+            crate::cv::noting_order(|| {
+                let mut by: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
+                for y in &self.xs {
+                    let CV::Rec(fs) = y else { return Ok(None) };
+                    let (names, vals) = fs.iter().cloned().unzip();
+                    by.entry(names).or_default().push(vals);
                 }
-                let rows = (total != rows.len()).then_some(rows);
-                out.push((names, cols, rows));
-            }
-            Ok(Some(out))
+                let mut out = Vec::new();
+                for (names, rows) in by {
+                    let cols: Vec<CV> = (0..names.len())
+                        .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
+                        .collect();
+                    let mut total = 1usize;
+                    for c in &cols {
+                        total = total.saturating_mul(c.elems()?.len());
+                    }
+                    let rows = (total != rows.len()).then_some(rows);
+                    out.push((names, cols, rows));
+                }
+                Ok(Some(out))
+            })
         });
+        crate::cv::renote_order(order);
         r.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 }
@@ -1001,9 +1012,15 @@ thread_local! {
     /// (`generate_rounds`), by name, kept only for those whose evaluation drew, printed and
     /// wrote nothing; None outside such a run. Each round stages the same spec and cfg with
     /// other inferred types, which constants do not read, so a later round reads these rather
-    /// than computing a universe such as Realm's half a million messages again
-    pub static CONSTS: RefCell<Option<HashMap<String, CV>>> = const { RefCell::new(None) };
+    /// than computing a universe such as Realm's half a million messages again. Each value
+    /// keeps the set order its computation could not decide (`cv::noting_order`), which a
+    /// round that reads it records again
+    pub static CONSTS: RefCell<Option<Consts>> = const { RefCell::new(None) };
 }
+
+/// Constant definitions' values by name, each with the set order computing it could not
+/// decide (`CONSTS`)
+pub type Consts = HashMap<String, (CV, Option<String>)>;
 
 /// Holds `CONSTS`, `LISTED` and the wide universes `ty` shares, for the rounds of one generation,
 /// dropping them when the rounds end however they do
@@ -8215,8 +8232,10 @@ impl<'a> Gen<'a> {
             }
             // a pure constant an earlier round computed, interned or not alike
             let key = format!("{}{n}", if self.interned() { "H" } else { "" });
-            if let Some(c) = CONSTS.with(|k| k.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
+            if let Some((c, order)) =
+                CONSTS.with(|k| k.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
             {
+                crate::cv::renote_order(&order);
                 self.builtins.read_def(n);
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
                 return Ok(V::C(c));
@@ -8229,8 +8248,10 @@ impl<'a> Gen<'a> {
             // only a substituted definition's own body draws again, so the value memoized for
             // any other definition is the one TLC computes for it
             let was = self.builtins.redraw(self.subst.values().any(|r| r == n));
-            let v = self.nested(n, || {
-                self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+            let (v, order) = crate::cv::noting_order(|| {
+                self.nested(n, || {
+                    self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+                })
             });
             self.builtins.redraw(was);
             // a constant that came from reading a constant-valued variable (in Init, or a
@@ -8248,7 +8269,7 @@ impl<'a> Gen<'a> {
                 if left.pure {
                     CONSTS.with(|k| {
                         if let Some(m) = k.borrow_mut().as_mut() {
-                            m.insert(key, c.clone());
+                            m.insert(key, (c.clone(), order));
                         }
                     });
                 }
