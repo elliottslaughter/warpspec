@@ -1072,6 +1072,27 @@ impl Gen<'_> {
         match op {
             "\\cup" => {
                 let (a, b) = (self.sp_operand(cx, a)?, self.sp_operand(cx, b)?);
+                // a bitset over a universe too wide to list beside the sparse set's slots in
+                // one sparse set takes the sparse set's members instead, each tested against
+                // its universe as `to_mask` tests them, so the union is a bitset over it and a
+                // member outside it stops the run as an overflow, as a guarded member joining
+                // a bitset does. Listed into a sparse set, the bitset's members would unroll
+                // per slot of a result of MAX_ITEMS slots, and more members than that would
+                // stop the run
+                let wide = |s: &V, other: &V| -> R<Option<Rc<Univ>>> {
+                    Ok(match s {
+                        V::Set(u, _) if u.len() + self.sp_room(other)? > MAX_ITEMS => {
+                            Some(u.clone())
+                        }
+                        _ => None,
+                    })
+                };
+                if let Some(u) = wide(&a, &b)? {
+                    return self.set_op_in(cx, op, a, b, u);
+                }
+                if let Some(u) = wide(&b, &a)? {
+                    return self.set_op_in(cx, op, b, a, u);
+                }
                 let t = self.sp_join(&[&a, &b])?;
                 let mut items = self.sp_items(cx, &a, &t)?;
                 items.extend(self.sp_items(cx, &b, &t)?);

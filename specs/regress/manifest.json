@@ -6673,6 +6673,18 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseBitsetUnion.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseBitsetUnion.cfg",
+          "result": "success",
+          "distinctStates": 301,
+          "totalStates": 301,
+          "stateDepth": 301
+        }
+      ]
     }
   ]
 }
