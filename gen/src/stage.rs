@@ -9514,6 +9514,9 @@ impl<'a> Gen<'a> {
         Ok(dom)
     }
 
+    /// The members `s` may hold, each with the condition that it does, however many: a set
+    /// operation's operands, which Next and a liveness atom stage alike, unlike a quantifier's
+    /// domain, which a liveness atom unrolls into branches of its own (`domain_of`)
     fn domain_all(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
         match s {
             // ranging over a value that is no set is TLC's error
@@ -11418,6 +11421,13 @@ impl<'a> Gen<'a> {
                     | Ast::FuncCons(..)
             )
             && let Some(v) = self.h_binder(cx, env, e)?
+        {
+            return Ok(v);
+        }
+        // a liveness atom's quantifier over a sparse set loops over its slots at run time
+        if cx.live
+            && let Ast::Quant(all, bounds, body) = e
+            && let Some(v) = self.sp_quant(cx, env, *all, bounds, body)?
         {
             return Ok(v);
         }

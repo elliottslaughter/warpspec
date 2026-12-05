@@ -420,7 +420,7 @@ impl Gen<'_> {
                 }
             }
             V::Set(..) | V::X(_) | V::E(..) => {
-                let dom = self.domain_of(cx, v)?;
+                let dom = self.domain_all(cx, v)?;
                 if dom.len() > MAX_ITEMS * 64 {
                     return Err(format!(
                         "a set of up to {} members meets a sparse set",
@@ -696,7 +696,7 @@ impl Gen<'_> {
             // a may hold but does not raises none of the errors the test may
             _ => {
                 let mut picked = Vec::new();
-                for (x, g) in self.domain_of(cx, &a)? {
+                for (x, g) in self.domain_all(cx, &a)? {
                     let x_in = V::C(x.clone());
                     let inside = match &g {
                         V::C(CV::Bool(false)) => {
@@ -757,7 +757,7 @@ impl Gen<'_> {
                 .map(|e| (e.clone(), V::C(CV::Bool(true))))
                 .collect(),
             _ => self
-                .domain_of(cx, x)?
+                .domain_all(cx, x)?
                 .into_iter()
                 .map(|(e, g)| (V::C(e), g))
                 .collect(),
@@ -1263,7 +1263,7 @@ impl Gen<'_> {
         let mut at = vec![V::C(CV::Bool(false)); xs.len() + 1];
         at[0] = V::C(CV::Bool(true));
         let mut err = V::C(CV::Bool(false));
-        for (u, g) in self.domain_of(cx, other)? {
+        for (u, g) in self.domain_all(cx, other)? {
             let mut next = vec![V::C(CV::Bool(false)); xs.len() + 1];
             next[xs.len()] = at[xs.len()].clone();
             let ng = self.not(cx, g.clone())?;
@@ -1651,6 +1651,230 @@ impl Class {
             }
             Ty::Set(_) | Ty::Sparse { .. } => Some(Self::Set),
             Ty::Dyn => None,
+        }
+    }
+}
+
+/// Liveness atoms over a sparse set's slots as runtime loops
+impl<'a> Gen<'a> {
+    /// The sparse set of more than `FAMILY_MIN` slots a liveness atom's quantifier ranges
+    /// over, when its one bound names one variable; None for any other quantifier, which
+    /// unrolls as before
+    fn sp_bound(&self, cx: &Cx, env: &Env<'a>, bounds: &'a [Bound]) -> Option<(Cx, V)> {
+        let [b] = bounds else { return None };
+        if b.tuple || b.names.len() != 1 {
+            return None;
+        }
+        let mut probe = cx.clone();
+        let s = self.ev(&mut probe, env, &b.set).ok()?;
+        let s = match self.wide_elems(&mut probe, &s).ok()? {
+            Some(w) => w,
+            None => s,
+        };
+        match &s {
+            V::Sparse(_, _, ks) if ks.len() > FAMILY_MIN as usize => Some((probe, s)),
+            _ => None,
+        }
+    }
+
+    /// `\E` (`all` false) or `\A` over the slots of the sparse set `s` as one runtime loop:
+    /// `body` is staged once, with the member the loop's cursor is at, read through a `match`
+    /// over the slots, rather than once per slot. The loop takes the members in value order,
+    /// TLC's, and stops at the first that decides the quantifier, so no later member's checks
+    /// are evaluated, as TLC's walk never reaches it; a member whose body fails a check stops
+    /// the loop with that check failed
+    fn sp_loop(
+        &self,
+        cx: &mut Cx,
+        s: &V,
+        all: bool,
+        body: impl FnOnce(&mut Cx, V) -> R<V>,
+    ) -> R<V> {
+        let V::Sparse(t, n, ks) = s else {
+            unreachable!()
+        };
+        let id = self.tmp.get();
+        self.tmp.set(id + 1);
+        let it = format!("it{id}");
+        let mut sub = cx.clone();
+        sub.stmts = Vec::new();
+        sub.checks = Vec::new();
+        sub.check_ix = HashMap::new();
+        sub.check_floor = 0;
+        sub.err_at = Vec::new();
+        sub.logs = Vec::new();
+        sub.guard_tmps = HashMap::new();
+        sub.raised = 0;
+        sub.unlogged = 0;
+        // each iteration evaluates the body's effects again, so each has numbers of its own
+        sub.fx_salt = Some(match &cx.fx_salt {
+            Some(outer) => format!("rt::fx_at({outer}, {it})"),
+            None => it.clone(),
+        });
+        let arms: String = ks
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("{i} => {k}, "))
+            .collect();
+        let key = self.t(&mut sub, "u64", format!("match {it} {{ {arms}_ => 0 }}"));
+        let e = Self::code_expr(t, &key)?;
+        let code = if e == key {
+            e
+        } else {
+            self.t(&mut sub, "u64", e)
+        };
+        let x = self.decode(&mut sub, t, &code)?;
+        let r = body(&mut sub, x)?;
+        // an action inside the loop would fork or assign, which one loop cannot hold
+        if sub.assigns.len() != cx.assigns.len()
+            || sub.family.len() != cx.family.len()
+            || sub.mult.len() != cx.mult.len()
+            || sub.failed.is_some()
+            || sub.dead
+        {
+            return Err("an action inside a loop over a sparse set's slots".into());
+        }
+        let kinds = [
+            Kind::Error,
+            Kind::Overflow,
+            Kind::Constrained,
+            Kind::Truncated,
+            Kind::Assert,
+        ];
+        let mut oks: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (c, k) in &sub.checks {
+            let i = kinds.iter().position(|x| x == k).unwrap();
+            oks.entry(i).or_default().push(format!("({c})"));
+        }
+        let mut stmts = sub.stmts.join(" ");
+        // the member's checks: the first member that fails one stops the loop
+        for (i, cs) in &oks {
+            stmts.push_str(&format!(
+                " if !({}) {{ ok{i} = false; break; }}",
+                cs.join(" && ")
+            ));
+        }
+        let r = bv(&r)?;
+        let (init, step) = if all {
+            ("true", format!("if !({r}) {{ acc = false; break; }}"))
+        } else {
+            ("false", format!("if {r} {{ acc = true; break; }}"))
+        };
+        let flags: String = (0..kinds.len())
+            .map(|i| format!("let mut ok{i} = true; "))
+            .collect();
+        let outs: Vec<String> = (0..kinds.len()).map(|i| format!("ok{i}")).collect();
+        let tt = self.t(
+            cx,
+            "(bool, bool, bool, bool, bool, bool)",
+            format!(
+                "{{ let mut acc = {init}; {flags}let mut {it}: u64 = 0; while {it} < {n} {{ {stmts} {step} {it} += 1; }} (acc, {}) }}",
+                outs.join(", ")
+            ),
+        );
+        for (i, kind) in kinds.iter().enumerate() {
+            if oks.contains_key(&i) {
+                self.check(cx, format!("{tt}.{}", i + 1), *kind);
+            }
+        }
+        Ok(V::B(self.t(cx, "bool", format!("{tt}.0"))))
+    }
+
+    /// A liveness atom's `\E` or `\A` over a sparse set of more than `FAMILY_MIN` slots, as a
+    /// runtime loop over its slots (`sp_loop`); None for any other quantifier, or where the
+    /// body does not stage inside one loop, which then unrolls per slot as before
+    pub(crate) fn sp_quant(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        all: bool,
+        bounds: &'a [Bound],
+        body: &'a Ast,
+    ) -> R<Option<V>> {
+        let Some((mut lp, s)) = self.sp_bound(cx, env, bounds) else {
+            return Ok(None);
+        };
+        let name = &bounds[0].names[0];
+        let r = self.sp_loop(&mut lp, &s, all, |sub, x| {
+            self.ev(sub, &bind(env, name, Bind::Val(x)), body)
+        });
+        match r {
+            Ok(v) => {
+                *cx = lp;
+                Ok(Some(v))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// A liveness atom's action `\E x \in S : A` over a sparse set of more than `FAMILY_MIN`
+    /// slots, searched for a witness by one runtime loop over the slots rather than unrolled
+    /// per slot: the members in value order, TLC's, and each member's branches of A in order,
+    /// as the atom searches an action's branches. A branch witnesses the action where its
+    /// guards hold and, given `unch` (`UNCHANGED v` for `ENABLED <<A>>_v`), where it changes
+    /// v; its checks apply only where no earlier branch or member witnessed it. The branch
+    /// `base` with the loop's statements and checks, and whether some member witnessed it;
+    /// None for another action, or where A does not stage inside one loop
+    pub(crate) fn sp_exists_atom(
+        &self,
+        e: &'a Ast,
+        env: &Env<'a>,
+        base: &Cx,
+        unch: Option<(&'a Ast, &Env<'a>)>,
+    ) -> R<Option<(Cx, V)>> {
+        let Ast::Quant(false, bounds, body) = e else {
+            return Ok(None);
+        };
+        let Some((mut lp, s)) = self.sp_bound(base, env, bounds) else {
+            return Ok(None);
+        };
+        let name = &bounds[0].names[0];
+        let r = self.sp_loop(&mut lp, &s, false, |sub, x| {
+            let env2 = bind(env, name, Bind::Val(x));
+            let mut start = sub.clone();
+            start.used_prime = false;
+            let brs = self.enumerate(body, &env2, start)?;
+            let mut seen: HashSet<String> = sub.stmts.iter().cloned().collect();
+            let mut acc = V::C(CV::Bool(false));
+            for mut b in brs {
+                if b.ghost || b.over.is_some() {
+                    return Err("\\cdot in a liveness action".into());
+                }
+                let error_only = b.dead || b.failed.is_some();
+                let mut changed = None;
+                if let (false, Some((u, uenv))) = (error_only, unch) {
+                    let same = self.ev(&mut b, uenv, u)?;
+                    changed = Some(self.not(&mut b, same)?);
+                }
+                for st in &b.stmts {
+                    if seen.insert(st.clone()) {
+                        sub.stmts.push(st.clone());
+                    }
+                }
+                let mut g = V::C(CV::Bool(true));
+                for c in b.pre.iter().chain(&b.post) {
+                    g = self.and(sub, g, V::B(c.clone()))?;
+                }
+                let open = self.not(sub, acc.clone())?;
+                for (c, k) in self.witness_checks(sub, &b, &g, &open)? {
+                    self.push_check(sub, c, k);
+                }
+                if error_only {
+                    continue;
+                }
+                if let Some(c) = changed {
+                    g = self.and(sub, g, c)?;
+                }
+                acc = self.or(sub, acc, g)?;
+                if matches!(acc, V::C(CV::Bool(true))) {
+                    break;
+                }
+            }
+            Ok(acc)
+        });
+        match r {
+            Ok(v) => Ok(Some((lp, v))),
+            Err(_) => Ok(None),
         }
     }
 }

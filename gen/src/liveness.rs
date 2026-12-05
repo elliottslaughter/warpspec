@@ -550,6 +550,26 @@ fn action<'a>(
         }
     }
     let base_after = base.clone();
+    // `\E x \in S : B` over a sparse set searched by one runtime loop over its slots, which
+    // stages B once rather than once per slot; ENABLED compares v inside the loop, per branch
+    let unch_in = (form == Form::Enabled).then_some((unch, &at.env));
+    if let Some((b, w)) = g.sp_exists_atom(at.ast, &at.env, &base, unch_in)? {
+        merge(out, &b.stmts);
+        let not_acc = g.not(out, acc.clone())?;
+        let open = code(g.and(out, moved.clone(), not_acc)?)?;
+        oks.extend(
+            b.checks
+                .iter()
+                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .map(|(ok, k)| (format!("(!({open}) || ({ok}))"), *k)),
+        );
+        let mut gd = w;
+        if form == Form::Angle {
+            gd = g.and(out, gd, moved.clone())?;
+        }
+        acc = g.or(out, acc, gd)?;
+        return finish(g, at, unch, form, acc, oks, base_after, out, &mut merge);
+    }
     for mut b in g.enumerate(at.ast, &at.env, base)? {
         if b.ghost || b.over.is_some() {
             return Err("\\cdot in a liveness action".into());
@@ -597,6 +617,23 @@ fn action<'a>(
         }
         acc = g.or(out, acc, gd)?;
     }
+    finish(g, at, unch, form, acc, oks, base_after, out, &mut merge)
+}
+
+/// The end of `action` once A's branches are searched: for `Form::Implied`, `UNCHANGED v`
+/// where A is false, then the value and the checks
+#[allow(clippy::too_many_arguments)]
+fn finish<'a>(
+    g: &Gen<'a>,
+    at: &Atom<'a>,
+    unch: &'a Ast,
+    form: Form,
+    mut acc: V,
+    mut oks: Vec<(String, Kind)>,
+    base_after: Cx,
+    out: &mut Cx,
+    merge: &mut impl FnMut(&mut Cx, &[String]),
+) -> R<(String, Vec<(String, Kind)>)> {
     if form == Form::Implied {
         // UNCHANGED v, evaluated only where A is false
         let mut b = base_after;
