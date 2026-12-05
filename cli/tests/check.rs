@@ -5663,9 +5663,9 @@ fn interned_values_match_tlc_and_survive_a_checkpoint() {
 
 /// `--max-code-mb` and `--max-temps` set the generator's limits and key the cached model: a
 /// set over 400 values packs as a bitset under the default limit and matches TLC; under a
-/// 1 MB limit it is held as interned handles, which this model's EXCEPT at a member does
-/// not take, so the error names the bitset's size and the limit that lets it through; and
-/// a staging limit stops generation with the flag that raises it
+/// 1 MB limit it is held as interned handles, which an action's EXCEPT at a member takes, so
+/// it matches TLC too and the note names the limit; and a staging limit stops generation with
+/// the flag that raises it
 #[test]
 fn generator_limits_are_flags_that_key_the_model() {
     let spec = "specs/regress/CodeLimit.tla";
@@ -5684,25 +5684,16 @@ fn generator_limits_are_flags_that_key_the_model() {
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(counts(&v), (801, 1201, 3), "{v}");
 
-    // the model the default limit cached is not the one a 1 MB limit gives
+    // the model the default limit cached is not the one a 1 MB limit gives: that one holds msgs
+    // as interned handles, and says which limit sent it there
     let (out, v) = check(&["--max-code-mb", "1"]);
-    assert_eq!(out.status.code(), Some(1), "{v}");
-    let msg = message(&v);
-    assert!(
-        msg.starts_with("generated code is ")
-            && msg.contains("MB, over the 1 MB limit (--max-code-mb ")
-            && msg.contains("lets it through), and the model does not generate with msgs held as interned handles instead: "),
-        "{v}"
-    );
-    // the limit it names lets the bitset through
-    let through = msg
-        .split("(--max-code-mb ")
-        .nth(1)
-        .and_then(|r| r.split(' ').next())
-        .expect("a limit");
-    let (out, v) = check(&["--max-code-mb", through]);
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(counts(&v), (801, 1201, 3), "{v}");
+    assert!(
+        v["notes"].to_string().contains("msgs: held as handles")
+            && v["notes"].to_string().contains("over the 1 MB limit (--max-code-mb)"),
+        "{v}"
+    );
 
     let (out, v) = check(&["--max-temps", "1000"]);
     assert_eq!(out.status.code(), Some(1), "{v}");
