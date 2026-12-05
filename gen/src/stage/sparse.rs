@@ -957,11 +957,11 @@ impl Gen<'_> {
             // a listed constant y, such as a TypeOK's universe of messages, is listed and
             // grouped once for every slot rather than once per slot
             let listed = match y {
-                V::C(c @ CV::Set(_)) if members.len() > 1 => Some(super::Listed::new(c.elems()?)),
+                V::C(CV::Set(xs)) if members.len() > 1 => Some(super::Listed::shared(xs)),
                 _ => None,
             };
             return self.subseteq_walk(cx, members, |g, cx, e| {
-                g.mem_with(cx, e, y, listed.as_ref())
+                g.mem_with(cx, e, y, listed.as_deref())
             });
         }
         // y is sparse: more members than it has room for never fit, unless one TLC tests on
