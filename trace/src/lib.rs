@@ -28,3 +28,10 @@ pub use search::{
     pruned_init, reconstruct,
 };
 pub use value::Val;
+
+/// The version of what `tla-gpu-gen` writes for warpspec to read: the generated model's
+/// source and overflow sites, the layout beside a lowering and the LIR. Given `--contract`,
+/// the generator prints it first (`contract: N`), and warpspec refuses a generator that
+/// prints another or none, which would write what warpspec misreads, such as a first state word
+/// that is no overflow site. Bump it with any change that either side reads differently
+pub const GENERATOR_CONTRACT: u32 = 1;

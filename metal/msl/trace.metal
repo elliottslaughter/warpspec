@@ -4,8 +4,8 @@
 //   template <typename F> uint traced_successors(thread const State& s, thread F& f);
 //
 // which calls f.emit(k, t) for each successor t that slot k builds and the CONSTRAINT keeps,
-// in the order `successors` emits them, f.overflow(k) for each build of slot k that left
-// the encoding, and f.pruned(k, code, from) for each build of a pruned successor that fails a
+// in the order `successors` emits them, f.overflow(k, site) for each build of slot k that
+// left the encoding with the overflow site its failed check left, and f.pruned(k, code, from) for each build of a pruned successor that fails a
 // check TLC still makes on it with `code`, the slot's cursor at `from`, and returns what
 // `successors` returns (0 is a deadlock). One thread expands one state; the host lays the
 // successors out by parent, so the order a level's states are found in is the CPU runner's,
@@ -38,8 +38,10 @@ inline bool ws_tr_pruned_inv(uint code) {
 struct TrCount {
     uint kids;
     uint over;
-    // the first pruned sequence cut short, which names the overflow only where no build
-    // overflows, as the CPU runner names it
+    // the overflow site the build at `over` left
+    ulong site;
+    // the first pruned sequence cut short; of it and `over`, only the build the walk meets
+    // first is set, as the CPU runner names it
     uint trunc;
     uint pruned_n;
 
@@ -49,15 +51,16 @@ struct TrCount {
         }
     }
 
-    void overflow(uint k) {
-        if (over == WS_NO_SLOT) {
+    void overflow(uint k, ulong at) {
+        if (over == WS_NO_SLOT && trunc == WS_NO_SLOT) {
             over = k;
+            site = at;
         }
     }
 
     template <size_t N> void pruned(uint k, uint code, thread const array<ulong, N>& from) {
         if (ws_tr_truncated(code)) {
-            if (trunc == WS_NO_SLOT) {
+            if (over == WS_NO_SLOT && trunc == WS_NO_SLOT) {
                 trunc = k;
             }
         } else if (ws_tr_pruned_inv(code) && pruned_n != WS_TR_SATURATED) {
@@ -87,7 +90,7 @@ struct TrEmit {
         at += 1;
     }
 
-    void overflow(uint k) {}
+    void overflow(uint k, ulong at) {}
 
     // the cursor's N words per record: FAM for a model with families, else 1
     template <size_t N> void pruned(uint k, uint c, thread const array<ulong, N>& from) {
@@ -103,15 +106,17 @@ struct TrEmit {
 };
 
 /// Per state of `cur`: its kept successors, what `successors` returns, the slot of its first
-/// build that overflows (WS_NO_SLOT for none), as the CPU runner's `overflow_action` names it,
-/// a sequence a pruned successor cuts short included, and its failed pruned successors
+/// build that overflows (WS_NO_SLOT for none) and its overflow site, as the CPU runner's
+/// `overflow_action` names them, a sequence a pruned successor cuts short included, and its
+/// failed pruned successors
 kernel void ws_tr_count(
     device const ulong* cur [[buffer(0)]],
     device uint* kids [[buffer(1)]],
     device uint* generated [[buffer(2)]],
     device uint* over [[buffer(3)]],
-    device uint* npruned [[buffer(4)]],
-    constant TrArgs& a [[buffer(5)]],
+    device ulong* over_site [[buffer(4)]],
+    device uint* npruned [[buffer(5)]],
+    constant TrArgs& a [[buffer(6)]],
     uint tid [[thread_position_in_grid]])
 {
     if (ulong(tid) >= a.n) {
@@ -126,6 +131,9 @@ kernel void ws_tr_count(
     generated[tid] = traced_successors(s, c);
     kids[tid] = c.kids;
     over[tid] = c.over != WS_NO_SLOT ? c.over : c.trunc;
+    // host/src/generated.rs's TRUNCATED_SITE for a cut, and its NO_SITE for no overflow
+    over_site[tid] = c.over != WS_NO_SLOT ? c.site
+        : (c.trunc != WS_NO_SLOT ? 0xfffffffffffffffeul : 0xfffffffffffffffful);
     npruned[tid] = c.pruned_n;
 }
 

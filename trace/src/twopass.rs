@@ -16,6 +16,10 @@ pub const NO_SLOT: u32 = u32::MAX;
 /// more than fit in a u32 never wraps to a smaller count the emit pass would write past
 pub const SATURATED: u32 = u32::MAX;
 
+/// The site a count pass writes for a state that overflows nowhere, or whose backend does
+/// not read the site
+pub const NO_SITE: u64 = u64::MAX;
+
 /// What the count pass found for each state of a run, with no count saturated
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counted {
@@ -25,6 +29,8 @@ pub struct Counted {
     generated: Vec<u32>,
     /// The first slot whose build overflows, or [`NO_SLOT`]
     over: Vec<u32>,
+    /// The overflow site the failed check of that slot left, or [`NO_SITE`]
+    site: Vec<u64>,
     /// Pruned successors failing an invariant, one per build
     pruned: Vec<u32>,
 }
@@ -80,11 +86,12 @@ impl Counted {
         kids: Vec<u32>,
         generated: Vec<u32>,
         over: Vec<u32>,
+        site: Vec<u64>,
         pruned: Vec<u32>,
     ) -> Result<Self, Saturated> {
         let n = kids.len();
         assert!(
-            generated.len() == n && over.len() == n && pruned.len() == n,
+            generated.len() == n && over.len() == n && site.len() == n && pruned.len() == n,
             "a count pass writes each count for every state"
         );
         if let Some(state) = kids
@@ -98,6 +105,7 @@ impl Counted {
             kids,
             generated,
             over,
+            site,
             pruned,
         })
     }
@@ -147,7 +155,7 @@ impl Counted {
             .iter()
             .enumerate()
             .find(|&(_, &k)| k != NO_SLOT)
-            .map(|(i, &k)| (i, k));
+            .map(|(i, &k)| (i, k, Some(self.site[i]).filter(|&s| s != NO_SITE)));
         let parents = self.kids[..done]
             .iter()
             .enumerate()
@@ -190,15 +198,28 @@ mod tests {
             vec![2, u32::MAX - 1],
             vec![2, 9],
             vec![NO_SLOT; 2],
+            vec![NO_SITE; 2],
             vec![0, 1],
         );
         assert_eq!(
             ok.map(|c| c.offsets(8, 8, 1 << 40).total_kids),
             Ok(u32::MAX as usize + 1)
         );
-        let kids = Counted::new(vec![1, SATURATED], vec![1, 1], vec![NO_SLOT; 2], vec![0, 0]);
+        let kids = Counted::new(
+            vec![1, SATURATED],
+            vec![1, 1],
+            vec![NO_SLOT; 2],
+            vec![NO_SITE; 2],
+            vec![0, 0],
+        );
         assert_eq!(kids, Err(Saturated { state: 1 }));
-        let pruned = Counted::new(vec![0, 0], vec![1, 1], vec![NO_SLOT; 2], vec![SATURATED, 0]);
+        let pruned = Counted::new(
+            vec![0, 0],
+            vec![1, 1],
+            vec![NO_SLOT; 2],
+            vec![NO_SITE; 2],
+            vec![SATURATED, 0],
+        );
         assert_eq!(pruned, Err(Saturated { state: 0 }));
     }
 
@@ -208,6 +229,7 @@ mod tests {
             kids: vec![2, 0, 3],
             generated: vec![2, 0, 4],
             over: vec![NO_SLOT, NO_SLOT, 1],
+            site: vec![NO_SITE, NO_SITE, 4],
             pruned: vec![1, 0, 2],
         };
         // two kids fit at 8 bytes each in 20 bytes; the second state adds none, the third
@@ -242,7 +264,7 @@ mod tests {
         };
         let x = c.expansion(&all, true, 2, e);
         assert_eq!(x.dead, Some(1));
-        assert_eq!(x.over, Some((2, 1)));
+        assert_eq!(x.over, Some((2, 1, Some(4))));
         assert_eq!(x.parents, vec![0, 0, 2, 2, 2]);
         assert_eq!(
             x.pruned

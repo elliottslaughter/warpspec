@@ -144,6 +144,8 @@ fn an_encoding_overflow_keeps_its_hint() {
         "cli/tests/specs/EncodingOverflow.tla",
         "--cpu",
         "--json",
+        // widening would take x past 31 to TLC's 41 states
+        "--no-auto-widen",
     ]);
     let v = json(&out);
     assert_eq!(out.status.code(), Some(75), "{v}");

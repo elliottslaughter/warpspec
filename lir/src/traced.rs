@@ -42,10 +42,11 @@ const TRACED_FAMILY: &str = "            @CURSOR@ it = ws_fill<@U64@, @FAMW@>(0u
             }
 ";
 /// What one build reports: `f.emit(k, t)` per copy of a successor the CONSTRAINT keeps,
-/// `f.overflow(k)` for a build that left the encoding, and `f.pruned(k, code, from)` for a
-/// pruned successor that fails a check TLC still makes on it (`@PRUNED@`). A count past
-/// `MULT_MAX`, which `build` packs as 0, is one copy and an overflow, as `successors` has it,
-/// and `n` saturates as there
+/// `f.overflow(k, site)` for a build that left the encoding, with the overflow site its failed
+/// check left in the successor's first word, and `f.pruned(k, code, from)` for a pruned
+/// successor that fails a check TLC still makes on it (`@PRUNED@`). A count past `MULT_MAX`,
+/// which `build` packs as 0, is one copy and an overflow, as `successors` has it, at the
+/// host's FORK_SITE where no check failed, and `n` saturates as there
 const TRACED_BODY: &str = "            @U32@ j = r >> 2;
             bool wide = (r & 3u) != m_DISABLED && j == 0u;
             if (wide) {
@@ -60,7 +61,7 @@ const TRACED_BODY: &str = "            @U32@ j = r >> 2;
                 }
             }
             if ((r & 3u) == m_OVERFLOW || wide) {
-                f.overflow(k);
+                f.overflow(k, (r & 3u) == m_OVERFLOW ? t[0] : 0xfffffffffffffffdul);
             }
 @PRUNED@";
 const TRACED_PRUNED: &str = "            if ((r & 3u) == m_CONSTRAINED) {
@@ -72,8 +73,9 @@ const TRACED_PRUNED: &str = "            if ((r & 3u) == m_CONSTRAINED) {
 ";
 
 /// The model's successors with the slot that built each, in the order `successors` emits
-/// them: `f.emit(k, t)` for each successor `t` slot `k` builds, `f.overflow(k)` for each build
-/// of slot `k` that left the encoding (the Rust `trace::overflows`), and, for a model lowered
+/// them: `f.emit(k, t)` for each successor `t` slot `k` builds, `f.overflow(k, site)` for each
+/// build of slot `k` that left the encoding with the site its failed check left (the Rust
+/// `trace::overflows`), and, for a model lowered
 /// with its checks on pruned states, `f.pruned(k, code, from)` once for each build of a pruned
 /// successor that fails one with `code`, the cursor at `from`; returns what `successors`
 /// returns (0 is a deadlock). The kernels hold no copy of the Rust `trace` module, so this is

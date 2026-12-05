@@ -321,7 +321,8 @@ impl Gen<'_> {
             return match self.key_const(t, c) {
                 Some(k) => Ok(format!("{k}u64")),
                 None => {
-                    self.check(cx, "false".into(), Kind::Overflow);
+                    let k = overflow(Why::Value, "set", "members its keys encode");
+                    self.check(cx, "false".into(), k);
                     Ok("0u64".into())
                 }
             };
@@ -690,7 +691,7 @@ impl Gen<'_> {
                     return Ok(V::C(CV::Set(vec![])));
                 }
                 let cap = items.len().min(MAX_ITEMS);
-                self.sp_build(cx, &t, items, cap, Kind::Overflow)
+                self.sp_build(cx, &t, items, cap, sp_overflow())
             }
             "\\cap" if !matches!(a, V::Sparse(..)) => self.sp_set_op(cx, op, b, a),
             _ if matches!(a, V::Sparse(..)) => {
@@ -845,8 +846,8 @@ impl Gen<'_> {
             }
             (V::Sparse(ta, n, _), V::Sparse(tb, m, _)) => {
                 let t = self.sp_join(&[a, b])?;
-                let x = self.to_sparse(cx, a, &t, self.sp_room(a)?, Kind::Overflow)?;
-                let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, Kind::Overflow)?;
+                let x = self.to_sparse(cx, a, &t, self.sp_room(a)?, sp_overflow())?;
+                let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, sp_overflow())?;
                 // a type that holds both sides' members may hold members TLC refuses to
                 // compare, as records whose field is a set of integers on one side and of
                 // Booleans on the other: TLC compares sets of one size pair by pair in
@@ -903,7 +904,7 @@ impl Gen<'_> {
                         .map(|k| (format!("{k}u64"), V::C(CV::Bool(true))))
                         .collect(),
                     ks.len(),
-                    Kind::Overflow,
+                    sp_overflow(),
                 )?;
                 self.sp_eq(cx, s, &lits)
             }
@@ -998,10 +999,10 @@ impl Gen<'_> {
         let t = self.sp_join(&[a, b])?;
         let cap = self.sp_room(a)?.max(self.sp_room(b)?).min(MAX_ITEMS);
         let x = Self::under(cx, cs, true, |cx| {
-            self.to_sparse(cx, a, &t, cap, Kind::Overflow)
+            self.to_sparse(cx, a, &t, cap, sp_overflow())
         })?;
         let y = Self::under(cx, cs, false, |cx| {
-            self.to_sparse(cx, b, &t, cap, Kind::Overflow)
+            self.to_sparse(cx, b, &t, cap, sp_overflow())
         })?;
         let (V::Sparse(_, n, ks), V::Sparse(_, m, ls)) = (&x, &y) else {
             unreachable!()
@@ -1047,7 +1048,7 @@ impl Gen<'_> {
             items.push((k, g));
         }
         let cap = items.len().min(MAX_ITEMS);
-        self.sp_build(cx, &t, items, cap, Kind::Overflow)
+        self.sp_build(cx, &t, items, cap, sp_overflow())
     }
 
     /// Writes a value into a sparse set's layout
@@ -1065,7 +1066,7 @@ impl Gen<'_> {
             unreachable!()
         };
         let elem = Rc::new((**elem).clone());
-        let s = self.to_sparse(cx, v, &elem, ps.len(), Kind::Overflow)?;
+        let s = self.to_sparse(cx, v, &elem, ps.len(), sp_overflow())?;
         let V::Sparse(_, count, ks) = &s else {
             unreachable!()
         };
@@ -1667,4 +1668,10 @@ impl Class {
             Ty::Dyn => None,
         }
     }
+}
+
+/// The kind of a check that fails where a sparse set outgrows the member slots it is built
+/// with, which no wider layout flag holds
+fn sp_overflow() -> Kind {
+    overflow(Why::Value, "set", "members up to its capacity")
 }

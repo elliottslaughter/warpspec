@@ -88,6 +88,18 @@ const BUILT: u32 = 0;
 const CONSTRAINED: u32 = 1;
 const DISABLED: u32 = 2;
 const OVERFLOW: u32 = 3;
+/// No failed check: a slot that stops the run leaves its check's overflow site in `t[0]`,
+/// 0 for an error TLC raises
+#[allow(dead_code)]
+const NO_SITE: u64 = u64::MAX;
+/// The site `trace::overflows` names for a pruned successor whose sequence its slot cut
+/// short, which no entry of the generator's `site:` table names; the host's TRUNCATED_SITE
+#[allow(dead_code)]
+const TRUNCATED_SITE: u64 = u64::MAX - 1;
+/// The site `trace::overflows` names for a build whose branch count passed MULT_MAX, which
+/// no check failed for, so `t[0]` holds no site; the host's FORK_SITE
+#[allow(dead_code)]
+const FORK_SITE: u64 = u64::MAX - 2;
 
 /// `fault`'s codes: a value outside the state encoding, an error TLC raises, a false Assert
 pub const FAULT_OVERFLOW: u32 = 1;
@@ -123,6 +135,9 @@ pub const INIT_GENERATED: u64 = 1;
 /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of
 /// `INIT`, once `INIT` is checked
 pub const INIT_ERROR: bool = false;
+/// TLC's error the branch of Init after the last of `INIT` raises, once `INIT` is checked, or
+/// empty where none does
+pub const INIT_EVAL_ERROR: &str = "";
 /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
 pub const VIEW: bool = false;
 
@@ -175,7 +190,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v626: bool = v625 == 0i64;
         let v627: i64 = if v626 { 1i64 } else { 0i64 };
         let v628: i64 = if v318 { 1i64 } else { 0i64 };
-        let v629: i64 = v627.wrapping_add(v628);
+        let v629: i64 = v627 + v628;
         let v630: bool = 0i64 < v629;
         m[0] |= (((v313) && (v313) && (v317) && (v630)) as u64) << 0;
     }
@@ -216,7 +231,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v1253: bool = v1252 == 0i64;
         let v1254: i64 = if v1253 { 1i64 } else { 0i64 };
         let v1255: i64 = if v945 { 1i64 } else { 0i64 };
-        let v1256: i64 = v1254.wrapping_add(v1255);
+        let v1256: i64 = v1254 + v1255;
         let v1257: bool = 0i64 < v1256;
         m[0] |= (((v940) && (v940) && (v944) && (v1257)) as u64) << 1;
     }
@@ -257,7 +272,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v1880: bool = v1879 == 0i64;
         let v1881: i64 = if v1880 { 1i64 } else { 0i64 };
         let v1882: i64 = if v1572 { 1i64 } else { 0i64 };
-        let v1883: i64 = v1881.wrapping_add(v1882);
+        let v1883: i64 = v1881 + v1882;
         let v1884: bool = 0i64 < v1883;
         m[0] |= (((v1567) && (v1567) && (v1571) && (v1884)) as u64) << 2;
     }
@@ -298,7 +313,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v2507: bool = v2506 == 0i64;
         let v2508: i64 = if v2507 { 1i64 } else { 0i64 };
         let v2509: i64 = if v2199 { 1i64 } else { 0i64 };
-        let v2510: i64 = v2508.wrapping_add(v2509);
+        let v2510: i64 = v2508 + v2509;
         let v2511: bool = 0i64 < v2510;
         m[0] |= (((v2194) && (v2194) && (v2198) && (v2511)) as u64) << 3;
     }
@@ -339,7 +354,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v3134: bool = v3133 == 0i64;
         let v3135: i64 = if v3134 { 1i64 } else { 0i64 };
         let v3136: i64 = if v2826 { 1i64 } else { 0i64 };
-        let v3137: i64 = v3135.wrapping_add(v3136);
+        let v3137: i64 = v3135 + v3136;
         let v3138: bool = 0i64 < v3137;
         m[0] |= (((v2821) && (v2821) && (v2825) && (v3138)) as u64) << 4;
     }
@@ -380,7 +395,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v3761: bool = v3760 == 0i64;
         let v3762: i64 = if v3761 { 1i64 } else { 0i64 };
         let v3763: i64 = if v3453 { 1i64 } else { 0i64 };
-        let v3764: i64 = v3762.wrapping_add(v3763);
+        let v3764: i64 = v3762 + v3763;
         let v3765: bool = 0i64 < v3764;
         m[0] |= (((v3448) && (v3448) && (v3452) && (v3765)) as u64) << 5;
     }
@@ -421,7 +436,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v4394: bool = v4393 == 0i64;
         let v4395: i64 = if v4394 { 1i64 } else { 0i64 };
         let v4396: i64 = if v4087 { 1i64 } else { 0i64 };
-        let v4397: i64 = v4395.wrapping_add(v4396);
+        let v4397: i64 = v4395 + v4396;
         let v4398: bool = 0i64 < v4397;
         m[0] |= (((v4081) && (v4081) && (v4086) && (v4398)) as u64) << 6;
     }
@@ -462,7 +477,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v5021: bool = v5020 == 0i64;
         let v5022: i64 = if v5021 { 1i64 } else { 0i64 };
         let v5023: i64 = if v4714 { 1i64 } else { 0i64 };
-        let v5024: i64 = v5022.wrapping_add(v5023);
+        let v5024: i64 = v5022 + v5023;
         let v5025: bool = 0i64 < v5024;
         m[0] |= (((v4708) && (v4708) && (v4713) && (v5025)) as u64) << 7;
     }
@@ -503,7 +518,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v5648: bool = v5647 == 0i64;
         let v5649: i64 = if v5648 { 1i64 } else { 0i64 };
         let v5650: i64 = if v5341 { 1i64 } else { 0i64 };
-        let v5651: i64 = v5649.wrapping_add(v5650);
+        let v5651: i64 = v5649 + v5650;
         let v5652: bool = 0i64 < v5651;
         m[0] |= (((v5335) && (v5335) && (v5340) && (v5652)) as u64) << 8;
     }
@@ -544,7 +559,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v6275: bool = v6274 == 0i64;
         let v6276: i64 = if v6275 { 1i64 } else { 0i64 };
         let v6277: i64 = if v5968 { 1i64 } else { 0i64 };
-        let v6278: i64 = v6276.wrapping_add(v6277);
+        let v6278: i64 = v6276 + v6277;
         let v6279: bool = 0i64 < v6278;
         m[0] |= (((v5962) && (v5962) && (v5967) && (v6279)) as u64) << 9;
     }
@@ -585,7 +600,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v6902: bool = v6901 == 0i64;
         let v6903: i64 = if v6902 { 1i64 } else { 0i64 };
         let v6904: i64 = if v6595 { 1i64 } else { 0i64 };
-        let v6905: i64 = v6903.wrapping_add(v6904);
+        let v6905: i64 = v6903 + v6904;
         let v6906: bool = 0i64 < v6905;
         m[0] |= (((v6589) && (v6589) && (v6594) && (v6906)) as u64) << 10;
     }
@@ -626,7 +641,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v7529: bool = v7528 == 0i64;
         let v7530: i64 = if v7529 { 1i64 } else { 0i64 };
         let v7531: i64 = if v7222 { 1i64 } else { 0i64 };
-        let v7532: i64 = v7530.wrapping_add(v7531);
+        let v7532: i64 = v7530 + v7531;
         let v7533: bool = 0i64 < v7532;
         m[0] |= (((v7216) && (v7216) && (v7221) && (v7533)) as u64) << 11;
     }
@@ -1205,7 +1220,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v8411: bool = v8410 == 0i64;
         let v8412: i64 = if v8411 { 1i64 } else { 0i64 };
         let v8413: i64 = if v8105 { 1i64 } else { 0i64 };
-        let v8414: i64 = v8412.wrapping_add(v8413);
+        let v8414: i64 = v8412 + v8413;
         let v8415: bool = 0i64 < v8414;
         m[0] |= (((v8100) && (v8100) && (v8104) && (v8415)) as u64) << 12;
     }
@@ -1784,7 +1799,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v9287: bool = v9286 == 0i64;
         let v9288: i64 = if v9287 { 1i64 } else { 0i64 };
         let v9289: i64 = if v8981 { 1i64 } else { 0i64 };
-        let v9290: i64 = v9288.wrapping_add(v9289);
+        let v9290: i64 = v9288 + v9289;
         let v9291: bool = 0i64 < v9290;
         m[0] |= (((v8976) && (v8976) && (v8980) && (v9291)) as u64) << 13;
     }
@@ -2363,7 +2378,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v10163: bool = v10162 == 0i64;
         let v10164: i64 = if v10163 { 1i64 } else { 0i64 };
         let v10165: i64 = if v9857 { 1i64 } else { 0i64 };
-        let v10166: i64 = v10164.wrapping_add(v10165);
+        let v10166: i64 = v10164 + v10165;
         let v10167: bool = 0i64 < v10166;
         m[0] |= (((v9852) && (v9852) && (v9856) && (v10167)) as u64) << 14;
     }
@@ -2942,7 +2957,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v11039: bool = v11038 == 0i64;
         let v11040: i64 = if v11039 { 1i64 } else { 0i64 };
         let v11041: i64 = if v10733 { 1i64 } else { 0i64 };
-        let v11042: i64 = v11040.wrapping_add(v11041);
+        let v11042: i64 = v11040 + v11041;
         let v11043: bool = 0i64 < v11042;
         m[0] |= (((v10728) && (v10728) && (v10732) && (v11043)) as u64) << 15;
     }
@@ -3521,7 +3536,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v11915: bool = v11914 == 0i64;
         let v11916: i64 = if v11915 { 1i64 } else { 0i64 };
         let v11917: i64 = if v11609 { 1i64 } else { 0i64 };
-        let v11918: i64 = v11916.wrapping_add(v11917);
+        let v11918: i64 = v11916 + v11917;
         let v11919: bool = 0i64 < v11918;
         m[0] |= (((v11604) && (v11604) && (v11608) && (v11919)) as u64) << 16;
     }
@@ -4100,7 +4115,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v12791: bool = v12790 == 0i64;
         let v12792: i64 = if v12791 { 1i64 } else { 0i64 };
         let v12793: i64 = if v12485 { 1i64 } else { 0i64 };
-        let v12794: i64 = v12792.wrapping_add(v12793);
+        let v12794: i64 = v12792 + v12793;
         let v12795: bool = 0i64 < v12794;
         m[0] |= (((v12480) && (v12480) && (v12484) && (v12795)) as u64) << 17;
     }
@@ -5470,7 +5485,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v14174: bool = v14173 == 0i64;
         let v14175: i64 = if v14174 { 1i64 } else { 0i64 };
         let v14176: i64 = if v13618 { 1i64 } else { 0i64 };
-        let v14177: i64 = v14175.wrapping_add(v14176);
+        let v14177: i64 = v14175 + v14176;
         let v14178: bool = 0i64 < v14177;
         m[0] |= (((v13363) && (v13363) && (v13617) && (v14178)) as u64) << 18;
     }
@@ -6840,7 +6855,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v15551: bool = v15550 == 0i64;
         let v15552: i64 = if v15551 { 1i64 } else { 0i64 };
         let v15553: i64 = if v14995 { 1i64 } else { 0i64 };
-        let v15554: i64 = v15552.wrapping_add(v15553);
+        let v15554: i64 = v15552 + v15553;
         let v15555: bool = 0i64 < v15554;
         m[0] |= (((v14740) && (v14740) && (v14994) && (v15555)) as u64) << 19;
     }
@@ -8210,7 +8225,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v16928: bool = v16927 == 0i64;
         let v16929: i64 = if v16928 { 1i64 } else { 0i64 };
         let v16930: i64 = if v16372 { 1i64 } else { 0i64 };
-        let v16931: i64 = v16929.wrapping_add(v16930);
+        let v16931: i64 = v16929 + v16930;
         let v16932: bool = 0i64 < v16931;
         m[0] |= (((v16117) && (v16117) && (v16371) && (v16932)) as u64) << 20;
     }
@@ -9580,7 +9595,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v18305: bool = v18304 == 0i64;
         let v18306: i64 = if v18305 { 1i64 } else { 0i64 };
         let v18307: i64 = if v17749 { 1i64 } else { 0i64 };
-        let v18308: i64 = v18306.wrapping_add(v18307);
+        let v18308: i64 = v18306 + v18307;
         let v18309: bool = 0i64 < v18308;
         m[0] |= (((v17494) && (v17494) && (v17748) && (v18309)) as u64) << 21;
     }
@@ -10950,7 +10965,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v19682: bool = v19681 == 0i64;
         let v19683: i64 = if v19682 { 1i64 } else { 0i64 };
         let v19684: i64 = if v19126 { 1i64 } else { 0i64 };
-        let v19685: i64 = v19683.wrapping_add(v19684);
+        let v19685: i64 = v19683 + v19684;
         let v19686: bool = 0i64 < v19685;
         m[0] |= (((v18871) && (v18871) && (v19125) && (v19686)) as u64) << 22;
     }
@@ -12320,7 +12335,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v21059: bool = v21058 == 0i64;
         let v21060: i64 = if v21059 { 1i64 } else { 0i64 };
         let v21061: i64 = if v20503 { 1i64 } else { 0i64 };
-        let v21062: i64 = v21060.wrapping_add(v21061);
+        let v21062: i64 = v21060 + v21061;
         let v21063: bool = 0i64 < v21062;
         m[0] |= (((v20248) && (v20248) && (v20502) && (v21063)) as u64) << 23;
     }
@@ -13697,7 +13712,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v22446: bool = v22445 == 0i64;
         let v22447: i64 = if v22446 { 1i64 } else { 0i64 };
         let v22448: i64 = if v21889 { 1i64 } else { 0i64 };
-        let v22449: i64 = v22447.wrapping_add(v22448);
+        let v22449: i64 = v22447 + v22448;
         let v22450: bool = 0i64 < v22449;
         m[0] |= (((v21633) && (v21633) && (v21888) && (v22450)) as u64) << 24;
     }
@@ -15074,7 +15089,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v23827: bool = v23826 == 0i64;
         let v23828: i64 = if v23827 { 1i64 } else { 0i64 };
         let v23829: i64 = if v23270 { 1i64 } else { 0i64 };
-        let v23830: i64 = v23828.wrapping_add(v23829);
+        let v23830: i64 = v23828 + v23829;
         let v23831: bool = 0i64 < v23830;
         m[0] |= (((v23014) && (v23014) && (v23269) && (v23831)) as u64) << 25;
     }
@@ -16451,7 +16466,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v25208: bool = v25207 == 0i64;
         let v25209: i64 = if v25208 { 1i64 } else { 0i64 };
         let v25210: i64 = if v24651 { 1i64 } else { 0i64 };
-        let v25211: i64 = v25209.wrapping_add(v25210);
+        let v25211: i64 = v25209 + v25210;
         let v25212: bool = 0i64 < v25211;
         m[0] |= (((v24395) && (v24395) && (v24650) && (v25212)) as u64) << 26;
     }
@@ -17828,7 +17843,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v26589: bool = v26588 == 0i64;
         let v26590: i64 = if v26589 { 1i64 } else { 0i64 };
         let v26591: i64 = if v26032 { 1i64 } else { 0i64 };
-        let v26592: i64 = v26590.wrapping_add(v26591);
+        let v26592: i64 = v26590 + v26591;
         let v26593: bool = 0i64 < v26592;
         m[0] |= (((v25776) && (v25776) && (v26031) && (v26593)) as u64) << 27;
     }
@@ -19205,7 +19220,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v27970: bool = v27969 == 0i64;
         let v27971: i64 = if v27970 { 1i64 } else { 0i64 };
         let v27972: i64 = if v27413 { 1i64 } else { 0i64 };
-        let v27973: i64 = v27971.wrapping_add(v27972);
+        let v27973: i64 = v27971 + v27972;
         let v27974: bool = 0i64 < v27973;
         m[0] |= (((v27157) && (v27157) && (v27412) && (v27974)) as u64) << 28;
     }
@@ -20582,7 +20597,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v29351: bool = v29350 == 0i64;
         let v29352: i64 = if v29351 { 1i64 } else { 0i64 };
         let v29353: i64 = if v28794 { 1i64 } else { 0i64 };
-        let v29354: i64 = v29352.wrapping_add(v29353);
+        let v29354: i64 = v29352 + v29353;
         let v29355: bool = 0i64 < v29354;
         m[0] |= (((v28538) && (v28538) && (v28793) && (v29355)) as u64) << 29;
     }
@@ -20613,11 +20628,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v626: bool = v625 == 0i64;
             let v627: i64 = if v626 { 1i64 } else { 0i64 };
             let v628: i64 = if v318 { 1i64 } else { 0i64 };
-            let v629: i64 = v627.wrapping_add(v628);
+            let v629: i64 = v627 + v628;
             let v631: i64 = v1.wrapping_sub(1i64);
             let v632: i64 = v3.wrapping_add(1i64);
-            let k: u32 = ((v629) as u32);
-            if !((v631 >= 0) && (v631 <= 31) && (v632 >= 0) && (v632 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v629) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v631 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v631 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v632 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v632 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v631 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v632 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -20642,11 +20662,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v1253: bool = v1252 == 0i64;
             let v1254: i64 = if v1253 { 1i64 } else { 0i64 };
             let v1255: i64 = if v945 { 1i64 } else { 0i64 };
-            let v1256: i64 = v1254.wrapping_add(v1255);
+            let v1256: i64 = v1254 + v1255;
             let v1258: i64 = v1.wrapping_sub(1i64);
             let v1259: i64 = v5.wrapping_add(1i64);
-            let k: u32 = ((v1256) as u32);
-            if !((v1258 >= 0) && (v1258 <= 31) && (v1259 >= 0) && (v1259 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v1256) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v1258 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1258 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v1259 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1259 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v1258 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v1259 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20671,11 +20696,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v1880: bool = v1879 == 0i64;
             let v1881: i64 = if v1880 { 1i64 } else { 0i64 };
             let v1882: i64 = if v1572 { 1i64 } else { 0i64 };
-            let v1883: i64 = v1881.wrapping_add(v1882);
+            let v1883: i64 = v1881 + v1882;
             let v1885: i64 = v3.wrapping_sub(1i64);
             let v1886: i64 = v1.wrapping_add(1i64);
-            let k: u32 = ((v1883) as u32);
-            if !((v1886 >= 0) && (v1886 <= 31) && (v1885 >= 0) && (v1885 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v1883) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v1886 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1886 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v1885 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1885 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v1886 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v1885 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -20700,11 +20730,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v2507: bool = v2506 == 0i64;
             let v2508: i64 = if v2507 { 1i64 } else { 0i64 };
             let v2509: i64 = if v2199 { 1i64 } else { 0i64 };
-            let v2510: i64 = v2508.wrapping_add(v2509);
+            let v2510: i64 = v2508 + v2509;
             let v2512: i64 = v3.wrapping_sub(1i64);
             let v2513: i64 = v5.wrapping_add(1i64);
-            let k: u32 = ((v2510) as u32);
-            if !((v2512 >= 0) && (v2512 <= 31) && (v2513 >= 0) && (v2513 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v2510) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v2512 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v2512 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v2513 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v2513 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v2512 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v2513 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20729,11 +20764,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v3134: bool = v3133 == 0i64;
             let v3135: i64 = if v3134 { 1i64 } else { 0i64 };
             let v3136: i64 = if v2826 { 1i64 } else { 0i64 };
-            let v3137: i64 = v3135.wrapping_add(v3136);
+            let v3137: i64 = v3135 + v3136;
             let v3139: i64 = v5.wrapping_sub(1i64);
             let v3140: i64 = v1.wrapping_add(1i64);
-            let k: u32 = ((v3137) as u32);
-            if !((v3140 >= 0) && (v3140 <= 31) && (v3139 >= 0) && (v3139 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v3137) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v3140 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3140 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v3139 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3139 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v3140 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v3139 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20758,11 +20798,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v3761: bool = v3760 == 0i64;
             let v3762: i64 = if v3761 { 1i64 } else { 0i64 };
             let v3763: i64 = if v3453 { 1i64 } else { 0i64 };
-            let v3764: i64 = v3762.wrapping_add(v3763);
+            let v3764: i64 = v3762 + v3763;
             let v3766: i64 = v5.wrapping_sub(1i64);
             let v3767: i64 = v3.wrapping_add(1i64);
-            let k: u32 = ((v3764) as u32);
-            if !((v3767 >= 0) && (v3767 <= 31) && (v3766 >= 0) && (v3766 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v3764) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v3767 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3767 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v3766 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3766 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v3767 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v3766 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20786,11 +20831,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v4394: bool = v4393 == 0i64;
             let v4395: i64 = if v4394 { 1i64 } else { 0i64 };
             let v4396: i64 = if v4087 { 1i64 } else { 0i64 };
-            let v4397: i64 = v4395.wrapping_add(v4396);
+            let v4397: i64 = v4395 + v4396;
             let v4399: i64 = v3769.wrapping_sub(2i64);
             let v4400: i64 = v3771.wrapping_add(2i64);
-            let k: u32 = ((v4397) as u32);
-            if !((v4399 >= 0) && (v4399 <= 31) && (v4400 >= 0) && (v4400 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v4397) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v4399 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v4399 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v4400 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v4400 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v4399 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v4400 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -20814,11 +20864,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v5021: bool = v5020 == 0i64;
             let v5022: i64 = if v5021 { 1i64 } else { 0i64 };
             let v5023: i64 = if v4714 { 1i64 } else { 0i64 };
-            let v5024: i64 = v5022.wrapping_add(v5023);
+            let v5024: i64 = v5022 + v5023;
             let v5026: i64 = v3769.wrapping_sub(2i64);
             let v5027: i64 = v3773.wrapping_add(2i64);
-            let k: u32 = ((v5024) as u32);
-            if !((v5026 >= 0) && (v5026 <= 31) && (v5027 >= 0) && (v5027 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v5024) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v5026 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5026 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v5027 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5027 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v5026 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v5027 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20842,11 +20897,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v5648: bool = v5647 == 0i64;
             let v5649: i64 = if v5648 { 1i64 } else { 0i64 };
             let v5650: i64 = if v5341 { 1i64 } else { 0i64 };
-            let v5651: i64 = v5649.wrapping_add(v5650);
+            let v5651: i64 = v5649 + v5650;
             let v5653: i64 = v3771.wrapping_sub(2i64);
             let v5654: i64 = v3769.wrapping_add(2i64);
-            let k: u32 = ((v5651) as u32);
-            if !((v5654 >= 0) && (v5654 <= 31) && (v5653 >= 0) && (v5653 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v5651) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v5654 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5654 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v5653 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5653 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v5654 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v5653 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -20870,11 +20930,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v6275: bool = v6274 == 0i64;
             let v6276: i64 = if v6275 { 1i64 } else { 0i64 };
             let v6277: i64 = if v5968 { 1i64 } else { 0i64 };
-            let v6278: i64 = v6276.wrapping_add(v6277);
+            let v6278: i64 = v6276 + v6277;
             let v6280: i64 = v3771.wrapping_sub(2i64);
             let v6281: i64 = v3773.wrapping_add(2i64);
-            let k: u32 = ((v6278) as u32);
-            if !((v6280 >= 0) && (v6280 <= 31) && (v6281 >= 0) && (v6281 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v6278) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v6280 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6280 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v6281 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6281 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v6280 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v6281 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20898,11 +20963,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v6902: bool = v6901 == 0i64;
             let v6903: i64 = if v6902 { 1i64 } else { 0i64 };
             let v6904: i64 = if v6595 { 1i64 } else { 0i64 };
-            let v6905: i64 = v6903.wrapping_add(v6904);
+            let v6905: i64 = v6903 + v6904;
             let v6907: i64 = v3773.wrapping_sub(2i64);
             let v6908: i64 = v3769.wrapping_add(2i64);
-            let k: u32 = ((v6905) as u32);
-            if !((v6908 >= 0) && (v6908 <= 31) && (v6907 >= 0) && (v6907 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v6905) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v6908 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6908 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v6907 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6907 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v6908 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v6907 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20926,11 +20996,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v7529: bool = v7528 == 0i64;
             let v7530: i64 = if v7529 { 1i64 } else { 0i64 };
             let v7531: i64 = if v7222 { 1i64 } else { 0i64 };
-            let v7532: i64 = v7530.wrapping_add(v7531);
+            let v7532: i64 = v7530 + v7531;
             let v7534: i64 = v3773.wrapping_sub(2i64);
             let v7535: i64 = v3771.wrapping_add(2i64);
-            let k: u32 = ((v7532) as u32);
-            if !((v7535 >= 0) && (v7535 <= 31) && (v7534 >= 0) && (v7534 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v7532) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v7535 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v7535 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v7534 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v7534 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v7535 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v7534 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -20953,11 +21028,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v8411: bool = v8410 == 0i64;
             let v8412: i64 = if v8411 { 1i64 } else { 0i64 };
             let v8413: i64 = if v8105 { 1i64 } else { 0i64 };
-            let v8414: i64 = v8412.wrapping_add(v8413);
+            let v8414: i64 = v8412 + v8413;
             let v8416: i64 = v7537.wrapping_sub(4i64);
             let v8417: i64 = v7539.wrapping_add(4i64);
-            let k: u32 = ((v8414) as u32);
-            if !((v8416 >= 0) && (v8416 <= 31) && (v8417 >= 0) && (v8417 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v8414) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v8416 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v8416 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v8417 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v8417 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v8416 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v8417 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -20980,11 +21060,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v9287: bool = v9286 == 0i64;
             let v9288: i64 = if v9287 { 1i64 } else { 0i64 };
             let v9289: i64 = if v8981 { 1i64 } else { 0i64 };
-            let v9290: i64 = v9288.wrapping_add(v9289);
+            let v9290: i64 = v9288 + v9289;
             let v9292: i64 = v7537.wrapping_sub(4i64);
             let v9293: i64 = v7541.wrapping_add(4i64);
-            let k: u32 = ((v9290) as u32);
-            if !((v9292 >= 0) && (v9292 <= 31) && (v9293 >= 0) && (v9293 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v9290) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v9292 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v9292 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v9293 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v9293 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v9292 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v9293 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -21007,11 +21092,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v10163: bool = v10162 == 0i64;
             let v10164: i64 = if v10163 { 1i64 } else { 0i64 };
             let v10165: i64 = if v9857 { 1i64 } else { 0i64 };
-            let v10166: i64 = v10164.wrapping_add(v10165);
+            let v10166: i64 = v10164 + v10165;
             let v10168: i64 = v7539.wrapping_sub(4i64);
             let v10169: i64 = v7537.wrapping_add(4i64);
-            let k: u32 = ((v10166) as u32);
-            if !((v10169 >= 0) && (v10169 <= 31) && (v10168 >= 0) && (v10168 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v10166) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v10169 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v10169 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v10168 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v10168 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v10169 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v10168 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -21034,11 +21124,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v11039: bool = v11038 == 0i64;
             let v11040: i64 = if v11039 { 1i64 } else { 0i64 };
             let v11041: i64 = if v10733 { 1i64 } else { 0i64 };
-            let v11042: i64 = v11040.wrapping_add(v11041);
+            let v11042: i64 = v11040 + v11041;
             let v11044: i64 = v7539.wrapping_sub(4i64);
             let v11045: i64 = v7541.wrapping_add(4i64);
-            let k: u32 = ((v11042) as u32);
-            if !((v11044 >= 0) && (v11044 <= 31) && (v11045 >= 0) && (v11045 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v11042) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v11044 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11044 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v11045 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11045 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v11044 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v11045 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -21061,11 +21156,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v11915: bool = v11914 == 0i64;
             let v11916: i64 = if v11915 { 1i64 } else { 0i64 };
             let v11917: i64 = if v11609 { 1i64 } else { 0i64 };
-            let v11918: i64 = v11916.wrapping_add(v11917);
+            let v11918: i64 = v11916 + v11917;
             let v11920: i64 = v7541.wrapping_sub(4i64);
             let v11921: i64 = v7537.wrapping_add(4i64);
-            let k: u32 = ((v11918) as u32);
-            if !((v11921 >= 0) && (v11921 <= 31) && (v11920 >= 0) && (v11920 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v11918) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v11921 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11921 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v11920 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11920 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v11921 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v11920 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -21088,11 +21188,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v12791: bool = v12790 == 0i64;
             let v12792: i64 = if v12791 { 1i64 } else { 0i64 };
             let v12793: i64 = if v12485 { 1i64 } else { 0i64 };
-            let v12794: i64 = v12792.wrapping_add(v12793);
+            let v12794: i64 = v12792 + v12793;
             let v12796: i64 = v7541.wrapping_sub(4i64);
             let v12797: i64 = v7539.wrapping_add(4i64);
-            let k: u32 = ((v12794) as u32);
-            if !((v12797 >= 0) && (v12797 <= 31) && (v12796 >= 0) && (v12796 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v12794) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v12797 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v12797 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v12796 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v12796 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v12797 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v12796 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -21654,11 +21759,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v14174: bool = v14173 == 0i64;
             let v14175: i64 = if v14174 { 1i64 } else { 0i64 };
             let v14176: i64 = if v13618 { 1i64 } else { 0i64 };
-            let v14177: i64 = v14175.wrapping_add(v14176);
+            let v14177: i64 = v14175 + v14176;
             let v14179: i64 = v12799.wrapping_sub(8i64);
             let v14180: i64 = v12801.wrapping_add(8i64);
-            let k: u32 = ((v14177) as u32);
-            if !((v14179 >= 0) && (v14179 <= 31) && (v14180 >= 0) && (v14180 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v14177) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v14179 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v14179 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v14180 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v14180 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v14179 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v14180 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -22220,11 +22330,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v15551: bool = v15550 == 0i64;
             let v15552: i64 = if v15551 { 1i64 } else { 0i64 };
             let v15553: i64 = if v14995 { 1i64 } else { 0i64 };
-            let v15554: i64 = v15552.wrapping_add(v15553);
+            let v15554: i64 = v15552 + v15553;
             let v15556: i64 = v12799.wrapping_sub(8i64);
             let v15557: i64 = v12803.wrapping_add(8i64);
-            let k: u32 = ((v15554) as u32);
-            if !((v15556 >= 0) && (v15556 <= 31) && (v15557 >= 0) && (v15557 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v15554) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v15556 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v15556 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v15557 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v15557 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v15556 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v15557 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -22786,11 +22901,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v16928: bool = v16927 == 0i64;
             let v16929: i64 = if v16928 { 1i64 } else { 0i64 };
             let v16930: i64 = if v16372 { 1i64 } else { 0i64 };
-            let v16931: i64 = v16929.wrapping_add(v16930);
+            let v16931: i64 = v16929 + v16930;
             let v16933: i64 = v12801.wrapping_sub(8i64);
             let v16934: i64 = v12799.wrapping_add(8i64);
-            let k: u32 = ((v16931) as u32);
-            if !((v16934 >= 0) && (v16934 <= 31) && (v16933 >= 0) && (v16933 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v16931) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v16934 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v16934 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v16933 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v16933 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v16934 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v16933 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -23352,11 +23472,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v18305: bool = v18304 == 0i64;
             let v18306: i64 = if v18305 { 1i64 } else { 0i64 };
             let v18307: i64 = if v17749 { 1i64 } else { 0i64 };
-            let v18308: i64 = v18306.wrapping_add(v18307);
+            let v18308: i64 = v18306 + v18307;
             let v18310: i64 = v12801.wrapping_sub(8i64);
             let v18311: i64 = v12803.wrapping_add(8i64);
-            let k: u32 = ((v18308) as u32);
-            if !((v18310 >= 0) && (v18310 <= 31) && (v18311 >= 0) && (v18311 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v18308) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v18310 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v18310 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v18311 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v18311 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v18310 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v18311 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -23918,11 +24043,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v19682: bool = v19681 == 0i64;
             let v19683: i64 = if v19682 { 1i64 } else { 0i64 };
             let v19684: i64 = if v19126 { 1i64 } else { 0i64 };
-            let v19685: i64 = v19683.wrapping_add(v19684);
+            let v19685: i64 = v19683 + v19684;
             let v19687: i64 = v12803.wrapping_sub(8i64);
             let v19688: i64 = v12799.wrapping_add(8i64);
-            let k: u32 = ((v19685) as u32);
-            if !((v19688 >= 0) && (v19688 <= 31) && (v19687 >= 0) && (v19687 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v19685) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v19688 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v19688 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v19687 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v19687 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v19688 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v19687 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -24484,11 +24614,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v21059: bool = v21058 == 0i64;
             let v21060: i64 = if v21059 { 1i64 } else { 0i64 };
             let v21061: i64 = if v20503 { 1i64 } else { 0i64 };
-            let v21062: i64 = v21060.wrapping_add(v21061);
+            let v21062: i64 = v21060 + v21061;
             let v21064: i64 = v12803.wrapping_sub(8i64);
             let v21065: i64 = v12801.wrapping_add(8i64);
-            let k: u32 = ((v21062) as u32);
-            if !((v21065 >= 0) && (v21065 <= 31) && (v21064 >= 0) && (v21064 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v21062) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v21065 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v21065 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v21064 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v21064 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v21065 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v21064 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -25052,11 +25187,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v22446: bool = v22445 == 0i64;
             let v22447: i64 = if v22446 { 1i64 } else { 0i64 };
             let v22448: i64 = if v21889 { 1i64 } else { 0i64 };
-            let v22449: i64 = v22447.wrapping_add(v22448);
+            let v22449: i64 = v22447 + v22448;
             let v22451: i64 = v21067.wrapping_sub(16i64);
             let v22452: i64 = v21069.wrapping_add(16i64);
-            let k: u32 = ((v22449) as u32);
-            if !((v22451 >= 0) && (v22451 <= 31) && (v22452 >= 0) && (v22452 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v22449) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v22451 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v22451 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v22452 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v22452 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v22451 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v22452 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -25620,11 +25760,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v23827: bool = v23826 == 0i64;
             let v23828: i64 = if v23827 { 1i64 } else { 0i64 };
             let v23829: i64 = if v23270 { 1i64 } else { 0i64 };
-            let v23830: i64 = v23828.wrapping_add(v23829);
+            let v23830: i64 = v23828 + v23829;
             let v23832: i64 = v21067.wrapping_sub(16i64);
             let v23833: i64 = v21071.wrapping_add(16i64);
-            let k: u32 = ((v23830) as u32);
-            if !((v23832 >= 0) && (v23832 <= 31) && (v23833 >= 0) && (v23833 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v23830) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v23832 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v23832 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v23833 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v23833 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v23832 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v23833 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -26188,11 +26333,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v25208: bool = v25207 == 0i64;
             let v25209: i64 = if v25208 { 1i64 } else { 0i64 };
             let v25210: i64 = if v24651 { 1i64 } else { 0i64 };
-            let v25211: i64 = v25209.wrapping_add(v25210);
+            let v25211: i64 = v25209 + v25210;
             let v25213: i64 = v21069.wrapping_sub(16i64);
             let v25214: i64 = v21067.wrapping_add(16i64);
-            let k: u32 = ((v25211) as u32);
-            if !((v25214 >= 0) && (v25214 <= 31) && (v25213 >= 0) && (v25213 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v25211) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v25214 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v25214 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v25213 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v25213 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v25214 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v25213 - 0) as u64) << 5);
             (k << 2) | BUILT
@@ -26756,11 +26906,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v26589: bool = v26588 == 0i64;
             let v26590: i64 = if v26589 { 1i64 } else { 0i64 };
             let v26591: i64 = if v26032 { 1i64 } else { 0i64 };
-            let v26592: i64 = v26590.wrapping_add(v26591);
+            let v26592: i64 = v26590 + v26591;
             let v26594: i64 = v21069.wrapping_sub(16i64);
             let v26595: i64 = v21071.wrapping_add(16i64);
-            let k: u32 = ((v26592) as u32);
-            if !((v26594 >= 0) && (v26594 <= 31) && (v26595 >= 0) && (v26595 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v26592) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v26594 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v26594 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v26595 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v26595 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v26594 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v26595 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -27324,11 +27479,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v27970: bool = v27969 == 0i64;
             let v27971: i64 = if v27970 { 1i64 } else { 0i64 };
             let v27972: i64 = if v27413 { 1i64 } else { 0i64 };
-            let v27973: i64 = v27971.wrapping_add(v27972);
+            let v27973: i64 = v27971 + v27972;
             let v27975: i64 = v21071.wrapping_sub(16i64);
             let v27976: i64 = v21067.wrapping_add(16i64);
-            let k: u32 = ((v27973) as u32);
-            if !((v27976 >= 0) && (v27976 <= 31) && (v27975 >= 0) && (v27975 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v27973) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v27976 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v27976 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v27975 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v27975 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v27976 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v27975 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -27892,11 +28052,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v29351: bool = v29350 == 0i64;
             let v29352: i64 = if v29351 { 1i64 } else { 0i64 };
             let v29353: i64 = if v28794 { 1i64 } else { 0i64 };
-            let v29354: i64 = v29352.wrapping_add(v29353);
+            let v29354: i64 = v29352 + v29353;
             let v29356: i64 = v21071.wrapping_sub(16i64);
             let v29357: i64 = v21069.wrapping_add(16i64);
-            let k: u32 = ((v29354) as u32);
-            if !((v29357 >= 0) && (v29357 <= 31) && (v29356 >= 0) && (v29356 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v29354) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v29357 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v29357 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v29356 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v29356 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v29357 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v29356 - 0) as u64) << 10);
             (k << 2) | BUILT
@@ -27929,10 +28094,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v626: bool = v625 == 0i64;
             let v627: i64 = if v626 { 1i64 } else { 0i64 };
             let v628: i64 = if v318 { 1i64 } else { 0i64 };
-            let v629: i64 = v627.wrapping_add(v628);
+            let v629: i64 = v627 + v628;
             let v631: i64 = v1.wrapping_sub(1i64);
             let v632: i64 = v3.wrapping_add(1i64);
-            if !((v631 >= 0) && (v631 <= 31) && (v632 >= 0) && (v632 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v631 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v631 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v632 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v632 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         1 => 'b: {
@@ -27955,10 +28123,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v1253: bool = v1252 == 0i64;
             let v1254: i64 = if v1253 { 1i64 } else { 0i64 };
             let v1255: i64 = if v945 { 1i64 } else { 0i64 };
-            let v1256: i64 = v1254.wrapping_add(v1255);
+            let v1256: i64 = v1254 + v1255;
             let v1258: i64 = v1.wrapping_sub(1i64);
             let v1259: i64 = v5.wrapping_add(1i64);
-            if !((v1258 >= 0) && (v1258 <= 31) && (v1259 >= 0) && (v1259 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v1258 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v1258 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v1259 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v1259 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         2 => 'b: {
@@ -27981,10 +28152,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v1880: bool = v1879 == 0i64;
             let v1881: i64 = if v1880 { 1i64 } else { 0i64 };
             let v1882: i64 = if v1572 { 1i64 } else { 0i64 };
-            let v1883: i64 = v1881.wrapping_add(v1882);
+            let v1883: i64 = v1881 + v1882;
             let v1885: i64 = v3.wrapping_sub(1i64);
             let v1886: i64 = v1.wrapping_add(1i64);
-            if !((v1886 >= 0) && (v1886 <= 31) && (v1885 >= 0) && (v1885 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v1886 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v1886 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v1885 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v1885 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         3 => 'b: {
@@ -28007,10 +28181,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v2507: bool = v2506 == 0i64;
             let v2508: i64 = if v2507 { 1i64 } else { 0i64 };
             let v2509: i64 = if v2199 { 1i64 } else { 0i64 };
-            let v2510: i64 = v2508.wrapping_add(v2509);
+            let v2510: i64 = v2508 + v2509;
             let v2512: i64 = v3.wrapping_sub(1i64);
             let v2513: i64 = v5.wrapping_add(1i64);
-            if !((v2512 >= 0) && (v2512 <= 31) && (v2513 >= 0) && (v2513 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v2512 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v2512 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v2513 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v2513 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         4 => 'b: {
@@ -28033,10 +28210,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v3134: bool = v3133 == 0i64;
             let v3135: i64 = if v3134 { 1i64 } else { 0i64 };
             let v3136: i64 = if v2826 { 1i64 } else { 0i64 };
-            let v3137: i64 = v3135.wrapping_add(v3136);
+            let v3137: i64 = v3135 + v3136;
             let v3139: i64 = v5.wrapping_sub(1i64);
             let v3140: i64 = v1.wrapping_add(1i64);
-            if !((v3140 >= 0) && (v3140 <= 31) && (v3139 >= 0) && (v3139 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v3140 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v3140 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v3139 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v3139 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         5 => 'b: {
@@ -28059,10 +28239,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v3761: bool = v3760 == 0i64;
             let v3762: i64 = if v3761 { 1i64 } else { 0i64 };
             let v3763: i64 = if v3453 { 1i64 } else { 0i64 };
-            let v3764: i64 = v3762.wrapping_add(v3763);
+            let v3764: i64 = v3762 + v3763;
             let v3766: i64 = v5.wrapping_sub(1i64);
             let v3767: i64 = v3.wrapping_add(1i64);
-            if !((v3767 >= 0) && (v3767 <= 31) && (v3766 >= 0) && (v3766 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v3767 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v3767 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v3766 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v3766 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         6 => 'b: {
@@ -28084,10 +28267,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v4394: bool = v4393 == 0i64;
             let v4395: i64 = if v4394 { 1i64 } else { 0i64 };
             let v4396: i64 = if v4087 { 1i64 } else { 0i64 };
-            let v4397: i64 = v4395.wrapping_add(v4396);
+            let v4397: i64 = v4395 + v4396;
             let v4399: i64 = v3769.wrapping_sub(2i64);
             let v4400: i64 = v3771.wrapping_add(2i64);
-            if !((v4399 >= 0) && (v4399 <= 31) && (v4400 >= 0) && (v4400 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v4399 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v4399 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v4400 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v4400 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         7 => 'b: {
@@ -28109,10 +28295,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v5021: bool = v5020 == 0i64;
             let v5022: i64 = if v5021 { 1i64 } else { 0i64 };
             let v5023: i64 = if v4714 { 1i64 } else { 0i64 };
-            let v5024: i64 = v5022.wrapping_add(v5023);
+            let v5024: i64 = v5022 + v5023;
             let v5026: i64 = v3769.wrapping_sub(2i64);
             let v5027: i64 = v3773.wrapping_add(2i64);
-            if !((v5026 >= 0) && (v5026 <= 31) && (v5027 >= 0) && (v5027 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v5026 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v5026 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v5027 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v5027 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         8 => 'b: {
@@ -28134,10 +28323,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v5648: bool = v5647 == 0i64;
             let v5649: i64 = if v5648 { 1i64 } else { 0i64 };
             let v5650: i64 = if v5341 { 1i64 } else { 0i64 };
-            let v5651: i64 = v5649.wrapping_add(v5650);
+            let v5651: i64 = v5649 + v5650;
             let v5653: i64 = v3771.wrapping_sub(2i64);
             let v5654: i64 = v3769.wrapping_add(2i64);
-            if !((v5654 >= 0) && (v5654 <= 31) && (v5653 >= 0) && (v5653 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v5654 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v5654 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v5653 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v5653 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         9 => 'b: {
@@ -28159,10 +28351,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v6275: bool = v6274 == 0i64;
             let v6276: i64 = if v6275 { 1i64 } else { 0i64 };
             let v6277: i64 = if v5968 { 1i64 } else { 0i64 };
-            let v6278: i64 = v6276.wrapping_add(v6277);
+            let v6278: i64 = v6276 + v6277;
             let v6280: i64 = v3771.wrapping_sub(2i64);
             let v6281: i64 = v3773.wrapping_add(2i64);
-            if !((v6280 >= 0) && (v6280 <= 31) && (v6281 >= 0) && (v6281 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v6280 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v6280 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v6281 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v6281 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         10 => 'b: {
@@ -28184,10 +28379,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v6902: bool = v6901 == 0i64;
             let v6903: i64 = if v6902 { 1i64 } else { 0i64 };
             let v6904: i64 = if v6595 { 1i64 } else { 0i64 };
-            let v6905: i64 = v6903.wrapping_add(v6904);
+            let v6905: i64 = v6903 + v6904;
             let v6907: i64 = v3773.wrapping_sub(2i64);
             let v6908: i64 = v3769.wrapping_add(2i64);
-            if !((v6908 >= 0) && (v6908 <= 31) && (v6907 >= 0) && (v6907 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v6908 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v6908 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v6907 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v6907 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         11 => 'b: {
@@ -28209,10 +28407,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v7529: bool = v7528 == 0i64;
             let v7530: i64 = if v7529 { 1i64 } else { 0i64 };
             let v7531: i64 = if v7222 { 1i64 } else { 0i64 };
-            let v7532: i64 = v7530.wrapping_add(v7531);
+            let v7532: i64 = v7530 + v7531;
             let v7534: i64 = v3773.wrapping_sub(2i64);
             let v7535: i64 = v3771.wrapping_add(2i64);
-            if !((v7535 >= 0) && (v7535 <= 31) && (v7534 >= 0) && (v7534 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v7535 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v7535 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v7534 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v7534 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         12 => 'b: {
@@ -28233,10 +28434,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v8411: bool = v8410 == 0i64;
             let v8412: i64 = if v8411 { 1i64 } else { 0i64 };
             let v8413: i64 = if v8105 { 1i64 } else { 0i64 };
-            let v8414: i64 = v8412.wrapping_add(v8413);
+            let v8414: i64 = v8412 + v8413;
             let v8416: i64 = v7537.wrapping_sub(4i64);
             let v8417: i64 = v7539.wrapping_add(4i64);
-            if !((v8416 >= 0) && (v8416 <= 31) && (v8417 >= 0) && (v8417 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v8416 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v8416 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v8417 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v8417 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         13 => 'b: {
@@ -28257,10 +28461,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v9287: bool = v9286 == 0i64;
             let v9288: i64 = if v9287 { 1i64 } else { 0i64 };
             let v9289: i64 = if v8981 { 1i64 } else { 0i64 };
-            let v9290: i64 = v9288.wrapping_add(v9289);
+            let v9290: i64 = v9288 + v9289;
             let v9292: i64 = v7537.wrapping_sub(4i64);
             let v9293: i64 = v7541.wrapping_add(4i64);
-            if !((v9292 >= 0) && (v9292 <= 31) && (v9293 >= 0) && (v9293 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v9292 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v9292 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v9293 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v9293 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         14 => 'b: {
@@ -28281,10 +28488,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v10163: bool = v10162 == 0i64;
             let v10164: i64 = if v10163 { 1i64 } else { 0i64 };
             let v10165: i64 = if v9857 { 1i64 } else { 0i64 };
-            let v10166: i64 = v10164.wrapping_add(v10165);
+            let v10166: i64 = v10164 + v10165;
             let v10168: i64 = v7539.wrapping_sub(4i64);
             let v10169: i64 = v7537.wrapping_add(4i64);
-            if !((v10169 >= 0) && (v10169 <= 31) && (v10168 >= 0) && (v10168 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v10169 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v10169 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v10168 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v10168 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         15 => 'b: {
@@ -28305,10 +28515,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v11039: bool = v11038 == 0i64;
             let v11040: i64 = if v11039 { 1i64 } else { 0i64 };
             let v11041: i64 = if v10733 { 1i64 } else { 0i64 };
-            let v11042: i64 = v11040.wrapping_add(v11041);
+            let v11042: i64 = v11040 + v11041;
             let v11044: i64 = v7539.wrapping_sub(4i64);
             let v11045: i64 = v7541.wrapping_add(4i64);
-            if !((v11044 >= 0) && (v11044 <= 31) && (v11045 >= 0) && (v11045 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v11044 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v11044 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v11045 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v11045 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         16 => 'b: {
@@ -28329,10 +28542,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v11915: bool = v11914 == 0i64;
             let v11916: i64 = if v11915 { 1i64 } else { 0i64 };
             let v11917: i64 = if v11609 { 1i64 } else { 0i64 };
-            let v11918: i64 = v11916.wrapping_add(v11917);
+            let v11918: i64 = v11916 + v11917;
             let v11920: i64 = v7541.wrapping_sub(4i64);
             let v11921: i64 = v7537.wrapping_add(4i64);
-            if !((v11921 >= 0) && (v11921 <= 31) && (v11920 >= 0) && (v11920 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v11921 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v11921 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v11920 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v11920 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         17 => 'b: {
@@ -28353,10 +28569,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v12791: bool = v12790 == 0i64;
             let v12792: i64 = if v12791 { 1i64 } else { 0i64 };
             let v12793: i64 = if v12485 { 1i64 } else { 0i64 };
-            let v12794: i64 = v12792.wrapping_add(v12793);
+            let v12794: i64 = v12792 + v12793;
             let v12796: i64 = v7541.wrapping_sub(4i64);
             let v12797: i64 = v7539.wrapping_add(4i64);
-            if !((v12797 >= 0) && (v12797 <= 31) && (v12796 >= 0) && (v12796 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v12797 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v12797 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v12796 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v12796 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         18 => 'b: {
@@ -28916,10 +29135,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v14174: bool = v14173 == 0i64;
             let v14175: i64 = if v14174 { 1i64 } else { 0i64 };
             let v14176: i64 = if v13618 { 1i64 } else { 0i64 };
-            let v14177: i64 = v14175.wrapping_add(v14176);
+            let v14177: i64 = v14175 + v14176;
             let v14179: i64 = v12799.wrapping_sub(8i64);
             let v14180: i64 = v12801.wrapping_add(8i64);
-            if !((v14179 >= 0) && (v14179 <= 31) && (v14180 >= 0) && (v14180 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v14179 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v14179 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v14180 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v14180 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         19 => 'b: {
@@ -29479,10 +29701,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v15551: bool = v15550 == 0i64;
             let v15552: i64 = if v15551 { 1i64 } else { 0i64 };
             let v15553: i64 = if v14995 { 1i64 } else { 0i64 };
-            let v15554: i64 = v15552.wrapping_add(v15553);
+            let v15554: i64 = v15552 + v15553;
             let v15556: i64 = v12799.wrapping_sub(8i64);
             let v15557: i64 = v12803.wrapping_add(8i64);
-            if !((v15556 >= 0) && (v15556 <= 31) && (v15557 >= 0) && (v15557 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v15556 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v15556 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v15557 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v15557 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         20 => 'b: {
@@ -30042,10 +30267,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v16928: bool = v16927 == 0i64;
             let v16929: i64 = if v16928 { 1i64 } else { 0i64 };
             let v16930: i64 = if v16372 { 1i64 } else { 0i64 };
-            let v16931: i64 = v16929.wrapping_add(v16930);
+            let v16931: i64 = v16929 + v16930;
             let v16933: i64 = v12801.wrapping_sub(8i64);
             let v16934: i64 = v12799.wrapping_add(8i64);
-            if !((v16934 >= 0) && (v16934 <= 31) && (v16933 >= 0) && (v16933 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v16934 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v16934 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v16933 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v16933 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         21 => 'b: {
@@ -30605,10 +30833,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v18305: bool = v18304 == 0i64;
             let v18306: i64 = if v18305 { 1i64 } else { 0i64 };
             let v18307: i64 = if v17749 { 1i64 } else { 0i64 };
-            let v18308: i64 = v18306.wrapping_add(v18307);
+            let v18308: i64 = v18306 + v18307;
             let v18310: i64 = v12801.wrapping_sub(8i64);
             let v18311: i64 = v12803.wrapping_add(8i64);
-            if !((v18310 >= 0) && (v18310 <= 31) && (v18311 >= 0) && (v18311 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v18310 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v18310 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v18311 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v18311 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         22 => 'b: {
@@ -31168,10 +31399,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v19682: bool = v19681 == 0i64;
             let v19683: i64 = if v19682 { 1i64 } else { 0i64 };
             let v19684: i64 = if v19126 { 1i64 } else { 0i64 };
-            let v19685: i64 = v19683.wrapping_add(v19684);
+            let v19685: i64 = v19683 + v19684;
             let v19687: i64 = v12803.wrapping_sub(8i64);
             let v19688: i64 = v12799.wrapping_add(8i64);
-            if !((v19688 >= 0) && (v19688 <= 31) && (v19687 >= 0) && (v19687 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v19688 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v19688 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v19687 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v19687 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         23 => 'b: {
@@ -31731,10 +31965,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v21059: bool = v21058 == 0i64;
             let v21060: i64 = if v21059 { 1i64 } else { 0i64 };
             let v21061: i64 = if v20503 { 1i64 } else { 0i64 };
-            let v21062: i64 = v21060.wrapping_add(v21061);
+            let v21062: i64 = v21060 + v21061;
             let v21064: i64 = v12803.wrapping_sub(8i64);
             let v21065: i64 = v12801.wrapping_add(8i64);
-            if !((v21065 >= 0) && (v21065 <= 31) && (v21064 >= 0) && (v21064 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v21065 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v21065 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v21064 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v21064 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         24 => 'b: {
@@ -32296,10 +32533,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v22446: bool = v22445 == 0i64;
             let v22447: i64 = if v22446 { 1i64 } else { 0i64 };
             let v22448: i64 = if v21889 { 1i64 } else { 0i64 };
-            let v22449: i64 = v22447.wrapping_add(v22448);
+            let v22449: i64 = v22447 + v22448;
             let v22451: i64 = v21067.wrapping_sub(16i64);
             let v22452: i64 = v21069.wrapping_add(16i64);
-            if !((v22451 >= 0) && (v22451 <= 31) && (v22452 >= 0) && (v22452 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v22451 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v22451 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v22452 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v22452 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         25 => 'b: {
@@ -32861,10 +33101,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v23827: bool = v23826 == 0i64;
             let v23828: i64 = if v23827 { 1i64 } else { 0i64 };
             let v23829: i64 = if v23270 { 1i64 } else { 0i64 };
-            let v23830: i64 = v23828.wrapping_add(v23829);
+            let v23830: i64 = v23828 + v23829;
             let v23832: i64 = v21067.wrapping_sub(16i64);
             let v23833: i64 = v21071.wrapping_add(16i64);
-            if !((v23832 >= 0) && (v23832 <= 31) && (v23833 >= 0) && (v23833 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v23832 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v23832 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v23833 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v23833 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         26 => 'b: {
@@ -33426,10 +33669,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v25208: bool = v25207 == 0i64;
             let v25209: i64 = if v25208 { 1i64 } else { 0i64 };
             let v25210: i64 = if v24651 { 1i64 } else { 0i64 };
-            let v25211: i64 = v25209.wrapping_add(v25210);
+            let v25211: i64 = v25209 + v25210;
             let v25213: i64 = v21069.wrapping_sub(16i64);
             let v25214: i64 = v21067.wrapping_add(16i64);
-            if !((v25214 >= 0) && (v25214 <= 31) && (v25213 >= 0) && (v25213 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v25214 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v25214 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v25213 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v25213 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         27 => 'b: {
@@ -33991,10 +34237,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v26589: bool = v26588 == 0i64;
             let v26590: i64 = if v26589 { 1i64 } else { 0i64 };
             let v26591: i64 = if v26032 { 1i64 } else { 0i64 };
-            let v26592: i64 = v26590.wrapping_add(v26591);
+            let v26592: i64 = v26590 + v26591;
             let v26594: i64 = v21069.wrapping_sub(16i64);
             let v26595: i64 = v21071.wrapping_add(16i64);
-            if !((v26594 >= 0) && (v26594 <= 31) && (v26595 >= 0) && (v26595 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v26594 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v26594 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v26595 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v26595 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         28 => 'b: {
@@ -34556,10 +34805,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v27970: bool = v27969 == 0i64;
             let v27971: i64 = if v27970 { 1i64 } else { 0i64 };
             let v27972: i64 = if v27413 { 1i64 } else { 0i64 };
-            let v27973: i64 = v27971.wrapping_add(v27972);
+            let v27973: i64 = v27971 + v27972;
             let v27975: i64 = v21071.wrapping_sub(16i64);
             let v27976: i64 = v21067.wrapping_add(16i64);
-            if !((v27976 >= 0) && (v27976 <= 31) && (v27975 >= 0) && (v27975 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v27976 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v27976 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v27975 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v27975 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         29 => 'b: {
@@ -35121,10 +35373,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v29351: bool = v29350 == 0i64;
             let v29352: i64 = if v29351 { 1i64 } else { 0i64 };
             let v29353: i64 = if v28794 { 1i64 } else { 0i64 };
-            let v29354: i64 = v29352.wrapping_add(v29353);
+            let v29354: i64 = v29352 + v29353;
             let v29356: i64 = v21071.wrapping_sub(16i64);
             let v29357: i64 = v21069.wrapping_add(16i64);
-            if !((v29357 >= 0) && (v29357 <= 31) && (v29356 >= 0) && (v29356 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !(v29357 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v29357 <= 31) { break 'b FAULT_OVERFLOW; }
+            if !(v29356 >= 0) { break 'b FAULT_OVERFLOW; }
+            if !(v29356 <= 31) { break 'b FAULT_OVERFLOW; }
             0
         },
         _ => FAULT_OVERFLOW,
@@ -35158,11 +35413,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let r = build(s, &mut t, k);
             let c = r & 3;
             if c != DISABLED {
-                // one emit site; a slot whose fork TLC counts j times emits j times
-                let mut j = r >> 2;
+                let wide = r >> 2 == 0;
+                let mut j = if wide { 1 } else { r >> 2 };
+                // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+                n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
                 while j > 0 {
                     j -= 1;
-                    n += 1;
                     sink.generated();
                     if c == BUILT {
                         sink.emit(&t);
@@ -35170,10 +35426,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+                if wide {
+                    sink.overflow();
+                }
+                if S::PRUNED && c == CONSTRAINED {
                     let code = pruned(s, k, &[]);
-                    // once per generated copy, as TLC checks and reports each
-                    let mut j = r >> 2;
+                    let mut j = if wide { 1 } else { r >> 2 };
                     while code != 0 && j > 0 {
                         j -= 1;
                         sink.pruned(code);
@@ -35214,27 +35472,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v626: bool = v625 == 0i64;
             let v627: i64 = if v626 { 1i64 } else { 0i64 };
             let v628: i64 = if v318 { 1i64 } else { 0i64 };
-            let v629: i64 = v627.wrapping_add(v628);
+            let v629: i64 = v627 + v628;
             let v631: i64 = v1.wrapping_sub(1i64);
             let v632: i64 = v3.wrapping_add(1i64);
-            let k: u32 = ((v629) as u32);
-            if !((v631 >= 0) && (v631 <= 31) && (v632 >= 0) && (v632 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v629) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v631 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v631 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v632 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v632 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v631 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v632 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35261,27 +35529,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v1253: bool = v1252 == 0i64;
             let v1254: i64 = if v1253 { 1i64 } else { 0i64 };
             let v1255: i64 = if v945 { 1i64 } else { 0i64 };
-            let v1256: i64 = v1254.wrapping_add(v1255);
+            let v1256: i64 = v1254 + v1255;
             let v1258: i64 = v1.wrapping_sub(1i64);
             let v1259: i64 = v5.wrapping_add(1i64);
-            let k: u32 = ((v1256) as u32);
-            if !((v1258 >= 0) && (v1258 <= 31) && (v1259 >= 0) && (v1259 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v1256) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v1258 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1258 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v1259 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1259 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v1258 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v1259 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35308,27 +35586,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v1880: bool = v1879 == 0i64;
             let v1881: i64 = if v1880 { 1i64 } else { 0i64 };
             let v1882: i64 = if v1572 { 1i64 } else { 0i64 };
-            let v1883: i64 = v1881.wrapping_add(v1882);
+            let v1883: i64 = v1881 + v1882;
             let v1885: i64 = v3.wrapping_sub(1i64);
             let v1886: i64 = v1.wrapping_add(1i64);
-            let k: u32 = ((v1883) as u32);
-            if !((v1886 >= 0) && (v1886 <= 31) && (v1885 >= 0) && (v1885 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v1883) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v1886 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1886 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v1885 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v1885 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v1886 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v1885 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35355,27 +35643,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v2507: bool = v2506 == 0i64;
             let v2508: i64 = if v2507 { 1i64 } else { 0i64 };
             let v2509: i64 = if v2199 { 1i64 } else { 0i64 };
-            let v2510: i64 = v2508.wrapping_add(v2509);
+            let v2510: i64 = v2508 + v2509;
             let v2512: i64 = v3.wrapping_sub(1i64);
             let v2513: i64 = v5.wrapping_add(1i64);
-            let k: u32 = ((v2510) as u32);
-            if !((v2512 >= 0) && (v2512 <= 31) && (v2513 >= 0) && (v2513 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v2510) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v2512 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v2512 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v2513 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v2513 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v2512 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v2513 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35402,27 +35700,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v3134: bool = v3133 == 0i64;
             let v3135: i64 = if v3134 { 1i64 } else { 0i64 };
             let v3136: i64 = if v2826 { 1i64 } else { 0i64 };
-            let v3137: i64 = v3135.wrapping_add(v3136);
+            let v3137: i64 = v3135 + v3136;
             let v3139: i64 = v5.wrapping_sub(1i64);
             let v3140: i64 = v1.wrapping_add(1i64);
-            let k: u32 = ((v3137) as u32);
-            if !((v3140 >= 0) && (v3140 <= 31) && (v3139 >= 0) && (v3139 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v3137) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v3140 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3140 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v3139 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3139 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v3140 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v3139 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35449,27 +35757,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v3761: bool = v3760 == 0i64;
             let v3762: i64 = if v3761 { 1i64 } else { 0i64 };
             let v3763: i64 = if v3453 { 1i64 } else { 0i64 };
-            let v3764: i64 = v3762.wrapping_add(v3763);
+            let v3764: i64 = v3762 + v3763;
             let v3766: i64 = v5.wrapping_sub(1i64);
             let v3767: i64 = v3.wrapping_add(1i64);
-            let k: u32 = ((v3764) as u32);
-            if !((v3767 >= 0) && (v3767 <= 31) && (v3766 >= 0) && (v3766 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v3764) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v3767 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3767 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v3766 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v3766 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v3767 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v3766 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35495,27 +35813,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v4394: bool = v4393 == 0i64;
             let v4395: i64 = if v4394 { 1i64 } else { 0i64 };
             let v4396: i64 = if v4087 { 1i64 } else { 0i64 };
-            let v4397: i64 = v4395.wrapping_add(v4396);
+            let v4397: i64 = v4395 + v4396;
             let v4399: i64 = v3769.wrapping_sub(2i64);
             let v4400: i64 = v3771.wrapping_add(2i64);
-            let k: u32 = ((v4397) as u32);
-            if !((v4399 >= 0) && (v4399 <= 31) && (v4400 >= 0) && (v4400 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v4397) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v4399 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v4399 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v4400 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v4400 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v4399 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v4400 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35541,27 +35869,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v5021: bool = v5020 == 0i64;
             let v5022: i64 = if v5021 { 1i64 } else { 0i64 };
             let v5023: i64 = if v4714 { 1i64 } else { 0i64 };
-            let v5024: i64 = v5022.wrapping_add(v5023);
+            let v5024: i64 = v5022 + v5023;
             let v5026: i64 = v3769.wrapping_sub(2i64);
             let v5027: i64 = v3773.wrapping_add(2i64);
-            let k: u32 = ((v5024) as u32);
-            if !((v5026 >= 0) && (v5026 <= 31) && (v5027 >= 0) && (v5027 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v5024) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v5026 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5026 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v5027 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5027 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v5026 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v5027 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35587,27 +35925,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v5648: bool = v5647 == 0i64;
             let v5649: i64 = if v5648 { 1i64 } else { 0i64 };
             let v5650: i64 = if v5341 { 1i64 } else { 0i64 };
-            let v5651: i64 = v5649.wrapping_add(v5650);
+            let v5651: i64 = v5649 + v5650;
             let v5653: i64 = v3771.wrapping_sub(2i64);
             let v5654: i64 = v3769.wrapping_add(2i64);
-            let k: u32 = ((v5651) as u32);
-            if !((v5654 >= 0) && (v5654 <= 31) && (v5653 >= 0) && (v5653 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v5651) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v5654 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5654 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v5653 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v5653 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v5654 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v5653 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35633,27 +35981,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v6275: bool = v6274 == 0i64;
             let v6276: i64 = if v6275 { 1i64 } else { 0i64 };
             let v6277: i64 = if v5968 { 1i64 } else { 0i64 };
-            let v6278: i64 = v6276.wrapping_add(v6277);
+            let v6278: i64 = v6276 + v6277;
             let v6280: i64 = v3771.wrapping_sub(2i64);
             let v6281: i64 = v3773.wrapping_add(2i64);
-            let k: u32 = ((v6278) as u32);
-            if !((v6280 >= 0) && (v6280 <= 31) && (v6281 >= 0) && (v6281 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v6278) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v6280 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6280 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v6281 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6281 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v6280 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v6281 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35679,27 +36037,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v6902: bool = v6901 == 0i64;
             let v6903: i64 = if v6902 { 1i64 } else { 0i64 };
             let v6904: i64 = if v6595 { 1i64 } else { 0i64 };
-            let v6905: i64 = v6903.wrapping_add(v6904);
+            let v6905: i64 = v6903 + v6904;
             let v6907: i64 = v3773.wrapping_sub(2i64);
             let v6908: i64 = v3769.wrapping_add(2i64);
-            let k: u32 = ((v6905) as u32);
-            if !((v6908 >= 0) && (v6908 <= 31) && (v6907 >= 0) && (v6907 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v6905) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v6908 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6908 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v6907 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v6907 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v6908 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v6907 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35725,27 +36093,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v7529: bool = v7528 == 0i64;
             let v7530: i64 = if v7529 { 1i64 } else { 0i64 };
             let v7531: i64 = if v7222 { 1i64 } else { 0i64 };
-            let v7532: i64 = v7530.wrapping_add(v7531);
+            let v7532: i64 = v7530 + v7531;
             let v7534: i64 = v3773.wrapping_sub(2i64);
             let v7535: i64 = v3771.wrapping_add(2i64);
-            let k: u32 = ((v7532) as u32);
-            if !((v7535 >= 0) && (v7535 <= 31) && (v7534 >= 0) && (v7534 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v7532) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v7535 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v7535 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v7534 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v7534 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v7535 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v7534 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35770,27 +36148,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v8411: bool = v8410 == 0i64;
             let v8412: i64 = if v8411 { 1i64 } else { 0i64 };
             let v8413: i64 = if v8105 { 1i64 } else { 0i64 };
-            let v8414: i64 = v8412.wrapping_add(v8413);
+            let v8414: i64 = v8412 + v8413;
             let v8416: i64 = v7537.wrapping_sub(4i64);
             let v8417: i64 = v7539.wrapping_add(4i64);
-            let k: u32 = ((v8414) as u32);
-            if !((v8416 >= 0) && (v8416 <= 31) && (v8417 >= 0) && (v8417 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v8414) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v8416 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v8416 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v8417 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v8417 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v8416 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v8417 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35815,27 +36203,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v9287: bool = v9286 == 0i64;
             let v9288: i64 = if v9287 { 1i64 } else { 0i64 };
             let v9289: i64 = if v8981 { 1i64 } else { 0i64 };
-            let v9290: i64 = v9288.wrapping_add(v9289);
+            let v9290: i64 = v9288 + v9289;
             let v9292: i64 = v7537.wrapping_sub(4i64);
             let v9293: i64 = v7541.wrapping_add(4i64);
-            let k: u32 = ((v9290) as u32);
-            if !((v9292 >= 0) && (v9292 <= 31) && (v9293 >= 0) && (v9293 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v9290) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v9292 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v9292 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v9293 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v9293 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v9292 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v9293 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35860,27 +36258,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v10163: bool = v10162 == 0i64;
             let v10164: i64 = if v10163 { 1i64 } else { 0i64 };
             let v10165: i64 = if v9857 { 1i64 } else { 0i64 };
-            let v10166: i64 = v10164.wrapping_add(v10165);
+            let v10166: i64 = v10164 + v10165;
             let v10168: i64 = v7539.wrapping_sub(4i64);
             let v10169: i64 = v7537.wrapping_add(4i64);
-            let k: u32 = ((v10166) as u32);
-            if !((v10169 >= 0) && (v10169 <= 31) && (v10168 >= 0) && (v10168 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v10166) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v10169 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v10169 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v10168 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v10168 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v10169 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v10168 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35905,27 +36313,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v11039: bool = v11038 == 0i64;
             let v11040: i64 = if v11039 { 1i64 } else { 0i64 };
             let v11041: i64 = if v10733 { 1i64 } else { 0i64 };
-            let v11042: i64 = v11040.wrapping_add(v11041);
+            let v11042: i64 = v11040 + v11041;
             let v11044: i64 = v7539.wrapping_sub(4i64);
             let v11045: i64 = v7541.wrapping_add(4i64);
-            let k: u32 = ((v11042) as u32);
-            if !((v11044 >= 0) && (v11044 <= 31) && (v11045 >= 0) && (v11045 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v11042) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v11044 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11044 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v11045 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11045 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v11044 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v11045 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35950,27 +36368,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v11915: bool = v11914 == 0i64;
             let v11916: i64 = if v11915 { 1i64 } else { 0i64 };
             let v11917: i64 = if v11609 { 1i64 } else { 0i64 };
-            let v11918: i64 = v11916.wrapping_add(v11917);
+            let v11918: i64 = v11916 + v11917;
             let v11920: i64 = v7541.wrapping_sub(4i64);
             let v11921: i64 = v7537.wrapping_add(4i64);
-            let k: u32 = ((v11918) as u32);
-            if !((v11921 >= 0) && (v11921 <= 31) && (v11920 >= 0) && (v11920 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v11918) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v11921 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11921 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v11920 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v11920 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v11921 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v11920 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -35995,27 +36423,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v12791: bool = v12790 == 0i64;
             let v12792: i64 = if v12791 { 1i64 } else { 0i64 };
             let v12793: i64 = if v12485 { 1i64 } else { 0i64 };
-            let v12794: i64 = v12792.wrapping_add(v12793);
+            let v12794: i64 = v12792 + v12793;
             let v12796: i64 = v7541.wrapping_sub(4i64);
             let v12797: i64 = v7539.wrapping_add(4i64);
-            let k: u32 = ((v12794) as u32);
-            if !((v12797 >= 0) && (v12797 <= 31) && (v12796 >= 0) && (v12796 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v12794) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v12797 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v12797 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v12796 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v12796 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v12797 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v12796 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -36579,27 +37017,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v14174: bool = v14173 == 0i64;
             let v14175: i64 = if v14174 { 1i64 } else { 0i64 };
             let v14176: i64 = if v13618 { 1i64 } else { 0i64 };
-            let v14177: i64 = v14175.wrapping_add(v14176);
+            let v14177: i64 = v14175 + v14176;
             let v14179: i64 = v12799.wrapping_sub(8i64);
             let v14180: i64 = v12801.wrapping_add(8i64);
-            let k: u32 = ((v14177) as u32);
-            if !((v14179 >= 0) && (v14179 <= 31) && (v14180 >= 0) && (v14180 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v14177) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v14179 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v14179 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v14180 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v14180 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v14179 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v14180 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -37163,27 +37611,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v15551: bool = v15550 == 0i64;
             let v15552: i64 = if v15551 { 1i64 } else { 0i64 };
             let v15553: i64 = if v14995 { 1i64 } else { 0i64 };
-            let v15554: i64 = v15552.wrapping_add(v15553);
+            let v15554: i64 = v15552 + v15553;
             let v15556: i64 = v12799.wrapping_sub(8i64);
             let v15557: i64 = v12803.wrapping_add(8i64);
-            let k: u32 = ((v15554) as u32);
-            if !((v15556 >= 0) && (v15556 <= 31) && (v15557 >= 0) && (v15557 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v15554) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v15556 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v15556 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v15557 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v15557 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v15556 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v15557 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -37747,27 +38205,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v16928: bool = v16927 == 0i64;
             let v16929: i64 = if v16928 { 1i64 } else { 0i64 };
             let v16930: i64 = if v16372 { 1i64 } else { 0i64 };
-            let v16931: i64 = v16929.wrapping_add(v16930);
+            let v16931: i64 = v16929 + v16930;
             let v16933: i64 = v12801.wrapping_sub(8i64);
             let v16934: i64 = v12799.wrapping_add(8i64);
-            let k: u32 = ((v16931) as u32);
-            if !((v16934 >= 0) && (v16934 <= 31) && (v16933 >= 0) && (v16933 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v16931) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v16934 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v16934 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v16933 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v16933 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v16934 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v16933 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -38331,27 +38799,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v18305: bool = v18304 == 0i64;
             let v18306: i64 = if v18305 { 1i64 } else { 0i64 };
             let v18307: i64 = if v17749 { 1i64 } else { 0i64 };
-            let v18308: i64 = v18306.wrapping_add(v18307);
+            let v18308: i64 = v18306 + v18307;
             let v18310: i64 = v12801.wrapping_sub(8i64);
             let v18311: i64 = v12803.wrapping_add(8i64);
-            let k: u32 = ((v18308) as u32);
-            if !((v18310 >= 0) && (v18310 <= 31) && (v18311 >= 0) && (v18311 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v18308) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v18310 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v18310 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v18311 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v18311 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v18310 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v18311 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -38915,27 +39393,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v19682: bool = v19681 == 0i64;
             let v19683: i64 = if v19682 { 1i64 } else { 0i64 };
             let v19684: i64 = if v19126 { 1i64 } else { 0i64 };
-            let v19685: i64 = v19683.wrapping_add(v19684);
+            let v19685: i64 = v19683 + v19684;
             let v19687: i64 = v12803.wrapping_sub(8i64);
             let v19688: i64 = v12799.wrapping_add(8i64);
-            let k: u32 = ((v19685) as u32);
-            if !((v19688 >= 0) && (v19688 <= 31) && (v19687 >= 0) && (v19687 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v19685) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v19688 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v19688 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v19687 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v19687 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v19688 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v19687 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -39499,27 +39987,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v21059: bool = v21058 == 0i64;
             let v21060: i64 = if v21059 { 1i64 } else { 0i64 };
             let v21061: i64 = if v20503 { 1i64 } else { 0i64 };
-            let v21062: i64 = v21060.wrapping_add(v21061);
+            let v21062: i64 = v21060 + v21061;
             let v21064: i64 = v12803.wrapping_sub(8i64);
             let v21065: i64 = v12801.wrapping_add(8i64);
-            let k: u32 = ((v21062) as u32);
-            if !((v21065 >= 0) && (v21065 <= 31) && (v21064 >= 0) && (v21064 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v21062) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v21065 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v21065 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v21064 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v21064 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v21065 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v21064 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -40085,27 +40583,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v22446: bool = v22445 == 0i64;
             let v22447: i64 = if v22446 { 1i64 } else { 0i64 };
             let v22448: i64 = if v21889 { 1i64 } else { 0i64 };
-            let v22449: i64 = v22447.wrapping_add(v22448);
+            let v22449: i64 = v22447 + v22448;
             let v22451: i64 = v21067.wrapping_sub(16i64);
             let v22452: i64 = v21069.wrapping_add(16i64);
-            let k: u32 = ((v22449) as u32);
-            if !((v22451 >= 0) && (v22451 <= 31) && (v22452 >= 0) && (v22452 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v22449) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v22451 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v22451 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v22452 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v22452 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v22451 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v22452 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -40671,27 +41179,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v23827: bool = v23826 == 0i64;
             let v23828: i64 = if v23827 { 1i64 } else { 0i64 };
             let v23829: i64 = if v23270 { 1i64 } else { 0i64 };
-            let v23830: i64 = v23828.wrapping_add(v23829);
+            let v23830: i64 = v23828 + v23829;
             let v23832: i64 = v21067.wrapping_sub(16i64);
             let v23833: i64 = v21071.wrapping_add(16i64);
-            let k: u32 = ((v23830) as u32);
-            if !((v23832 >= 0) && (v23832 <= 31) && (v23833 >= 0) && (v23833 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v23830) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v23832 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v23832 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v23833 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v23833 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v23832 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v23833 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -41257,27 +41775,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v25208: bool = v25207 == 0i64;
             let v25209: i64 = if v25208 { 1i64 } else { 0i64 };
             let v25210: i64 = if v24651 { 1i64 } else { 0i64 };
-            let v25211: i64 = v25209.wrapping_add(v25210);
+            let v25211: i64 = v25209 + v25210;
             let v25213: i64 = v21069.wrapping_sub(16i64);
             let v25214: i64 = v21067.wrapping_add(16i64);
-            let k: u32 = ((v25211) as u32);
-            if !((v25214 >= 0) && (v25214 <= 31) && (v25213 >= 0) && (v25213 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v25211) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v25214 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v25214 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v25213 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v25213 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v25214 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v25213 - 0) as u64) << 5);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -41843,27 +42371,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v26589: bool = v26588 == 0i64;
             let v26590: i64 = if v26589 { 1i64 } else { 0i64 };
             let v26591: i64 = if v26032 { 1i64 } else { 0i64 };
-            let v26592: i64 = v26590.wrapping_add(v26591);
+            let v26592: i64 = v26590 + v26591;
             let v26594: i64 = v21069.wrapping_sub(16i64);
             let v26595: i64 = v21071.wrapping_add(16i64);
-            let k: u32 = ((v26592) as u32);
-            if !((v26594 >= 0) && (v26594 <= 31) && (v26595 >= 0) && (v26595 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v26592) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v26594 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v26594 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v26595 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v26595 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v26594 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v26595 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -42429,27 +42967,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v27970: bool = v27969 == 0i64;
             let v27971: i64 = if v27970 { 1i64 } else { 0i64 };
             let v27972: i64 = if v27413 { 1i64 } else { 0i64 };
-            let v27973: i64 = v27971.wrapping_add(v27972);
+            let v27973: i64 = v27971 + v27972;
             let v27975: i64 = v21071.wrapping_sub(16i64);
             let v27976: i64 = v21067.wrapping_add(16i64);
-            let k: u32 = ((v27973) as u32);
-            if !((v27976 >= 0) && (v27976 <= 31) && (v27975 >= 0) && (v27975 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v27973) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v27976 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v27976 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v27975 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v27975 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v27976 - 0) as u64) << 0);
             t[0] = (t[0] & !0x7c00) | (((v27975 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -43015,27 +43563,37 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v29351: bool = v29350 == 0i64;
             let v29352: i64 = if v29351 { 1i64 } else { 0i64 };
             let v29353: i64 = if v28794 { 1i64 } else { 0i64 };
-            let v29354: i64 = v29352.wrapping_add(v29353);
+            let v29354: i64 = v29352 + v29353;
             let v29356: i64 = v21071.wrapping_sub(16i64);
             let v29357: i64 = v21069.wrapping_add(16i64);
-            let k: u32 = ((v29354) as u32);
-            if !((v29357 >= 0) && (v29357 <= 31) && (v29356 >= 0) && (v29356 <= 31)) { break 'b (k << 2) | OVERFLOW; }
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v29354) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
+            if !(v29357 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v29357 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
+            if !(v29356 >= 0) { t[0] = 2; break 'b (k << 2) | OVERFLOW; }
+            if !(v29356 <= 31) { t[0] = 3; break 'b (k << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v29357 - 0) as u64) << 5);
             t[0] = (t[0] & !0x7c00) | (((v29356 - 0) as u64) << 10);
             (k << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -43289,8 +43847,8 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::BUILT && r >> 2 > 0 {
-                    for _ in 0..r >> 2 { f(k, &t); }
+                if r & 3 == super::BUILT {
+                    for _ in 0..(r >> 2).max(1) { f(k, &t); }
                 }
             }
             w += 1;
@@ -43310,7 +43868,7 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &[]) } else { 0 };
+                let code = if r & 3 == super::CONSTRAINED { super::pruned(s, k, &[]) } else { 0 };
                 if code != 0 {
                     f(k, code, &[]);
                 }
@@ -43351,10 +43909,13 @@ pub mod trace {
         t.finish()
     }
 
-    /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
-    /// an evaluation error, in the order `successors` tries them, with the `FAULT_*` code of
-    /// the check that failed
-    pub fn overflows<F: FnMut(u32, u32)>(s: &State, mut f: F) {
+    /// Every build whose action, from `s`, gives a value outside the state encoding or raises
+    /// an evaluation error, in the order `successors` makes them, a family's copy by copy, with
+    /// its slot, the `FAULT_*` code of the check that failed and the overflow site it left (0
+    /// for an error TLC raises, NO_SITE for one that names none, FORK_SITE for a branch count
+    /// past MULT_MAX); with `cuts`, also each pruned successor whose sequence its slot cut
+    /// short, as FAULT_OVERFLOW at TRUNCATED_SITE
+    pub fn overflows<F: FnMut(u32, u32, u64)>(s: &State, cuts: bool, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
         while w < MASK_WORDS {
@@ -43364,9 +43925,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW && r >> 2 > 0 {
+                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
+                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
                     let mut t = *s;
-                    f(k, super::fault(s, &mut t, k));
+                    f(k, super::fault(s, &mut t, k), site);
+                } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
+                    f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE);
                 }
             }
             w += 1;

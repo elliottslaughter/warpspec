@@ -120,7 +120,7 @@ fn deadlocks_and_overflows_stop_the_walk() {
     let mut tracer = Tracer::new(&model).unwrap();
     let path = warpspec_trace::label(&mut tracer, states, Target::Overflow).unwrap();
     assert_eq!(path.states.last(), Some(&vec![2]));
-    assert_eq!(path.end, End::Overflow(1));
+    assert_eq!(path.end, End::Overflow(1, Some(0)));
     // x = 0 has no successor that overflows
     assert!(label(&mut tracer, vec![vec![0]], Target::Overflow).is_err());
 }

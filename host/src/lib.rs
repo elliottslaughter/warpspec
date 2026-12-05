@@ -922,7 +922,7 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<u8> {
                 }
                 // the kind a trace's violation carries, for a run that printed none
                 if let (Some(o), Some(f)) = (out.as_object_mut(), stop.fault) {
-                    o.insert("violation".into(), json!({ "kind": f.kind(), "name": Value::Null }));
+                    o.insert("violation".into(), f.violation());
                 }
                 // a breadth-first search reports no summary, so its counts as the failing
                 // level started stand in for TLC's totals at the stop

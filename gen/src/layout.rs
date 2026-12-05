@@ -194,9 +194,8 @@ fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
             at: pos(p),
             ty: ty(t, us),
         },
-        Lay::Wide(lo, hi, t) => desc::Lay::Wide {
-            lo: pos(lo),
-            hi: pos(hi),
+        Lay::Wide(ps, t) => desc::Lay::Wide {
+            parts: ps.iter().map(pos).collect(),
             ty: ty(t, us),
         },
         Lay::Set(u, ps) => desc::Lay::Set {

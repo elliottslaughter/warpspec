@@ -500,7 +500,10 @@ impl<'a> Gen<'a> {
                     && !br.assigns.contains_key(&v)
                 {
                     let mut b = br;
-                    let Some(val) = self.ev_branch(&mut b, env, rhs)? else {
+                    let ty = self.var_ty(&v);
+                    let staged =
+                        crate::stage::assigning(ty.as_ref(), || self.ev_branch(&mut b, env, rhs));
+                    let Some(val) = staged? else {
                         return Ok(vec![b]);
                     };
                     b.assigns.insert(v, val);

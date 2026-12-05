@@ -92,6 +92,9 @@ fn a_wide_fork_whose_invariants_hold_stops_as_an_overflow() {
                 "{name} {backend}: {v}"
             );
             assert_eq!(xs(&v), [0], "{name} {backend}: {v}");
+            // no check failed, so the overflow names the fork, which no wider layout counts
+            assert_eq!(v["error"]["cause"]["kind"], "fork", "{name} {backend}: {v}");
+            assert!(v["auto_widen"].is_null(), "{name} {backend}: {v}");
         }
     }
 }

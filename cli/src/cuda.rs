@@ -683,7 +683,16 @@ fn search(
                     | EvalError::EncodingOverflow(_)
             )
     );
-    if !violation || opts.no_trace {
+    // a verdict the CPU runner does not settle takes the overflow beside the invariant its
+    // level failed from the search's own stop, so the check widens past it as it does after
+    // the CPU runner's settling run
+    let level_overflow = crate::outcome::level_overflowed(&ran.stderr);
+    let overflow = matches!(
+        parsed.verdict,
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+    );
+    if !violation || !opts.traces(overflow) {
+        report.level_overflow = level_overflow;
         return Ok(Ok(Stage::Done(parsed.verdict)));
     }
     let mut verdict = parsed.verdict;
@@ -717,7 +726,7 @@ fn search(
         gpu_trace::search(&mut tracer, layout, &failure, limit, traces.rs)
     });
     report.timings.run_s += start.elapsed().as_secs_f64();
-    Ok(Ok(match traced {
+    let stage = match traced {
         Ok(r) => {
             // the trace is extra: the search's verdict stands with or without it
             gpu_trace::name_overflow(&mut verdict, &r);
@@ -737,7 +746,11 @@ fn search(
             );
             to_cpu_trace(verdict)
         }
-    }))
+    };
+    if matches!(stage, Stage::Done(_)) {
+        report.level_overflow = level_overflow;
+    }
+    Ok(Ok(stage))
 }
 
 /// A `--simulate` check on CUDA: the random walks of cu/sim.cuh or warpspec-ptx's, whose
@@ -830,7 +843,10 @@ fn simulate(
     };
     // only a failure the run reports has a trace to replay
     Ok(
-        match behavior.filter(|_| ran.cause.is_some() && !opts.no_trace) {
+        match behavior.filter(|_| {
+            ran.cause
+                .is_some_and(|c| opts.traces(c == gpu_sim::Cause::Overflow))
+        }) {
             Some(b) => Stage::Then(
                 Backend::Cpu,
                 Some(Found {
@@ -1149,6 +1165,7 @@ mod tests {
     fn a_rerun_that_stops_first_keeps_the_gpu_verdict() {
         let overflow = Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
             action: None,
+            site: None,
         }));
         let gpu = Found {
             gpu: Gpu::Cuda,
@@ -1168,7 +1185,8 @@ mod tests {
             matches!(
                 v,
                 Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
-                    action: None
+                    action: None,
+                    site: None
                 }))
             ),
             "{v:?}"
@@ -1189,6 +1207,7 @@ mod tests {
         // that stops first never turns the failure into a stop (exit 1)
         let overflow = Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
             action: None,
+            site: None,
         }));
         let gpu = Found {
             gpu: Gpu::Metal,
@@ -1206,10 +1225,27 @@ mod tests {
     }
 
     #[test]
+    fn a_search_stop_names_an_overflow_beside_its_failed_invariant() {
+        // the stop a verdict the CPU runner does not settle takes the overflow from
+        let stderr = "Error: \n   0: checker error: invariant violated: B, encoding overflow\n";
+        let verdict = parse_runner(false, "", stderr).verdict;
+        assert!(matches!(verdict, Verdict::Violated { .. }), "{verdict:?}");
+        let level_overflow = crate::outcome::level_overflowed(stderr);
+        assert!(level_overflow);
+        // the widening reads it as a same-level overflow, as it does after the CPU runner's
+        // settling run
+        assert_eq!(
+            crate::widen::Cause::of(&verdict, &[], level_overflow),
+            Some(crate::widen::Cause::SameLevel)
+        );
+    }
+
+    #[test]
     fn an_overflow_in_next_takes_the_action_the_cpu_trace_names() {
         let overflow = |action: Option<&str>| {
             Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
                 action: action.map(String::from),
+                site: None,
             }))
         };
         let gpu = Found {

@@ -101,8 +101,8 @@ pub fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &KernelStop) -> Option
 }
 
 /// `verdict` with an overflow in Next told apart as the trace `r` tells it: the action that
-/// overflowed named, or the false Assert or error TLC raises there, as the CPU runner's trace
-/// tells it (outcome.rs)
+/// overflowed and the site of its failed check named, or the false Assert or error TLC raises
+/// there, as the CPU runner's trace tells it (outcome.rs)
 pub fn name_overflow(verdict: &mut Verdict, r: &Rendered) {
     if let Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) = verdict {
         *verdict = Verdict::Error(crate::outcome::next_failure(Some(&r.json)));
@@ -201,16 +201,20 @@ pub fn finish(
 ) -> Result<Rendered, NoTrace> {
     let vals = match &path.end {
         End::Pruned(end) => Some(pruned_vals(layout, path, end, rs)?),
-        End::Last | End::Overflow(_) => None,
+        End::Last | End::Overflow(..) => None,
     };
     // the kernels leave the model's `fault` out, so the CPU tells a false Assert or an error
-    // TLC raises from a value outside the encoding
+    // TLC raises from a value outside the encoding; a sequence cut short is always the latter
     let raised = match (failure, &path.end, path.states.last()) {
-        (Failure::Overflow, End::Overflow(_), Some(last)) => match cpu_fault(rs, last) {
-            Some(warpspec_trace::FAULT_ASSERT) => Some(Failure::Raised { assert: true }),
-            Some(warpspec_trace::FAULT_EVAL) => Some(Failure::Raised { assert: false }),
-            _ => None,
-        },
+        (Failure::Overflow, End::Overflow(_, site), Some(last))
+            if *site != Some(tla_gpu_host::generated::TRUNCATED_SITE) =>
+        {
+            match cpu_fault(rs, last) {
+                Some(warpspec_trace::FAULT_ASSERT) => Some(Failure::Raised { assert: true }),
+                Some(warpspec_trace::FAULT_EVAL) => Some(Failure::Raised { assert: false }),
+                _ => None,
+            }
+        }
         _ => None,
     };
     warpspec_trace::render(
@@ -224,13 +228,23 @@ pub fn finish(
 
 /// The `FAULT_*` code of what stops the first slot that overflows from `s`, from the model's
 /// Rust at `src` compiled for the CPU, as the kernels leave the model's `fault` out; `None`
-/// when that cannot be had, which leaves the failure an overflow
+/// when that cannot be had, which leaves the failure an overflow. A build whose pruned
+/// successor has a sequence its slot cut short counts, as the kernels count it, so an error
+/// a later build raises is never taken for the cut
 fn cpu_fault(src: &Path, s: &[u64]) -> Option<u32> {
     let text = std::fs::read_to_string(src).ok()?;
-    let module = warpspec_lir::lower(&text).ok()?;
+    // with the checks on pruned states, as the kernels ran them, so a cut shows
+    let mut module = warpspec_lir::lower(&text).ok()?;
+    if module.meta.pruned_checks {
+        module = warpspec_lir::rust::lower_checking_pruned(&text).ok()?;
+    }
     warpspec_cranelift::TracedModel::compile(&module)
         .ok()?
-        .overflow_fault(s)
+        .first_failure(s, Some(tla_gpu_host::model_abi::PRUNED_TRUNCATED))
+        .and_then(|f| match f {
+            warpspec_cranelift::FirstFailure::Overflow { fault, .. } => fault,
+            warpspec_cranelift::FirstFailure::Pruned { .. } => None,
+        })
 }
 
 /// The stack decoding a pruned state runs on: lowering the model recurses as deeply as its
@@ -376,6 +390,25 @@ fn val_of(ops: &[VisitOp]) -> Option<Val> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FamilyCut's first copy of Next cuts s short at its CONSTRAINT cap and its second
+    /// divides by zero: the fault the CPU finds for a GPU trace is the cut's, which TLC never
+    /// raises, not the later error, while TraceOverflow's division by zero from x = 2 is
+    /// TLC's error
+    #[test]
+    fn the_cpu_fault_of_a_cut_is_no_error_tlc_raises() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen");
+        let family = dir.join("trace_familycut.rs");
+        let text = std::fs::read_to_string(&family).expect("read the model");
+        let m = warpspec_lir::lower(&text).expect("lowers");
+        assert!(m.meta.pruned_checks);
+        let init = m.meta.init[..m.meta.words as usize].to_vec();
+        assert_eq!(cpu_fault(&family, &init), None);
+        assert_eq!(
+            cpu_fault(&dir.join("trace_overflow.rs"), &[2]),
+            Some(warpspec_trace::FAULT_EVAL)
+        );
+    }
 
     #[test]
     fn visitor_calls_build_one_value() {

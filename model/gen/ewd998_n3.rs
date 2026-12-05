@@ -94,6 +94,18 @@ const BUILT: u32 = 0;
 const CONSTRAINED: u32 = 1;
 const DISABLED: u32 = 2;
 const OVERFLOW: u32 = 3;
+/// No failed check: a slot that stops the run leaves its check's overflow site in `t[0]`,
+/// 0 for an error TLC raises
+#[allow(dead_code)]
+const NO_SITE: u64 = u64::MAX;
+/// The site `trace::overflows` names for a pruned successor whose sequence its slot cut
+/// short, which no entry of the generator's `site:` table names; the host's TRUNCATED_SITE
+#[allow(dead_code)]
+const TRUNCATED_SITE: u64 = u64::MAX - 1;
+/// The site `trace::overflows` names for a build whose branch count passed MULT_MAX, which
+/// no check failed for, so `t[0]` holds no site; the host's FORK_SITE
+#[allow(dead_code)]
+const FORK_SITE: u64 = u64::MAX - 2;
 
 /// `fault`'s codes: a value outside the state encoding, an error TLC raises, a false Assert
 pub const FAULT_OVERFLOW: u32 = 1;
@@ -320,6 +332,9 @@ pub const INIT_GENERATED: u64 = 192;
 /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of
 /// `INIT`, once `INIT` is checked
 pub const INIT_ERROR: bool = false;
+/// TLC's error the branch of Init after the last of `INIT` raises, once `INIT` is checked, or
+/// empty where none does
+pub const INIT_EVAL_ERROR: &str = "";
 /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
 pub const VIEW: bool = false;
 
@@ -348,13 +363,13 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v8: u64 = (s[0] >> 34) & 0x1;
         let v11: bool = v8 == 0;
         let v12: i64 = if v11 { 1i64 } else { 0i64 };
-        let v13: i64 = v7.wrapping_add(v12);
+        let v13: i64 = v7 + v12;
         let v14: u64 = (s[0] >> 0) & 0x1f;
         let v15: i64 = (v14 as i64) + -28;
         let v20: i64 = v15.wrapping_add(v4);
         let v21: bool = 0i64 < v20;
         let v22: i64 = if v21 { 1i64 } else { 0i64 };
-        let v23: i64 = v13.wrapping_add(v22);
+        let v23: i64 = v13 + v22;
         let v24: bool = 0i64 < v23;
         m[0] |= (((v5) && (v24)) as u64) << 0;
     }
@@ -469,14 +484,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v8: u64 = (s[0] >> 34) & 0x1;
             let v11: bool = v8 == 0;
             let v12: i64 = if v11 { 1i64 } else { 0i64 };
-            let v13: i64 = v7.wrapping_add(v12);
+            let v13: i64 = v7 + v12;
             let v14: u64 = (s[0] >> 0) & 0x1f;
             let v15: i64 = (v14 as i64) + -28;
             let v20: i64 = v15.wrapping_add(v4);
             let v21: bool = 0i64 < v20;
             let v22: i64 = if v21 { 1i64 } else { 0i64 };
-            let v23: i64 = v13.wrapping_add(v22);
-            let k: u32 = ((v23) as u32);
+            let v23: i64 = v13 + v22;
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v23) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
             t[0] = (t[0] & !0x400000000) | (1u64 << 34);
             t[0] = (t[0] & !0x2000000000) | (1u64 << 37);
             t[0] = (t[0] & !0x60000000) | (3u64 << 29);
@@ -497,7 +514,9 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v61: bool = v59 == 0;
             let v62: u64 = if v61 { 0u64 } else { v44 };
             if !((v57 <= 9)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v50 >= -1) && (v50 <= 2) && (v57 >= -22)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v50 >= -1) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(v50 <= 2) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !(v57 >= -22) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x800000000) | (1u64 << 35);
             t[0] = (t[0] & !0x2000000000) | (v62 << 37);
             t[0] = (t[0] & !0x60000000) | (((v50 - -1) as u64) << 29);
@@ -518,7 +537,9 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v93: bool = v92 == 0;
             let v94: u64 = if v93 { 0u64 } else { v76 };
             if !((v89 <= 9)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v82 >= -1) && (v82 <= 2) && (v89 >= -22)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v82 >= -1) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(v82 <= 2) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !(v89 >= -22) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1000000000) | (1u64 << 36);
             t[0] = (t[0] & !0x2000000000) | (v94 << 37);
             t[0] = (t[0] & !0x60000000) | (((v82 - -1) as u64) << 29);
@@ -533,7 +554,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v117: i64 = (v116 as i64) + -1;
             let v120: i64 = v117.wrapping_add(1i64);
             if !((v113 <= 3) && (v120 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v113 >= -28) && (v120 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v113 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v120 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v113 - -28) as u64) << 0);
             t[0] = (t[0] & !0x3800000) | (((v120 - -1) as u64) << 23);
             (1 << 2) | BUILT
@@ -546,7 +568,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v126: i64 = (v125 as i64) + -1;
             let v127: i64 = v126.wrapping_add(1i64);
             if !((v113 <= 3) && (v127 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v113 >= -28) && (v127 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v113 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v127 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v113 - -28) as u64) << 0);
             t[0] = (t[0] & !0x1c000000) | (((v127 - -1) as u64) << 26);
             (1 << 2) | BUILT
@@ -559,7 +582,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v153: i64 = (v152 as i64) + -28;
             let v158: i64 = v153.wrapping_sub(1i64);
             if !((v158 <= 3) && (v151 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v158 >= -28) && (v151 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v158 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v151 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x80000000) | (1u64 << 31);
             t[0] = (t[0] & !0x400000000) | (0u64 << 34);
             t[0] = (t[0] & !0x1f) | (((v158 - -28) as u64) << 0);
@@ -578,7 +602,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v213: i64 = (v212 as i64) + -1;
             let v218: i64 = v213.wrapping_add(1i64);
             if !((v211 <= 3) && (v218 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v211 >= -28) && (v218 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v211 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v218 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v211 - -28) as u64) << 5);
             t[0] = (t[0] & !0x700000) | (((v218 - -1) as u64) << 20);
             (1 << 2) | BUILT
@@ -591,7 +616,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v224: i64 = (v223 as i64) + -1;
             let v225: i64 = v224.wrapping_add(1i64);
             if !((v211 <= 3) && (v225 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v211 >= -28) && (v225 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v211 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v225 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v211 - -28) as u64) << 5);
             t[0] = (t[0] & !0x1c000000) | (((v225 - -1) as u64) << 26);
             (1 << 2) | BUILT
@@ -604,7 +630,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v253: i64 = (v252 as i64) + -28;
             let v256: i64 = v253.wrapping_sub(1i64);
             if !((v256 <= 3) && (v249 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v256 >= -28) && (v249 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v256 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v249 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x100000000) | (1u64 << 32);
             t[0] = (t[0] & !0x800000000) | (0u64 << 35);
             t[0] = (t[0] & !0x3e0) | (((v256 - -28) as u64) << 5);
@@ -623,7 +650,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v311: i64 = (v310 as i64) + -1;
             let v316: i64 = v311.wrapping_add(1i64);
             if !((v309 <= 3) && (v316 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v309 >= -28) && (v316 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v309 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v316 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x7c00) | (((v309 - -28) as u64) << 10);
             t[0] = (t[0] & !0x700000) | (((v316 - -1) as u64) << 20);
             (1 << 2) | BUILT
@@ -636,7 +664,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v320: i64 = (v319 as i64) + -1;
             let v323: i64 = v320.wrapping_add(1i64);
             if !((v309 <= 3) && (v323 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v309 >= -28) && (v323 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v309 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v323 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x7c00) | (((v309 - -28) as u64) << 10);
             t[0] = (t[0] & !0x3800000) | (((v323 - -1) as u64) << 23);
             (1 << 2) | BUILT
@@ -649,7 +678,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v353: i64 = (v352 as i64) + -28;
             let v354: i64 = v353.wrapping_sub(1i64);
             if !((v354 <= 3) && (v347 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v354 >= -28) && (v347 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v354 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v347 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x200000000) | (1u64 << 33);
             t[0] = (t[0] & !0x1000000000) | (0u64 << 36);
             t[0] = (t[0] & !0x7c00) | (((v354 - -28) as u64) << 10);
@@ -677,13 +707,13 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v8: u64 = (s[0] >> 34) & 0x1;
             let v11: bool = v8 == 0;
             let v12: i64 = if v11 { 1i64 } else { 0i64 };
-            let v13: i64 = v7.wrapping_add(v12);
+            let v13: i64 = v7 + v12;
             let v14: u64 = (s[0] >> 0) & 0x1f;
             let v15: i64 = (v14 as i64) + -28;
             let v20: i64 = v15.wrapping_add(v4);
             let v21: bool = 0i64 < v20;
             let v22: i64 = if v21 { 1i64 } else { 0i64 };
-            let v23: i64 = v13.wrapping_add(v22);
+            let v23: i64 = v13 + v22;
             0
         },
         1 => 'b: {
@@ -700,7 +730,9 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v61: bool = v59 == 0;
             let v62: u64 = if v61 { 0u64 } else { v44 };
             if !((v57 <= 9)) { break 'b 0; }
-            if !((v50 >= -1) && (v50 <= 2) && (v57 >= -22)) { break 'b FAULT_OVERFLOW; }
+            if !(v50 >= -1) { break 'b FAULT_OVERFLOW; }
+            if !(v50 <= 2) { break 'b FAULT_OVERFLOW; }
+            if !(v57 >= -22) { break 'b FAULT_OVERFLOW; }
             0
         },
         2 => 'b: {
@@ -717,7 +749,9 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v93: bool = v92 == 0;
             let v94: u64 = if v93 { 0u64 } else { v76 };
             if !((v89 <= 9)) { break 'b 0; }
-            if !((v82 >= -1) && (v82 <= 2) && (v89 >= -22)) { break 'b FAULT_OVERFLOW; }
+            if !(v82 >= -1) { break 'b FAULT_OVERFLOW; }
+            if !(v82 <= 2) { break 'b FAULT_OVERFLOW; }
+            if !(v89 >= -22) { break 'b FAULT_OVERFLOW; }
             0
         },
         3 => 'b: {
@@ -728,7 +762,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v117: i64 = (v116 as i64) + -1;
             let v120: i64 = v117.wrapping_add(1i64);
             if !((v113 <= 3) && (v120 <= 3)) { break 'b 0; }
-            if !((v113 >= -28) && (v120 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v113 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v120 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         4 => 'b: {
@@ -739,7 +774,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v126: i64 = (v125 as i64) + -1;
             let v127: i64 = v126.wrapping_add(1i64);
             if !((v113 <= 3) && (v127 <= 3)) { break 'b 0; }
-            if !((v113 >= -28) && (v127 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v113 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v127 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         5 => 'b: {
@@ -750,7 +786,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v153: i64 = (v152 as i64) + -28;
             let v158: i64 = v153.wrapping_sub(1i64);
             if !((v158 <= 3) && (v151 <= 3)) { break 'b 0; }
-            if !((v158 >= -28) && (v151 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v158 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v151 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         6 => 'b: {
@@ -764,7 +801,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v213: i64 = (v212 as i64) + -1;
             let v218: i64 = v213.wrapping_add(1i64);
             if !((v211 <= 3) && (v218 <= 3)) { break 'b 0; }
-            if !((v211 >= -28) && (v218 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v211 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v218 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         8 => 'b: {
@@ -775,7 +813,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v224: i64 = (v223 as i64) + -1;
             let v225: i64 = v224.wrapping_add(1i64);
             if !((v211 <= 3) && (v225 <= 3)) { break 'b 0; }
-            if !((v211 >= -28) && (v225 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v211 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v225 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         9 => 'b: {
@@ -786,7 +825,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v253: i64 = (v252 as i64) + -28;
             let v256: i64 = v253.wrapping_sub(1i64);
             if !((v256 <= 3) && (v249 <= 3)) { break 'b 0; }
-            if !((v256 >= -28) && (v249 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v256 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v249 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         10 => 'b: {
@@ -800,7 +840,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v311: i64 = (v310 as i64) + -1;
             let v316: i64 = v311.wrapping_add(1i64);
             if !((v309 <= 3) && (v316 <= 3)) { break 'b 0; }
-            if !((v309 >= -28) && (v316 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v309 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v316 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         12 => 'b: {
@@ -811,7 +852,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v320: i64 = (v319 as i64) + -1;
             let v323: i64 = v320.wrapping_add(1i64);
             if !((v309 <= 3) && (v323 <= 3)) { break 'b 0; }
-            if !((v309 >= -28) && (v323 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v309 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v323 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         13 => 'b: {
@@ -822,7 +864,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v353: i64 = (v352 as i64) + -28;
             let v354: i64 = v353.wrapping_sub(1i64);
             if !((v354 <= 3) && (v347 <= 3)) { break 'b 0; }
-            if !((v354 >= -28) && (v347 >= -1)) { break 'b FAULT_OVERFLOW; }
+            if !(v354 >= -28) { break 'b FAULT_OVERFLOW; }
+            if !(v347 >= -1) { break 'b FAULT_OVERFLOW; }
             0
         },
         14 => 'b: {
@@ -2391,11 +2434,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let r = build(s, &mut t, k);
             let c = r & 3;
             if c != DISABLED {
-                // one emit site; a slot whose fork TLC counts j times emits j times
-                let mut j = r >> 2;
+                let wide = r >> 2 == 0;
+                let mut j = if wide { 1 } else { r >> 2 };
+                // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+                n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
                 while j > 0 {
                     j -= 1;
-                    n += 1;
                     sink.generated();
                     if c == BUILT {
                         sink.emit(&t);
@@ -2403,10 +2447,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+                if wide {
+                    sink.overflow();
+                }
+                if S::PRUNED && c == CONSTRAINED {
                     let code = pruned(s, k, &[]);
-                    // once per generated copy, as TLC checks and reports each
-                    let mut j = r >> 2;
+                    let mut j = if wide { 1 } else { r >> 2 };
                     while code != 0 && j > 0 {
                         j -= 1;
                         sink.pruned(code);
@@ -2436,14 +2482,16 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v8: u64 = (s[0] >> 34) & 0x1;
             let v11: bool = v8 == 0;
             let v12: i64 = if v11 { 1i64 } else { 0i64 };
-            let v13: i64 = v7.wrapping_add(v12);
+            let v13: i64 = v7 + v12;
             let v14: u64 = (s[0] >> 0) & 0x1f;
             let v15: i64 = (v14 as i64) + -28;
             let v20: i64 = v15.wrapping_add(v4);
             let v21: bool = 0i64 < v20;
             let v22: i64 = if v21 { 1i64 } else { 0i64 };
-            let v23: i64 = v13.wrapping_add(v22);
-            let k: u32 = ((v23) as u32);
+            let v23: i64 = v13 + v22;
+            let km0: u64 = 1u64;
+            let km1: u64 = (km0 * ((v23) as u64).min(1073741824u64)).min(1073741824u64);
+            let k: u32 = if km1 > 1073741823u64 { 0u32 } else { km1 as u32 };
             t[0] = (t[0] & !0x400000000) | (1u64 << 34);
             t[0] = (t[0] & !0x2000000000) | (1u64 << 37);
             t[0] = (t[0] & !0x60000000) | (3u64 << 29);
@@ -2452,16 +2500,21 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -2482,7 +2535,9 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v61: bool = v59 == 0;
             let v62: u64 = if v61 { 0u64 } else { v44 };
             if !((v57 <= 9)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v50 >= -1) && (v50 <= 2) && (v57 >= -22)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v50 >= -1) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(v50 <= 2) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !(v57 >= -22) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x800000000) | (1u64 << 35);
             t[0] = (t[0] & !0x2000000000) | (v62 << 37);
             t[0] = (t[0] & !0x60000000) | (((v50 - -1) as u64) << 29);
@@ -2491,10 +2546,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2502,10 +2559,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_1(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2530,7 +2589,9 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v93: bool = v92 == 0;
             let v94: u64 = if v93 { 0u64 } else { v76 };
             if !((v89 <= 9)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v82 >= -1) && (v82 <= 2) && (v89 >= -22)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v82 >= -1) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(v82 <= 2) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !(v89 >= -22) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1000000000) | (1u64 << 36);
             t[0] = (t[0] & !0x2000000000) | (v94 << 37);
             t[0] = (t[0] & !0x60000000) | (((v82 - -1) as u64) << 29);
@@ -2539,10 +2600,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2550,10 +2613,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_2(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2572,17 +2637,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v117: i64 = (v116 as i64) + -1;
             let v120: i64 = v117.wrapping_add(1i64);
             if !((v113 <= 3) && (v120 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v113 >= -28) && (v120 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v113 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v120 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v113 - -28) as u64) << 0);
             t[0] = (t[0] & !0x3800000) | (((v120 - -1) as u64) << 23);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2590,10 +2658,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_3(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2612,17 +2682,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v126: i64 = (v125 as i64) + -1;
             let v127: i64 = v126.wrapping_add(1i64);
             if !((v113 <= 3) && (v127 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v113 >= -28) && (v127 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v113 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v127 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v113 - -28) as u64) << 0);
             t[0] = (t[0] & !0x1c000000) | (((v127 - -1) as u64) << 26);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2630,10 +2703,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_4(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2652,7 +2727,8 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v153: i64 = (v152 as i64) + -28;
             let v158: i64 = v153.wrapping_sub(1i64);
             if !((v158 <= 3) && (v151 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v158 >= -28) && (v151 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v158 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v151 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x80000000) | (1u64 << 31);
             t[0] = (t[0] & !0x400000000) | (0u64 << 34);
             t[0] = (t[0] & !0x1f) | (((v158 - -28) as u64) << 0);
@@ -2661,10 +2737,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2672,10 +2750,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_5(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2692,16 +2772,21 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -2716,17 +2801,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v213: i64 = (v212 as i64) + -1;
             let v218: i64 = v213.wrapping_add(1i64);
             if !((v211 <= 3) && (v218 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v211 >= -28) && (v218 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v211 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v218 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v211 - -28) as u64) << 5);
             t[0] = (t[0] & !0x700000) | (((v218 - -1) as u64) << 20);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2734,10 +2822,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_7(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2756,17 +2846,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v224: i64 = (v223 as i64) + -1;
             let v225: i64 = v224.wrapping_add(1i64);
             if !((v211 <= 3) && (v225 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v211 >= -28) && (v225 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v211 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v225 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3e0) | (((v211 - -28) as u64) << 5);
             t[0] = (t[0] & !0x1c000000) | (((v225 - -1) as u64) << 26);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2774,10 +2867,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_8(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2796,7 +2891,8 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v253: i64 = (v252 as i64) + -28;
             let v256: i64 = v253.wrapping_sub(1i64);
             if !((v256 <= 3) && (v249 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v256 >= -28) && (v249 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v256 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v249 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x100000000) | (1u64 << 32);
             t[0] = (t[0] & !0x800000000) | (0u64 << 35);
             t[0] = (t[0] & !0x3e0) | (((v256 - -28) as u64) << 5);
@@ -2805,10 +2901,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2816,10 +2914,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_9(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2836,16 +2936,21 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -2860,17 +2965,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v311: i64 = (v310 as i64) + -1;
             let v316: i64 = v311.wrapping_add(1i64);
             if !((v309 <= 3) && (v316 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v309 >= -28) && (v316 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v309 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v316 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x7c00) | (((v309 - -28) as u64) << 10);
             t[0] = (t[0] & !0x700000) | (((v316 - -1) as u64) << 20);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2878,10 +2986,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_11(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2900,17 +3010,20 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v320: i64 = (v319 as i64) + -1;
             let v323: i64 = v320.wrapping_add(1i64);
             if !((v309 <= 3) && (v323 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v309 >= -28) && (v323 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v309 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v323 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x7c00) | (((v309 - -28) as u64) << 10);
             t[0] = (t[0] & !0x3800000) | (((v323 - -1) as u64) << 23);
             (1 << 2) | BUILT
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2918,10 +3031,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_12(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2940,7 +3055,8 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v353: i64 = (v352 as i64) + -28;
             let v354: i64 = v353.wrapping_sub(1i64);
             if !((v354 <= 3) && (v347 <= 3)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v354 >= -28) && (v347 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            if !(v354 >= -28) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !(v347 >= -1) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x200000000) | (1u64 << 33);
             t[0] = (t[0] & !0x1000000000) | (0u64 << 36);
             t[0] = (t[0] & !0x7c00) | (((v354 - -28) as u64) << 10);
@@ -2949,10 +3065,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
@@ -2960,10 +3078,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+            if wide {
+                sink.overflow();
+            }
+            if S::PRUNED && c == CONSTRAINED {
                 let code = pruned_13(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
+                let mut j = if wide { 1 } else { r >> 2 };
                 while code != 0 && j > 0 {
                     j -= 1;
                     sink.pruned(code);
@@ -2980,16 +3100,21 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         };
         let c = r & 3;
         if c != DISABLED {
-            let mut j = r >> 2;
+            let wide = r >> 2 == 0;
+            let mut j = if wide { 1 } else { r >> 2 };
+            // saturating, as slots that together count past a u32 must not wrap to a deadlock's 0
+            n = if n > 0xffff_ffffu32 - j { 0xffff_ffffu32 } else { n + j };
             while j > 0 {
                 j -= 1;
-                n += 1;
                 sink.generated();
                 if c == BUILT {
                     sink.emit(t);
                 } else if c == OVERFLOW {
                     sink.overflow();
                 }
+            }
+            if wide {
+                sink.overflow();
             }
         }
     }
@@ -3519,8 +3644,8 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::BUILT && r >> 2 > 0 {
-                    for _ in 0..r >> 2 { f(k, &t); }
+                if r & 3 == super::BUILT {
+                    for _ in 0..(r >> 2).max(1) { f(k, &t); }
                 }
             }
             w += 1;
@@ -3540,7 +3665,7 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &[]) } else { 0 };
+                let code = if r & 3 == super::CONSTRAINED { super::pruned(s, k, &[]) } else { 0 };
                 if code != 0 {
                     f(k, code, &[]);
                 }
@@ -3993,10 +4118,13 @@ pub mod trace {
         t.finish()
     }
 
-    /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
-    /// an evaluation error, in the order `successors` tries them, with the `FAULT_*` code of
-    /// the check that failed
-    pub fn overflows<F: FnMut(u32, u32)>(s: &State, mut f: F) {
+    /// Every build whose action, from `s`, gives a value outside the state encoding or raises
+    /// an evaluation error, in the order `successors` makes them, a family's copy by copy, with
+    /// its slot, the `FAULT_*` code of the check that failed and the overflow site it left (0
+    /// for an error TLC raises, NO_SITE for one that names none, FORK_SITE for a branch count
+    /// past MULT_MAX); with `cuts`, also each pruned successor whose sequence its slot cut
+    /// short, as FAULT_OVERFLOW at TRUNCATED_SITE
+    pub fn overflows<F: FnMut(u32, u32, u64)>(s: &State, cuts: bool, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
         while w < MASK_WORDS {
@@ -4006,9 +4134,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW && r >> 2 > 0 {
+                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
+                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
                     let mut t = *s;
-                    f(k, super::fault(s, &mut t, k));
+                    f(k, super::fault(s, &mut t, k), site);
+                } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
+                    f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE);
                 }
             }
             w += 1;

@@ -159,7 +159,8 @@ fn adapter_gives_tlc_verdicts() {
     assert_eq!(refused.exit_code(), adapter::EXIT_REFUSED);
     assert!(!refused.render().contains("states found"));
 
-    // TLC passes with 4 distinct states; warpspec's encoding stop is no TLC failure
+    // TLC passes with 1 distinct state; warpspec's encoding stop, past the widest sequence
+    // no widening reaches, is no TLC failure
     let encoding = check("specs", "Encoding");
     assert!(
         matches!(encoding, Outcome::EncodingStop { .. }),

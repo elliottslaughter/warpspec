@@ -2905,6 +2905,26 @@ mod metal {
     const PAXOS_COMMIT_COUNTS: (u64, u64, u64) = (1_321_761, 16_959_159, 28);
 
     #[test]
+    fn an_append_stored_past_its_operands_cap_keeps_the_successor_on_metal() {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/PrunedAppendWide.tla",
+            "--gpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(11), "{v}");
+        assert_eq!(v["backend"], "metal", "{v}");
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 2, "{v}");
+        assert_eq!(
+            trace[1]["vars"]["t"].as_array().map(Vec::len),
+            Some(26),
+            "{v}"
+        );
+    }
+
+    #[test]
     fn paxos_commit_matches_tlc_on_metal() {
         let out = run(&["check", PAXOS_COMMIT[0], PAXOS_COMMIT[1], "--gpu", "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
@@ -6530,32 +6550,50 @@ fn simulate_checks_pruned_successors_before_a_deadlock() {
 }
 
 /// A pruned successor whose sequence its capacity cut short stops the check as an encoding
-/// overflow, with the trace to the state it was built from and the action that built it
+/// overflow, with the trace to the state it was built from and the action that built it.
+/// Widening gives the sequence room for the 13th element past Cap's cap (`--seq-cap-room`),
+/// whatever its elements' width, and TLC passes with 1 distinct state of 2 generated
 #[test]
 fn a_pruned_successor_cut_short_names_its_action() {
+    let check = |spec: &str, mode: &[&str], widen: bool| {
+        let path = format!("cli/tests/specs/{spec}.tla");
+        let mut args = vec!["check", path.as_str(), "--cpu", "--json"];
+        args.extend(mode);
+        if !widen {
+            args.push("--no-auto-widen");
+        }
+        let out = run(&args);
+        (out.status.code(), json(&out))
+    };
     for mode in [&[][..], &["--compact", "1024"], &["--dfid", "4"]] {
-        let out = run(&[
-            &[
-                "check",
-                "cli/tests/specs/PrunedTruncated.tla",
-                "--cpu",
-                "--json",
-            ][..],
-            mode,
-        ]
-        .concat());
-        let v = json(&out);
-        assert_eq!(out.status.code(), Some(75), "{mode:?}: {v}");
-        assert_eq!(v["error"]["kind"], "encoding_overflow", "{mode:?}: {v}");
-        assert!(
-            v["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("with action Grow")),
-            "{mode:?}: {v}"
-        );
-        let trace = v["trace"].as_array().expect("a trace");
-        assert_eq!(trace.len(), 1, "{mode:?}: {v}");
-        assert_eq!(trace[0]["action"], "Initial predicate", "{mode:?}: {v}");
+        for spec in ["PrunedTruncated", "PrunedTruncatedWide"] {
+            let what = format!("{spec} {mode:?}");
+            let (code, v) = check(spec, mode, false);
+            assert_eq!(code, Some(75), "{what} unwidened: {v}");
+            assert_eq!(v["error"]["kind"], "encoding_overflow", "{what}: {v}");
+            assert_eq!(v["error"]["action"], "Grow", "{what}: {v}");
+            assert_eq!(v["error"]["cause"]["kind"], "cut", "{what}: {v}");
+            let trace = v["trace"].as_array().expect("a trace");
+            assert_eq!(trace.len(), 1, "{what}: {v}");
+            assert_eq!(trace[0]["action"], "Initial predicate", "{what}: {v}");
+
+            let (code, v) = check(spec, mode, true);
+            assert_eq!(code, Some(0), "{what}: {v}");
+            assert_eq!(
+                (&v["stats"]["distinct"], &v["stats"]["generated"]),
+                (&1.into(), &2.into()),
+                "{what}: {v}"
+            );
+            // one step, which moves only the cap's room
+            let steps = v["auto_widen"]["steps"].as_array().expect("steps");
+            assert_eq!(steps.len(), 1, "{what}: {v}");
+            assert_eq!(steps[0]["cause"]["kind"], "cut", "{what}: {v}");
+            assert_eq!(
+                steps[0]["to"],
+                serde_json::json!({"int_bits": 5, "seq_words": null, "seq_cap_room": true}),
+                "{what}: {v}"
+            );
+        }
     }
 }
 
@@ -6602,51 +6640,112 @@ fn a_state_constraint_prunes_before_later_successor_checks() {
 }
 
 // TLC reports TypeOK on GuardCutDirect and GuardCutMemo (exit 12) and passes
-// GuardCutUnread; warpspec cannot read the cut-short value, so it must stop on
-// the cut rather than let a guard over that value pass the spec
+// GuardCutUnread; the default layout cannot read the cut-short value, so it must stop on
+// the cut rather than let a guard over that value pass the spec, and widening its integer
+// elements then gives it room for TLC's verdict
 #[test]
 fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
-    let check = |cfg: &str| {
-        let out = run(&[
+    let check = |cfg: &str, widen: bool| {
+        let cfg = format!("cli/tests/specs/GuardCut{cfg}.cfg");
+        let mut args = vec![
             "check",
             "cli/tests/specs/GuardCut.tla",
-            &format!("cli/tests/specs/GuardCut{cfg}.cfg"),
+            cfg.as_str(),
             "--cpu",
             "--json",
-        ]);
+        ];
+        if !widen {
+            args.push("--no-auto-widen");
+        }
+        let out = run(&args);
         let v = json(&out);
         (out.status.code(), v)
     };
     for next in ["Direct", "Memo"] {
-        let (code, v) = check(next);
+        let (code, v) = check(next, false);
         assert_eq!(code, Some(75), "{next}: {v}");
         assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
         assert_eq!(v["error"]["action"], next, "{next}: {v}");
+        assert_eq!(v["error"]["cause"]["kind"], "cut", "{next}: {v}");
         assert_eq!(v["trace"].as_array().map(Vec::len), Some(1), "{next}: {v}");
+        let (code, v) = check(next, true);
+        assert_eq!(code, Some(12), "{next}: {v}");
+        assert_eq!(v["violation"]["property"], "TypeOK", "{next}: {v}");
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 2, "{next}: {v}");
+        assert_eq!(trace[1]["action"], next, "{next}: {v}");
     }
-    let (code, v) = check("Unread");
-    assert_eq!(code, Some(0), "{v}");
-    assert_eq!(v["result"], "ok", "{v}");
+    for widen in [false, true] {
+        let (code, v) = check("Unread", widen);
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["result"], "ok", "{v}");
+    }
 }
 
-// TLC reports Inv on the 13-element successor under every cfg (exit 12); warpspec has no
-// room for it, so it must stop on the cut rather than let a folded guard or IF drop the
-// successor (Fold, FoldLet, FoldParam, FoldIf) or a CONSTRAINT prune it and its checks read
-// the cut-short value (Prune, and Reuse, whose ACTION_CONSTRAINT stages the same Append)
+/// An Append past its operand's CONSTRAINT cap prunes only a successor that stores it back
+/// under that cap: stored into a variable that holds more, it is kept, as TLC keeps it
 #[test]
-fn an_append_cut_short_stops_before_a_fold_or_a_prune_hides_it() {
-    for next in ["Fold", "Prune", "FoldLet", "FoldParam", "FoldIf", "Reuse"] {
+fn an_append_stored_past_its_operands_cap_keeps_the_successor() {
+    for backend in ["jit", "rustc"] {
         let out = run(&[
             "check",
-            "cli/tests/specs/AppendCut.tla",
-            &format!("cli/tests/specs/AppendCut{next}.cfg"),
+            "cli/tests/specs/PrunedAppendWide.tla",
             "--cpu",
+            "--cpu-backend",
+            backend,
             "--json",
         ]);
         let v = json(&out);
-        assert_eq!(out.status.code(), Some(75), "{next}: {v}");
+        // TLC: deadlock after Grow, with t = s \o <<6>>
+        assert_eq!(out.status.code(), Some(11), "{backend}: {v}");
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 2, "{backend}: {v}");
+        assert_eq!(trace[1]["action"], "Grow", "{backend}: {v}");
+        let t = trace[1]["vars"]["t"].as_array().expect("t");
+        assert_eq!(t.len(), 26, "{backend}: {v}");
+        assert_eq!(t[25], 6, "{backend}: {v}");
+    }
+}
+
+// TLC reports Inv on the 13-element successor under every cfg (exit 12); the default layout
+// has no room for it, so it must stop on the cut rather than let a folded guard or IF drop
+// the successor (Fold, FoldLet, FoldParam, FoldIf) or a CONSTRAINT prune it and its checks
+// read the cut-short value (Prune, and Reuse, whose ACTION_CONSTRAINT stages the same
+// Append). Widening then gives it room: the Fold cfgs' cap-sized sequence once its integer
+// elements round its words up, the others' once `--seq-words` does
+#[test]
+fn an_append_cut_short_stops_before_a_fold_or_a_prune_hides_it() {
+    for (next, cause) in [
+        ("Fold", "cut"),
+        ("Prune", "seq_len"),
+        ("FoldLet", "cut"),
+        ("FoldParam", "cut"),
+        ("FoldIf", "cut"),
+        ("Reuse", "seq_len"),
+    ] {
+        let check = |widen: bool| {
+            let cfg = format!("cli/tests/specs/AppendCut{next}.cfg");
+            let mut args = vec![
+                "check",
+                "cli/tests/specs/AppendCut.tla",
+                cfg.as_str(),
+                "--cpu",
+                "--json",
+            ];
+            if !widen {
+                args.push("--no-auto-widen");
+            }
+            let out = run(&args);
+            (out.status.code(), json(&out))
+        };
+        let (code, v) = check(false);
+        assert_eq!(code, Some(75), "{next}: {v}");
         assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
         assert_eq!(v["error"]["action"], next, "{next}: {v}");
+        assert_eq!(v["error"]["cause"]["kind"], cause, "{next}: {v}");
+        let (code, v) = check(true);
+        assert_eq!(code, Some(12), "{next}: {v}");
+        assert_eq!(v["violation"]["property"], "Inv", "{next}: {v}");
     }
 }
 
@@ -7774,10 +7873,12 @@ fn dump_dot_and_coverage_match_tlc() {
         },
         Case {
             // Big's step to the state that fails Small is written before Div fails to
-            // evaluate, as TLC tries Big first; the run reports the violation
+            // evaluate, as TLC tries Big first. Div's error in Small's level may come first
+            // in TLC's order (`MultiOverflowInv`), which no layout settles, so the run stops
+            // on it (75) rather than report the violation
             args: &["cli/tests/specs/DivStep.tla"],
             oracle: "divstep",
-            exit: 12,
+            exit: 75,
             coverage: None,
             pruned: 0,
         },
@@ -7880,7 +7981,7 @@ fn dump_dot_and_coverage_match_tlc() {
             let (distinct, generated, _) = counts(&v);
             assert_eq!(rows.iter().map(|r| r.1).sum::<u64>(), distinct);
             assert_eq!(rows.iter().map(|r| r.2).sum::<u64>() + c.pruned, generated);
-        } else {
+        } else if c.exit != 75 {
             assert!(
                 !v["trace"].as_array().expect("a trace").is_empty(),
                 "{}",
@@ -8076,7 +8177,7 @@ fn dump_dot_and_coverage_match_tlc() {
         "--coverage",
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    assert_eq!(out.status.code(), Some(75), "{}", stdout(&out));
     let v = json(&out);
     assert_eq!(v["coverage_constraint_pruned"], 0);
 
@@ -8530,9 +8631,9 @@ fn verdict(v: &Value) -> Value {
 }
 
 /// Each CPU backend checks a model to the same verdict, counts and trace, which are TLC's: a
-/// pass, invariant violations and a deadlock with their traces, an encoding overflow with the
-/// action that raised it, an invariant's evaluation error, and under `--no-deadlock` the pass
-/// or the violation past the deadlock
+/// pass, invariant violations and a deadlock with their traces, an error in Next with the
+/// action that raised it, an invariant's evaluation error, one past a widened encoding
+/// included, and under `--no-deadlock` the pass or the violation past the deadlock
 #[test]
 fn cpu_backends_agree_with_each_other_and_tlc() {
     let cases: [(&str, &[&str], &str, i32); 10] = [
@@ -8543,7 +8644,9 @@ fn cpu_backends_agree_with_each_other_and_tlc() {
         ("TraceDeadlock", &["--no-deadlock"], "ok", 0),
         ("DeadBeforeInv", &[], "deadlock", 11),
         ("DeadBeforeInv", &["--no-deadlock"], "violation", 12),
-        ("IntOverflow", &[], "error", 75),
+        // x outgrows its 5-bit encoding, and the check widened past it reaches TLC's 32-bit
+        // overflow evaluating Inv at x = 128
+        ("IntOverflow", &[], "error", 76),
         ("TraceOverflow", &[], "error", 75),
         ("MemoChecks", &[], "error", 76),
     ];
@@ -8717,7 +8820,7 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
 /// Several successors of one state failing at once (two actions, one of them once per value
 /// of a set, beside kept successors) reach the same report under jit and rustc: the
 /// model ABI's backend sends one overflow event and counts the rest, so the generated totals
-/// under `--continue` and the precedence of a same-level violation over the errors match
+/// under `--continue`, and the stop on a violation whose level also raised an error, match
 #[test]
 fn several_overflows_from_one_state_agree_across_cpu_backends() {
     struct Case {
@@ -8745,14 +8848,10 @@ fn several_overflows_from_one_state_agree_across_cpu_backends() {
             Some("DivA"),
         ),
         case("MultiOverflow", &["--continue"], "error", 75, None),
-        case("MultiOverflowInv", &[], "violation", 12, None),
-        case(
-            "MultiOverflowInv",
-            &["--no-deadlock"],
-            "violation",
-            12,
-            None,
-        ),
+        // TLC meets DivA's error first and exits 255; the violation in its level is not
+        // surely TLC's, so the run stops on the overflow
+        case("MultiOverflowInv", &[], "error", 75, None),
+        case("MultiOverflowInv", &["--no-deadlock"], "error", 75, None),
         case("MultiOverflowInv", &["--continue"], "violation", 12, None),
     ];
     for Case {
@@ -9682,50 +9781,82 @@ fn the_jit_runs_the_generators_ir_or_lowers_the_model_itself() {
     }
 }
 
-/// A generator from before `--emit-lir` stops a zero-rustc check with what to do, not with
-/// the generator's own usage error
+/// A generator of another contract than this warpspec's stops the check with what to do,
+/// whatever it wrote: one from before the contract that refuses a flag, one that wrote a
+/// model whose first state word means something else (an overflow read as TLC's error), and
+/// one of a later contract. None is recorded, so the right generator runs next time
 #[cfg(unix)]
 #[test]
-fn a_generator_without_emit_lir_is_named() {
+fn a_generator_of_another_contract_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("temp dir");
-    let old = dir.path().join("gen-old");
-    std::fs::write(
-        &old,
-        "#!/bin/sh\necho \"error: unexpected argument '--emit-lir' found\" >&2\nexit 2\n",
-    )
-    .expect("write the old generator");
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755))
-        .expect("make it executable");
-    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
-        .args([
-            "check",
-            "specs/regress/ChooseOrderVar.tla",
-            "--cpu",
-            "--json",
-        ])
-        .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
-        .env("WARPSPEC_GEN", &old)
-        .env_remove("WARPSPEC_CACHE_DIR")
-        .env_remove("WARPSPEC_CPU_BACKEND")
-        .current_dir(repo())
-        .output()
-        .expect("run warpspec");
-    let v = json(&out);
-    assert_eq!(out.status.code(), Some(1), "{v}");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("predates --emit-lir")),
-        "{v}"
-    );
-    assert!(
-        v["error"]["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains("--cpu-backend rustc")),
-        "{v}"
-    );
+    let cache = dir.path().join("cache");
+    let gens = [
+        (
+            "refuses",
+            "echo \"error: unexpected argument '--emit-lir' found\" >&2\nexit 2".to_string(),
+            "names no generator contract".to_string(),
+        ),
+        (
+            "older",
+            "echo '// a model' > \"$3\"\necho \"$3: 1 words, 1 slots, 1 initial states, deadlock check true\" >&2".to_string(),
+            "names no generator contract".to_string(),
+        ),
+        (
+            "later",
+            format!(
+                "echo 'contract: {}' >&2\nexit 1",
+                warpspec_trace::GENERATOR_CONTRACT + 1
+            ),
+            format!(
+                "writes generator contract {}",
+                warpspec_trace::GENERATOR_CONTRACT + 1
+            ),
+        ),
+    ];
+    for (name, body, says) in gens {
+        let bin = dir.path().join(name);
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).expect("write the generator");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+            .expect("make it executable");
+        for backend in ["jit", "rustc"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+                .args([
+                    "check",
+                    "specs/regress/ChooseOrderVar.tla",
+                    "--cpu",
+                    "--json",
+                    "--cpu-backend",
+                    backend,
+                ])
+                .arg("--cache-dir")
+                .arg(&cache)
+                .env("WARPSPEC_GEN", &bin)
+                .env_remove("WARPSPEC_CACHE_DIR")
+                .current_dir(repo())
+                .output()
+                .expect("run warpspec");
+            let v = json(&out);
+            let what = format!("{name} {backend}");
+            assert_eq!(out.status.code(), Some(1), "{what}: {v}");
+            assert_eq!(v["error"]["kind"], "usage", "{what}: {v}");
+            let message = v["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains(&says), "{what}: {v}");
+            assert!(
+                message.contains(&format!(
+                    "reads contract {}",
+                    warpspec_trace::GENERATOR_CONTRACT
+                )),
+                "{what}: {v}"
+            );
+            assert!(
+                v["error"]["hint"]
+                    .as_str()
+                    .is_some_and(|h| h.contains("WARPSPEC_GEN")),
+                "{what}: {v}"
+            );
+        }
+    }
 }
 
 /// Copies the checkpoint directory `from` to a fresh `to`, so each recovery resumes the same
@@ -10679,8 +10810,9 @@ fn dump_dot_and_coverage_agree_across_cpu_backends() {
         ("cli/tests/specs/MultiLabel.tla", &[], "ok", 0),
         // a state whose successors the CONSTRAINT all pruned is ranked
         ("cli/tests/specs/OnlyPruned.tla", &[], "ok", 0),
-        // the dump keeps Big's step, built before Div fails to evaluate
-        ("cli/tests/specs/DivStep.tla", &[], "violation", 12),
+        // the dump keeps Big's step, built before Div fails to evaluate, and Div's error in
+        // Small's level stops the run
+        ("cli/tests/specs/DivStep.tla", &[], "error", 75),
         ("specs/regress/TraceDeadlock.tla", &[], "deadlock", 11),
         (
             "specs/regress/TraceDeadlock.tla",

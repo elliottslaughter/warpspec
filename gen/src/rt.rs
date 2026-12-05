@@ -307,11 +307,9 @@ pub struct RtConstraint {
     pub stmts: Vec<String>,
     /// Whether the conjuncts hold, which prunes the successor where they do not
     pub holds: String,
-    /// Whether the checks evaluating them raised hold, which stops the run where they do not
-    pub checks: String,
-    /// Each of those checks with what it stops the run as, in evaluation order, for the cold
-    /// path that names the fault
-    pub each: Vec<(String, Kind)>,
+    /// The checks evaluating them raised, each of which stops the run where it fails, in
+    /// evaluation order, with what it stops the run as
+    pub checks: Vec<(String, Kind)>,
     /// The temps of its effects, in evaluation order
     pub effects: Vec<String>,
 }

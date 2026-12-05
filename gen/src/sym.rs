@@ -525,7 +525,7 @@ impl Emit<'_> {
                 ));
             }
             (Lay::Leaf(a, t), Lay::Leaf(b, _)) => self.leaf(t, a, b, &[], path)?,
-            (Lay::Wide(a0, a1, t), Lay::Wide(b0, b1, t2)) => {
+            (Lay::Wide(ps, t), Lay::Wide(qs, t2)) => {
                 if encoding(t) != encoding(t2) {
                     return Err(format!(
                         "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
@@ -536,8 +536,9 @@ impl Emit<'_> {
                         "{path}: SYMMETRY over a sequence wider than a word whose elements it permutes is not supported"
                     ));
                 }
-                self.copy(a0, b0);
-                self.copy(a1, b1);
+                for (a, b) in ps.iter().zip(qs) {
+                    self.copy(a, b);
+                }
             }
             (Lay::Set(u, ps), Lay::Set(_, qs)) => {
                 let m = remap(u, self.p, path)?;

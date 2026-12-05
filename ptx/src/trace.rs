@@ -2,10 +2,12 @@
 //! needs to rebuild a level's edges after the search found a violation
 //!
 //! - `ws_tr_eval(cur, n, fp, code)`: each state's fingerprint and `invariants_hold` code
-//! - `ws_tr_count(cur, n, kids, generated, over, npruned)`: per state, its successors kept
-//!   (one per copy a build counts), what `successors` returns, the slot of the first build
-//!   that overflowed or whose pruned sequence was cut short (`u32::MAX` for none), and the
-//!   builds whose pruned successor failed an invariant; each count saturates at `u32::MAX`
+//! - `ws_tr_count(cur, n, kids, generated, over, over_site, npruned)`: per state, its
+//!   successors kept (one per copy a build counts), what `successors` returns, the slot of
+//!   the first build that overflowed or whose pruned sequence was cut short (`u32::MAX` for
+//!   none) with the overflow site it left (`TRUNCATED_SITE` for a cut, `FORK_SITE` for a
+//!   count past `MULT_MAX`, `NO_SITE` for none), and the builds whose pruned successor failed
+//!   an invariant; each count saturates at `u32::MAX`
 //! - `ws_tr_emit(cur, n, first, out, fp, code, slot, pfirst, pcode, pslot, pit)`: per state,
 //!   from index `first[i]` on, each kept successor's words, fingerprint, invariant code and
 //!   slot, and from index `pfirst[i]` on each pruned one that failed an invariant: its code,
@@ -32,6 +34,14 @@ const BUILT: u64 = 0;
 const CONSTRAINED: u64 = 1;
 const DISABLED: u64 = 2;
 const OVERFLOW: u64 = 3;
+
+/// The overflow sites the count kernel names beside the generator's own, as
+/// `warpspec_trace::twopass::NO_SITE` and the host's `generated::TRUNCATED_SITE` and
+/// `generated::FORK_SITE` number them: no overflow, a sequence a pruned successor cut short,
+/// and a branch count past `MULT_MAX`
+pub(crate) const NO_SITE: u64 = u64::MAX;
+pub(crate) const TRUNCATED_SITE: u64 = u64::MAX - 1;
+pub(crate) const FORK_SITE: u64 = u64::MAX - 2;
 
 /// The functions that build a state's successors slot by slot
 pub(crate) struct Slots<'m> {
@@ -291,32 +301,38 @@ impl<'m> Kernels<'_, 'm> {
         entry("ws_tr_eval", &P, b)
     }
 
-    /// `ws_tr_count(cur, n, kids, generated, over, npruned)`
+    /// `ws_tr_count(cur, n, kids, generated, over, over_site, npruned)`
     pub(crate) fn tr_count(&self, slots: &Slots<'m>, data: &mut DataSet) -> R<Function> {
-        const P: [&str; 6] = [
+        const P: [&str; 7] = [
             "p_cur",
             "p_n",
             "p_kids",
             "p_generated",
             "p_over",
+            "p_over_site",
             "p_npruned",
         ];
         let mut b = Body::default();
-        let p = params(&mut b, &P, &[true, false, true, true, true, true]);
+        let p = params(&mut b, &P, &[true, false, true, true, true, true, true]);
         let done = b.label();
         let (t, s) = self.state_of(&mut b, p[0], p[1], done);
         let kids = b.imm(Class::B32, 0);
         let generated = b.imm(Class::B32, 0);
         let over = b.imm(Class::B32, u64::from(u32::MAX));
-        // the first pruned sequence cut short, which names the overflow only where no build
-        // overflows, as the CPU runner names it
+        // the first pruned sequence cut short; of it and `over`, only the build the walk meets
+        // first is set, as the CPU runner names it
         let trunc = b.imm(Class::B32, u64::from(u32::MAX));
+        // the overflow site the build at `over` left in its successor's first word
+        let site = b.imm(Class::B64, NO_SITE);
         let npruned = b.imm(Class::B32, 0);
         let codes = self.pruned;
-        // the first slot to report takes `d`
-        let first_of = |b: &mut Body, d: Reg, p: Reg, k: Reg| {
+        // the first build to report takes `d`, while neither `d` nor `other` is set; whether
+        // it took it
+        let first_of = |b: &mut Body, d: Reg, other: Reg, p: Reg, k: Reg| -> Reg {
             let unset = b.setp(Cmp::Eq, It::U32, d, u64::from(u32::MAX));
+            let free = b.setp(Cmp::Eq, It::U32, other, u64::from(u32::MAX));
             let take = b.plogic(PLogic::And, p, unset);
+            let take = b.plogic(PLogic::And, take, free);
             b.push(Inst::Selp {
                 t: It::U32,
                 d,
@@ -324,6 +340,7 @@ impl<'m> Kernels<'_, 'm> {
                 b: Src::Reg(d),
                 p: take,
             });
+            take
         };
         let cx = self.cx;
         let mut on_build = |b: &mut Body, data: &mut DataSet, bd: &Build| -> R<()> {
@@ -338,16 +355,28 @@ impl<'m> Kernels<'_, 'm> {
             // saturating, so the host refuses a state whose kept copies pass a u32 rather
             // than lay out a wrapped count the emit pass writes past
             saturating_add(b, kids, add);
-            let ovf = b.setp(Cmp::Eq, It::U32, c, OVERFLOW);
-            let ovf = b.plogic(PLogic::Or, ovf, wide);
-            first_of(b, over, ovf, bd.k);
+            let check = b.setp(Cmp::Eq, It::U32, c, OVERFLOW);
+            let ovf = b.plogic(PLogic::Or, check, wide);
+            let took = first_of(b, over, trunc, ovf, bd.k);
+            if let Some(&first) = bd.t.first() {
+                // a count past MULT_MAX on a build no check of which failed leaves the
+                // successor in its first word, not a site
+                let named = b.selp(It::U64, first, FORK_SITE, check);
+                b.push(Inst::Selp {
+                    t: It::U64,
+                    d: site,
+                    a: Src::Reg(named),
+                    b: Src::Reg(site),
+                    p: took,
+                });
+            }
             if let Some(pruned) = slots.pruned {
                 let skip = b.label();
                 let checked = pruned_build(b, c);
                 b.branch(checked, false, skip);
                 let code = pruned_code(cx, data, b, pruned, &s, bd)?;
                 let (truncated, inv) = codes.classify(b, code);
-                first_of(b, trunc, truncated, bd.k);
+                first_of(b, trunc, over, truncated, bd.k);
                 let add = b.selp(It::U32, 1, 0, inv);
                 saturating_add(b, npruned, add);
                 b.place(skip);
@@ -356,6 +385,16 @@ impl<'m> Kernels<'_, 'm> {
         };
         traced(cx, slots, data, &mut b, &s, &mut on_build)?;
         let none = b.setp(Cmp::Eq, It::U32, over, u64::from(u32::MAX));
+        // a sequence cut short names TRUNCATED_SITE, as the CPU runner names it
+        let cut = b.setp(Cmp::Ne, It::U32, trunc, u64::from(u32::MAX));
+        let cut_site = b.selp(It::U64, TRUNCATED_SITE, NO_SITE, cut);
+        b.push(Inst::Selp {
+            t: It::U64,
+            d: site,
+            a: Src::Reg(cut_site),
+            b: Src::Reg(site),
+            p: none,
+        });
         b.push(Inst::Selp {
             t: It::U32,
             d: over,
@@ -367,10 +406,12 @@ impl<'m> Kernels<'_, 'm> {
             (p[2], kids),
             (p[3], generated),
             (p[4], over),
-            (p[5], npruned),
+            (p[6], npruned),
         ] {
             store_u32(&mut b, base, t, v);
         }
+        let a = entry_addr(&mut b, p[5], t, 1);
+        store_state(&mut b, a, &[site]);
         b.place(done);
         b.push(Inst::Ret);
         Ok(entry("ws_tr_count", &P, b))

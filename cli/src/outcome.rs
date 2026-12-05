@@ -231,9 +231,13 @@ pub enum Raised {
 pub enum OverflowSite {
     /// Evaluating the named invariant (TLC's exit 76)
     Invariant(String),
-    /// Computing a successor (TLC's exit 75), with the action that overflowed when the
-    /// counterexample trace names it
-    Next { action: Option<String> },
+    /// Computing a successor (TLC's exit 75), with the action that overflowed and the
+    /// overflow site its failed check left when the counterexample trace names them: 0 for
+    /// an error TLC raises too, else an entry of the generator's site table, from 1
+    Next {
+        action: Option<String>,
+        site: Option<u64>,
+    },
 }
 
 /// One kind of failure a `--continue` search counts and traces apart
@@ -268,7 +272,10 @@ impl Failure {
             Self::Evaluation(n) => Verdict::Error(EvalError::Invariant(n.clone())),
             Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(match n {
                 Some(n) => OverflowSite::Invariant(n.clone()),
-                None => OverflowSite::Next { action: None },
+                None => OverflowSite::Next {
+                    action: None,
+                    site: None,
+                },
             })),
             Self::Next { action, raised } => Verdict::Error(EvalError::Next {
                 action: action.clone(),
@@ -974,11 +981,12 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
     let msg = report.message();
     let verdict = match msg.split_once("checker error: ") {
         Some((_, errs)) => match checker_errors(errs) {
-            // the trace of an overflow in Next names the action that overflowed, and whether
-            // it overflowed or raised an error TLC raises too
-            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => {
-                Verdict::Error(next_failure(raw.as_ref()))
-            }
+            // the trace of an overflow in Next names the action that overflowed and the site
+            // of its failed check, or the error TLC raises too that it raised instead
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: None,
+                site: None,
+            })) => Verdict::Error(next_failure(raw.as_ref())),
             v => v,
         },
         // the GPU driver's own checks on its frontier buffers, outside the kernels' error bits
@@ -1034,7 +1042,8 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
 }
 
 /// The error computing a successor that the trace the runner printed with `raw` names: its
-/// action, and an Assert or another error TLC raises apart from an encoding overflow
+/// action, and an Assert or another error TLC raises apart from an encoding overflow, which
+/// names the site of its failed check
 pub(crate) fn next_failure(raw: Option<&Value>) -> EvalError {
     let violation = raw.map(|v| &v["violation"]);
     let kind = violation.and_then(|v| v["kind"].as_str());
@@ -1052,10 +1061,14 @@ pub(crate) fn next_failure(raw: Option<&Value>) -> EvalError {
             action: action(),
             raised: Raised::Error,
         },
-        Some("encoding overflow") => {
-            EvalError::EncodingOverflow(OverflowSite::Next { action: action() })
-        }
-        _ => EvalError::EncodingOverflow(OverflowSite::Next { action: None }),
+        Some("encoding overflow") => EvalError::EncodingOverflow(OverflowSite::Next {
+            action: action(),
+            site: violation.and_then(|v| v["site"].as_u64()),
+        }),
+        _ => EvalError::EncodingOverflow(OverflowSite::Next {
+            action: None,
+            site: None,
+        }),
     }
 }
 
@@ -1380,7 +1393,10 @@ fn parse_errors(errs: &str) -> Vec<CheckerError> {
         } else if part == tla_gpu_host::generated::INIT_VIEW_ERROR {
             CheckerError::InitView
         } else if part == "encoding overflow" {
-            CheckerError::Overflow(OverflowSite::Next { action: None })
+            CheckerError::Overflow(OverflowSite::Next {
+                action: None,
+                site: None,
+            })
         } else if part == "deadlock" {
             CheckerError::Deadlock
         } else if matches!(part, "table full" | "frontier full" | "compact set full") {
@@ -1474,6 +1490,19 @@ pub fn level_failures(stderr: &str) -> Vec<Verdict> {
         .collect()
 }
 
+/// Whether a stop's `checker error:` message names a successor that overflowed in Next beside
+/// the invariant its level failed, which that successor may fail first in a wider layout. Every
+/// backend reporting through the runner's message (the CPU runner, CUDA's settle run, Metal)
+/// lists each failure of the level it stopped in
+pub fn level_overflowed(stderr: &str) -> bool {
+    level_failures(stderr).iter().any(|v| {
+        matches!(
+            v,
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1491,6 +1520,7 @@ mod tests {
             },
             Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
                 action: None,
+                site: None,
             })),
             Verdict::Deadlock,
         ]
@@ -1629,7 +1659,8 @@ mod tests {
         assert!(matches!(
             checker_errors("encoding overflow, table full"),
             Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
-                action: None
+                action: None,
+                site: None
             }))
         ));
         assert!(matches!(

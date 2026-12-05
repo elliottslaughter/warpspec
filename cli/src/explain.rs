@@ -27,7 +27,7 @@ enum Site {
 pub fn apply(run: &AfterCheck, draft: &mut Draft, verdict: &mut Verdict) {
     let site = match &*verdict {
         Verdict::Error(
-            EvalError::EncodingOverflow(OverflowSite::Next { action })
+            EvalError::EncodingOverflow(OverflowSite::Next { action, .. })
             | EvalError::Next {
                 action,
                 raised: Raised::Error,

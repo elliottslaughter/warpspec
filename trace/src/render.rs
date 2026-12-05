@@ -76,10 +76,12 @@ pub fn render(
     pruned: Option<&[Val]>,
 ) -> Result<Rendered, String> {
     let n = path.states.len();
+    let mut site = None;
     let (kind, name, head) = match failure {
         Failure::Deadlock => ("deadlock", None, "Error: Deadlock reached.".to_string()),
         Failure::Overflow => match path.end {
-            End::Overflow(k) => {
+            End::Overflow(k, at) => {
+                site = at;
                 let a = op_name(layout.slot_name(k));
                 (
                     "encoding overflow",
@@ -97,7 +99,7 @@ pub fn render(
         },
         // the host runner's words for the same failures (host/src/trace.rs)
         Failure::Raised { assert } => {
-            let End::Overflow(k) = path.end else {
+            let End::Overflow(k, _) = path.end else {
                 return Err("a raised error with no slot that raised it".into());
             };
             let a = op_name(layout.slot_name(k));
@@ -220,11 +222,16 @@ pub fn render(
         }
         steps.push(step);
     }
+    let mut violation = json!({"kind": kind, "name": name});
+    if let (Some(at), Value::Object(o)) = (site, &mut violation) {
+        // the CPU runner names an overflow's site the same way
+        o.insert("site".into(), json!(at));
+    }
     Ok(Rendered {
         text,
         json: json!({
             "trace": steps,
-            "violation": {"kind": kind, "name": name},
+            "violation": violation,
         }),
     })
 }
@@ -353,7 +360,7 @@ mod tests {
             "Error: Invariant NotSolved is violated by the initial state:\n/\\ big = 0\n/\\ small = 0\n\n"
         );
         let over_path = Path {
-            end: End::Overflow(0),
+            end: End::Overflow(0, None),
             ..path.clone()
         };
         let over = render(&jugs(), &over_path, &Failure::Overflow, None).unwrap();
@@ -367,6 +374,15 @@ mod tests {
         assert_eq!(
             over.json["violation"].to_string(),
             r#"{"kind":"encoding overflow","name":"FillSmallJug"}"#
+        );
+        let sited = Path {
+            end: End::Overflow(0, Some(3)),
+            ..path.clone()
+        };
+        let sited = render(&jugs(), &sited, &Failure::Overflow, None).unwrap();
+        assert_eq!(
+            sited.json["violation"].to_string(),
+            r#"{"kind":"encoding overflow","name":"FillSmallJug","site":3}"#
         );
         let dead = render(&jugs(), &init, &Failure::Deadlock, None).unwrap();
         assert!(

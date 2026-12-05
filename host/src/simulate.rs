@@ -657,7 +657,7 @@ fn finish<P: Spec>(f: Failure<P::St>, traced: bool, mut summary: Value) -> Resul
             summary["kind"] = json!(kind.name());
             summary["property"] = json!(property);
             if traced {
-                match failure_path::<P>(Target::Property(kind, property), f.states, f.end, &f.regs).and_then(|p| trace::render::<P>(&p, None)) {
+                match failure_path::<P>(Target::Property(kind, property), f.states, f.end, &f.regs).and_then(|p| trace::render::<P>(&p, None, trace::PrunedChecks::Checked)) {
                     Ok(r) => {
                         eprint!("{}", r.text);
                         summary["violation"] = r.json["violation"].clone();
@@ -734,11 +734,11 @@ fn stopped<P: Spec>(err: u64, code: u32, states: Vec<P::St>, end: End, regs: &[B
     };
     // how the overflowing successor failed, which a rendered trace names on its own
     let fault = match (cause, &end) {
-        (Cause::Overflow, End::Kept) if !traced => trace::behavior_fault::<P>(&states),
+        (Cause::Overflow, End::Kept) if !traced => trace::behavior_fault::<P>(&states, trace::PrunedChecks::Checked),
         _ => None,
     };
     let trace = match target.filter(|_| traced) {
-        Some(t) => match failure_path::<P>(t, states, end, regs).and_then(|p| trace::render::<P>(&p, inv)) {
+        Some(t) => match failure_path::<P>(t, states, end, regs).and_then(|p| trace::render::<P>(&p, inv, trace::PrunedChecks::Checked)) {
             Ok(r) => Some(r),
             Err(e) => {
                 eprintln!("no counterexample trace: {e}");
@@ -859,7 +859,7 @@ mod tests {
         let (cause, trace, _) = simulate("trace_overflow", 2, SimArgs { num_traces: 50, depth: 100, seed: Some(3), replay: None }).expect_err("Div divides by zero at x = 2");
         assert_eq!(cause, Cause::Overflow);
         let trace = trace.expect("a trace");
-        assert_eq!(trace["violation"], json!({"kind": "evaluation error", "name": "Div"}));
+        assert_eq!(trace["violation"], json!({"kind": "evaluation error", "name": "Div", "site": 0}));
         // the walk may stutter through Div before x = 2, but it never goes down
         let xs: Vec<i64> = trace["trace"].as_array().expect("trace states").iter().map(|s| s["vars"]["x"].as_i64().expect("x")).collect();
         assert_eq!(xs.first(), Some(&0), "{trace}");

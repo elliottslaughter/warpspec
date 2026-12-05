@@ -370,6 +370,34 @@ fn every_kind_of_report_matches_the_schema() {
     );
     assert!(built["stats"].is_null());
 
+    // a check that widened its layout, one that stopped on the overflow unwidened, and one
+    // whose widening was refused, each naming its cause
+    let widened = check(&v, &["cli/tests/specs/WidenCount.tla", "--cpu"], 0, "ok");
+    assert_eq!(widened["auto_widen"]["steps"][0]["cause"]["kind"], "int");
+    assert!(pass["auto_widen"].is_null());
+    let overflow = check(
+        &v,
+        &["cli/tests/specs/WidenCount.tla", "--cpu", "--no-auto-widen"],
+        75,
+        "error",
+    );
+    assert_eq!(overflow["error"]["kind"], "encoding_overflow");
+    assert_eq!(overflow["error"]["cause"]["kind"], "int");
+    let cut = check(
+        &v,
+        &[
+            "cli/tests/specs/PrunedTruncatedWide.tla",
+            "--cpu",
+            "--no-auto-widen",
+        ],
+        75,
+        "error",
+    );
+    assert_eq!(cut["error"]["cause"]["kind"], "cut");
+    let refused = check(&v, &["cli/tests/specs/SeqLimit.tla", "--cpu"], 75, "error");
+    assert_eq!(refused["error"]["cause"]["kind"], "limit");
+    assert!(refused["auto_widen"]["refused"].is_string());
+
     let no_cfg = check(&v, &["missing/Nope.tla"], 151, "stopped");
     assert_eq!(no_cfg["error"]["kind"], "config");
     let usage = check(&v, &["--no-such-flag"], 1, "stopped");

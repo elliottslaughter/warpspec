@@ -72,7 +72,7 @@ pub fn can_run_code() -> Result<(), Error> {
 }
 pub use intern::Arena;
 pub use live::{LiveImage, LiveModel, LiveStateFn, LiveStepFaultFn, LiveStepFn};
-pub use traced::TracedModel;
+pub use traced::{FirstFailure, TracedModel};
 
 /// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, which compiled
 /// code calls

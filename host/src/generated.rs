@@ -80,8 +80,10 @@ pub trait Spec: 'static {
     /// `decode_init_pruned_var` as TLA+ text
     fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> Result<()>;
     /// The action that, from `s`, overflows the state encoding or raises an evaluation error,
-    /// or `None` when none does
-    fn overflow_action(s: &Self::St) -> Option<OverflowAction>;
+    /// or `None` when none does. A run that `checks` pruned states also stops on a pruned
+    /// successor whose sequence its slot cut short, so the first such slot in Next's order
+    /// counts too
+    fn overflow_action(s: &Self::St, checks: crate::trace::PrunedChecks) -> Option<OverflowAction>;
 }
 
 /// What stopped a slot computing its successor, which the search reports as an overflow:
@@ -127,16 +129,57 @@ impl Fault {
     }
 }
 
+/// How the successor that stopped an overflow failed, for a run whose trace does not name
+/// it: the fault, and the site of the check that failed, which picks the flag a wider layout
+/// moves just as the trace's would
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub fault: Fault,
+    pub site: Option<u64>,
+}
+
+impl Failed {
+    /// The trace's `violation` for this failure, with no action named
+    pub fn violation(self) -> Value {
+        let mut v = serde_json::json!({ "kind": self.fault.kind(), "name": Value::Null });
+        if let Some(s) = self.site {
+            v["site"] = s.into();
+        }
+        v
+    }
+}
+
+/// The overflow site a model names for a sequence that a pruned successor's capacity cut
+/// short, which the CONSTRAINT bounding the sequence sizes, so no layout flag widens it; no
+/// entry of the generator's `site:` table
+pub const TRUNCATED_SITE: u64 = u64::MAX - 1;
+
+/// The overflow site a model names for a build whose primeless `\E` and `\/` fork one
+/// successor past `MULT_MAX` copies, more than a run counts, which no check of the slot's
+/// failed and no layout flag widens; no entry of the generator's `site:` table
+pub const FORK_SITE: u64 = u64::MAX - 2;
+
 /// The action of Next that overflowed from a state, as far as the model can name it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowAction {
-    /// The first slot, in the order `successors` tries them, whose action overflowed, and
-    /// what stopped it
-    Slot { slot: u32, fault: Fault },
+    /// The first slot, in the order `successors` tries them, whose action overflowed, what
+    /// stopped it, and the overflow site its failed check left when the model names one: 0 for
+    /// an error TLC raises too, else an entry of the generator's `site:` table, from 1
+    Slot { slot: u32, fault: Fault, site: Option<u64> },
     /// An action overflowed, but the model does not say which: a model library's overflow
     /// event names no slot
     #[cfg_attr(not(feature = "dynamic"), allow(dead_code, reason = "only the dynamic feature loads model libraries"))]
     Unnamed,
+}
+
+impl OverflowAction {
+    /// How the named slot failed, or None when the model does not name it
+    pub fn failed(self) -> Option<Failed> {
+        match self {
+            Self::Slot { fault, site, .. } => Some(Failed { fault, site }),
+            Self::Unnamed => None,
+        }
+    }
 }
 
 /// A model's names and counts. A model compiled into the runner holds it in a static, and one
@@ -403,11 +446,13 @@ impl Cause {
 #[derive(Debug)]
 pub struct Stopped {
     pub cause: Cause,
-    /// The level's error bits that are not the spec's, such as a full table
+    /// The level's error bits that are not the spec's, such as a full table, and an encoding
+    /// overflow beside a failed invariant, whose successor might fail an invariant TLC checks
+    /// first, so `warpspec check` settles it with a wider layout
     pub other: u64,
     pub trace: Option<trace::Rendered>,
     /// How the successor that stopped an overflow failed, when no trace names it
-    pub fault: Option<Fault>,
+    pub fault: Option<Failed>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
     /// and counts, or the states a depth-first search counted, which TLC reports for it; a
     /// breadth-first search has no use for these once it stops
@@ -458,7 +503,10 @@ pub(crate) const SPEC_ERRORS: u64 = ERR_DEADLOCK | ERR_INVARIANT | ERR_ENCODING;
 /// and drops the spec's other errors, and a spec error stops the run as `Stopped`
 pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
     match Cause::of::<P>(err, inv)? {
-        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, fault: None, summary: None, initial: false })),
+        Some(cause) => {
+            let beside = if matches!(cause, Cause::Invariant { .. }) { err & ERR_ENCODING } else { 0 };
+            Err(Report::new(Stopped { cause, other: (err & !SPEC_ERRORS) | beside, trace: None, fault: None, summary: None, initial: false }))
+        }
         None => check_err(err),
     }
 }
@@ -617,7 +665,7 @@ pub(crate) fn traced<P: Spec>(
     };
     if !t.no_trace {
         let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit));
-        match found.and_then(|p| trace::render::<P>(&p, inv)) {
+        match found.and_then(|p| trace::render::<P>(&p, inv, checks)) {
             Ok(r) => stop.trace = Some(r),
             Err(e) => eprintln!("no counterexample trace: {e}"),
         }
@@ -625,7 +673,7 @@ pub(crate) fn traced<P: Spec>(
     // the exit code tells a false Assert and an evaluation error from an overflow, so a run
     // without the trace that names one still finds how it failed
     if stop.trace.is_none() && matches!(stop.cause, Cause::Overflow) {
-        stop.fault = exploring_again::<P, _>(threads, trace::overflow_fault::<P>);
+        stop.fault = exploring_again::<P, _>(threads, |threads| trace::overflow_fault::<P>(threads, checks));
     }
 
     Err(Report::new(stop))
@@ -911,22 +959,19 @@ macro_rules! models {
                     Ok($name::trace::fmt_init_pruned_var(j, i, out)?)
                 }
 
-                fn overflow_action(s: &Self::St) -> Option<$crate::generated::OverflowAction> {
-                    let mut first = None;
-                    $name::trace::overflows(s, |k, f| {
-                        first.get_or_insert((k, $crate::generated::Fault::from_code(f).unwrap_or($crate::generated::Fault::Overflow)));
-                    });
+                fn overflow_action(s: &Self::St, checks: $crate::trace::PrunedChecks) -> Option<$crate::generated::OverflowAction> {
+                    let mut first: Option<(u32, $crate::generated::Fault, Option<u64>)> = None;
                     // a sequence a pruned successor's capacity cut short leaves the encoding
-                    // too, as the search counts it; only a fallback, since a run that did not
-                    // check pruned states overflowed in a slot `overflows` names
-                    if first.is_none() {
-                        $name::trace::pruned(s, |k, code, _| {
-                            if code == $name::PRUNED_TRUNCATED {
-                                first.get_or_insert((k, $crate::generated::Fault::Overflow));
-                            }
-                        });
-                    }
-                    first.map(|(slot, fault)| $crate::generated::OverflowAction::Slot { slot, fault })
+                    // too where the run checked pruned states, as the search counts it, and
+                    // the build Next makes first is the one the search met
+                    let cuts = checks == $crate::trace::PrunedChecks::Checked;
+                    $name::trace::overflows(s, cuts, |slot, fault, site| {
+                        let fault = $crate::generated::Fault::from_code(fault).unwrap_or($crate::generated::Fault::Overflow);
+                        // the model's NO_SITE, for a check that names none such as the VIEW's
+                        let site = (site != u64::MAX).then_some(site);
+                        first.get_or_insert((slot, fault, site));
+                    });
+                    first.map(|(slot, fault, site)| $crate::generated::OverflowAction::Slot { slot, fault, site })
                 }
 
                 fn slot_of(fp: u64, cap: u64) -> u64 {
@@ -1013,9 +1058,11 @@ models! {
     trace_deadlock => "../../model/gen/trace_deadlock.rs",
     trace_rich => "../../model/gen/trace_rich.rs",
     trace_values => "../../model/gen/trace_values.rs",
+    trace_wideseq => "../../model/gen/trace_wideseq.rs",
     trace_twoinv => "../../model/gen/trace_twoinv.rs",
     continue_all => "../../model/gen/continue_all.rs",
     trace_overflow => "../../model/gen/trace_overflow.rs",
+    trace_familycut => "../../model/gen/trace_familycut.rs",
     trace_deadinv => "../../model/gen/trace_deadinv.rs",
     trace_widedead => "../../model/gen/trace_widedead.rs",
     trace_initinv => "../../model/gen/trace_initinv.rs",

@@ -1149,6 +1149,9 @@ pub fn stage(
         note_to(report, opts, n);
     }
     let parsed = parse_runner(ran.success, &ran.stdout, &ran.stderr);
+    // the stop names an overflow beside the invariant its level failed, as the CPU runner's
+    // does, so the check settles it with a wider layout
+    report.level_overflow = crate::outcome::level_overflowed(&ran.stderr);
     if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.search.seconds;
     }
@@ -1175,7 +1178,7 @@ pub fn stage(
         .stop
         .as_ref()
         .and_then(|stop| gpu_trace::failure(&model.meta, &verdict, stop))
-        .filter(|_| !opts.no_trace);
+        .filter(|f| opts.traces(*f == Failure::Overflow));
     // --tlc-ints tells TLC's integer overflow from the trace's last state, which only the CPU
     // runner's trace gives, so the check goes on there
     if failed == Some(Failure::Overflow) && opts.generator.ints == crate::generator::Ints::Tlc {
@@ -1367,7 +1370,7 @@ fn simulate(
         s.run = Some(run);
     }
     let mut verdict = parsed.verdict;
-    if let Some(cause) = ran.cause.filter(|_| !opts.no_trace) {
+    if let Some(cause) = ran.cause.filter(|c| opts.traces(*c == Cause::Overflow)) {
         // the trace is extra: the verdict stands without it, as the CPU runner's does
         match sim_trace(&sim, model, layout, &o, ended, cause, rs) {
             Ok(r) => {

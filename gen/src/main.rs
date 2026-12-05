@@ -68,6 +68,20 @@ struct Args {
     /// precedes it
     #[arg(long, conflicts_with = "int_bits")]
     tlc_ints: bool,
+    /// Words for a sequence whose type and constraints give no length bound: it holds as
+    /// many elements as that many 64-bit words fit, 1 to 16. When not given, one word, or
+    /// two when one holds fewer than 8 elements
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=16))]
+    seq_words: Option<u32>,
+    /// A sequence a CONSTRAINT's `Len(s) <= k` caps holds k + 1 elements, so a successor the
+    /// CONSTRAINT prunes keeps the element TLC reads on it, and the CONSTRAINT is checked on
+    /// each successor rather than as the sequence's bound
+    #[arg(long)]
+    seq_cap_room: bool,
+    /// Print `contract: N` before anything else, the version of what the generator writes
+    /// for warpspec (`warpspec_trace::GENERATOR_CONTRACT`), which warpspec checks
+    #[arg(long, hide = true)]
+    contract: bool,
     /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
     #[arg(long)]
     lib: Vec<PathBuf>,
@@ -1754,6 +1768,18 @@ pub struct Slot {
     pub ac_from: usize,
 }
 
+/// What one bound did to the type it bounds
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    /// It doesn't apply to the type, and stays a conjunct the run evaluates
+    No,
+    /// It sizes the type, which holds no value past it
+    Bound,
+    /// It sizes the type with room past it, and stays a conjunct the run evaluates on a value
+    /// in that room
+    Checked,
+}
+
 /// The residual CONSTRAINT on one slot's successor, over the values the slot computes, so a
 /// value the constraint prunes need not fit the layout, as TLC needs no encoding for it
 pub struct SlotConstraint {
@@ -1845,6 +1871,14 @@ pub struct Model {
     pub rt: Option<rt::RtModel>,
     /// The sparse-set helpers the model's code calls, recorded as their calls were staged
     pub sparse: stage::SparseHelpers,
+    /// The overflow sites the slots' checks name, `stage::SiteId(i + 1)` for entry i
+    pub sites: Vec<stage::Site>,
+    /// The helpers on sequences wider than two words the staged code calls, which the
+    /// model's file defines with those its emission adds
+    pub word_helpers: stage::WordHelpers,
+    /// Whether some slot's primeless forks can count one successor past `stage::MULT_MAX`,
+    /// whose copy `successors` checks before raising the count's overflow
+    pub wide_forks: bool,
 }
 
 /// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
@@ -2077,32 +2111,35 @@ impl<'a> Gen<'a> {
         Some((path, is_len, lo, hi))
     }
 
-    /// Tightens a type by one bound, from a CONSTRAINT or an invariant as `edge` says; false
-    /// when the bound doesn't apply to it. At a tie the CONSTRAINT's bound wins, as a state
-    /// past it is pruned rather than stopping the run
+    /// Tightens a type by one bound, from a CONSTRAINT or an invariant as `edge` says. At a
+    /// tie the CONSTRAINT's bound wins, as a state past it is pruned rather than stopping the
+    /// run. Under `cap_room` a CONSTRAINT's length bound gives the sequence room for one
+    /// element more and stays a conjunct
     fn apply_bound(
         types: &mut [(String, Ty)],
         (var, path): &(String, Vec<Step>),
         is_len: Measure,
-        lo: Option<i64>,
-        hi: Option<i64>,
+        (lo, hi): (Option<i64>, Option<i64>),
         edge: Edge,
-    ) -> bool {
+        cap_room: bool,
+    ) -> Applied {
         let from_constraint = edge.is_constraint();
         let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else {
-            return false;
+            return Applied::No;
         };
         // a constraint on a field a variant record may lack stays a constraint, evaluated as
         // TLC evaluates it, rather than a bound that skips the values lacking the field
         if from_constraint && t.reads_variant(path) {
-            return false;
+            return Applied::No;
         }
-        let Ok(t) = t.at_mut(path) else { return false };
+        let Ok(t) = t.at_mut(path) else {
+            return Applied::No;
+        };
         match (t, is_len) {
             (Ty::Seq { elem, cap, cap_c }, Measure::Len) => {
-                let Some(h) = hi else { return false };
+                let Some(h) = hi else { return Applied::No };
                 if h < 0 {
-                    return false;
+                    return Applied::No;
                 }
                 // an invariant's bound leaves room for one element more, as a sparse set's
                 // does below, so a successor that grows past it is encoded and reported as
@@ -2114,11 +2151,17 @@ impl<'a> Gen<'a> {
                 let wide = |n: usize| {
                     elem.width().is_ok_and(|w| {
                         u64::from(ty::clog2(n as u128 + 1)) + n as u64 * u64::from(w)
-                            > u64::from(ty::WIDE_BITS)
+                            > u64::from(ty::MAX_SEQ_BITS)
                     })
                 };
+                // with room for one element past a CONSTRAINT's cap, a successor the CONSTRAINT
+                // prunes is staged whole, so what TLC checks on it reads every element; the
+                // CONSTRAINT is then evaluated on it, as a sparse set's is
+                let cap_room = from_constraint && cap_room;
                 let h = h as usize;
-                let room = if from_constraint || h == 0 || wide(h + 1) {
+                let room = if cap_room {
+                    h + 1
+                } else if from_constraint || h == 0 || wide(h + 1) {
                     h
                 } else {
                     h + 1
@@ -2127,22 +2170,30 @@ impl<'a> Gen<'a> {
                     *cap = Some(room);
                     *cap_c = from_constraint;
                 }
-                true
+                if cap_room {
+                    Applied::Checked
+                } else {
+                    Applied::Bound
+                }
             }
             // the bound leaves room for one member more, so a successor that grows past it is
             // encoded: an invariant's bound reports it as violated, and a CONSTRAINT's stays a
             // conjunct evaluated on it, after the invariants TLC checks on every successor. A
             // successor past even that room stops the run as an overflow, never pruned unseen
             (Ty::Sparse { cap, .. }, Measure::Card) => {
-                let Some(h) = hi else { return false };
+                let Some(h) = hi else { return Applied::No };
                 if h < 0 {
-                    return false;
+                    return Applied::No;
                 }
                 let room = h as usize + 1;
                 if cap.is_none_or(|c| room < c) {
                     *cap = Some(room);
                 }
-                !from_constraint
+                if from_constraint {
+                    Applied::Checked
+                } else {
+                    Applied::Bound
+                }
             }
             (
                 Ty::Int {
@@ -2166,9 +2217,9 @@ impl<'a> Gen<'a> {
                     *h = Some(x);
                     *hi_e = edge;
                 }
-                true
+                Applied::Bound
             }
-            _ => false,
+            _ => Applied::No,
         }
     }
 }
@@ -2255,6 +2306,8 @@ fn compile(
     promoted: &mut BTreeSet<String>,
 ) -> Result<(Model, Report)> {
     cv::UNDECIDED_ORDER.with(|u| u.take());
+    stage::SITES.with(|t| *t.borrow_mut() = Default::default());
+    stage::reset_word_helpers();
     promoted.clear();
     let res = compile_staged(args, extra, reach, promoted).map_err(|e| {
         if promoted.is_empty() {
@@ -2942,24 +2995,37 @@ fn compile_staged(
     // TLC evaluates a constraint's conjuncts in order and stops at the first false one, so a
     // conjunct is a bound only while every one before it is: a bound after a residual conjunct
     // would prune a successor before TLC evaluates that conjunct on it, and narrow the types
-    // it is staged under, hiding an error TLC raises there
+    // it is staged under, hiding an error TLC raises there. A bound that sizes its type and
+    // stays a conjunct raises no error, so the bounds after it still apply
+    let mut opaque = false;
     for (a, env) in &con_conj {
         if g.const_true(env, a) {
             continue;
         }
-        if residual.is_empty()
-            && let Some((path, is_len, lo, hi)) = g.bound_atom(env, a)
-            && Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint)
-        {
-            con_bounds = true;
-            continue;
+        let applied = match g.bound_atom(env, a) {
+            Some((path, is_len, lo, hi)) if !opaque => Gen::apply_bound(
+                &mut types,
+                &path,
+                is_len,
+                (lo, hi),
+                Edge::Constraint,
+                args.seq_cap_room,
+            ),
+            _ => Applied::No,
+        };
+        match applied {
+            Applied::Bound => con_bounds = true,
+            Applied::Checked => residual.push((*a, env.clone())),
+            Applied::No => {
+                opaque = true;
+                residual.push((*a, env.clone()));
+            }
         }
-        residual.push((*a, env.clone()));
     }
     for (a, env) in &inv_conj {
         if let Some((path, is_len, lo, hi)) = g.bound_atom(env, a) {
             let leaf = Edge::Invariant(leaf_name(&path).into());
-            Gen::apply_bound(&mut types, &path, is_len, lo, hi, leaf);
+            Gen::apply_bound(&mut types, &path, is_len, (lo, hi), leaf, false);
         }
     }
     // Init's values, when Init enumerates before a layout, so an open integer bound covers them
@@ -3006,7 +3072,8 @@ fn compile_staged(
         types.iter_mut().for_each(|(_, t)| t.unclaim());
     }
     for (n, t) in &mut types {
-        t.close(int_bits, n, &mut notes).map_err(e)?;
+        t.close(int_bits, args.seq_words, n, &mut notes)
+            .map_err(e)?;
         // after `close`, so the slack an open side gets still counts from the invariant's
         // bound rather than from past it
         t.widen(int_bits, reach, &mut notes);
@@ -3058,7 +3125,8 @@ fn compile_staged(
     let view = match view_def {
         None => None,
         Some((n, body, kept)) => {
-            let (code, line) = view_code(&g, n, body, kept, int_bits, &mut notes)?;
+            let (code, line) =
+                view_code(&g, n, body, kept, (int_bits, args.seq_words), &mut notes)?;
             type_lines.push(line);
             notes.push(format!(
                 "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which can differ from TLC's even with one worker: TLC orders strings by their first appearance in the spec, and several threads or the GPU fix no order"
@@ -3399,7 +3467,7 @@ fn compile_staged(
                 b.pre[..np].to_vec(),
                 b.post[..nq].to_vec(),
                 fkey,
-                oks.clone(),
+                oks.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(),
             );
             if !probes.insert(key) {
                 continue;
@@ -3478,7 +3546,10 @@ fn compile_staged(
                     if let Some(t) = inferred.get(n) {
                         g.want_shape(n, t, &v);
                     }
-                    g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?
+                    stage::STORE.with(|s| *s.borrow_mut() = Some(n.as_str().into()));
+                    let wrote = g.write_lay(&mut b, l, &v, &mut writes);
+                    stage::STORE.with(|s| *s.borrow_mut() = None);
+                    wrote.map_err(e)?
                 }
                 None => missing.push(n.clone()),
             }
@@ -3498,7 +3569,8 @@ fn compile_staged(
             // slot stops the run once its guards hold, before any CONSTRAINT could prune it
             incomplete.push(format!("{label} ({})", missing.join(", ")));
             b.checks.clear();
-            b.checks.push(("false".into(), stage::Kind::Overflow));
+            let k = stage::overflow(stage::Why::Value, "Next", "a value for every variable");
+            b.checks.push(("false".into(), k));
             writes.clear();
         } else {
             // an ACTION_CONSTRAINT prunes the transition as a CONSTRAINT prunes the state; its
@@ -3633,24 +3705,21 @@ fn compile_staged(
         };
         // a check raised while evaluating the constraint stops the run, as TLC's error
         // would, rather than pruning the successor
-        let ovf: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
-        let join = |xs: &[String]| {
-            if xs.is_empty() {
-                "true".to_string()
-            } else {
-                xs.join(" && ")
-            }
+        let ovf: Vec<(String, stage::Kind)> = cx
+            .checks
+            .iter()
+            .map(|(c, k)| (format!("({c})"), *k))
+            .collect();
+        let expr = if parts.is_empty() {
+            "true".to_string()
+        } else {
+            parts.join(" && ")
         };
         let effects = cx.effects.take_run();
         Some(rt::RtConstraint {
             stmts: cx.stmts,
-            holds: join(&parts),
-            checks: join(&ovf),
-            each: cx
-                .checks
-                .iter()
-                .map(|(c, k)| (format!("({c})"), *k))
-                .collect(),
+            holds: expr,
+            checks: ovf,
             effects,
         })
     } else {
@@ -3848,6 +3917,7 @@ fn compile_staged(
         })
         .map(|s| s.cx.act.name.as_deref().unwrap_or("Next"))
         .collect();
+    let wide_forks = !wide.is_empty();
     for action in wide {
         notes.push(format!(
             "{action}: its primeless forks may generate one successor more than {} times, {BRANCH_COUNT_NOTE}",
@@ -3926,6 +3996,9 @@ fn compile_staged(
         live,
         rt,
         sparse: g.sparse.take(),
+        sites: stage::SITES.with(|t| t.borrow().0.clone()),
+        word_helpers: stage::take_word_helpers(),
+        wide_forks,
     };
     notes.extend(g.builtins.take_notes());
     let report = Report {
@@ -4783,6 +4856,10 @@ fn main() -> Result<()> {
 /// `GEN_STACK` of stack
 fn dispatch() -> Result<()> {
     let mut args = Args::parse();
+    // first, so warpspec reads it even from a run that fails
+    if args.contract {
+        eprintln!("contract: {}", warpspec_trace::GENERATOR_CONTRACT);
+    }
     // TLC's integers are 32-bit, so an open side gets as many bits, clamped to TLC's range
     if args.tlc_ints {
         args.int_bits = Some(32);
@@ -5036,6 +5113,14 @@ fn run(args: &Args) -> Result<()> {
                 }
             }
         }
+    }
+    // each overflow site a slot's `build` may leave in t[0], which a run that stops on an
+    // overflow reports and `warpspec check` reads to widen the encoding
+    for (i, site) in model.sites.iter().enumerate() {
+        eprintln!(
+            "site: {}",
+            serde_json::json!({ "id": i + 1, "kind": site.why.name(), "at": site.at, "detail": site.detail })
+        );
     }
     eprintln!(
         "{}: {} words, {} slots, {} initial states, deadlock check {}, {} liveness checks",
@@ -5672,7 +5757,7 @@ fn view_code<'a>(
     n: &str,
     body: &'a Ast,
     kept: bool,
-    int_bits: u32,
+    (int_bits, seq_words): (u32, Option<u32>),
     notes: &mut Vec<String>,
 ) -> Result<(ViewCode, String)> {
     let mut cx = Cx::on("s");
@@ -5706,7 +5791,7 @@ fn view_code<'a>(
             "VIEW {n}: its value can be a set of values TLC cannot order, such as {{TRUE, 1}}, which TLC fails to fingerprint on the states holding one; such a view is not supported"
         );
     }
-    t.close(int_bits, VIEW_PATH, notes)
+    t.close(int_bits, seq_words, VIEW_PATH, notes)
         .map_err(|m| eyre!("VIEW {n}: {m}"))?;
     let line = format!("VIEW {n}: {}", describe(&t));
     let mut layout =
@@ -8498,21 +8583,32 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
         }
     }
 
-    /// A sequence of 12 10-bit elements fits two words; one of 13 needs more than 128 bits
+    /// An invariant's Len bound leaves room for one 10-bit element more: a bound of 11 fits
+    /// two words, one of 12 three, and one of 100 sixteen, the most a sequence spans. A
+    /// bound of 101 is its own cap, as room past it would need 1027 bits, and a bound of
+    /// 102 needs 1027 bits itself
     #[test]
-    fn sequences_wider_than_two_words_are_refused() {
+    fn sequences_span_up_to_sixteen_words() {
         let main = |k: u32| {
             format!(
                 "EXTENDS Naturals, Sequences\nVARIABLE s\nTypeOK == s \\in Seq(0..1023) /\\ Len(s) <= {k}\nInit == s = <<>>\nNext == Len(s) < {k} /\\ s' = Append(s, 1023)"
             )
         };
         let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nCHECK_DEADLOCK FALSE\n";
-        let fits = compile_main("wide12", &[("Main", &main(12))], cfg);
-        assert!(fits.is_ok(), "{fits:?}");
-        let err = compile_main("wide13", &[("Main", &main(13))], cfg)
-            .expect_err("a 134-bit sequence is refused");
+        for (k, words) in [(11, 2), (12, 3), (100, 16), (101, 16)] {
+            let (m, _) = compile_model(&format!("wide{k}"), &[("Main", &main(k))], cfg)
+                .unwrap_or_else(|e| panic!("bound {k}: {e:?}"));
+            assert_eq!(m.layout.words, words, "bound {k}");
+        }
+        // an Append a guard keeps within the cap is stored as is, so it keeps its one-word
+        // carrier rather than a u128 temporary, which MSL lacks
+        let (m, r) = compile_model("guarded5", &[("Main", &main(5))], cfg).expect("generates");
+        assert_eq!(m.layout.words, 1);
+        assert!(!crate::emit::file(&m, &r).contains("u128"));
+        let err = compile_main("wide102", &[("Main", &main(102))], cfg)
+            .expect_err("a 1027-bit sequence is refused");
         assert!(
-            format!("{err:?}").contains("a sequence of 134 bits does not fit 128 bits"),
+            format!("{err:?}").contains("a sequence of 1027 bits does not fit 16 words"),
             "{err:?}"
         );
         // a function whose domain is not 1..n is no sequence, though its values would fit one

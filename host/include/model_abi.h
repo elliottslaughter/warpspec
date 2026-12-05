@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 9, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 10, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -17,9 +17,10 @@
  * alone so --continue reports every invariant a state violates. Version 7 appends intern, for
  * a model whose states hold handles into an interned-value arena, so a checkpoint saves the
  * arena and a resumed run restores it. Version 8 appends overflow_fault and action_fault,
- * which tell a false Assert and an evaluation error from an encoding overflow. Version 9
- * appends successors_batch, which hands over a state's successors in one call; a runner reads
- * all nine
+ * which tell a false Assert and an evaluation error from an encoding overflow, and
+ * init_error. Version 9 appends successors_batch, which hands over a state's successors in one
+ * call. Version 10 appends overflow_site, which names what an overflowing action's failed
+ * check was; a runner reads all ten
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -28,7 +29,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 9u
+#define WS_ABI_VERSION 10u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -238,6 +239,11 @@ typedef struct {
        the model's own, unchanged until it is next called on this thread. NULL with a runtime
        table */
     uint32_t (*successors_batch)(void *ctx, const uint64_t *state, ws_successor_batch *out);
+    /* version 10, optional: 1 + the overflow site overflow_slot's failed check left (0 for an
+       error TLC raises too, UINT64_MAX - 1 for a sequence a pruned successor's capacity cut
+       short, UINT64_MAX - 2 for a branch count past MULT_MAX, else an entry of the
+       generator's site table, from 1), or 0 when the model cannot name one */
+    uint64_t (*overflow_site)(void *ctx, const uint64_t *state);
 } ws_model_vtable;
 
 #endif

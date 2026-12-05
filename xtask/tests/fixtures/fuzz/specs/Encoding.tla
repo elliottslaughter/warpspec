@@ -1,12 +1,13 @@
 ---- MODULE Encoding ----
-\* With no TypeOK, x's range comes from Init and Next, and warpspec encodes it from 0 up, so
-\* the negative values Next counts down to are outside warpspec's encoding: TLC passes with
-\* 4 distinct states, warpspec stops with encoding_overflow, which must never count as TLC's
-\* verdict
-EXTENDS Integers
-VARIABLE x
-Init == x = 0
-Next == x' = IF x > -3 THEN x - 1 ELSE x
-Inv == TRUE
-Spec == Init /\ [][Next]_x
+\* s's 101 elements of 10 bits fill the widest sequence carrier warpspec has, so
+\* Tail(Append(s, 0)) passes through a sequence no layout packs, however far the check
+\* widens: TLC passes with 1 distinct state, warpspec stops with encoding_overflow, which
+\* must never count as TLC's verdict
+EXTENDS Naturals, Sequences
+VARIABLE s
+Init == s = [i \in 1..101 |-> 0]
+Next == s' = Tail(Append(s, 0))
+TypeOK == s \in Seq(0..1023)
+Cap == Len(s) <= 101
+Spec == Init /\ [][Next]_s
 ====

@@ -32,7 +32,7 @@ Without `--cpu` or `--gpu`, a check runs on the GPU when there is one and the mo
 
 ### What runs where
 
-- Each variable needs a finite type, from a `TypeOK`-style `x \in S` invariant or inferred from its `Init` values and widened by `Next`. A value outside its type stops the run as an encoding overflow rather than being checked wrongly.
+- Each variable needs a finite type, from a `TypeOK`-style `x \in S` invariant or inferred from its `Init` values and widened by `Next`. A value outside its type stops the run as an encoding overflow rather than being checked wrongly. When that value is an integer or an unbounded sequence, `warpspec check` widens its encoding and checks again from scratch, and `--json` lists each step under `auto_widen`.
 - Unsupported constructs stop at generation with the construct named, and full tables stop the run. The visited set and frontier must fit in GPU memory or RAM unless `--spill` (or, on the CPU, the auto-sized table) moves them to disk.
 - Liveness runs on the CPU, on Metal and on NVIDIA GPUs. A GPU holds the state graph in its memory; the CPU moves it to disk past its memory budget. On NVIDIA it needs the default direct PTX kernels: a model NVRTC compiles, a cfg with a `SYMMETRY`, a model that checks the states a `CONSTRAINT` prunes and a graph the GPU cannot hold check liveness on the CPU. Liveness under `VIEW` is refused.
 - The GPU runs the plain breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, `--dump-dot`, `--dump-states`, `VIEW` and TLC's runtime operators (`TLCGet`, `TLCSet`, `Print`) run on the CPU, as do the checks on states a `CONSTRAINT` prunes in a model whose liveness `PROPERTIES` a GPU checks. A model with `PROPERTIES` simulates on the CPU unless `--skip-liveness`.
@@ -72,6 +72,8 @@ Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, an
 | `--unsafe-symmetry-liveness` | Under `SYMMETRY`, check temporal `PROPERTIES` over the symmetry-reduced graph as TLC does, not over every state: faster, but it can miss a violation or report one no behavior has (CPU) |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
+| `--seq-words N`, `--seq-cap-room` | The 64-bit words an unbounded sequence may fill (1 to 16), or room for one element past a CONSTRAINT's `Len(s) <= k` cap, so a successor the CONSTRAINT prunes keeps the element TLC still reads on it |
+| `--no-auto-widen` | Stop on an encoding overflow instead of checking again with a wider `--int-bits`, `--seq-words` or `--seq-cap-room`; `--checkpoint` and `--recover` never widen |
 | `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
 | `--json` | Print one JSON object on stdout ([schema](schema/check-v1.json)) |

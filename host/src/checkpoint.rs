@@ -134,7 +134,9 @@ fn canonical(v: &Value) -> String {
 }
 
 /// The lines a model without a VIEW has that the generator emitted before VIEW support,
-/// which `source_hash` leaves out so that such a model's checkpoints still resume
+/// which `source_hash` leaves out so that such a model's checkpoints still resume. The
+/// `INIT_EVAL_ERROR` line is hashed as any other: it came with the `fault` function, which
+/// changed every model's code, so no older model's checkpoint resumes past it either way
 const NO_VIEW_LINES: [&[u8]; 2] = [b"pub const INIT_ERROR: bool = false;", b"pub const VIEW: bool = false;"];
 
 /// The hash of a generated model's code: its lines without comments, since the header names
@@ -1069,17 +1071,17 @@ mod tests {
     #[test]
     fn a_model_without_a_view_hashes_as_before_view_support() {
         let src = include_str!("../../model/gen/trace_diehard.rs");
-        let lines: Vec<&str> = src.split('\n').collect();
-        let at = lines.iter().position(|l| l.starts_with("pub const INIT_GENERATED")).expect("INIT_GENERATED") + 1;
-        // the flags and their doc comments, which the generator emitted nothing in place of
-        let flags = &lines[at..at + 5];
-        assert_eq!(flags.iter().filter(|l| l.starts_with("///")).count(), 3, "{flags:?}");
-        assert_eq!((flags[2], flags[4]), ("pub const INIT_ERROR: bool = false;", "pub const VIEW: bool = false;"));
-        let before = [&lines[..at], &lines[at + 5..]].concat().join("\n");
+        // the two flags, which the generator emitted nothing in place of; their doc comments
+        // are left out of the hash as every comment is
+        let flag = |l: &&str| NO_VIEW_LINES.contains(&l.as_bytes());
+        assert_eq!(src.split('\n').filter(flag).count(), 2, "INIT_ERROR and VIEW, each unset");
+        let before = src.split('\n').filter(|l| !flag(l)).collect::<Vec<_>>().join("\n");
         assert_eq!(source_hash(src.as_bytes()), source_hash(before.as_bytes()));
         for flag in ["INIT_ERROR", "VIEW"] {
             let set = src.replace(&format!("pub const {flag}: bool = false;"), &format!("pub const {flag}: bool = true;"));
             assert_ne!(source_hash(set.as_bytes()), source_hash(src.as_bytes()), "{flag}");
         }
+        let raised = src.replace("pub const INIT_EVAL_ERROR: &str = \"\";", "pub const INIT_EVAL_ERROR: &str = \"boom\";");
+        assert_ne!(source_hash(raised.as_bytes()), source_hash(src.as_bytes()), "INIT_EVAL_ERROR");
     }
 }

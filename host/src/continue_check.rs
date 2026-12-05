@@ -320,7 +320,7 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
             _ => best,
         });
         let mut v = json!({"kind": kind, "name": name, "states": k.seen.states, "depth": k.seen.depth, "first": [k.seen.first.0, k.seen.first.1], "trace": null, "text": null});
-        match path.map(|p| p.and_then(|p| trace::render::<P>(&p, k.inv))) {
+        match path.map(|p| p.and_then(|p| trace::render::<P>(&p, k.inv, PrunedChecks::Checked))) {
             Some(Ok(r)) => {
                 eprint!("{}", r.text);
                 // what the trace leads to, which tells a false Assert computing a successor
@@ -341,9 +341,9 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
         if kind == "encoding_overflow"
             && name.is_none()
             && v["violation"].is_null()
-            && let Some(f) = crate::generated::exploring_again::<P, _>(threads, trace::overflow_fault::<P>)
+            && let Some(f) = crate::generated::exploring_again::<P, _>(threads, |t| trace::overflow_fault::<P>(t, PrunedChecks::Checked))
         {
-            v["violation"] = json!({"kind": f.kind(), "name": null});
+            v["violation"] = f.violation();
         }
 
         out.push(v);

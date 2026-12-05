@@ -43,6 +43,12 @@ pub struct GenFlags {
     /// Directories searched before the spec's own (`--lib-first`), as TLC searches its
     /// working directory first; empty for `warpspec check`
     pub lib_first: Vec<PathBuf>,
+    /// `--seq-words`: the words a sequence with no length bound may fill; the generator's
+    /// own choice of one or two when unset
+    pub seq_words: Option<u32>,
+    /// `--seq-cap-room`: a sequence a CONSTRAINT caps holds one element past its cap, so a
+    /// successor the CONSTRAINT prunes keeps the element TLC reads on it
+    pub seq_cap_room: bool,
     pub skip_liveness: bool,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
     pub all_init: bool,
@@ -221,6 +227,11 @@ pub struct Generated {
     /// every state
     #[serde(default)]
     pub under_symmetry: Option<crate::symmetry_liveness::UnderSymmetry>,
+    /// The overflow sites the model's failed checks name (`site:` lines), which say what
+    /// value left the encoding when a run stops on an overflow; empty for a recording
+    /// older than them
+    #[serde(default)]
+    pub sites: Vec<crate::widen::Site>,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
@@ -360,6 +371,7 @@ fn run(
     cmd.arg(spec)
         .arg(cfg)
         .arg(out)
+        .arg("--contract")
         .current_dir(dir)
         .env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0");
@@ -371,6 +383,12 @@ fn run(
         Ints::Tlc => {
             cmd.arg("--tlc-ints");
         }
+    }
+    if let Some(words) = flags.seq_words {
+        cmd.arg("--seq-words").arg(words.to_string());
+    }
+    if flags.seq_cap_room {
+        cmd.arg("--seq-cap-room");
     }
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
@@ -430,22 +448,15 @@ fn run(
             .collect(),
         effects: Effects::parse(&text),
     };
+    // what another generator writes is read wrong, as when an overflow's site is taken for an
+    // error TLC raises, so nothing it says is read; one that refused a flag printed nothing
+    contract(bin, &stderr)?;
+    let stderr: String = stderr
+        .lines()
+        .filter(|l| !l.starts_with("contract: "))
+        .map(|l| format!("{l}\n"))
+        .collect();
     if !output.status.success() {
-        // a generator older than the zero-rustc CPU backend refuses the flag it needs
-        if matches!(lowering, Some((Lowering::Lir, _))) && stderr.contains("'--emit-lir'") {
-            return Err(Verdict::Stopped(
-                Stop::new(
-                    StopKind::Usage,
-                    format!(
-                        "{} predates --emit-lir, which the zero-rustc CPU backend needs",
-                        bin.display()
-                    ),
-                )
-                .with_hint(
-                    "install the tla-gpu-gen released with this warpspec, or pass --cpu-backend rustc",
-                ),
-            ));
-        }
         let v = parse_generator_failure(&stderr, output.status.code());
         return Err(match flags.ints {
             Ints::Tlc => init_overflow(v),
@@ -489,6 +500,12 @@ fn run(
     let under_symmetry = text
         .lines()
         .find_map(crate::symmetry_liveness::UnderSymmetry::parse);
+    let sites = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("site: "))
+        .map(crate::widen::Site::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Stop::new(StopKind::Generation, e))?;
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
@@ -499,9 +516,37 @@ fn run(
         effects: said.effects.clone(),
         actions,
         under_symmetry,
+        sites,
         seconds,
         io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
     })
+}
+
+/// Refuses a generator whose `contract:` line, which `--contract` asks it to print first,
+/// names another `GENERATOR_CONTRACT` than this warpspec reads, or that prints none, as one
+/// from before the flag refuses it
+fn contract(bin: &Path, stderr: &str) -> Result<(), Stop> {
+    let found = strip_ansi(stderr)
+        .lines()
+        .find_map(|l| l.strip_prefix("contract: ").map(|n| n.trim().to_string()));
+    let want = warpspec_trace::GENERATOR_CONTRACT;
+    if found.as_deref() == Some(want.to_string().as_str()) {
+        return Ok(());
+    }
+    let what = match found {
+        Some(n) => format!("writes generator contract {n}"),
+        None => "names no generator contract, so it predates this warpspec".into(),
+    };
+    Err(Stop::new(
+        StopKind::Usage,
+        format!(
+            "{} {what}, and this warpspec reads contract {want}",
+            bin.display()
+        ),
+    )
+    .with_hint(format!(
+        "install the tla-gpu-gen released with this warpspec ({REINSTALL}), or point WARPSPEC_GEN at it"
+    )))
 }
 
 /// Gives the generator what TLC's Java operators read: the caller's environment and working
@@ -655,7 +700,10 @@ impl InputKey {
     /// (`Cache::exe_digest`) is recorded under
     pub fn key(&self, bin_digest: &str) -> String {
         crate::cache::hash_parts([
-            b"warpspec generator inputs v3".as_slice(),
+            b"warpspec generator inputs v4".as_slice(),
+            // a generation is recorded once its contract was read, and never read back by a
+            // warpspec that reads another
+            &warpspec_trace::GENERATOR_CONTRACT.to_le_bytes(),
             bin_digest.as_bytes(),
             self.content.as_bytes(),
         ])
@@ -712,8 +760,8 @@ pub fn input_key(
     part(&read(cfg)?);
     part(
         format!(
-            "{:?} {} {}",
-            flags.ints, flags.skip_liveness, flags.all_init
+            "{:?} {:?} {} {} {}",
+            flags.ints, flags.seq_words, flags.seq_cap_room, flags.skip_liveness, flags.all_init
         )
         .as_bytes(),
     );

@@ -14,11 +14,14 @@ use crate::download;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, AfterCheck, EffectMode, GenFlags, Generated, Ints, Lowering};
 use crate::nvrtc_install;
-use crate::outcome::{Diagnostics, EvalError, Failure, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{
+    Diagnostics, EvalError, Failure, OverflowSite, Stop, StopKind, Verdict, parse_runner,
+};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
 use crate::symmetry_liveness::{SymmetryLiveness, SymmetryRun};
+use crate::widen;
 use crate::zero_rustc;
 
 /// `--threads`
@@ -148,6 +151,8 @@ pub struct CheckOptions {
     pub dfid: Option<NonZeroU32>,
     /// Report no deadlock whatever the cfg says, a runner flag that keeps the cache key
     pub no_deadlock: bool,
+    /// Check again with a wider layout when a successor leaves the state encoding (`widen`)
+    pub auto_widen: bool,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
     /// `--continue`: search on past every failure and report them all
@@ -173,6 +178,14 @@ impl CheckOptions {
     /// The CUDA device the check runs on: `--gpu-device`, or 0
     pub fn device(&self) -> usize {
         self.gpu_device.unwrap_or(0)
+    }
+
+    /// Whether a GPU backend traces a failure, `overflow` saying it is an overflow computing a
+    /// successor: that one always, as its action, site and fault pick what a wider layout
+    /// moves and TLC's exit code, which `--no-trace` must not change; `run` then leaves the
+    /// trace out of the report
+    pub fn traces(&self, overflow: bool) -> bool {
+        !self.no_trace || overflow
     }
 }
 
@@ -263,70 +276,257 @@ fn initial_invariant_error(draft: &mut Draft, verdict: &mut Verdict) {
     }
 }
 
-/// Runs a whole check; every failure ends up as the report's verdict
+/// Runs a whole check; every failure ends up as the report's verdict. A check that stops on
+/// an encoding overflow computing a successor runs again from scratch with a wider layout
+/// while one holds the value (`widen`), and the report is the last run's
 pub fn run(mut opts: CheckOptions) -> Report {
     let start = Instant::now();
     // TLC's integer overflow is told from the failing state, and a POSTCONDITION reads the
-    // counterexample, so for either the trace is always built and `--no-trace` only leaves it
-    // out of the report; the verdict and its exit code are the same either way
+    // counterexample, so for either the trace is always built, as it is for an overflow
+    // computing a successor (`CheckOptions::traces`), and `--no-trace` only leaves it out of
+    // the report; the verdict and its exit code are the same either way
     let cfg = Inputs::resolve(&opts.spec, opts.cfg.as_deref())
         .ok()
         .map(|i| i.cfg);
     let postconditions = cfg
         .as_deref()
         .is_some_and(|c| !crate::postcondition::configured(c).is_empty());
-    let hide_trace = opts.no_trace
-        && (opts.generator.ints == Ints::Tlc || (postconditions && !opts.continue_search));
-    if hide_trace {
+    let hide_trace = opts.no_trace;
+    if opts.no_trace
+        && (opts.generator.ints == Ints::Tlc || (postconditions && !opts.continue_search))
+    {
         opts.no_trace = false;
     }
-    let mut draft = Draft::new(Some(&opts.spec));
-    draft.mode = match (opts.simulate, opts.dfid) {
-        (Some(_), _) => Mode::Simulate,
-        (None, Some(_)) => Mode::Dfid,
-        (None, None) => Mode::Exhaustive,
+    let mut log = widen::Log::default();
+    let mut narrow: Option<Narrow> = None;
+    loop {
+        let mut draft = Draft::new(Some(&opts.spec));
+        draft.mode = match (opts.simulate, opts.dfid) {
+            (Some(_), _) => Mode::Simulate,
+            (None, Some(_)) => Mode::Dfid,
+            (None, None) => Mode::Exhaustive,
+        };
+        let mut after = None;
+        let mut verdict = run_into(&opts, &mut draft, &mut after).unwrap_or_else(Verdict::Stopped);
+        let unbuilt = match &verdict {
+            Verdict::Stopped(s) if s.kind == StopKind::Generation => Some(s.message.clone()),
+            _ => None,
+        };
+        if let (Some(n), Some(why)) = (narrow.take(), unbuilt) {
+            // a wider layout can be too wide to pack (a flag widened for no need makes
+            // another value too wide), so the next one is tried, and with none left the
+            // narrow run's report stands
+            let tried = log.steps.pop().expect("a widening led to this run");
+            if let Some((&to, rest)) = n.rest.split_first() {
+                let step = widen::Step { to, ..tried };
+                eprintln!("warpspec: {}", step.describe());
+                opts.generator = to.apply(&n.flags);
+                log.steps.push(step);
+                narrow = Some(Narrow {
+                    rest: rest.to_vec(),
+                    ..n
+                });
+                continue;
+            }
+            let first = why.lines().next().unwrap_or_default().to_string();
+            opts.generator = n.flags;
+            (draft, verdict, after) = (n.draft, n.verdict, n.after);
+            log.cause = n.cause;
+            log.refused = Some(format!("the wider layout does not generate: {first}"));
+        } else {
+            log.cause = widen::Cause::of(&verdict, &draft.overflow_sites, draft.level_overflow);
+            if let Some(cause) = log.cause.clone() {
+                match next_room(&opts, &draft, &verdict, &log, &cause) {
+                    Ok(choices) => {
+                        let (&to, rest) = choices.split_first().expect("a wider room");
+                        let step = widen::Step {
+                            cause,
+                            action: overflow_action(&verdict),
+                            from: widen::Room::of(&opts.generator),
+                            to,
+                        };
+                        // stderr either way, as the rerun changes what the report describes
+                        eprintln!("warpspec: {}", step.describe());
+                        let flags = opts.generator.clone();
+                        opts.generator = to.apply(&flags);
+                        log.steps.push(step);
+                        narrow = Some(Narrow {
+                            draft,
+                            verdict,
+                            after,
+                            flags,
+                            cause: log.cause.clone(),
+                            rest: rest.to_vec(),
+                        });
+                        continue;
+                    }
+                    Err(why) => log.refused = why,
+                }
+            }
+        }
+        // no wider run settled whether the successor that overflowed beside the failed
+        // invariant fails one TLC checks first, so neither that invariant nor its trace is
+        // surely TLC's, and the check stops on the overflow, whatever kept it from widening
+        if log.cause == Some(widen::Cause::SameLevel) {
+            unsettled_level(&opts, &mut draft, &mut verdict);
+            after = None;
+        }
+        if let Some(check) = after {
+            // every backend's trace is in the draft by now, so one pass explains them all,
+            // over the states' own variables, before the ALIAS rewrites them
+            if opts.generator.ints == Ints::Tlc {
+                crate::explain::apply(&check, &mut draft, &mut verdict);
+            }
+            if let Some(name) = crate::alias::configured(&check.cfg) {
+                let run = AliasRun {
+                    name,
+                    check: check.clone(),
+                };
+                crate::alias::apply(&run, &mut draft, &mut verdict);
+            }
+            // TLC evaluates the POSTCONDITIONs over the counterexample as it printed it,
+            // aliased
+            if postconditions {
+                let settings = crate::postcondition::RunSettings {
+                    workers: draft.threads.unwrap_or(1),
+                    deadlock: !opts.no_deadlock
+                        && warpspec_syntax::cfg::parse_file(&check.cfg)
+                            .is_ok_and(|c| c.check_deadlock()),
+                };
+                crate::postcondition::apply(&check, &settings, &mut draft, &mut verdict);
+            }
+        }
+        initial_invariant_error(&mut draft, &mut verdict);
+        if hide_trace {
+            draft.trace = None;
+            draft.lasso_trace = None;
+            draft.trace_text = None;
+        }
+        // the dumps hold the states as they print, through the ALIAS
+        opts.trace_output.apply(
+            &opts.generator.libs,
+            opts.simulate.is_some(),
+            &mut draft,
+            &mut verdict,
+        );
+        if let Some(why) = &log.refused {
+            note_to(
+                &mut draft,
+                &opts,
+                format!("not checked again with a wider layout: {why}"),
+            );
+        }
+        draft.auto_widen = Some((log, widen::Room::of(&opts.generator)));
+        draft.timings.total_s = start.elapsed().as_secs_f64();
+        return Report { draft, verdict };
+    }
+}
+
+/// Turns an invariant verdict whose level also overflowed computing a successor into that
+/// overflow, dropping the invariant's trace, which a wider layout's search might not take
+fn unsettled_level(opts: &CheckOptions, draft: &mut Draft, verdict: &mut Verdict) {
+    let failed = match &*verdict {
+        Verdict::Violated { property } => property.clone(),
+        Verdict::Error(EvalError::Invariant(n)) => n.clone(),
+        _ => unreachable!("a same-level cause names a failed invariant"),
     };
-    let mut after = None;
-    let mut verdict = run_into(&opts, &mut draft, &mut after).unwrap_or_else(Verdict::Stopped);
-    if let Some(check) = after {
-        // every backend's trace is in the draft by now, so one pass explains them all, over the
-        // states' own variables, before the ALIAS rewrites them
-        if opts.generator.ints == Ints::Tlc {
-            crate::explain::apply(&check, &mut draft, &mut verdict);
-        }
-        if let Some(name) = crate::alias::configured(&check.cfg) {
-            let run = AliasRun {
-                name,
-                check: check.clone(),
-            };
-            crate::alias::apply(&run, &mut draft, &mut verdict);
-        }
-        // TLC evaluates the POSTCONDITIONs over the counterexample as it printed it, aliased
-        if postconditions {
-            let settings = crate::postcondition::RunSettings {
-                workers: draft.threads.unwrap_or(1),
-                deadlock: !opts.no_deadlock
-                    && warpspec_syntax::cfg::parse_file(&check.cfg)
-                        .is_ok_and(|c| c.check_deadlock()),
-            };
-            crate::postcondition::apply(&check, &settings, &mut draft, &mut verdict);
-        }
-    }
-    initial_invariant_error(&mut draft, &mut verdict);
-    if hide_trace {
-        draft.trace = None;
-        draft.lasso_trace = None;
-        draft.trace_text = None;
-    }
-    // the dumps hold the states as they print, through the ALIAS
-    opts.trace_output.apply(
-        &opts.generator.libs,
-        opts.simulate.is_some(),
-        &mut draft,
-        &mut verdict,
+    *verdict = Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+        action: None,
+        site: None,
+    }));
+    draft.trace = None;
+    draft.lasso_trace = None;
+    draft.trace_text = None;
+    note_to(
+        draft,
+        opts,
+        format!(
+            "{failed} failed in a level where a successor left the encoding, which may fail an invariant TLC checks first, so the check stops on the overflow"
+        ),
     );
-    draft.timings.total_s = start.elapsed().as_secs_f64();
-    Report { draft, verdict }
+}
+
+/// The last run that stopped on an overflow, kept while the wider layouts tried after it
+/// fail to generate: its report, the flags it ran under, and the rooms left to try
+struct Narrow {
+    draft: Draft,
+    verdict: Verdict,
+    after: Option<AfterCheck>,
+    flags: GenFlags,
+    cause: Option<widen::Cause>,
+    rest: Vec<widen::Room>,
+}
+
+/// The action an overflow in Next names, when its trace names one
+fn overflow_action(verdict: &Verdict) -> Option<String> {
+    match verdict {
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action, .. })) => {
+            action.clone()
+        }
+        _ => None,
+    }
+}
+
+/// The rooms the next run of the check may get for an overflow at `cause`, in the order
+/// they are tried; `Err(None)` when auto-widening is off, else `Err` says why no wider layout
+/// is tried
+fn next_room(
+    opts: &CheckOptions,
+    draft: &Draft,
+    verdict: &Verdict,
+    log: &widen::Log,
+    cause: &widen::Cause,
+) -> Result<Vec<widen::Room>, Option<String>> {
+    // an error TLC raises, a value of a kind the encoding lacks, or a successor forked past
+    // what a run counts, is no layout's to hold
+    let fixed = matches!(cause, widen::Cause::EvalError | widen::Cause::Fork)
+        || matches!(cause, widen::Cause::Site(s) if s.kind == widen::SiteKind::Value);
+    if !opts.auto_widen || fixed {
+        return Err(None);
+    }
+    if opts.checkpoint.is_some() {
+        return Err(Some(
+            "a checkpoint holds states of one layout, so --checkpoint and --recover never widen it; pass a larger --int-bits or --seq-words, or --seq-cap-room, from the start".into(),
+        ));
+    }
+    // a --continue search goes on past every violation, so on a spec with no bound a wider
+    // rerun would search until the table fills, where this one has violations to report; it
+    // lists the overflow it skipped, so the search is known to be incomplete
+    if let Verdict::Violations { found, .. } = verdict
+        && found
+            .all()
+            .iter()
+            .any(|f| f.failure != Failure::EncodingOverflow(None))
+    {
+        return Err(Some(
+            "--continue had found violations already, and a wider search past the overflow may not end; pass a larger --int-bits or --seq-words, or --seq-cap-room, to search past it".into(),
+        ));
+    }
+    if draft.effects {
+        return Err(Some(
+            "evaluating the constants read or wrote outside the spec, which a second run would do again".into(),
+        ));
+    }
+    if log.steps.len() >= widen::MAX_WIDENINGS {
+        return Err(Some(format!(
+            "it was widened {} times already",
+            widen::MAX_WIDENINGS
+        )));
+    }
+    // the last widening left this check's bound where it was, so the flag does not set it;
+    // a cut's own refusal says why once `--seq-cap-room` is set
+    if let (widen::Cause::Site(s), Some(last)) = (cause, log.steps.last())
+        && last.cause == *cause
+        && s.kind != widen::SiteKind::Cut
+    {
+        return Err(Some(format!(
+            "{}, which the last widening did not move",
+            cause.describe()
+        )));
+    }
+    widen::Room::of(&opts.generator)
+        .choices(cause)
+        .map_err(Some)
 }
 
 /// Runs the check into `report`, setting `after` once the generator and the inputs that
@@ -406,6 +606,9 @@ fn run_into(
         }
     };
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    // the runner names an overflow beside the invariant a level failed, whose successor may
+    // fail an invariant TLC checks first
+    report.level_overflow = crate::outcome::level_overflowed(&output.stderr);
     if opts.continue_search {
         continued(report, opts, &mut parsed.verdict);
     }
@@ -647,6 +850,8 @@ pub(crate) fn prepare(
         .filter(|_| liveness_pass)
         .and_then(|r| SymmetryRun::resolve(r, generated.under_symmetry.as_ref()));
     report.prints = generated.prints.clone();
+    report.overflow_sites = generated.sites.clone();
+    report.effects = !generated.effects.is_empty();
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
     // it to the CPU before anything is built for the GPU
@@ -1609,6 +1814,7 @@ mod tests {
             prints: Vec::new(),
             effects: Default::default(),
             under_symmetry: None,
+            sites: Vec::new(),
             seconds: 0.0,
             io_record: None,
             actions: Vec::new(),

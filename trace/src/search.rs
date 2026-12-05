@@ -72,8 +72,9 @@ pub struct Expansion {
     pub dead: Option<usize>,
     /// The first expanded state, by index into the run, one of whose successors holds a value
     /// outside the encoding (a sequence a pruned successor cuts short included), with the
-    /// slot that first builds one
-    pub over: Option<(usize, u32)>,
+    /// slot that first builds one and the overflow site its failed check left, when the
+    /// backend reads it
+    pub over: Option<(usize, u32, Option<u64>)>,
     /// The pruned successors that fail an invariant, grouped by parent in the run's order
     /// and in the order Next emits them within a parent
     pub pruned: Vec<PrunedKid>,
@@ -124,9 +125,10 @@ pub enum PrunedEnd {
 pub enum End {
     /// At its last state, which fails or which the walk stopped at
     Last,
-    /// At its last state, whose successor slot `slot` first holds a value outside the
-    /// encoding
-    Overflow(u32),
+    /// At its last state, whose successor slot (the first) first holds a value outside the
+    /// encoding, with the overflow site its failed check left (the second), when known: 0
+    /// for an error TLC raises too, else an entry of the generator's `site:` table
+    Overflow(u32, Option<u64>),
     /// Past its states, at a state the CONSTRAINT prunes that fails an invariant
     Pruned(PrunedEnd),
 }
@@ -280,7 +282,7 @@ pub fn label<X: Expand>(
         Target::Overflow => {
             let out = x.expand(&flat[(n - 1) * w..]).map_err(Error::Expand)?;
             match out.over {
-                Some((0, k)) => End::Overflow(k),
+                Some((0, k, site)) => End::Overflow(k, site),
                 _ => return Err(Error::Broken(n - 1)),
             }
         }
@@ -318,7 +320,7 @@ pub fn pruned_init(j: usize) -> Path {
 /// past it at a pruned successor
 enum Found {
     Kept(usize, usize),
-    Overflow(usize, usize, u32),
+    Overflow(usize, usize, u32, Option<u64>),
     PrunedOf(usize, usize, PrunedEnd),
 }
 
@@ -406,8 +408,8 @@ pub fn reconstruct<X: Expand>(
             // stops the run at the level it is found in too
             match (target, out.dead, out.over) {
                 (Target::Deadlock, Some(i), _) => stop = Some(Found::Kept(d, start + i)),
-                (Target::Overflow, _, Some((i, k))) => {
-                    stop = Some(Found::Overflow(d, start + i, k))
+                (Target::Overflow, _, Some((i, k, site))) => {
+                    stop = Some(Found::Overflow(d, start + i, k, site))
                 }
                 _ => {}
             }
@@ -470,7 +472,7 @@ pub fn reconstruct<X: Expand>(
 
     let ((mut d, mut i), end) = match found {
         Found::Kept(d, i) => ((d, i), End::Last),
-        Found::Overflow(d, i, k) => ((d, i), End::Overflow(k)),
+        Found::Overflow(d, i, k, site) => ((d, i), End::Overflow(k, site)),
         Found::PrunedOf(d, i, p) => ((d, i), End::Pruned(p)),
     };
     let state = |lv: &Level, i: usize| lv.words[i * w..(i + 1) * w].to_vec();
@@ -544,7 +546,7 @@ mod tests {
                 for (slot, step) in [(0, 1), (1, 2)].repeat(self.copies) {
                     let t = (x + step).min(self.top);
                     if slot == 1 && self.over == Some(x) {
-                        e.over.get_or_insert((i, slot));
+                        e.over.get_or_insert((i, slot, Some(7)));
                         continue;
                     }
                     if let Some((p, by)) = self.prune
@@ -651,9 +653,9 @@ mod tests {
             };
             let p = reconstruct(&mut c, Target::Overflow, 100).unwrap();
             assert_eq!(p.states, states(&[0, 2, 4]), "run {run}");
-            assert_eq!((p.slots, p.end), (vec![1, 1], End::Overflow(1)));
+            assert_eq!((p.slots, p.end), (vec![1, 1], End::Overflow(1, Some(7))));
             let q = label(&mut c, states(&[0, 2, 4]), Target::Overflow).unwrap();
-            assert_eq!(q.end, End::Overflow(1));
+            assert_eq!(q.end, End::Overflow(1, Some(7)));
             assert!(matches!(
                 label(&mut c, states(&[0, 2]), Target::Overflow),
                 Err(Error::Broken(1))

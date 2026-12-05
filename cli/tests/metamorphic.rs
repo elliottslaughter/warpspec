@@ -371,15 +371,16 @@ fn ladder_deadlock_agrees_across_widths_modes_and_threads() {
 }
 
 #[test]
-fn ladder_at_the_default_width_overflows_in_every_mode() {
-    // the default 5-bit integers cannot hold every value x and y reach, and no mode or
-    // thread count may turn that overflow into counts
+fn ladder_widens_from_the_default_width_to_tlcs_counts_in_every_mode() {
+    // the default 5-bit integers cannot hold every value x and y reach, so each mode and
+    // thread count overflows, widens and checks again from scratch, keeping no state of the
+    // narrow run, and must reach TLC's 5850/16386/60
     agree(
         LADDER,
         "cli/tests/specs/Ladder.cfg",
         &[None],
         &Mode::all(5850),
-        "stopped: encoding_overflow (exit 75)",
+        "pass 5850/16386/60 (exit 0)",
         no_trace,
     );
 }

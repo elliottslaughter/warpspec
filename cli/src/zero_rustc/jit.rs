@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use tla_gpu_host::generated::ModelCode;
+use tla_gpu_host::generated::{Fault, ModelCode, TRUNCATED_SITE};
 use tla_gpu_host::model_abi::{
     self, ABI_VERSION, EmitPruned, EmitState, EmitSuccessor, EmitTraced, Fairness, INV_EVAL_ERROR,
     INV_OVERFLOW, KIND_FUN, KIND_REC, KIND_SEQ, KIND_SET, LivenessCheck, LivenessTables,
@@ -35,8 +35,8 @@ use tla_gpu_host::model_abi::{
 use tla_gpu_host::rt::{HOOKS, Hooks};
 use warpspec_cranelift::wscode::Artifact;
 use warpspec_cranelift::{
-    Arena, EntryPoints, Forwarded, Hosts, LiveImage, LiveModel, LiveStateFn, LiveStepFn,
-    ModelImage, Runtime, StateBuf, TracedModel,
+    Arena, EntryPoints, FirstFailure, Forwarded, Hosts, LiveImage, LiveModel, LiveStateFn,
+    LiveStepFn, ModelImage, Runtime, StateBuf, TracedModel,
 };
 use warpspec_intern::{ArenaVal, InternArena, gm};
 use warpspec_lir::interp;
@@ -540,6 +540,7 @@ fn install_ready(ready: Ready) -> Result<()> {
         } else {
             std::ptr::null()
         },
+        overflow_site: Some(overflow_site),
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(src.as_bytes());
@@ -911,18 +912,7 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     };
     // SAFETY: the ABI passes one state
     let st = unsafe { state(m, s) };
-    // a sequence a pruned successor's slot cut short leaves the encoding too, as the search
-    // counts it
-    let slot = traced.overflow_slot(st).or_else(|| {
-        let mut first = None;
-        traced.traced_pruned(st, &mut |k, code, _| {
-            if code == PRUNED_TRUNCATED {
-                first.get_or_insert(k);
-            }
-        });
-        first
-    });
-    slot.map_or(0, |k| k + 1)
+    first_overflow(traced, st).map_or(0, |(k, ..)| k + 1)
 }
 
 unsafe extern "C" fn overflow_fault(ctx: *mut c_void, s: *const u64) -> u32 {
@@ -933,7 +923,9 @@ unsafe extern "C" fn overflow_fault(ctx: *mut c_void, s: *const u64) -> u32 {
     };
     // SAFETY: the ABI passes one state
     let st = unsafe { state(m, s) };
-    traced.overflow_fault(st).unwrap_or(0)
+    first_overflow(traced, st)
+        .and_then(|(_, fault, _)| fault)
+        .unwrap_or(0)
 }
 
 unsafe extern "C" fn traced_pruned(
@@ -1035,6 +1027,33 @@ unsafe extern "C" fn decode_init_pruned_var(
     // a variable the generator could not print visits nothing, as its Rust decoder does
     decoder.init_var(j, var).iter().for_each(|op| sink.op(op));
     0
+}
+
+unsafe extern "C" fn overflow_site(ctx: *mut c_void, s: *const u64) -> u64 {
+    let m = model(ctx);
+    // without the slot functions the overflow's site goes unnamed, as the ABI allows
+    let Some(traced) = m.traced() else {
+        return 0;
+    };
+    // SAFETY: the ABI passes one state
+    let st = unsafe { state(m, s) };
+    // the model's NO_SITE names none, as 0 does here
+    first_overflow(traced, st)
+        .and_then(|(_, _, site)| site)
+        .and_then(|site| site.checked_add(1))
+        .unwrap_or(0)
+}
+
+/// The first build, in Next's order and a family's copy by copy, whose action from `st`
+/// overflows or raises an error, or whose pruned successor has a sequence its slot cut short,
+/// which the CPU search, checking pruned states, counts as an overflow too; with its slot,
+/// what stopped it as a `FAULT_*` code, and the site its failed check names
+fn first_overflow(traced: &TracedModel, st: &[u64]) -> Option<(u32, Option<u32>, Option<u64>)> {
+    Some(match traced.first_failure(st, Some(PRUNED_TRUNCATED))? {
+        FirstFailure::Overflow { slot, fault, site } => (slot, fault, Some(site)),
+        // a cut is a value the encoding cannot hold, whatever error a later build raises
+        FirstFailure::Pruned { slot } => (slot, Some(Fault::Overflow.code()), Some(TRUNCATED_SITE)),
+    })
 }
 
 unsafe extern "C" fn decode_var(

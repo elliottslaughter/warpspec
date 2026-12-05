@@ -294,9 +294,17 @@ fn an_overflow_names_its_action_and_trace() {
 
 #[test]
 fn without_the_flag_the_encoding_overflows_first() {
-    // the default room stops a count TLC finishes, as the encoding's overflow
+    // the default room stops a count TLC finishes, as the encoding's overflow, where the
+    // layout is not widened past it
     let count = CASES.iter().find(|c| c.cfg == "Count").unwrap();
-    let out = run(&["check", &spec(count), &cfg(count), "--cpu", "--json"]);
+    let out = run(&[
+        "check",
+        &spec(count),
+        &cfg(count),
+        "--cpu",
+        "--json",
+        "--no-auto-widen",
+    ]);
     let v = json(&out);
     assert_eq!(out.status.code(), Some(75), "{v}");
     assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
@@ -326,6 +334,38 @@ fn a_range_too_wide_to_stage_narrows_the_room() {
         }),
         "{v}"
     );
+}
+
+#[test]
+fn a_narrower_room_keeps_the_helpers_its_wide_sequences_call() {
+    // the 5-bit room stages and the 16 and 8-bit ones after it fail, so the model kept is
+    // the 5-bit one, whose sequences past two words call helpers it must define; TLC: 2
+    // states generated, 1 distinct
+    for backend in ["jit", "rustc"] {
+        let out = run(&[
+            "check",
+            &format!("{DIR}/WideFallback.tla"),
+            &format!("{DIR}/WideFallback.cfg"),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--tlc-ints",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{backend}: {v}");
+        assert_eq!(v["stats"]["generated"], 2, "{backend}: {v}");
+        assert_eq!(v["stats"]["distinct"], 1, "{backend}: {v}");
+        let notes = v["notes"].as_array().expect("notes");
+        assert!(
+            notes.iter().any(|n| {
+                n.as_str().is_some_and(|n| {
+                    n.starts_with("--tlc-ints: an integer with an open side gets 5 bits")
+                })
+            }),
+            "{backend}: {v}"
+        );
+    }
 }
 
 /// `warpspec tlc` on case `c`, with `-tool` when `tool`

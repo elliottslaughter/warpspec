@@ -582,8 +582,8 @@ WS_KERNEL ws_vinsert(const ws_u64* cur, ws_u64 n, ws_u64* v, ws_u64 nb, ws_u64* 
 //   template <typename F> ws_u32 traced_successors(const State& s, F& f);
 //
 // which calls f.emit(k, t) for each successor t slot k builds that the CONSTRAINT keeps, in
-// the order `successors` emits them, f.overflow(k) for each build of slot k that left the
-// encoding, and f.pruned(k, code, from) for each build of a pruned successor that fails a
+// the order `successors` emits them, f.overflow(k, site) for each build of slot k that left
+// the encoding with the overflow site its failed check left, and f.pruned(k, code, from) for each build of a pruned successor that fails a
 // check with `code`, the slot's cursor at `from`. A run of states expands in two launches:
 // ws_tr_count counts each state's successors, the host turns the counts into offsets, and
 // ws_tr_emit writes them there, so they come back grouped by parent in the run's order and
@@ -606,8 +606,10 @@ WS_FN bool ws_tr_pruned_inv(ws_u32 code) { return !ws_tr_truncated(code) && (cod
 struct WsTrCount {
     ws_u32 kids;
     ws_u32 over;
-    // the first pruned sequence cut short, which names the overflow only where no build
-    // overflows, as the CPU runner names it
+    // the overflow site the build at `over` left
+    ws_u64 site;
+    // the first pruned sequence cut short; of it and `over`, only the build the walk meets
+    // first is set, as the CPU runner names it
     ws_u32 trunc;
     ws_u32 pruned_n;
 
@@ -617,15 +619,16 @@ struct WsTrCount {
         }
     }
 
-    WS_FN void overflow(ws_u32 k) {
-        if (over == WS_TR_NO_SLOT) {
+    WS_FN void overflow(ws_u32 k, ws_u64 at) {
+        if (over == WS_TR_NO_SLOT && trunc == WS_TR_NO_SLOT) {
             over = k;
+            site = at;
         }
     }
 
     template <unsigned long long N> WS_FN void pruned(ws_u32 k, ws_u32 code, const ws_array<ws_u64, N>& from) {
         if (ws_tr_truncated(code)) {
-            if (trunc == WS_TR_NO_SLOT) {
+            if (over == WS_TR_NO_SLOT && trunc == WS_TR_NO_SLOT) {
                 trunc = k;
             }
         } else if (ws_tr_pruned_inv(code) && pruned_n != WS_TR_SATURATED) {
@@ -655,7 +658,7 @@ struct WsTrEmit {
         at += 1;
     }
 
-    WS_FN void overflow(ws_u32 k) {}
+    WS_FN void overflow(ws_u32 k, ws_u64 site) {}
 
     // the cursor's N words per record: FAM for a model with families, else 1
     template <unsigned long long N> WS_FN void pruned(ws_u32 k, ws_u32 c, const ws_array<ws_u64, N>& from) {
@@ -681,20 +684,26 @@ WS_KERNEL ws_tr_eval(const ws_u64* cur, ws_u64 n, ws_u64* fp, ws_u32* code) {
 }
 
 /// Per state of `cur`: its kept successors, what `successors` returns, the slot of its first
-/// build that overflows (WS_TR_NO_SLOT for none) and its failed pruned successors
+/// build that overflows (WS_TR_NO_SLOT for none) and its overflow site, as the CPU runner's
+/// `overflow_action` names them, a sequence a pruned successor cuts short included, and its
+/// failed pruned successors
 WS_KERNEL ws_tr_count(const ws_u64* cur, ws_u64 n, ws_u32* kids, ws_u32* generated, ws_u32* over,
-                      ws_u32* npruned) {
+                      ws_u64* over_site, ws_u32* npruned) {
     ws_u64 tid = ws_tid();
     if (tid < n) {
         State s = ws_load(cur + tid * WS_W);
         WsTrCount c;
         c.kids = 0;
         c.over = WS_TR_NO_SLOT;
+        c.site = 0xffffffffffffffffull;
         c.trunc = WS_TR_NO_SLOT;
         c.pruned_n = 0;
         generated[tid] = traced_successors(s, c);
         kids[tid] = c.kids;
         over[tid] = c.over != WS_TR_NO_SLOT ? c.over : c.trunc;
+        // host/src/generated.rs's TRUNCATED_SITE for a cut, and its NO_SITE for no overflow
+        over_site[tid] = c.over != WS_TR_NO_SLOT ? c.site
+            : (c.trunc != WS_TR_NO_SLOT ? 0xfffffffffffffffeull : 0xffffffffffffffffull);
         npruned[tid] = c.pruned_n;
     }
 }

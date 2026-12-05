@@ -530,7 +530,8 @@ impl Gen<'_> {
                     "u64",
                     format!("{tab}.iter().position(|&x| x == {h}).map_or(u64::MAX, |i| i as u64)"),
                 );
-                self.check(cx, format!("{at} != u64::MAX"), Kind::Overflow);
+                let k = overflow(Why::Value, "enum", "a value of its universe");
+                self.check(cx, format!("{at} != u64::MAX"), k);
                 V::E(
                     u.clone(),
                     self.t(cx, "u64", format!("{at} & {:#x}", mask(64))),
@@ -550,7 +551,8 @@ impl Gen<'_> {
                             "{{ let mut w = 0u64; let mut all = true; for &x in {ms}.0 {{ match {tab}.iter().position(|&y| y == x) {{ Some(i) if i / 64 == {c} => w |= 1u64 << (i % 64), Some(_) => {{}} None => all = false }} }} (w, all) }}"
                         ),
                     );
-                    self.check(cx, format!("{w}.1"), Kind::Overflow);
+                    let k = overflow(Why::Value, "set", "members of its universe");
+                    self.check(cx, format!("{w}.1"), k);
                     ws.push((self.t(cx, "u64", format!("{w}.0")), mask(n as u32)));
                 }
                 V::Set(u.clone(), ws)
@@ -576,7 +578,8 @@ impl Gen<'_> {
             Ty::Seq { elem, cap, .. } => {
                 let cap = cap.unwrap_or(0);
                 let n = self.h_call(cx, "i64", "len", h);
-                self.check(cx, format!("{n} <= {cap}"), Kind::Overflow);
+                let k = overflow(Why::SeqLen, "sequence", format!("at most {cap} elements"));
+                self.check(cx, format!("{n} <= {cap}"), k);
                 let es = self.t(cx, "(&[u32], bool)", format!("gm::elems(arena(), {h})"));
                 let fls = self.h_const(&CV::Bool(false))?;
                 let mut xs = Vec::new();
@@ -627,7 +630,7 @@ impl Gen<'_> {
         }
         Ok(V::Seq(
             Rc::new(t.clone()),
-            self.t(cx, w.ty(), parts.join(" | ")),
+            self.t(cx, &w.ty(), parts.join(" | ")),
         ))
     }
 
@@ -871,21 +874,29 @@ impl Gen<'_> {
         {
             return Err("an action inside a quantifier over a set of interned values".into());
         }
-        let mut oks: BTreeMap<u8, Vec<String>> = BTreeMap::new();
+        // one flag for each kind the body raises, so an overflow keeps its own site; the
+        // error's is flag 0, which `loop_int` and `loop_bool` clear
+        let mut oks: Vec<(Kind, Vec<String>)> = vec![(Kind::Error, Vec::new())];
         for (c, k) in &sub.checks {
-            let key = match k {
-                Kind::Error => 0,
-                Kind::Overflow => 1,
-                Kind::Constrained => 2,
-                Kind::Truncated => 3,
-                Kind::Assert => 4,
-            };
-            oks.entry(key).or_default().push(format!("({c})"));
+            match oks.iter_mut().find(|(kind, _)| kind == k) {
+                Some((_, cs)) => cs.push(format!("({c})")),
+                None => oks.push((*k, vec![format!("({c})")])),
+            }
         }
+        // a member failing several checks raises them in this order, as the loop's caller
+        // raises them
+        let rank = |k: &Kind| match k {
+            Kind::Error => 0,
+            Kind::Overflow(_) => 1,
+            Kind::Constrained => 2,
+            Kind::Truncated => 3,
+            Kind::Assert => 4,
+        };
+        oks.sort_by_key(|(k, _)| rank(k));
         let mut stmts = sub.stmts.join(" ");
         // the member's checks: the first member that fails one stops the loop
-        for k in 0..5u8 {
-            if let Some(cs) = oks.get(&k) {
+        for (k, (_, cs)) in oks.iter().enumerate() {
+            if !cs.is_empty() {
                 stmts.push_str(&format!(
                     " if !({}) {{ ok{k} = false; break; }}",
                     cs.join(" && ")
@@ -958,11 +969,18 @@ impl Gen<'_> {
             ),
             _ => ("u32", out.to_string()),
         };
+        let flags = (0..oks.len()).map(|k| format!("ok{k}")).collect::<Vec<_>>();
         let t = self.t(
             cx,
-            &format!("({ty}, bool, bool, bool, bool, bool, bool)"),
+            &format!("({ty}, bool, {})", vec!["bool"; oks.len()].join(", ")),
             format!(
-                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; let mut ok0 = true; let mut ok1 = true; let mut ok2 = true; let mut ok3 = true; let mut ok4 = true; for ({it}, &{elem}) in ms.iter().enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, ok0, ok1, ok2, ok3, ok4) }}"
+                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; {} for ({it}, &{elem}) in ms.iter().enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, {}) }}",
+                flags
+                    .iter()
+                    .map(|f| format!("let mut {f} = true;"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                flags.join(", ")
             ),
         );
         self.check(cx, format!("{t}.1"), Kind::Error);
@@ -971,15 +989,9 @@ impl Gen<'_> {
         let step_raises = matches!(r, V::H(_)) && !matches!(fold, Fold::Map | Fold::Fun);
         // only the kinds the body raises, so a slot that cannot prune is not taken for one
         // that can
-        for (k, kind) in [
-            (0u8, Kind::Error),
-            (1, Kind::Overflow),
-            (2, Kind::Constrained),
-            (3, Kind::Truncated),
-            (4, Kind::Assert),
-        ] {
-            if oks.contains_key(&k) || (k == 0 && step_raises) {
-                self.check(cx, format!("{t}.{}", k + 2), kind);
+        for (k, (kind, cs)) in oks.iter().enumerate() {
+            if !cs.is_empty() || (k == 0 && step_raises) {
+                self.check(cx, format!("{t}.{}", k + 2), *kind);
             }
         }
         Ok(match ty {

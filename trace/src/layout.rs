@@ -132,8 +132,9 @@ pub struct KeyPart {
 pub enum Lay {
     /// A value stored whole in one leaf
     Leaf { at: Pos, ty: Ty },
-    /// A sequence wider than a word: all of word `lo.word`, then the bits `hi` places
-    Wide { lo: Pos, hi: Pos, ty: Ty },
+    /// A sequence wider than a word, its bits from the lowest in `parts`: each part but the
+    /// last fills its word, and the last holds the rest
+    Wide { parts: Vec<Pos>, ty: Ty },
     /// A bitset over universe `univ` split into chunks, chunk `c` holding members from `64 * c`
     Set { univ: usize, chunks: Vec<Pos> },
     /// A set over a large universe: a member count, then one slot per possible member, the
@@ -196,6 +197,19 @@ impl TryFrom<Unchecked> for Layout {
     fn try_from(u: Unchecked) -> Result<Self, String> {
         Layout::new(u.words, u.vars, u.slots, u.univs)
     }
+}
+
+/// Bits `off..off + width` of the words `ws`, low word first, for `width` at most 64; 0
+/// past them
+fn words_bits(ws: &[u64], off: u32, width: u32) -> u128 {
+    let i = (off / 64) as usize;
+    let Some(&lo) = ws.get(i) else { return 0 };
+    let hi = ws.get(i + 1).copied().unwrap_or(0);
+    bits(
+        u128::from(lo) | (u128::from(hi) << 64),
+        off % 64,
+        width.min(64),
+    )
 }
 
 /// Bits `off..off + width` of `x`, 0 for an empty field
@@ -277,10 +291,39 @@ impl Layout {
                 self.check_pos(at)?;
                 self.check_ty(ty)
             }
-            Lay::Wide { lo, hi, ty } => {
-                self.check_pos(lo)?;
-                self.check_pos(hi)?;
-                self.check_ty(ty)
+            Lay::Wide { parts, ty } => {
+                if parts.len() < 2 {
+                    return Err("a wide value of fewer than two parts".into());
+                }
+                parts.iter().try_for_each(|p| self.check_pos(p))?;
+                if parts.len() == 2 {
+                    return self.check_ty(ty);
+                }
+                // past two words the decoder reads a sequence's fields word by word, each
+                // inside the parts' bits
+                let held: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
+                match ty {
+                    Ty::Seq {
+                        elem,
+                        cap,
+                        len_bits,
+                        elem_bits,
+                    } if *elem_bits <= 64 && *len_bits <= 64 => {
+                        let bits = cap
+                            .checked_mul(u64::from(*elem_bits))
+                            .and_then(|b| b.checked_add(u64::from(*len_bits)));
+                        if bits.is_none_or(|b| b > held) || *cap > MAX_SEQ_LEN {
+                            return Err(format!(
+                                "a sequence of up to {cap} {elem_bits}-bit elements in {held} bits"
+                            ));
+                        }
+                        self.check_ty(elem)
+                    }
+                    _ => Err(format!(
+                        "a value of {} words that is no sequence of elements of a word",
+                        parts.len()
+                    )),
+                }
             }
             Lay::Set { univ, chunks } => {
                 self.check_univ(*univ)?;
@@ -446,6 +489,31 @@ impl Layout {
         bits(u128::from(s[p.word]), p.off, p.width)
     }
 
+    /// The sequence of type `ty` whose fields `get(off, width)` reads
+    fn seq(&self, ty: &Ty, get: impl Fn(u32, u32) -> u128, h: &dyn Fn(u32) -> Val) -> Val {
+        let Ty::Seq {
+            elem,
+            cap,
+            len_bits,
+            elem_bits,
+        } = ty
+        else {
+            unreachable!("only a sequence is decoded as one")
+        };
+        let n = get(0, *len_bits).min(u128::from(*cap)) as u32;
+        Val::Seq(
+            (0..n)
+                .map(|i| {
+                    let at = elem_bits
+                        .checked_mul(i)
+                        .and_then(|o| o.checked_add(*len_bits))
+                        .unwrap_or(u32::MAX);
+                    self.ty(elem, get(at, *elem_bits), h)
+                })
+                .collect(),
+        )
+    }
+
     fn ty(&self, ty: &Ty, raw: u128, h: &dyn Fn(u32) -> Val) -> Val {
         match ty {
             Ty::Handle => h(raw as u32),
@@ -459,25 +527,7 @@ impl Layout {
                     .map(|i| self.member(*univ, u128::from(i)))
                     .collect(),
             ),
-            Ty::Seq {
-                elem,
-                cap,
-                len_bits,
-                elem_bits,
-            } => {
-                let n = bits(raw, 0, *len_bits).min(u128::from(*cap)) as u32;
-                Val::Seq(
-                    (0..n)
-                        .map(|i| {
-                            let at = elem_bits
-                                .checked_mul(i)
-                                .and_then(|o| o.checked_add(*len_bits))
-                                .unwrap_or(u32::MAX);
-                            self.ty(elem, bits(raw, at, *elem_bits), h)
-                        })
-                        .collect(),
-                )
-            }
+            Ty::Seq { .. } => self.seq(ty, |off, width| bits(raw, off, width), h),
             Ty::Var {
                 tag_bits,
                 fields,
@@ -574,9 +624,15 @@ impl Layout {
     fn lay(&self, s: &[u64], lay: &Lay, h: &dyn Fn(u32) -> Val) -> Val {
         match lay {
             Lay::Leaf { at, ty } => self.ty(ty, Self::leaf(s, at), h),
-            Lay::Wide { lo, hi, ty } => {
-                self.ty(ty, u128::from(s[lo.word]) | (Self::leaf(s, hi) << 64), h)
+            Lay::Wide { parts, ty } if parts.len() > 2 => {
+                let ws: Vec<u64> = parts.iter().map(|p| Self::leaf(s, p) as u64).collect();
+                self.seq(ty, |off, width| words_bits(&ws, off, width), h)
             }
+            Lay::Wide { parts, ty } => self.ty(
+                ty,
+                Self::leaf(s, &parts[0]) | (Self::leaf(s, &parts[1]) << 64),
+                h,
+            ),
             Lay::Set { univ, chunks } => {
                 let mut out = Vec::new();
                 for (c, p) in chunks.iter().enumerate() {
@@ -825,8 +881,7 @@ mod tests {
         let vars = vec![Var {
             name: "s".into(),
             lay: Lay::Wide {
-                lo: pos(0, 0, 64),
-                hi: pos(1, 0, 8),
+                parts: vec![pos(0, 0, 64), pos(1, 0, 8)],
                 ty: Ty::Seq {
                     elem: Box::new(Ty::Int { lo: 0 }),
                     cap: 8,
@@ -844,6 +899,45 @@ mod tests {
         raw = (raw & !(0xffu128 << 60)) | (99u128 << 60);
         let st = [raw as u64, (raw >> 64) as u64];
         assert_eq!(l.fmt_state(&st), "s = <<10, 11, 12, 13, 14, 15, 16, 99>>");
+    }
+
+    #[test]
+    fn sequences_past_two_words_read_each_word() {
+        let seq = |cap| Ty::Seq {
+            elem: Box::new(Ty::Int { lo: 0 }),
+            cap,
+            len_bits: 5,
+            elem_bits: 10,
+        };
+        let wide = |cap| {
+            let vars = vec![Var {
+                name: "s".into(),
+                lay: Lay::Wide {
+                    parts: vec![pos(0, 0, 64), pos(1, 0, 64), pos(2, 0, 64), pos(3, 0, 13)],
+                    ty: seq(cap),
+                },
+            }];
+            Layout::new(4, vars, vec![], vec![])
+        };
+        // 20 elements of 10 bits after a 5-bit length: element k sits at bit 5 + 10 * k,
+        // so elements 5, 11 and 18 straddle a word boundary
+        let mut st = [0u64; 4];
+        let mut put = |at: u32, x: u64| {
+            let (i, off) = ((at / 64) as usize, at % 64);
+            st[i] |= x << off;
+            if off > 54 {
+                st[i + 1] |= x >> (64 - off);
+            }
+        };
+        put(0, 20);
+        for k in 0..20 {
+            put(5 + 10 * k, 1000 - u64::from(k));
+        }
+        let l = wide(20).unwrap();
+        let want: Vec<String> = (0..20).map(|k| (1000 - k).to_string()).collect();
+        assert_eq!(l.fmt_state(&st), format!("s = <<{}>>", want.join(", ")));
+        // 21 such elements need 215 bits, past the 205 the parts hold
+        assert!(wide(21).is_err());
     }
 
     #[test]

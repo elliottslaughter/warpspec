@@ -1,10 +1,10 @@
-//! Cranelift's `traced_successors`, `overflow_slot` and `overflow_fault` against the generated
-//! Rust model's `trace::successors` and `trace::overflows` on every reachable state: the same
-//! slots and successors, in the same order, and the same first overflowing slot and its fault
+//! Cranelift's `traced_successors` and `first_failure` against the generated Rust model's
+//! `trace::successors` and `trace::overflows` on every reachable state: the same slots and
+//! successors, in the same order, and the same first failing build, its fault and its site
 
 use std::collections::{HashSet, VecDeque};
 
-use warpspec_cranelift::TracedModel;
+use warpspec_cranelift::{FirstFailure, TracedModel};
 
 #[rustfmt::skip]
 #[path = "../../model/gen/ewd998_n3.rs"]
@@ -28,7 +28,7 @@ fn compare(
     name: &str,
     init: &[Vec<u64>],
     limit: usize,
-    rust: impl Fn(&[u64]) -> (Edges, Option<(u32, u32)>),
+    rust: impl Fn(&[u64]) -> (Edges, Option<(u32, u32, u64)>),
 ) -> usize {
     let src = std::fs::read_to_string(format!(
         "{}/../model/gen/{name}.rs",
@@ -45,14 +45,14 @@ fn compare(
         let mut got = Edges::new();
         traced.traced_successors(&s, &mut |k, t| got.push((k, t.to_vec())));
         assert_eq!(got, want, "{name}: state {s:x?}");
+        // these models check no pruned state, so only a build that overflows fails
+        let first = traced.first_failure(&s, None).map(|f| match f {
+            FirstFailure::Overflow { slot, fault, site } => (slot, fault, site),
+            FirstFailure::Pruned { .. } => panic!("{name}: asked for no pruned code"),
+        });
         assert_eq!(
-            traced.overflow_slot(&s),
-            overflow.map(|(k, _)| k),
-            "{name}: state {s:x?}"
-        );
-        assert_eq!(
-            traced.overflow_fault(&s),
-            overflow.map(|(_, f)| f),
+            first,
+            overflow.map(|(k, f, site)| (k, Some(f), site)),
             "{name}: state {s:x?}"
         );
         compared += 1;
@@ -67,13 +67,13 @@ fn compare(
 
 macro_rules! rust_edges {
     ($m:ident) => {
-        |s: &[u64]| -> (Edges, Option<(u32, u32)>) {
+        |s: &[u64]| -> (Edges, Option<(u32, u32, u64)>) {
             let st: $m::State = s.try_into().expect("a state");
             let mut out = Edges::new();
             $m::trace::successors(&st, |k, t| out.push((k, t.to_vec())));
             let mut first = None;
-            $m::trace::overflows(&st, |k, f| {
-                first.get_or_insert((k, f));
+            $m::trace::overflows(&st, false, |k, f, site| {
+                first.get_or_insert((k, f, site));
             });
             (out, first)
         }
@@ -114,11 +114,16 @@ fn overflow_slot_matches_rustc() {
     let m = warpspec_lir::lower(include_str!("../../model/gen/trace_overflow.rs")).expect("lower");
     let traced = TracedModel::compile(&m).expect("compile");
     let names = trace_overflow::SLOT_NAMES;
-    let at = |x: u64| traced.overflow_slot(&[x]).map(|k| names[k as usize]);
+    let at = |x: u64| {
+        traced
+            .first_failure(&[x], None)
+            .map(|f| names[f.slot() as usize])
+    };
     assert_eq!((at(0), at(1), at(2)), (None, None, Some("Div")));
-    // a division by zero is an error TLC raises, not a value outside the encoding
-    assert_eq!(
-        traced.overflow_fault(&[2]),
-        Some(trace_overflow::FAULT_EVAL)
-    );
+    // a division by zero is an error TLC raises, not a value outside the encoding, and
+    // `build` leaves it as site 0
+    let Some(FirstFailure::Overflow { fault, site, .. }) = traced.first_failure(&[2], None) else {
+        panic!("Div fails from x = 2");
+    };
+    assert_eq!((fault, site), (Some(trace_overflow::FAULT_EVAL), 0));
 }

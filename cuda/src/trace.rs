@@ -4,7 +4,8 @@
 //! rerun. metal/src/trace.rs is the same over msl/trace.metal
 //!
 //! A run of states expands in two launches (`warpspec_trace::twopass`): ws_tr_count counts
-//! each state's successors, failed pruned successors and first overflowing slot, the host
+//! each state's successors, failed pruned successors and first overflowing slot with its
+//! overflow site, the host
 //! turns the counts into offsets, and ws_tr_emit writes each state's successors at its offset
 //! with their fingerprints, invariant codes and slots, and its failed pruned successors with
 //! their codes, slots and cursors. The successors come back grouped by parent in the run's
@@ -203,8 +204,9 @@ impl Expand for Tracer {
         let cur = self.upload(states)?;
         let (kids, generated, over, npruned) =
             (self.u32s(n)?, self.u32s(n)?, self.u32s(n)?, self.u32s(n)?);
-        // SAFETY: ws_tr_count(cur, n, kids, generated, over, npruned), all 8 bytes; `cur`
-        // holds `n` states and the rest a u32 for each
+        let site = self.dev.alloc(n)?;
+        // SAFETY: ws_tr_count(cur, n, kids, generated, over, over_site, npruned), all 8 bytes;
+        // `cur` holds `n` states, `site` a u64 for each and the rest a u32 for each
         unsafe {
             self.run(
                 &self.count,
@@ -215,6 +217,7 @@ impl Expand for Tracer {
                     Arg::Buf(&kids),
                     Arg::Buf(&generated),
                     Arg::Buf(&over),
+                    Arg::Buf(&site),
                     Arg::Buf(&npruned),
                 ],
             )
@@ -224,6 +227,7 @@ impl Expand for Tracer {
             read_u32s(&kids, n)?,
             read_u32s(&generated, n)?,
             read_u32s(&over, n)?,
+            site.download_prefix(n)?,
             read_u32s(&npruned, n)?,
         )
         .map_err(|e| SearchError::Stopped(e.to_string()))?;

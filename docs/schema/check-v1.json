@@ -8,7 +8,7 @@
     "tool", "schema_version", "version", "result", "exit_code", "mode", "spec", "cfg",
     "backend", "cpu_backend", "threads", "device", "stats", "simulation", "violation",
     "trace", "lasso_trace", "error", "notes", "prints", "gpu_ineligible", "model", "cache",
-    "timings", "checkpoint", "runner_log", "runner"
+    "timings", "checkpoint", "runner_log", "runner", "auto_widen"
   ],
   "properties": {
     "tool": { "const": "warpspec" },
@@ -207,6 +207,34 @@
         "nodes": { "$ref": "#/$defs/count" },
         "edges": { "$ref": "#/$defs/count" }
       }
+    },
+    "auto_widen": {
+      "description": "What adaptive re-layout did: null when the check never widened its layout and had no reason to report for not widening",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["steps", "room", "refused"],
+          "properties": {
+            "steps": {
+              "type": "array",
+              "description": "Each rerun with a wider layout, in order",
+              "items": {
+                "type": "object",
+                "required": ["cause", "action", "from", "to"],
+                "properties": {
+                  "cause": { "$ref": "#/$defs/widen_cause" },
+                  "action": { "type": ["string", "null"], "description": "The action whose successor overflowed, when the trace names it" },
+                  "from": { "$ref": "#/$defs/room" },
+                  "to": { "$ref": "#/$defs/room" }
+                }
+              }
+            },
+            "room": { "$ref": "#/$defs/room", "description": "The layout flags the last run had" },
+            "refused": { "type": ["string", "null"], "description": "Why the last overflow was not widened, when the check still stopped on one" }
+          }
+        }
+      ]
     }
   },
   "$defs": {
@@ -367,8 +395,32 @@
           "enum": ["init", "next", "invariant", "spec", "cfg"],
           "description": "int_overflow and int_error: where it was raised (init, next, invariant); number_too_big: the file the numeral is in (spec, cfg)"
         },
+        "cause": {
+          "description": "An encoding_overflow's cause, as auto_widen names it, or null when it named none",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/widen_cause" }]
+        },
         "message": { "type": "string" },
         "hint": { "type": ["string", "null"] }
+      }
+    },
+    "widen_cause": {
+      "description": "Why a successor left the state encoding: int, seq_len, limit, cut and value name the overflow site the generator lists, with the variable or operator (`at`) and what the encoding holds there (`detail`); evaluation_error is an error TLC raises too; fork is an action that forked one successor into more copies than a check counts; unknown is an overflow the run did not name; same_level is an overflow beside the invariant its level failed",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["int", "seq_len", "limit", "cut", "value", "evaluation_error", "fork", "unknown", "same_level"] },
+        "at": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "room": {
+      "description": "The layout flags a run had",
+      "type": "object",
+      "required": ["int_bits", "seq_words", "seq_cap_room"],
+      "properties": {
+        "int_bits": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "seq_words": { "type": ["integer", "null"], "minimum": 1, "maximum": 16, "description": "null: the generator's own choice of one or two words" },
+        "seq_cap_room": { "type": "boolean", "description": "Whether a sequence a CONSTRAINT caps held one element past its cap (--seq-cap-room)" }
       }
     },
     "stop": {

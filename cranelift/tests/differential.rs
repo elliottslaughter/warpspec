@@ -23,6 +23,9 @@ mod lm_c8;
 #[path = "../../model/gen/pc_a4.rs"]
 mod pc_a4;
 #[rustfmt::skip]
+#[path = "../../model/gen/trace_wideseq.rs"]
+mod trace_wideseq;
+#[rustfmt::skip]
 #[path = "../../model/gen/voting.rs"]
 mod voting;
 
@@ -170,6 +173,12 @@ fn kvs_small_agrees_with_rustc() {
 #[test]
 fn kvs_medium_agrees_with_rustc() {
     compare("kvs_medium", rustc_build!(kvs_medium));
+}
+
+/// A sequence held in four words, `[u64; 4]`, through the helpers the model defines
+#[test]
+fn trace_wideseq_agrees_with_rustc() {
+    compare("trace_wideseq", rustc_build!(trace_wideseq));
 }
 
 #[test]

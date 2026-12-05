@@ -82,6 +82,8 @@ struct Collect<St> {
     gen_all: u64,
     gen_in: u64,
     overflow: bool,
+    /// How many kept successors Next emitted before the first that overflowed
+    overflow_at: Option<usize>,
     /// The codes of the checks pruned successors fail, each with the number of kept
     /// successors Next emitted before it, so they keep Next's order
     pruned: Vec<(usize, u32)>,
@@ -89,12 +91,12 @@ struct Collect<St> {
 
 impl<St> Collect<St> {
     fn new() -> Self {
-        Self { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false, pruned: Vec::new() }
+        Self { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false, overflow_at: None, pruned: Vec::new() }
     }
 
     fn clear(&mut self) {
         self.out.clear();
-        (self.gen_all, self.gen_in, self.overflow) = (0, 0, false);
+        (self.gen_all, self.gen_in, self.overflow, self.overflow_at) = (0, 0, false, None);
         self.pruned.clear();
     }
 }
@@ -111,6 +113,7 @@ impl<St: Copy> GenSink<St> for Collect<St> {
 
     fn overflow(&mut self) {
         self.overflow = true;
+        self.overflow_at.get_or_insert(self.out.len());
     }
 
     fn pruned(&mut self, code: u32) {
@@ -120,11 +123,14 @@ impl<St: Copy> GenSink<St> for Collect<St> {
 
 /// Why the search stopped early
 enum Failure<St> {
-    /// The last state of the path fails the invariant with this `invariants_hold` code
-    Invariant(u32, Vec<St>),
+    /// The last state of the path fails the invariant with this `invariants_hold` code; with
+    /// `beside`, a successor Next emitted before it overflowed, which may fail an invariant
+    /// first in a wider layout, as a level's overflow beside its failed invariant may
+    Invariant { code: u32, states: Vec<St>, beside: bool },
     /// A successor CONSTRAINT or ACTION_CONSTRAINT prunes from the last state of the path
-    /// fails the invariant with this code, which TLC checks on it all the same
-    PrunedInvariant(u32, Vec<St>),
+    /// fails the invariant with this code, which TLC checks on it all the same; `beside` as
+    /// for `Invariant`
+    PrunedInvariant { code: u32, states: Vec<St>, beside: bool },
     /// The initial state at this index of `SpecMeta::init_pruned` fails the invariant with this code
     PrunedInit(u32, usize),
     /// The last state of the path has no successor
@@ -207,7 +213,11 @@ impl<P: Spec> Search<P> {
         for &(at, code) in &pruned {
             match PrunedFail::parse::<P>(code) {
                 PrunedFail::Invariant(c) if failed_pruned.is_none() => failed_pruned = Some((at, c)),
-                PrunedFail::Truncated => self.sink.overflow = true,
+                PrunedFail::Truncated => {
+                    self.sink.overflow = true;
+                    let first = self.sink.overflow_at.get_or_insert(at);
+                    *first = (*first).min(at);
+                }
                 _ => {}
             }
         }
@@ -226,11 +236,16 @@ impl<P: Spec> Search<P> {
         let out = std::mem::take(&mut self.sink.out);
         for (j, t) in out.iter().enumerate() {
             // a pruned successor Next emitted before this one fails first
+            // an overflow at the same place may come before the pruned successor, so it is
+            // taken to: that only costs a wider rerun
+            let overflow_at = self.sink.overflow_at;
+            let before = move |at: usize| overflow_at.is_some_and(|o| o <= at);
             if let Some((at, code)) = failed_pruned
                 && at <= j
             {
+                let beside = before(at);
                 self.sink.out = out;
-                return Err(Failure::PrunedInvariant(code, self.path(None)));
+                return Err(Failure::PrunedInvariant { code, states: self.path(None), beside });
             }
 
             let tf = P::fingerprint(t);
@@ -238,7 +253,8 @@ impl<P: Spec> Search<P> {
             if new {
                 let code = P::invariants_hold(t);
                 if code != 0 {
-                    return Err(Failure::Invariant(code, self.path(Some(*t))));
+                    let beside = before(j);
+                    return Err(Failure::Invariant { code, states: self.path(Some(*t)), beside });
                 }
             }
 
@@ -249,8 +265,9 @@ impl<P: Spec> Search<P> {
         }
 
         self.sink.out = out;
-        if let Some((_, code)) = failed_pruned {
-            return Err(Failure::PrunedInvariant(code, self.path(None)));
+        if let Some((at, code)) = failed_pruned {
+            let beside = self.sink.overflow_at.is_some_and(|o| o <= at);
+            return Err(Failure::PrunedInvariant { code, states: self.path(None), beside });
         }
 
         if self.sink.overflow {
@@ -327,7 +344,7 @@ impl<P: Spec> Search<P> {
             if self.discover(fp, 0).1 {
                 let code = P::invariants_hold(s);
                 if code != 0 {
-                    return Err(Failure::Invariant(code, vec![*s]));
+                    return Err(Failure::Invariant { code, states: vec![*s], beside: false });
                 }
 
                 roots.push((*s, fp));
@@ -402,16 +419,23 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
         PrunedInit(usize),
     }
 
+    let mut beside = false;
     let invariant = |code: u32| InvFailure::parse::<P>(code).map(|failure| (Cause::Invariant { code, failure }, Target::Invariant(code)));
     let (cause, target, states, end) = match f {
         Failure::Encoding(states) => (Cause::Overflow, Target::Overflow, states, End::Kept),
         Failure::Deadlock(states) => (Cause::Deadlock, Target::Deadlock, states, End::Kept),
-        Failure::Invariant(code, states) => match invariant(code) {
-            Ok((c, t)) => (c, t, states, End::Kept),
+        Failure::Invariant { code, states, beside: b } => match invariant(code) {
+            Ok((c, t)) => {
+                beside = b;
+                (c, t, states, End::Kept)
+            }
             Err(e) => return e,
         },
-        Failure::PrunedInvariant(code, states) => match invariant(code) {
-            Ok((c, t)) => (c, t, states, End::PrunedSuccessor(code)),
+        Failure::PrunedInvariant { code, states, beside: b } => match invariant(code) {
+            Ok((c, t)) => {
+                beside = b;
+                (c, t, states, End::PrunedSuccessor(code))
+            }
             Err(e) => return e,
         },
         Failure::PrunedInit(code, j) => match invariant(code) {
@@ -426,18 +450,21 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
 
     // how the overflowing successor failed, which a rendered trace names on its own
     let fault = match (cause, &end) {
-        (Cause::Overflow, End::Kept) if !trace => trace::behavior_fault::<P>(&states),
+        (Cause::Overflow, End::Kept) if !trace => trace::behavior_fault::<P>(&states, trace::PrunedChecks::Checked),
         _ => None,
     };
     let initial = matches!(cause, Cause::Invariant { code, failure: InvFailure::EvalError(_) } if crate::generated::fails_initially::<P>(1, code));
-    let mut stop = Stopped { cause, other: 0, trace: None, fault, summary: Some(counted), initial };
+    // an overflow beside the failed invariant is named, as the breadth-first search names one
+    // in its level, so `warpspec check` settles it with a wider layout
+    let other = if beside { crate::ERR_ENCODING } else { 0 };
+    let mut stop = Stopped { cause, other, trace: None, fault, summary: Some(counted), initial };
     if trace {
         let path = match end {
             End::Kept => trace::path_through::<P>(target, states, None),
             End::PrunedSuccessor(code) => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
             End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
         };
-        match path.and_then(|p| trace::render::<P>(&p, inv)) {
+        match path.and_then(|p| trace::render::<P>(&p, inv, trace::PrunedChecks::Checked)) {
             Ok(r) => stop.trace = Some(r),
             Err(e) => eprintln!("no counterexample trace: {e}"),
         }
@@ -557,7 +584,7 @@ mod tests {
         let stop = stopped::<trace_overflow::Params>(10);
         assert_eq!(stop.cause, Cause::Overflow);
         let r = stop.trace.as_ref().expect("a trace");
-        assert_eq!(r.json["violation"], json!({"kind": "evaluation error", "name": "Div"}));
+        assert_eq!(r.json["violation"], json!({"kind": "evaluation error", "name": "Div", "site": 0}));
         assert_eq!(trace_states(&stop), vec![json!({"x": 0}), json!({"x": 1}), json!({"x": 2})]);
         assert!(r.text.starts_with("Error: Evaluating action Div failed computing a successor of state 3.\n"), "{}", r.text);
     }

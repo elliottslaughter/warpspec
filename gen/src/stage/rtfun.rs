@@ -203,7 +203,8 @@ impl<'a> Gen<'a> {
         let V::RtFun(dom, _) = f else { unreachable!() };
         let same = self.eq(cx, dom, &V::C(CV::set(keys.to_vec())))?;
         if !matches!(same, V::C(CV::Bool(true))) {
-            self.check(cx, bv(&same)?, Kind::Overflow);
+            let k = overflow(Why::Value, "function", "its fixed domain");
+            self.check(cx, bv(&same)?, k);
         }
         let mut g = Vec::new();
         for k in keys {
