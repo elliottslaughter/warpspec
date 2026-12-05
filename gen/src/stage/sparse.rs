@@ -1762,7 +1762,7 @@ fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
 /// anything stop it on their first members
 fn set_clash(t: &Ty, x: &V) -> bool {
     let Ty::Set(u) = t else { return false };
-    matches!((set_kind(x), Class::of_all(u.list.iter())), (Some(a), Some(b)) if a != b)
+    matches!((set_kind(x), Class::of_univ(u)), (Some(a), Some(b)) if a != b)
 }
 
 /// Whether `x` is a set some member of which TLC may refuse to compare with a member of a
@@ -1864,7 +1864,7 @@ fn cv_clash(a: &CV, b: &CV) -> bool {
 fn set_kind(x: &V) -> Option<Class> {
     match x {
         V::C(CV::Set(xs)) => Class::of_all(xs.iter()),
-        V::Set(u, _) => Class::of_all(u.list.iter()),
+        V::Set(u, _) => Class::of_univ(u),
         V::Elems(xs) => {
             let k = Class::of_value(xs.first()?)?;
             xs.iter()
@@ -1994,12 +1994,22 @@ impl Class {
         xs.all(|x| Self::of_const(x) == Some(k)).then_some(k)
     }
 
+    /// `of_all` of a universe's members, worked out once per universe (`Univ::class`)
+    fn of_univ(u: &Univ) -> Option<Self> {
+        const ALL: [Class; 5] = [Class::Bool, Class::Int, Class::Str, Class::Set, Class::Fn];
+        u.class
+            .get_or_init(|| {
+                Self::of_all(u.list.iter()).map(|k| ALL.iter().position(|&c| c == k).unwrap() as u8)
+            })
+            .map(|i| ALL[i as usize])
+    }
+
     fn of_value(v: &V) -> Option<Self> {
         match v {
             V::B(_) => Some(Self::Bool),
             V::I(_) => Some(Self::Int),
             V::C(c) => Self::of_const(c),
-            V::E(u, _) => Self::of_all(u.list.iter()),
+            V::E(u, _) => Self::of_univ(u),
             V::Rec(_)
             | V::Fun(_)
             | V::Tup(_)
@@ -2016,7 +2026,7 @@ impl Class {
         match t {
             Ty::Bool => Some(Self::Bool),
             Ty::Int { .. } => Some(Self::Int),
-            Ty::Enum(u) => Self::of_all(u.list.iter()),
+            Ty::Enum(u) => Self::of_univ(u),
             Ty::Rec(_) | Ty::Fun(_) | Ty::Seq { .. } | Ty::Var { .. } | Ty::Map { .. } => {
                 Some(Self::Fn)
             }

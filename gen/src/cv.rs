@@ -970,6 +970,12 @@ pub struct Univ {
     pub room: Option<IntRoom>,
     /// a 128-bit digest of `list`, taken when first asked for
     digest: std::cell::OnceCell<(u64, u64)>,
+    /// The class of TLC value all members share, as `stage::sparse` numbers its classes,
+    /// worked out once: comparing a value with an enum's members asks it for every member a
+    /// sparse set operation lists, and a universe may hold half a million records. Debug
+    /// leaves it out, since types print as keys and must print alike before and after it is
+    /// asked for
+    pub class: std::cell::OnceCell<Option<u8>>,
 }
 
 thread_local! {
@@ -1030,6 +1036,7 @@ impl Univ {
             tag: None,
             room: None,
             digest: Default::default(),
+            class: std::cell::OnceCell::new(),
         }
     }
 
