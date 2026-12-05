@@ -123,6 +123,28 @@ impl Listed {
         }
     }
 
+    /// The `Listed` of the listed set `xs`, the one an earlier round built for it while the
+    /// rounds share their constants (`ConstScope`)
+    pub fn shared(xs: &[CV]) -> Rc<Listed> {
+        let hit = LISTED.with(|l| {
+            l.borrow()
+                .as_ref()
+                .and_then(|v| v.iter().find(|x| x.xs == xs).cloned())
+        });
+        if let Some(l) = hit {
+            return l;
+        }
+        let l = Rc::new(Listed::new(xs.to_vec()));
+        LISTED.with(|v| {
+            if let Some(v) = v.borrow_mut().as_mut()
+                && xs.len() > 64
+            {
+                v.push(l.clone());
+            }
+        });
+        l
+    }
+
     /// The keys every element's graph has and each key's column, when the elements are every
     /// combination of the columns
     fn product(&self) -> R<Option<&(Vec<CV>, Vec<CV>)>> {
@@ -1194,6 +1216,12 @@ pub const PAST_ROOM_ROUNDS: usize = 4;
 pub const CREEP_ROUNDS: usize = 2;
 
 thread_local! {
+    /// The listed sets of many values whose `Listed` the rounds have built, while
+    /// `ConstScope` holds
+    static LISTED: RefCell<Option<Vec<Rc<Listed>>>> = const { RefCell::new(None) };
+}
+
+thread_local! {
     /// The values of constant definitions computed so far in one run of the driver's rounds
     /// (`generate_rounds`), by name, kept only for those whose evaluation drew, printed and
     /// wrote nothing; None outside such a run. Each round stages the same spec and cfg with
@@ -1202,13 +1230,14 @@ thread_local! {
     pub static CONSTS: RefCell<Option<HashMap<String, CV>>> = const { RefCell::new(None) };
 }
 
-/// Holds `CONSTS`, and the wide universes `ty` shares, for the rounds of one generation,
+/// Holds `CONSTS`, `LISTED` and the wide universes `ty` shares, for the rounds of one generation,
 /// dropping them when the rounds end however they do
 pub struct ConstScope;
 
 impl ConstScope {
     pub fn new() -> Self {
         CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
+        LISTED.with(|l| *l.borrow_mut() = Some(Vec::new()));
         crate::ty::wide_scope(true);
         ConstScope
     }
@@ -1217,6 +1246,7 @@ impl ConstScope {
 impl Drop for ConstScope {
     fn drop(&mut self) {
         CONSTS.with(|c| *c.borrow_mut() = None);
+        LISTED.with(|l| *l.borrow_mut() = None);
         crate::ty::wide_scope(false);
     }
 }
