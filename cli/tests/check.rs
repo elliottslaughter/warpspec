@@ -1177,8 +1177,9 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
 
 /// A set member's unbounded integer field, `sv : Nat` in SparseNatFieldOverflow's TypeOK, is
 /// packed in `--int-bits` bits as an unbounded scalar is: TLC counts sv to 40, past the 31 that
-/// 5 bits hold, so the run must stop with an encoding overflow rather than wrap sv to 0, and
-/// 6 bits reach TLC's counts
+/// 5 bits hold, so without widening the run must stop with an encoding overflow rather than
+/// wrap sv to 0, and widened, by `warpspec check` itself or by `--int-bits 6`, it reaches
+/// TLC's counts
 #[test]
 fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
     let (spec, cfg, result, want) = regress_verdict("SparseNatFieldOverflow");
@@ -1199,7 +1200,7 @@ fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
             let v = json(&out);
             (out.status.code(), v)
         };
-        let (code, v) = check(&[]);
+        let (code, v) = check(&["--no-auto-widen"]);
         assert_eq!(code, Some(75), "{backend}: {v}");
         assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
         assert!(v["stats"].is_null(), "{backend}: {v}");
@@ -1207,10 +1208,12 @@ fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
             v["notes"][0], "msgs{_}.sv: no upper bound; encoded up to 31 (overflow is detected)",
             "{backend}"
         );
-        let (code, v) = check(&["--int-bits", "6"]);
-        assert_eq!(code, Some(0), "{backend}: {v}");
-        assert_eq!(v["cpu_backend"], backend, "{v}");
-        assert_eq!(Some(counts(&v)), want, "{backend}: {v}");
+        for extra in [&[][..], &["--int-bits", "6", "--no-auto-widen"]] {
+            let (code, v) = check(extra);
+            assert_eq!(code, Some(0), "{backend} {extra:?}: {v}");
+            assert_eq!(v["cpu_backend"], backend, "{v}");
+            assert_eq!(Some(counts(&v)), want, "{backend} {extra:?}: {v}");
+        }
     }
 }
 
