@@ -1286,7 +1286,8 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
 /// SPECIFICATION over no variables, without Init or that is a constant, a function over a
 /// domain Next has not widened yet applied to a runtime value, a cfg `<-` of a defined
 /// INVARIANT or PROPERTY, an invariant that is no Boolean or fails on an initial state, even one
-/// a CONSTRAINT prunes, and `\o` of sequences whose joined elements need a wider word. The
+/// a CONSTRAINT prunes, `\o` of sequences whose joined elements need a wider word, and a
+/// union of a sparse set with a bitset past 260 members. The
 /// verdict and a pass's counts are TLC's, read from specs/regress/manifest.json, whose TLC
 /// logs are under results/tlc/regress
 #[test]
@@ -1361,6 +1362,7 @@ fn generator_parity_fixtures_match_tlc() {
         "NatSubsetVariant",
         "InvRuntimeNotBoolean",
         "InitPrunedInvError",
+        "SparseBitsetUnion",
     ];
     let manifest: Value = serde_json::from_str(
         &std::fs::read_to_string(repo().join("specs/regress/manifest.json")).expect("manifest"),
