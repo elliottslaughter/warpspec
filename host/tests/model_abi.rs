@@ -14,11 +14,16 @@ fn fixtures() -> PathBuf {
 
 /// `diehard.c` built into a shared library with `$CC` (else `cc`) and `defines`
 fn build(name: &str, defines: &[&str]) -> PathBuf {
+    build_from("diehard.c", name, defines)
+}
+
+/// The fixture `source` built into a shared library named `name`, as [`build`]
+fn build_from(source: &str, name: &str, defines: &[&str]) -> PathBuf {
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("model_abi").join(format!("{name}.{}", std::env::consts::DLL_EXTENSION));
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut cmd = Command::new(&cc);
-    cmd.args(["-std=c99", "-O2", "-shared", "-fPIC", "-I"]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("include")).args(defines).arg(fixtures().join("diehard.c")).arg("-o").arg(&out);
+    cmd.args(["-std=c99", "-O2", "-shared", "-fPIC", "-I"]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("include")).args(defines).arg(fixtures().join(source)).arg("-o").arg(&out);
     let res = cmd.output().unwrap_or_else(|e| panic!("run {cc}: {e}"));
     assert!(res.status.success(), "{cc} failed: {}", String::from_utf8_lossy(&res.stderr));
     out
@@ -186,4 +191,41 @@ fn model_libraries_are_cpu_only_and_checked() {
     let (ok, _, stderr) = host(&["gen-cpu-bfs", "--lib", lib.to_str().unwrap(), "--model", "trace_diehard"]);
     assert!(!ok);
     assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
+/// A model under a VIEW whose tableau reads each successor Next generates
+/// (tests/fixtures/view_live.c, specs/regress/ViewAbi.tla). Its liveness PROPERTY holds, as
+/// TLC finds (2 states generated, 1 distinct, depth 1), where the library lists the atoms the
+/// tableau reads and evaluates them alone (version 11). A version 10 library lists none, so
+/// its temporal checks under the VIEW are refused rather than read off the view's state,
+/// where the PROPERTY would fail; its safety checks and its liveness without a VIEW still run
+#[test]
+fn view_liveness_needs_the_tableau_atoms_of_version_11() {
+    let v11 = build_from("view_live.c", "view_live_v11", &[]);
+    let (ok, v, stderr) = host(&["gen-cpu-bfs", "--lib", v11.to_str().unwrap(), "--threads", "1"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(counts(&v), (1, 2, 1), "{v}");
+
+    // version 11 with tableau atoms under a VIEW needs the callback that evaluates them alone
+    let bare = build_from("view_live.c", "view_live_v11_bare", &["-DNO_TABLEAU_FN"]);
+    let (ok, v, stderr) = host(&["gen-cpu-bfs", "--lib", bare.to_str().unwrap(), "--threads", "1"]);
+    assert!(!ok, "{v}");
+    assert!(stderr.contains("no live_tableau callback"), "{stderr}");
+
+    let v10 = build_from("view_live.c", "view_live_v10", &["-DABI_V10"]);
+    let v10 = v10.to_str().unwrap();
+    let (ok, v, stderr) = host(&["gen-cpu-bfs", "--lib", v10, "--threads", "1"]);
+    assert!(!ok, "{v}");
+    assert!(stderr.contains("ABI version 11"), "{stderr}");
+    let (ok, v, stderr) = host(&["gen-cpu-bfs", "--lib", v10, "--threads", "1", "--skip-liveness"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(counts(&v), (1, 2, 1), "{v}");
+
+    // TLC on ViewAbiPlain.cfg: 2 states generated, 2 distinct, depth 2
+    let plain = build_from("view_live.c", "view_live_v10_plain", &["-DABI_V10", "-DNO_VIEW"]);
+    let (ok, v, stderr) = host(&["gen-cpu-bfs", "--lib", plain.to_str().unwrap(), "--threads", "1"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(counts(&v), (2, 2, 2), "{v}");
 }

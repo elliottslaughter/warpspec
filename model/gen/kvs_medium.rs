@@ -184,410 +184,169 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // Next t=t1 OpenTx(t1)
-        let v0: u64 = (s[0] >> 18) & 0x3;
-        let v1: bool = (v0 >> 0) & 1 != 0;
-        let v2: bool = !v1;
-        m[0] |= (((v2)) as u64) << 0;
-    }
-    {
-        // Next t=t2 OpenTx(t2)
-        let v17: u64 = (s[0] >> 18) & 0x3;
-        let v18: bool = (v17 >> 1) & 1 != 0;
-        let v19: bool = !v18;
-        m[0] |= (((v19)) as u64) << 1;
-    }
-    {
-        // Next t=t1 k=k1 v=v1 Add(t1, k1, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v38: u64 = (s[0] >> 20) & 0x3;
-        let v44: bool = v38 == 0;
-        m[0] |= (((v36) && (v36) && (v44)) as u64) << 2;
-    }
-    {
-        // Next t=t1 k=k1 v=v2 Add(t1, k1, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v53: u64 = (s[0] >> 20) & 0x3;
-        let v59: bool = v53 == 0;
-        m[0] |= (((v36) && (v36) && (v59)) as u64) << 3;
-    }
-    {
-        // Next t=t1 k=k1 v=v3 Add(t1, k1, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v68: u64 = (s[0] >> 20) & 0x3;
-        let v74: bool = v68 == 0;
-        m[0] |= (((v36) && (v36) && (v74)) as u64) << 4;
-    }
-    {
-        // Next t=t1 k=k2 v=v1 Add(t1, k2, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v84: u64 = (s[0] >> 22) & 0x3;
-        let v89: bool = v84 == 0;
-        m[0] |= (((v36) && (v36) && (v89)) as u64) << 5;
-    }
-    {
-        // Next t=t1 k=k2 v=v2 Add(t1, k2, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v99: u64 = (s[0] >> 22) & 0x3;
-        let v104: bool = v99 == 0;
-        m[0] |= (((v36) && (v36) && (v104)) as u64) << 6;
-    }
-    {
-        // Next t=t1 k=k2 v=v3 Add(t1, k2, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v114: u64 = (s[0] >> 22) & 0x3;
-        let v119: bool = v114 == 0;
-        m[0] |= (((v36) && (v36) && (v119)) as u64) << 7;
-    }
-    {
-        // Next t=t1 k=k3 v=v1 Add(t1, k3, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v130: u64 = (s[0] >> 24) & 0x3;
-        let v134: bool = v130 == 0;
-        m[0] |= (((v36) && (v36) && (v134)) as u64) << 8;
-    }
-    {
-        // Next t=t1 k=k3 v=v2 Add(t1, k3, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v145: u64 = (s[0] >> 24) & 0x3;
-        let v149: bool = v145 == 0;
-        m[0] |= (((v36) && (v36) && (v149)) as u64) << 9;
-    }
-    {
-        // Next t=t1 k=k3 v=v3 Add(t1, k3, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v36: bool = (v35 >> 0) & 1 != 0;
-        let v160: u64 = (s[0] >> 24) & 0x3;
-        let v164: bool = v160 == 0;
-        m[0] |= (((v36) && (v36) && (v164)) as u64) << 10;
-    }
-    {
-        // Next t=t2 k=k1 v=v1 Add(t2, k1, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v176: u64 = (s[0] >> 26) & 0x3;
-        let v179: bool = v176 == 0;
-        m[0] |= (((v37) && (v37) && (v179)) as u64) << 11;
-    }
-    {
-        // Next t=t2 k=k1 v=v2 Add(t2, k1, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v191: u64 = (s[0] >> 26) & 0x3;
-        let v194: bool = v191 == 0;
-        m[0] |= (((v37) && (v37) && (v194)) as u64) << 12;
-    }
-    {
-        // Next t=t2 k=k1 v=v3 Add(t2, k1, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v206: u64 = (s[0] >> 26) & 0x3;
-        let v209: bool = v206 == 0;
-        m[0] |= (((v37) && (v37) && (v209)) as u64) << 13;
-    }
-    {
-        // Next t=t2 k=k2 v=v1 Add(t2, k2, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v222: u64 = (s[0] >> 28) & 0x3;
-        let v224: bool = v222 == 0;
-        m[0] |= (((v37) && (v37) && (v224)) as u64) << 14;
-    }
-    {
-        // Next t=t2 k=k2 v=v2 Add(t2, k2, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v237: u64 = (s[0] >> 28) & 0x3;
-        let v239: bool = v237 == 0;
-        m[0] |= (((v37) && (v37) && (v239)) as u64) << 15;
-    }
-    {
-        // Next t=t2 k=k2 v=v3 Add(t2, k2, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v252: u64 = (s[0] >> 28) & 0x3;
-        let v254: bool = v252 == 0;
-        m[0] |= (((v37) && (v37) && (v254)) as u64) << 16;
-    }
-    {
-        // Next t=t2 k=k3 v=v1 Add(t2, k3, v1)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v268: u64 = (s[0] >> 30) & 0x3;
-        let v269: bool = v268 == 0;
-        m[0] |= (((v37) && (v37) && (v269)) as u64) << 17;
-    }
-    {
-        // Next t=t2 k=k3 v=v2 Add(t2, k3, v2)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v283: u64 = (s[0] >> 30) & 0x3;
-        let v284: bool = v283 == 0;
-        m[0] |= (((v37) && (v37) && (v284)) as u64) << 18;
-    }
-    {
-        // Next t=t2 k=k3 v=v3 Add(t2, k3, v3)
-        let v35: u64 = (s[0] >> 18) & 0x3;
-        let v37: bool = (v35 >> 1) & 1 != 0;
-        let v298: u64 = (s[0] >> 30) & 0x3;
-        let v299: bool = v298 == 0;
-        m[0] |= (((v37) && (v37) && (v299)) as u64) << 19;
-    }
-    {
-        // Next t=t1 k=k1 v=v1 Update(t1, k1, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v312: u64 = (s[0] >> 20) & 0x3;
-        let v318: bool = (0x3u64 >> v312) & 1 != 0;
-        let v319: bool = !v318;
-        m[0] |= (((v310) && (v310) && (v319)) as u64) << 20;
-    }
-    {
-        // Next t=t1 k=k1 v=v2 Update(t1, k1, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v328: u64 = (s[0] >> 20) & 0x3;
-        let v334: bool = (0x5u64 >> v328) & 1 != 0;
-        let v335: bool = !v334;
-        m[0] |= (((v310) && (v310) && (v335)) as u64) << 21;
-    }
-    {
-        // Next t=t1 k=k1 v=v3 Update(t1, k1, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v344: u64 = (s[0] >> 20) & 0x3;
-        let v350: bool = (0x9u64 >> v344) & 1 != 0;
-        let v351: bool = !v350;
-        m[0] |= (((v310) && (v310) && (v351)) as u64) << 22;
-    }
-    {
-        // Next t=t1 k=k2 v=v1 Update(t1, k2, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v361: u64 = (s[0] >> 22) & 0x3;
-        let v366: bool = (0x3u64 >> v361) & 1 != 0;
-        let v367: bool = !v366;
-        m[0] |= (((v310) && (v310) && (v367)) as u64) << 23;
-    }
-    {
-        // Next t=t1 k=k2 v=v2 Update(t1, k2, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v377: u64 = (s[0] >> 22) & 0x3;
-        let v382: bool = (0x5u64 >> v377) & 1 != 0;
-        let v383: bool = !v382;
-        m[0] |= (((v310) && (v310) && (v383)) as u64) << 24;
-    }
-    {
-        // Next t=t1 k=k2 v=v3 Update(t1, k2, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v393: u64 = (s[0] >> 22) & 0x3;
-        let v398: bool = (0x9u64 >> v393) & 1 != 0;
-        let v399: bool = !v398;
-        m[0] |= (((v310) && (v310) && (v399)) as u64) << 25;
-    }
-    {
-        // Next t=t1 k=k3 v=v1 Update(t1, k3, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v410: u64 = (s[0] >> 24) & 0x3;
-        let v414: bool = (0x3u64 >> v410) & 1 != 0;
-        let v415: bool = !v414;
-        m[0] |= (((v310) && (v310) && (v415)) as u64) << 26;
-    }
-    {
-        // Next t=t1 k=k3 v=v2 Update(t1, k3, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v426: u64 = (s[0] >> 24) & 0x3;
-        let v430: bool = (0x5u64 >> v426) & 1 != 0;
-        let v431: bool = !v430;
-        m[0] |= (((v310) && (v310) && (v431)) as u64) << 27;
-    }
-    {
-        // Next t=t1 k=k3 v=v3 Update(t1, k3, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v310: bool = (v309 >> 0) & 1 != 0;
-        let v442: u64 = (s[0] >> 24) & 0x3;
-        let v446: bool = (0x9u64 >> v442) & 1 != 0;
-        let v447: bool = !v446;
-        m[0] |= (((v310) && (v310) && (v447)) as u64) << 28;
-    }
-    {
-        // Next t=t2 k=k1 v=v1 Update(t2, k1, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v459: u64 = (s[0] >> 26) & 0x3;
-        let v462: bool = (0x3u64 >> v459) & 1 != 0;
-        let v463: bool = !v462;
-        m[0] |= (((v311) && (v311) && (v463)) as u64) << 29;
-    }
-    {
-        // Next t=t2 k=k1 v=v2 Update(t2, k1, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v475: u64 = (s[0] >> 26) & 0x3;
-        let v478: bool = (0x5u64 >> v475) & 1 != 0;
-        let v479: bool = !v478;
-        m[0] |= (((v311) && (v311) && (v479)) as u64) << 30;
-    }
-    {
-        // Next t=t2 k=k1 v=v3 Update(t2, k1, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v491: u64 = (s[0] >> 26) & 0x3;
-        let v494: bool = (0x9u64 >> v491) & 1 != 0;
-        let v495: bool = !v494;
-        m[0] |= (((v311) && (v311) && (v495)) as u64) << 31;
-    }
-    {
-        // Next t=t2 k=k2 v=v1 Update(t2, k2, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v508: u64 = (s[0] >> 28) & 0x3;
-        let v510: bool = (0x3u64 >> v508) & 1 != 0;
-        let v511: bool = !v510;
-        m[0] |= (((v311) && (v311) && (v511)) as u64) << 32;
-    }
-    {
-        // Next t=t2 k=k2 v=v2 Update(t2, k2, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v524: u64 = (s[0] >> 28) & 0x3;
-        let v526: bool = (0x5u64 >> v524) & 1 != 0;
-        let v527: bool = !v526;
-        m[0] |= (((v311) && (v311) && (v527)) as u64) << 33;
-    }
-    {
-        // Next t=t2 k=k2 v=v3 Update(t2, k2, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v540: u64 = (s[0] >> 28) & 0x3;
-        let v542: bool = (0x9u64 >> v540) & 1 != 0;
-        let v543: bool = !v542;
-        m[0] |= (((v311) && (v311) && (v543)) as u64) << 34;
-    }
-    {
-        // Next t=t2 k=k3 v=v1 Update(t2, k3, v1)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v557: u64 = (s[0] >> 30) & 0x3;
-        let v558: bool = (0x3u64 >> v557) & 1 != 0;
-        let v559: bool = !v558;
-        m[0] |= (((v311) && (v311) && (v559)) as u64) << 35;
-    }
-    {
-        // Next t=t2 k=k3 v=v2 Update(t2, k3, v2)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v573: u64 = (s[0] >> 30) & 0x3;
-        let v574: bool = (0x5u64 >> v573) & 1 != 0;
-        let v575: bool = !v574;
-        m[0] |= (((v311) && (v311) && (v575)) as u64) << 36;
-    }
-    {
-        // Next t=t2 k=k3 v=v3 Update(t2, k3, v3)
-        let v309: u64 = (s[0] >> 18) & 0x3;
-        let v311: bool = (v309 >> 1) & 1 != 0;
-        let v589: u64 = (s[0] >> 30) & 0x3;
-        let v590: bool = (0x9u64 >> v589) & 1 != 0;
-        let v591: bool = !v590;
-        m[0] |= (((v311) && (v311) && (v591)) as u64) << 37;
-    }
-    {
-        // Next t=t1 k=k1 Remove(t1, k1)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v602: bool = (v601 >> 0) & 1 != 0;
-        let v604: u64 = (s[0] >> 20) & 0x3;
-        let v610: bool = v604 == 0;
-        let v611: bool = !v610;
-        m[0] |= (((v602) && (v602) && (v611)) as u64) << 38;
-    }
-    {
-        // Next t=t1 k=k2 Remove(t1, k2)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v602: bool = (v601 >> 0) & 1 != 0;
-        let v621: u64 = (s[0] >> 22) & 0x3;
-        let v626: bool = v621 == 0;
-        let v627: bool = !v626;
-        m[0] |= (((v602) && (v602) && (v627)) as u64) << 39;
-    }
-    {
-        // Next t=t1 k=k3 Remove(t1, k3)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v602: bool = (v601 >> 0) & 1 != 0;
-        let v638: u64 = (s[0] >> 24) & 0x3;
-        let v642: bool = v638 == 0;
-        let v643: bool = !v642;
-        m[0] |= (((v602) && (v602) && (v643)) as u64) << 40;
-    }
-    {
-        // Next t=t2 k=k1 Remove(t2, k1)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v603: bool = (v601 >> 1) & 1 != 0;
-        let v655: u64 = (s[0] >> 26) & 0x3;
-        let v658: bool = v655 == 0;
-        let v659: bool = !v658;
-        m[0] |= (((v603) && (v603) && (v659)) as u64) << 41;
-    }
-    {
-        // Next t=t2 k=k2 Remove(t2, k2)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v603: bool = (v601 >> 1) & 1 != 0;
-        let v672: u64 = (s[0] >> 28) & 0x3;
-        let v674: bool = v672 == 0;
-        let v675: bool = !v674;
-        m[0] |= (((v603) && (v603) && (v675)) as u64) << 42;
-    }
-    {
-        // Next t=t2 k=k3 Remove(t2, k3)
-        let v601: u64 = (s[0] >> 18) & 0x3;
-        let v603: bool = (v601 >> 1) & 1 != 0;
-        let v689: u64 = (s[0] >> 30) & 0x3;
-        let v690: bool = v689 == 0;
-        let v691: bool = !v690;
-        m[0] |= (((v603) && (v603) && (v691)) as u64) << 43;
-    }
-    {
-        // Next t=t1 RollbackTx(t1)
-        let v701: u64 = (s[0] >> 18) & 0x3;
-        let v702: bool = (v701 >> 0) & 1 != 0;
-        m[0] |= (((v702) && (v702)) as u64) << 44;
-    }
-    {
-        // Next t=t2 RollbackTx(t2)
-        let v701: u64 = (s[0] >> 18) & 0x3;
-        let v703: bool = (v701 >> 1) & 1 != 0;
-        m[0] |= (((v703) && (v703)) as u64) << 45;
-    }
-    {
-        // Next t=t1 CloseTx(t1)
-        let v733: u64 = (s[0] >> 18) & 0x3;
-        let v734: bool = (v733 >> 0) & 1 != 0;
-        let v736: u64 = (s[0] >> 6) & 0x7;
-        let v738: u64 = (s[0] >> 0) & 0x7;
-        let v740: u64 = v736 & v738;
-        let v741: bool = (v740 == 0x0u64);
-        m[0] |= (((v734) && (v734) && (v741)) as u64) << 46;
-    }
-    {
-        // Next t=t2 CloseTx(t2)
-        let v733: u64 = (s[0] >> 18) & 0x3;
-        let v735: bool = (v733 >> 1) & 1 != 0;
-        let v762: u64 = (s[0] >> 9) & 0x7;
-        let v764: u64 = (s[0] >> 3) & 0x7;
-        let v765: u64 = v762 & v764;
-        let v766: bool = (v765 == 0x0u64);
-        m[0] |= (((v735) && (v735) && (v766)) as u64) << 47;
+    // Next t=t1 OpenTx(t1)
+    let v0: u64 = (s[0] >> 18) & 0x3;
+    let v1: bool = (v0 >> 0) & 1 != 0;
+    let v2: bool = !v1;
+    m[0] |= (((v2)) as u64) << 0;
+    // Next t=t2 OpenTx(t2)
+    let v18: bool = (v0 >> 1) & 1 != 0;
+    let v19: bool = !v18;
+    m[0] |= (((v19)) as u64) << 1;
+    // Next t=t1 k=k1 v=v1 Add(t1, k1, v1)
+    let v38: u64 = (s[0] >> 20) & 0x3;
+    let v44: bool = v38 == 0;
+    m[0] |= (((v1) && (v1) && (v44)) as u64) << 2;
+    // Next t=t1 k=k1 v=v2 Add(t1, k1, v2)
+    m[0] |= (((v1) && (v1) && (v44)) as u64) << 3;
+    // Next t=t1 k=k1 v=v3 Add(t1, k1, v3)
+    m[0] |= (((v1) && (v1) && (v44)) as u64) << 4;
+    // Next t=t1 k=k2 v=v1 Add(t1, k2, v1)
+    let v84: u64 = (s[0] >> 22) & 0x3;
+    let v89: bool = v84 == 0;
+    m[0] |= (((v1) && (v1) && (v89)) as u64) << 5;
+    // Next t=t1 k=k2 v=v2 Add(t1, k2, v2)
+    m[0] |= (((v1) && (v1) && (v89)) as u64) << 6;
+    // Next t=t1 k=k2 v=v3 Add(t1, k2, v3)
+    m[0] |= (((v1) && (v1) && (v89)) as u64) << 7;
+    // Next t=t1 k=k3 v=v1 Add(t1, k3, v1)
+    let v130: u64 = (s[0] >> 24) & 0x3;
+    let v134: bool = v130 == 0;
+    m[0] |= (((v1) && (v1) && (v134)) as u64) << 8;
+    // Next t=t1 k=k3 v=v2 Add(t1, k3, v2)
+    m[0] |= (((v1) && (v1) && (v134)) as u64) << 9;
+    // Next t=t1 k=k3 v=v3 Add(t1, k3, v3)
+    m[0] |= (((v1) && (v1) && (v134)) as u64) << 10;
+    // Next t=t2 k=k1 v=v1 Add(t2, k1, v1)
+    let v176: u64 = (s[0] >> 26) & 0x3;
+    let v179: bool = v176 == 0;
+    m[0] |= (((v18) && (v18) && (v179)) as u64) << 11;
+    // Next t=t2 k=k1 v=v2 Add(t2, k1, v2)
+    m[0] |= (((v18) && (v18) && (v179)) as u64) << 12;
+    // Next t=t2 k=k1 v=v3 Add(t2, k1, v3)
+    m[0] |= (((v18) && (v18) && (v179)) as u64) << 13;
+    // Next t=t2 k=k2 v=v1 Add(t2, k2, v1)
+    let v222: u64 = (s[0] >> 28) & 0x3;
+    let v224: bool = v222 == 0;
+    m[0] |= (((v18) && (v18) && (v224)) as u64) << 14;
+    // Next t=t2 k=k2 v=v2 Add(t2, k2, v2)
+    m[0] |= (((v18) && (v18) && (v224)) as u64) << 15;
+    // Next t=t2 k=k2 v=v3 Add(t2, k2, v3)
+    m[0] |= (((v18) && (v18) && (v224)) as u64) << 16;
+    // Next t=t2 k=k3 v=v1 Add(t2, k3, v1)
+    let v268: u64 = (s[0] >> 30) & 0x3;
+    let v269: bool = v268 == 0;
+    m[0] |= (((v18) && (v18) && (v269)) as u64) << 17;
+    // Next t=t2 k=k3 v=v2 Add(t2, k3, v2)
+    m[0] |= (((v18) && (v18) && (v269)) as u64) << 18;
+    // Next t=t2 k=k3 v=v3 Add(t2, k3, v3)
+    m[0] |= (((v18) && (v18) && (v269)) as u64) << 19;
+    // Next t=t1 k=k1 v=v1 Update(t1, k1, v1)
+    let v318: bool = (0x3u64 >> v38) & 1 != 0;
+    let v319: bool = !v318;
+    m[0] |= (((v1) && (v1) && (v319)) as u64) << 20;
+    // Next t=t1 k=k1 v=v2 Update(t1, k1, v2)
+    let v334: bool = (0x5u64 >> v38) & 1 != 0;
+    let v335: bool = !v334;
+    m[0] |= (((v1) && (v1) && (v335)) as u64) << 21;
+    // Next t=t1 k=k1 v=v3 Update(t1, k1, v3)
+    let v350: bool = (0x9u64 >> v38) & 1 != 0;
+    let v351: bool = !v350;
+    m[0] |= (((v1) && (v1) && (v351)) as u64) << 22;
+    // Next t=t1 k=k2 v=v1 Update(t1, k2, v1)
+    let v366: bool = (0x3u64 >> v84) & 1 != 0;
+    let v367: bool = !v366;
+    m[0] |= (((v1) && (v1) && (v367)) as u64) << 23;
+    // Next t=t1 k=k2 v=v2 Update(t1, k2, v2)
+    let v382: bool = (0x5u64 >> v84) & 1 != 0;
+    let v383: bool = !v382;
+    m[0] |= (((v1) && (v1) && (v383)) as u64) << 24;
+    // Next t=t1 k=k2 v=v3 Update(t1, k2, v3)
+    let v398: bool = (0x9u64 >> v84) & 1 != 0;
+    let v399: bool = !v398;
+    m[0] |= (((v1) && (v1) && (v399)) as u64) << 25;
+    // Next t=t1 k=k3 v=v1 Update(t1, k3, v1)
+    let v414: bool = (0x3u64 >> v130) & 1 != 0;
+    let v415: bool = !v414;
+    m[0] |= (((v1) && (v1) && (v415)) as u64) << 26;
+    // Next t=t1 k=k3 v=v2 Update(t1, k3, v2)
+    let v430: bool = (0x5u64 >> v130) & 1 != 0;
+    let v431: bool = !v430;
+    m[0] |= (((v1) && (v1) && (v431)) as u64) << 27;
+    // Next t=t1 k=k3 v=v3 Update(t1, k3, v3)
+    let v446: bool = (0x9u64 >> v130) & 1 != 0;
+    let v447: bool = !v446;
+    m[0] |= (((v1) && (v1) && (v447)) as u64) << 28;
+    // Next t=t2 k=k1 v=v1 Update(t2, k1, v1)
+    let v462: bool = (0x3u64 >> v176) & 1 != 0;
+    let v463: bool = !v462;
+    m[0] |= (((v18) && (v18) && (v463)) as u64) << 29;
+    // Next t=t2 k=k1 v=v2 Update(t2, k1, v2)
+    let v478: bool = (0x5u64 >> v176) & 1 != 0;
+    let v479: bool = !v478;
+    m[0] |= (((v18) && (v18) && (v479)) as u64) << 30;
+    // Next t=t2 k=k1 v=v3 Update(t2, k1, v3)
+    let v494: bool = (0x9u64 >> v176) & 1 != 0;
+    let v495: bool = !v494;
+    m[0] |= (((v18) && (v18) && (v495)) as u64) << 31;
+    // Next t=t2 k=k2 v=v1 Update(t2, k2, v1)
+    let v510: bool = (0x3u64 >> v222) & 1 != 0;
+    let v511: bool = !v510;
+    m[0] |= (((v18) && (v18) && (v511)) as u64) << 32;
+    // Next t=t2 k=k2 v=v2 Update(t2, k2, v2)
+    let v526: bool = (0x5u64 >> v222) & 1 != 0;
+    let v527: bool = !v526;
+    m[0] |= (((v18) && (v18) && (v527)) as u64) << 33;
+    // Next t=t2 k=k2 v=v3 Update(t2, k2, v3)
+    let v542: bool = (0x9u64 >> v222) & 1 != 0;
+    let v543: bool = !v542;
+    m[0] |= (((v18) && (v18) && (v543)) as u64) << 34;
+    // Next t=t2 k=k3 v=v1 Update(t2, k3, v1)
+    let v558: bool = (0x3u64 >> v268) & 1 != 0;
+    let v559: bool = !v558;
+    m[0] |= (((v18) && (v18) && (v559)) as u64) << 35;
+    // Next t=t2 k=k3 v=v2 Update(t2, k3, v2)
+    let v574: bool = (0x5u64 >> v268) & 1 != 0;
+    let v575: bool = !v574;
+    m[0] |= (((v18) && (v18) && (v575)) as u64) << 36;
+    // Next t=t2 k=k3 v=v3 Update(t2, k3, v3)
+    let v590: bool = (0x9u64 >> v268) & 1 != 0;
+    let v591: bool = !v590;
+    m[0] |= (((v18) && (v18) && (v591)) as u64) << 37;
+    // Next t=t1 k=k1 Remove(t1, k1)
+    let v611: bool = !v44;
+    m[0] |= (((v1) && (v1) && (v611)) as u64) << 38;
+    // Next t=t1 k=k2 Remove(t1, k2)
+    let v627: bool = !v89;
+    m[0] |= (((v1) && (v1) && (v627)) as u64) << 39;
+    // Next t=t1 k=k3 Remove(t1, k3)
+    let v643: bool = !v134;
+    m[0] |= (((v1) && (v1) && (v643)) as u64) << 40;
+    // Next t=t2 k=k1 Remove(t2, k1)
+    let v659: bool = !v179;
+    m[0] |= (((v18) && (v18) && (v659)) as u64) << 41;
+    // Next t=t2 k=k2 Remove(t2, k2)
+    let v675: bool = !v224;
+    m[0] |= (((v18) && (v18) && (v675)) as u64) << 42;
+    // Next t=t2 k=k3 Remove(t2, k3)
+    let v691: bool = !v269;
+    m[0] |= (((v18) && (v18) && (v691)) as u64) << 43;
+    // Next t=t1 RollbackTx(t1)
+    m[0] |= (((v1) && (v1)) as u64) << 44;
+    // Next t=t2 RollbackTx(t2)
+    m[0] |= (((v18) && (v18)) as u64) << 45;
+    // Next t=t1 CloseTx(t1)
+    let v736: u64 = (s[0] >> 6) & 0x7;
+    let v738: u64 = (s[0] >> 0) & 0x7;
+    let v740: u64 = v736 & v738;
+    let v741: bool = (v740 == 0x0u64);
+    m[0] |= (((v1) && (v1) && (v741)) as u64) << 46;
+    // Next t=t2 CloseTx(t2)
+    let v762: u64 = (s[0] >> 9) & 0x7;
+    let v764: u64 = (s[0] >> 3) & 0x7;
+    let v765: u64 = v762 & v764;
+    let v766: bool = (v765 == 0x0u64);
+    m[0] |= (((v18) && (v18) && (v766)) as u64) << 47;
     }
     m
 }
@@ -3572,6 +3331,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -3589,6 +3354,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

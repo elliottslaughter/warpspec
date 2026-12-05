@@ -196,466 +196,226 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // Next p=1 Request(1)
-        let v0: u64 = (s[0] >> 54) & 0xf;
-        let v1: i64 = (v0 as i64) + 0;
-        let v18: bool = v1 == 0i64;
-        m[0] |= (((v18)) as u64) << 0;
-    }
-    {
-        // Next p=1 Enter(1)
-        let v42: u64 = (s[4] >> 40) & 0x7;
-        let v45: bool = (v42 == 0x7u64);
-        let v46: u64 = (s[0] >> 54) & 0xf;
-        let v47: i64 = (v46 as i64) + 0;
-        let v48: u64 = (s[0] >> 58) & 0xf;
-        let v49: i64 = (v48 as i64) + 0;
-        let v50: u64 = (s[1] >> 54) & 0xf;
-        let v51: i64 = (v50 as i64) + 0;
-        let v64: bool = v49 == 0i64;
-        let v65: i64 = if v64 { 1i64 } else { 0i64 };
-        let v66: bool = v47 < v49;
-        let v67: i64 = if v66 { 1i64 } else { 0i64 };
-        let v68: i64 = v65 + v67;
-        let v69: bool = v47 == v49;
-        let v70: i64 = if v69 { 1i64 } else { 0i64 };
-        let v72: i64 = v68 + v70;
-        let v73: bool = v51 == 0i64;
-        let v74: i64 = if v73 { 1i64 } else { 0i64 };
-        let v75: bool = v47 < v51;
-        let v76: i64 = if v75 { 1i64 } else { 0i64 };
-        let v77: i64 = v74 + v76;
-        let v78: bool = v47 == v51;
-        let v79: i64 = if v78 { 1i64 } else { 0i64 };
-        let v81: i64 = v77 + v79;
-        let v82: i64 = v72 * v81;
-        let v83: bool = 0i64 < v82;
-        m[0] |= (((v45) && (v83)) as u64) << 1;
-    }
-    {
-        // Next p=1 Exit(1)
-        let v101: u64 = (s[4] >> 49) & 0x7;
-        let v102: bool = (v101 >> 0) & 1 != 0;
-        m[0] |= (((v102)) as u64) << 2;
-    }
-    {
-        // Next p=2 Request(2)
-        let v152: u64 = (s[2] >> 54) & 0xf;
-        let v153: i64 = (v152 as i64) + 0;
-        let v162: bool = v153 == 0i64;
-        m[0] |= (((v162)) as u64) << 3;
-    }
-    {
-        // Next p=2 Enter(2)
-        let v187: u64 = (s[4] >> 43) & 0x7;
-        let v189: bool = (v187 == 0x7u64);
-        let v196: u64 = (s[1] >> 58) & 0xf;
-        let v197: i64 = (v196 as i64) + 0;
-        let v198: u64 = (s[2] >> 54) & 0xf;
-        let v199: i64 = (v198 as i64) + 0;
-        let v200: u64 = (s[2] >> 58) & 0xf;
-        let v201: i64 = (v200 as i64) + 0;
-        let v208: bool = v197 == 0i64;
-        let v209: i64 = if v208 { 1i64 } else { 0i64 };
-        let v210: bool = v199 < v197;
-        let v211: i64 = if v210 { 1i64 } else { 0i64 };
-        let v212: i64 = v209 + v211;
-        let v216: bool = v201 == 0i64;
-        let v217: i64 = if v216 { 1i64 } else { 0i64 };
-        let v218: bool = v199 < v201;
-        let v219: i64 = if v218 { 1i64 } else { 0i64 };
-        let v220: i64 = v217 + v219;
-        let v221: bool = v199 == v201;
-        let v222: i64 = if v221 { 1i64 } else { 0i64 };
-        let v224: i64 = v220 + v222;
-        let v225: i64 = v212 * v224;
-        let v226: bool = 0i64 < v225;
-        m[0] |= (((v189) && (v226)) as u64) << 4;
-    }
-    {
-        // Next p=2 Exit(2)
-        let v244: u64 = (s[4] >> 49) & 0x7;
-        let v245: bool = (v244 >> 1) & 1 != 0;
-        m[0] |= (((v245)) as u64) << 5;
-    }
-    {
-        // Next p=3 Request(3)
-        let v303: u64 = (s[4] >> 27) & 0xf;
-        let v304: i64 = (v303 as i64) + 0;
-        let v305: bool = v304 == 0i64;
-        m[0] |= (((v305)) as u64) << 6;
-    }
-    {
-        // Next p=3 Enter(3)
-        let v331: u64 = (s[4] >> 46) & 0x7;
-        let v332: bool = (v331 == 0x7u64);
-        let v345: u64 = (s[3] >> 54) & 0xf;
-        let v346: i64 = (v345 as i64) + 0;
-        let v347: u64 = (s[3] >> 58) & 0xf;
-        let v348: i64 = (v347 as i64) + 0;
-        let v349: u64 = (s[4] >> 27) & 0xf;
-        let v350: i64 = (v349 as i64) + 0;
-        let v351: bool = v346 == 0i64;
-        let v352: i64 = if v351 { 1i64 } else { 0i64 };
-        let v353: bool = v350 < v346;
-        let v354: i64 = if v353 { 1i64 } else { 0i64 };
-        let v355: i64 = v352 + v354;
-        let v359: bool = v348 == 0i64;
-        let v360: i64 = if v359 { 1i64 } else { 0i64 };
-        let v361: bool = v350 < v348;
-        let v362: i64 = if v361 { 1i64 } else { 0i64 };
-        let v363: i64 = v360 + v362;
-        let v367: i64 = v355 * v363;
-        let v368: bool = 0i64 < v367;
-        m[0] |= (((v332) && (v368)) as u64) << 7;
-    }
-    {
-        // Next p=3 Exit(3)
-        let v386: u64 = (s[4] >> 49) & 0x7;
-        let v387: bool = (v386 >> 2) & 1 != 0;
-        m[0] |= (((v387)) as u64) << 8;
-    }
-    {
-        // Next p=1 q=2 ReceiveRequest(1, 2) (error before a later guard)
-        let v432: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v438: i64 = (v432 & 0x7) as i64;
-        let v439: bool = v438 == 0i64;
-        let v440: bool = !v439;
-        m[0] |= (((v440)) as u64) << 9;
-    }
-    {
-        // Next p=1 q=2 ReceiveRequest(1, 2)
-        let v432: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v438: i64 = (v432 & 0x7) as i64;
-        let v439: bool = v438 == 0i64;
-        let v440: bool = !v439;
-        let v442: u64 = (v432 >> 3) & 0x3f;
-        let v445: u64 = (v442 >> 4) & 0x3;
-        let v446: bool = v445 == 2;
-        m[0] |= (((v440) && (v446)) as u64) << 10;
-    }
-    {
-        // Next p=1 q=2 ReceiveAck(1, 2) (error before a later guard)
-        let v485: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v491: i64 = (v485 & 0x7) as i64;
-        let v492: bool = v491 == 0i64;
-        let v493: bool = !v492;
-        m[0] |= (((v493)) as u64) << 11;
-    }
-    {
-        // Next p=1 q=2 ReceiveAck(1, 2)
-        let v485: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v491: i64 = (v485 & 0x7) as i64;
-        let v492: bool = v491 == 0i64;
-        let v493: bool = !v492;
-        let v495: u64 = (v485 >> 3) & 0x3f;
-        let v498: u64 = (v495 >> 4) & 0x3;
-        let v499: bool = v498 == 0;
-        m[0] |= (((v493) && (v499)) as u64) << 12;
-    }
-    {
-        // Next p=1 q=2 ReceiveRelease(1, 2) (error before a later guard)
-        let v533: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v539: i64 = (v533 & 0x7) as i64;
-        let v540: bool = v539 == 0i64;
-        let v541: bool = !v540;
-        m[0] |= (((v541)) as u64) << 13;
-    }
-    {
-        // Next p=1 q=2 ReceiveRelease(1, 2)
-        let v533: u64 = (s[1] >> 27) & 0x7ffffff;
-        let v539: i64 = (v533 & 0x7) as i64;
-        let v540: bool = v539 == 0i64;
-        let v541: bool = !v540;
-        let v543: u64 = (v533 >> 3) & 0x3f;
-        let v546: u64 = (v543 >> 4) & 0x3;
-        let v547: bool = v546 == 1;
-        m[0] |= (((v541) && (v547)) as u64) << 14;
-    }
-    {
-        // Next p=1 q=3 ReceiveRequest(1, 3) (error before a later guard)
-        let v583: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v586: i64 = (v583 & 0x7) as i64;
-        let v587: bool = v586 == 0i64;
-        let v588: bool = !v587;
-        m[0] |= (((v588)) as u64) << 15;
-    }
-    {
-        // Next p=1 q=3 ReceiveRequest(1, 3)
-        let v583: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v586: i64 = (v583 & 0x7) as i64;
-        let v587: bool = v586 == 0i64;
-        let v588: bool = !v587;
-        let v590: u64 = (v583 >> 3) & 0x3f;
-        let v593: u64 = (v590 >> 4) & 0x3;
-        let v594: bool = v593 == 2;
-        m[0] |= (((v588) && (v594)) as u64) << 16;
-    }
-    {
-        // Next p=1 q=3 ReceiveAck(1, 3) (error before a later guard)
-        let v636: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v639: i64 = (v636 & 0x7) as i64;
-        let v640: bool = v639 == 0i64;
-        let v641: bool = !v640;
-        m[0] |= (((v641)) as u64) << 17;
-    }
-    {
-        // Next p=1 q=3 ReceiveAck(1, 3)
-        let v636: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v639: i64 = (v636 & 0x7) as i64;
-        let v640: bool = v639 == 0i64;
-        let v641: bool = !v640;
-        let v643: u64 = (v636 >> 3) & 0x3f;
-        let v646: u64 = (v643 >> 4) & 0x3;
-        let v647: bool = v646 == 0;
-        m[0] |= (((v641) && (v647)) as u64) << 18;
-    }
-    {
-        // Next p=1 q=3 ReceiveRelease(1, 3) (error before a later guard)
-        let v684: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v687: i64 = (v684 & 0x7) as i64;
-        let v688: bool = v687 == 0i64;
-        let v689: bool = !v688;
-        m[0] |= (((v689)) as u64) << 19;
-    }
-    {
-        // Next p=1 q=3 ReceiveRelease(1, 3)
-        let v684: u64 = (s[3] >> 0) & 0x7ffffff;
-        let v687: i64 = (v684 & 0x7) as i64;
-        let v688: bool = v687 == 0i64;
-        let v689: bool = !v688;
-        let v691: u64 = (v684 >> 3) & 0x3f;
-        let v694: u64 = (v691 >> 4) & 0x3;
-        let v695: bool = v694 == 1;
-        m[0] |= (((v689) && (v695)) as u64) << 20;
-    }
-    {
-        // Next p=2 q=1 ReceiveRequest(2, 1) (error before a later guard)
-        let v726: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v734: i64 = (v726 & 0x7) as i64;
-        let v735: bool = v734 == 0i64;
-        let v736: bool = !v735;
-        m[0] |= (((v736)) as u64) << 21;
-    }
-    {
-        // Next p=2 q=1 ReceiveRequest(2, 1)
-        let v726: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v734: i64 = (v726 & 0x7) as i64;
-        let v735: bool = v734 == 0i64;
-        let v736: bool = !v735;
-        let v738: u64 = (v726 >> 3) & 0x3f;
-        let v741: u64 = (v738 >> 4) & 0x3;
-        let v742: bool = v741 == 2;
-        m[0] |= (((v736) && (v742)) as u64) << 22;
-    }
-    {
-        // Next p=2 q=1 ReceiveAck(2, 1) (error before a later guard)
-        let v779: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v787: i64 = (v779 & 0x7) as i64;
-        let v788: bool = v787 == 0i64;
-        let v789: bool = !v788;
-        m[0] |= (((v789)) as u64) << 23;
-    }
-    {
-        // Next p=2 q=1 ReceiveAck(2, 1)
-        let v779: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v787: i64 = (v779 & 0x7) as i64;
-        let v788: bool = v787 == 0i64;
-        let v789: bool = !v788;
-        let v791: u64 = (v779 >> 3) & 0x3f;
-        let v794: u64 = (v791 >> 4) & 0x3;
-        let v795: bool = v794 == 0;
-        m[0] |= (((v789) && (v795)) as u64) << 24;
-    }
-    {
-        // Next p=2 q=1 ReceiveRelease(2, 1) (error before a later guard)
-        let v827: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v835: i64 = (v827 & 0x7) as i64;
-        let v836: bool = v835 == 0i64;
-        let v837: bool = !v836;
-        m[0] |= (((v837)) as u64) << 25;
-    }
-    {
-        // Next p=2 q=1 ReceiveRelease(2, 1)
-        let v827: u64 = (s[0] >> 27) & 0x7ffffff;
-        let v835: i64 = (v827 & 0x7) as i64;
-        let v836: bool = v835 == 0i64;
-        let v837: bool = !v836;
-        let v839: u64 = (v827 >> 3) & 0x3f;
-        let v842: u64 = (v839 >> 4) & 0x3;
-        let v843: bool = v842 == 1;
-        m[0] |= (((v837) && (v843)) as u64) << 26;
-    }
-    {
-        // Next p=2 q=3 ReceiveRequest(2, 3) (error before a later guard)
-        let v880: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v882: i64 = (v880 & 0x7) as i64;
-        let v883: bool = v882 == 0i64;
-        let v884: bool = !v883;
-        m[0] |= (((v884)) as u64) << 27;
-    }
-    {
-        // Next p=2 q=3 ReceiveRequest(2, 3)
-        let v880: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v882: i64 = (v880 & 0x7) as i64;
-        let v883: bool = v882 == 0i64;
-        let v884: bool = !v883;
-        let v886: u64 = (v880 >> 3) & 0x3f;
-        let v889: u64 = (v886 >> 4) & 0x3;
-        let v890: bool = v889 == 2;
-        m[0] |= (((v884) && (v890)) as u64) << 28;
-    }
-    {
-        // Next p=2 q=3 ReceiveAck(2, 3) (error before a later guard)
-        let v933: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v935: i64 = (v933 & 0x7) as i64;
-        let v936: bool = v935 == 0i64;
-        let v937: bool = !v936;
-        m[0] |= (((v937)) as u64) << 29;
-    }
-    {
-        // Next p=2 q=3 ReceiveAck(2, 3)
-        let v933: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v935: i64 = (v933 & 0x7) as i64;
-        let v936: bool = v935 == 0i64;
-        let v937: bool = !v936;
-        let v939: u64 = (v933 >> 3) & 0x3f;
-        let v942: u64 = (v939 >> 4) & 0x3;
-        let v943: bool = v942 == 0;
-        m[0] |= (((v937) && (v943)) as u64) << 30;
-    }
-    {
-        // Next p=2 q=3 ReceiveRelease(2, 3) (error before a later guard)
-        let v981: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v983: i64 = (v981 & 0x7) as i64;
-        let v984: bool = v983 == 0i64;
-        let v985: bool = !v984;
-        m[0] |= (((v985)) as u64) << 31;
-    }
-    {
-        // Next p=2 q=3 ReceiveRelease(2, 3)
-        let v981: u64 = (s[3] >> 27) & 0x7ffffff;
-        let v983: i64 = (v981 & 0x7) as i64;
-        let v984: bool = v983 == 0i64;
-        let v985: bool = !v984;
-        let v987: u64 = (v981 >> 3) & 0x3f;
-        let v990: u64 = (v987 >> 4) & 0x3;
-        let v991: bool = v990 == 1;
-        m[0] |= (((v985) && (v991)) as u64) << 32;
-    }
-    {
-        // Next p=3 q=1 ReceiveRequest(3, 1) (error before a later guard)
-        let v1023: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1030: i64 = (v1023 & 0x7) as i64;
-        let v1031: bool = v1030 == 0i64;
-        let v1032: bool = !v1031;
-        m[0] |= (((v1032)) as u64) << 33;
-    }
-    {
-        // Next p=3 q=1 ReceiveRequest(3, 1)
-        let v1023: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1030: i64 = (v1023 & 0x7) as i64;
-        let v1031: bool = v1030 == 0i64;
-        let v1032: bool = !v1031;
-        let v1034: u64 = (v1023 >> 3) & 0x3f;
-        let v1037: u64 = (v1034 >> 4) & 0x3;
-        let v1038: bool = v1037 == 2;
-        m[0] |= (((v1032) && (v1038)) as u64) << 34;
-    }
-    {
-        // Next p=3 q=1 ReceiveAck(3, 1) (error before a later guard)
-        let v1076: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1083: i64 = (v1076 & 0x7) as i64;
-        let v1084: bool = v1083 == 0i64;
-        let v1085: bool = !v1084;
-        m[0] |= (((v1085)) as u64) << 35;
-    }
-    {
-        // Next p=3 q=1 ReceiveAck(3, 1)
-        let v1076: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1083: i64 = (v1076 & 0x7) as i64;
-        let v1084: bool = v1083 == 0i64;
-        let v1085: bool = !v1084;
-        let v1087: u64 = (v1076 >> 3) & 0x3f;
-        let v1090: u64 = (v1087 >> 4) & 0x3;
-        let v1091: bool = v1090 == 0;
-        m[0] |= (((v1085) && (v1091)) as u64) << 36;
-    }
-    {
-        // Next p=3 q=1 ReceiveRelease(3, 1) (error before a later guard)
-        let v1124: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1131: i64 = (v1124 & 0x7) as i64;
-        let v1132: bool = v1131 == 0i64;
-        let v1133: bool = !v1132;
-        m[0] |= (((v1133)) as u64) << 37;
-    }
-    {
-        // Next p=3 q=1 ReceiveRelease(3, 1)
-        let v1124: u64 = (s[1] >> 0) & 0x7ffffff;
-        let v1131: i64 = (v1124 & 0x7) as i64;
-        let v1132: bool = v1131 == 0i64;
-        let v1133: bool = !v1132;
-        let v1135: u64 = (v1124 >> 3) & 0x3f;
-        let v1138: u64 = (v1135 >> 4) & 0x3;
-        let v1139: bool = v1138 == 1;
-        m[0] |= (((v1133) && (v1139)) as u64) << 38;
-    }
-    {
-        // Next p=3 q=2 ReceiveRequest(3, 2) (error before a later guard)
-        let v1174: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1178: i64 = (v1174 & 0x7) as i64;
-        let v1179: bool = v1178 == 0i64;
-        let v1180: bool = !v1179;
-        m[0] |= (((v1180)) as u64) << 39;
-    }
-    {
-        // Next p=3 q=2 ReceiveRequest(3, 2)
-        let v1174: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1178: i64 = (v1174 & 0x7) as i64;
-        let v1179: bool = v1178 == 0i64;
-        let v1180: bool = !v1179;
-        let v1182: u64 = (v1174 >> 3) & 0x3f;
-        let v1185: u64 = (v1182 >> 4) & 0x3;
-        let v1186: bool = v1185 == 2;
-        m[0] |= (((v1180) && (v1186)) as u64) << 40;
-    }
-    {
-        // Next p=3 q=2 ReceiveAck(3, 2) (error before a later guard)
-        let v1227: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1231: i64 = (v1227 & 0x7) as i64;
-        let v1232: bool = v1231 == 0i64;
-        let v1233: bool = !v1232;
-        m[0] |= (((v1233)) as u64) << 41;
-    }
-    {
-        // Next p=3 q=2 ReceiveAck(3, 2)
-        let v1227: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1231: i64 = (v1227 & 0x7) as i64;
-        let v1232: bool = v1231 == 0i64;
-        let v1233: bool = !v1232;
-        let v1235: u64 = (v1227 >> 3) & 0x3f;
-        let v1238: u64 = (v1235 >> 4) & 0x3;
-        let v1239: bool = v1238 == 0;
-        m[0] |= (((v1233) && (v1239)) as u64) << 42;
-    }
-    {
-        // Next p=3 q=2 ReceiveRelease(3, 2) (error before a later guard)
-        let v1275: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1279: i64 = (v1275 & 0x7) as i64;
-        let v1280: bool = v1279 == 0i64;
-        let v1281: bool = !v1280;
-        m[0] |= (((v1281)) as u64) << 43;
-    }
-    {
-        // Next p=3 q=2 ReceiveRelease(3, 2)
-        let v1275: u64 = (s[2] >> 27) & 0x7ffffff;
-        let v1279: i64 = (v1275 & 0x7) as i64;
-        let v1280: bool = v1279 == 0i64;
-        let v1281: bool = !v1280;
-        let v1283: u64 = (v1275 >> 3) & 0x3f;
-        let v1286: u64 = (v1283 >> 4) & 0x3;
-        let v1287: bool = v1286 == 1;
-        m[0] |= (((v1281) && (v1287)) as u64) << 44;
+    // Next p=1 Request(1)
+    let v0: u64 = (s[0] >> 54) & 0xf;
+    let v1: i64 = (v0 as i64) + 0;
+    let v18: bool = v1 == 0i64;
+    m[0] |= (((v18)) as u64) << 0;
+    // Next p=1 Enter(1)
+    let v42: u64 = (s[4] >> 40) & 0x7;
+    let v45: bool = (v42 == 0x7u64);
+    let v48: u64 = (s[0] >> 58) & 0xf;
+    let v49: i64 = (v48 as i64) + 0;
+    let v50: u64 = (s[1] >> 54) & 0xf;
+    let v51: i64 = (v50 as i64) + 0;
+    let v64: bool = v49 == 0i64;
+    let v65: i64 = if v64 { 1i64 } else { 0i64 };
+    let v66: bool = v1 < v49;
+    let v67: i64 = if v66 { 1i64 } else { 0i64 };
+    let v68: i64 = v65 + v67;
+    let v69: bool = v1 == v49;
+    let v70: i64 = if v69 { 1i64 } else { 0i64 };
+    let v72: i64 = v68 + v70;
+    let v73: bool = v51 == 0i64;
+    let v74: i64 = if v73 { 1i64 } else { 0i64 };
+    let v75: bool = v1 < v51;
+    let v76: i64 = if v75 { 1i64 } else { 0i64 };
+    let v77: i64 = v74 + v76;
+    let v78: bool = v1 == v51;
+    let v79: i64 = if v78 { 1i64 } else { 0i64 };
+    let v81: i64 = v77 + v79;
+    let v82: i64 = v72 * v81;
+    let v83: bool = 0i64 < v82;
+    m[0] |= (((v45) && (v83)) as u64) << 1;
+    // Next p=1 Exit(1)
+    let v101: u64 = (s[4] >> 49) & 0x7;
+    let v102: bool = (v101 >> 0) & 1 != 0;
+    m[0] |= (((v102)) as u64) << 2;
+    // Next p=2 Request(2)
+    let v152: u64 = (s[2] >> 54) & 0xf;
+    let v153: i64 = (v152 as i64) + 0;
+    let v162: bool = v153 == 0i64;
+    m[0] |= (((v162)) as u64) << 3;
+    // Next p=2 Enter(2)
+    let v187: u64 = (s[4] >> 43) & 0x7;
+    let v189: bool = (v187 == 0x7u64);
+    let v196: u64 = (s[1] >> 58) & 0xf;
+    let v197: i64 = (v196 as i64) + 0;
+    let v200: u64 = (s[2] >> 58) & 0xf;
+    let v201: i64 = (v200 as i64) + 0;
+    let v208: bool = v197 == 0i64;
+    let v209: i64 = if v208 { 1i64 } else { 0i64 };
+    let v210: bool = v153 < v197;
+    let v211: i64 = if v210 { 1i64 } else { 0i64 };
+    let v212: i64 = v209 + v211;
+    let v216: bool = v201 == 0i64;
+    let v217: i64 = if v216 { 1i64 } else { 0i64 };
+    let v218: bool = v153 < v201;
+    let v219: i64 = if v218 { 1i64 } else { 0i64 };
+    let v220: i64 = v217 + v219;
+    let v221: bool = v153 == v201;
+    let v222: i64 = if v221 { 1i64 } else { 0i64 };
+    let v224: i64 = v220 + v222;
+    let v225: i64 = v212 * v224;
+    let v226: bool = 0i64 < v225;
+    m[0] |= (((v189) && (v226)) as u64) << 4;
+    // Next p=2 Exit(2)
+    let v245: bool = (v101 >> 1) & 1 != 0;
+    m[0] |= (((v245)) as u64) << 5;
+    // Next p=3 Request(3)
+    let v303: u64 = (s[4] >> 27) & 0xf;
+    let v304: i64 = (v303 as i64) + 0;
+    let v305: bool = v304 == 0i64;
+    m[0] |= (((v305)) as u64) << 6;
+    // Next p=3 Enter(3)
+    let v331: u64 = (s[4] >> 46) & 0x7;
+    let v332: bool = (v331 == 0x7u64);
+    let v345: u64 = (s[3] >> 54) & 0xf;
+    let v346: i64 = (v345 as i64) + 0;
+    let v347: u64 = (s[3] >> 58) & 0xf;
+    let v348: i64 = (v347 as i64) + 0;
+    let v351: bool = v346 == 0i64;
+    let v352: i64 = if v351 { 1i64 } else { 0i64 };
+    let v353: bool = v304 < v346;
+    let v354: i64 = if v353 { 1i64 } else { 0i64 };
+    let v355: i64 = v352 + v354;
+    let v359: bool = v348 == 0i64;
+    let v360: i64 = if v359 { 1i64 } else { 0i64 };
+    let v361: bool = v304 < v348;
+    let v362: i64 = if v361 { 1i64 } else { 0i64 };
+    let v363: i64 = v360 + v362;
+    let v367: i64 = v355 * v363;
+    let v368: bool = 0i64 < v367;
+    m[0] |= (((v332) && (v368)) as u64) << 7;
+    // Next p=3 Exit(3)
+    let v387: bool = (v101 >> 2) & 1 != 0;
+    m[0] |= (((v387)) as u64) << 8;
+    // Next p=1 q=2 ReceiveRequest(1, 2) (error before a later guard)
+    let v432: u64 = (s[1] >> 27) & 0x7ffffff;
+    let v438: i64 = (v432 & 0x7) as i64;
+    let v439: bool = v438 == 0i64;
+    let v440: bool = !v439;
+    m[0] |= (((v440)) as u64) << 9;
+    // Next p=1 q=2 ReceiveRequest(1, 2)
+    let v442: u64 = (v432 >> 3) & 0x3f;
+    let v445: u64 = (v442 >> 4) & 0x3;
+    let v446: bool = v445 == 2;
+    m[0] |= (((v440) && (v446)) as u64) << 10;
+    // Next p=1 q=2 ReceiveAck(1, 2) (error before a later guard)
+    m[0] |= (((v440)) as u64) << 11;
+    // Next p=1 q=2 ReceiveAck(1, 2)
+    let v499: bool = v445 == 0;
+    m[0] |= (((v440) && (v499)) as u64) << 12;
+    // Next p=1 q=2 ReceiveRelease(1, 2) (error before a later guard)
+    m[0] |= (((v440)) as u64) << 13;
+    // Next p=1 q=2 ReceiveRelease(1, 2)
+    let v547: bool = v445 == 1;
+    m[0] |= (((v440) && (v547)) as u64) << 14;
+    // Next p=1 q=3 ReceiveRequest(1, 3) (error before a later guard)
+    let v583: u64 = (s[3] >> 0) & 0x7ffffff;
+    let v586: i64 = (v583 & 0x7) as i64;
+    let v587: bool = v586 == 0i64;
+    let v588: bool = !v587;
+    m[0] |= (((v588)) as u64) << 15;
+    // Next p=1 q=3 ReceiveRequest(1, 3)
+    let v590: u64 = (v583 >> 3) & 0x3f;
+    let v593: u64 = (v590 >> 4) & 0x3;
+    let v594: bool = v593 == 2;
+    m[0] |= (((v588) && (v594)) as u64) << 16;
+    // Next p=1 q=3 ReceiveAck(1, 3) (error before a later guard)
+    m[0] |= (((v588)) as u64) << 17;
+    // Next p=1 q=3 ReceiveAck(1, 3)
+    let v647: bool = v593 == 0;
+    m[0] |= (((v588) && (v647)) as u64) << 18;
+    // Next p=1 q=3 ReceiveRelease(1, 3) (error before a later guard)
+    m[0] |= (((v588)) as u64) << 19;
+    // Next p=1 q=3 ReceiveRelease(1, 3)
+    let v695: bool = v593 == 1;
+    m[0] |= (((v588) && (v695)) as u64) << 20;
+    // Next p=2 q=1 ReceiveRequest(2, 1) (error before a later guard)
+    let v726: u64 = (s[0] >> 27) & 0x7ffffff;
+    let v734: i64 = (v726 & 0x7) as i64;
+    let v735: bool = v734 == 0i64;
+    let v736: bool = !v735;
+    m[0] |= (((v736)) as u64) << 21;
+    // Next p=2 q=1 ReceiveRequest(2, 1)
+    let v738: u64 = (v726 >> 3) & 0x3f;
+    let v741: u64 = (v738 >> 4) & 0x3;
+    let v742: bool = v741 == 2;
+    m[0] |= (((v736) && (v742)) as u64) << 22;
+    // Next p=2 q=1 ReceiveAck(2, 1) (error before a later guard)
+    m[0] |= (((v736)) as u64) << 23;
+    // Next p=2 q=1 ReceiveAck(2, 1)
+    let v795: bool = v741 == 0;
+    m[0] |= (((v736) && (v795)) as u64) << 24;
+    // Next p=2 q=1 ReceiveRelease(2, 1) (error before a later guard)
+    m[0] |= (((v736)) as u64) << 25;
+    // Next p=2 q=1 ReceiveRelease(2, 1)
+    let v843: bool = v741 == 1;
+    m[0] |= (((v736) && (v843)) as u64) << 26;
+    // Next p=2 q=3 ReceiveRequest(2, 3) (error before a later guard)
+    let v880: u64 = (s[3] >> 27) & 0x7ffffff;
+    let v882: i64 = (v880 & 0x7) as i64;
+    let v883: bool = v882 == 0i64;
+    let v884: bool = !v883;
+    m[0] |= (((v884)) as u64) << 27;
+    // Next p=2 q=3 ReceiveRequest(2, 3)
+    let v886: u64 = (v880 >> 3) & 0x3f;
+    let v889: u64 = (v886 >> 4) & 0x3;
+    let v890: bool = v889 == 2;
+    m[0] |= (((v884) && (v890)) as u64) << 28;
+    // Next p=2 q=3 ReceiveAck(2, 3) (error before a later guard)
+    m[0] |= (((v884)) as u64) << 29;
+    // Next p=2 q=3 ReceiveAck(2, 3)
+    let v943: bool = v889 == 0;
+    m[0] |= (((v884) && (v943)) as u64) << 30;
+    // Next p=2 q=3 ReceiveRelease(2, 3) (error before a later guard)
+    m[0] |= (((v884)) as u64) << 31;
+    // Next p=2 q=3 ReceiveRelease(2, 3)
+    let v991: bool = v889 == 1;
+    m[0] |= (((v884) && (v991)) as u64) << 32;
+    // Next p=3 q=1 ReceiveRequest(3, 1) (error before a later guard)
+    let v1023: u64 = (s[1] >> 0) & 0x7ffffff;
+    let v1030: i64 = (v1023 & 0x7) as i64;
+    let v1031: bool = v1030 == 0i64;
+    let v1032: bool = !v1031;
+    m[0] |= (((v1032)) as u64) << 33;
+    // Next p=3 q=1 ReceiveRequest(3, 1)
+    let v1034: u64 = (v1023 >> 3) & 0x3f;
+    let v1037: u64 = (v1034 >> 4) & 0x3;
+    let v1038: bool = v1037 == 2;
+    m[0] |= (((v1032) && (v1038)) as u64) << 34;
+    // Next p=3 q=1 ReceiveAck(3, 1) (error before a later guard)
+    m[0] |= (((v1032)) as u64) << 35;
+    // Next p=3 q=1 ReceiveAck(3, 1)
+    let v1091: bool = v1037 == 0;
+    m[0] |= (((v1032) && (v1091)) as u64) << 36;
+    // Next p=3 q=1 ReceiveRelease(3, 1) (error before a later guard)
+    m[0] |= (((v1032)) as u64) << 37;
+    // Next p=3 q=1 ReceiveRelease(3, 1)
+    let v1139: bool = v1037 == 1;
+    m[0] |= (((v1032) && (v1139)) as u64) << 38;
+    // Next p=3 q=2 ReceiveRequest(3, 2) (error before a later guard)
+    let v1174: u64 = (s[2] >> 27) & 0x7ffffff;
+    let v1178: i64 = (v1174 & 0x7) as i64;
+    let v1179: bool = v1178 == 0i64;
+    let v1180: bool = !v1179;
+    m[0] |= (((v1180)) as u64) << 39;
+    // Next p=3 q=2 ReceiveRequest(3, 2)
+    let v1182: u64 = (v1174 >> 3) & 0x3f;
+    let v1185: u64 = (v1182 >> 4) & 0x3;
+    let v1186: bool = v1185 == 2;
+    m[0] |= (((v1180) && (v1186)) as u64) << 40;
+    // Next p=3 q=2 ReceiveAck(3, 2) (error before a later guard)
+    m[0] |= (((v1180)) as u64) << 41;
+    // Next p=3 q=2 ReceiveAck(3, 2)
+    let v1239: bool = v1185 == 0;
+    m[0] |= (((v1180) && (v1239)) as u64) << 42;
+    // Next p=3 q=2 ReceiveRelease(3, 2) (error before a later guard)
+    m[0] |= (((v1180)) as u64) << 43;
+    // Next p=3 q=2 ReceiveRelease(3, 2)
+    let v1287: bool = v1185 == 1;
+    m[0] |= (((v1180) && (v1287)) as u64) << 44;
     }
     m
 }
@@ -16628,6 +16388,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -16645,6 +16411,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

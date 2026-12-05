@@ -179,8 +179,19 @@ pub enum Fold {
     Select,
     /// The sum of the body's integers, as an `\E` forks TLC's successor walk once per witness
     Sum,
-    /// The product of the body's integers, as an action-level `\A` forks it
-    Prod,
+    /// The product of the body's integers, as an action-level `\A` forks it, its members
+    /// walked as the `Walk` says
+    Prod(Walk),
+}
+
+/// The order a loop over a handle's members walks them in
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Walk {
+    /// TLC's order of the set's members
+    InOrder,
+    /// The first member, then the rest last first, as TLC walks an action-level `\A`
+    /// before every variable is assigned (`gm::forall_walk`)
+    FirstThenReverse,
 }
 
 impl Gen<'_> {
@@ -193,26 +204,29 @@ impl Gen<'_> {
     /// A family slot's loop level over the members of the handle `h` (`act::family`): the
     /// member the level is at, and the level. Its cursor is the index of the member after the
     /// current one, 0 past the last
-    pub fn h_level(&self, cx: &mut Cx, h: &str) -> (V, Level) {
+    pub fn h_level(&self, cx: &mut Cx, h: &str, site: usize) -> (V, Level) {
         let j = cx.family.len();
+        // a witness search's loop steps a cursor of its own (`Gen::witness_loop`)
+        let it = cx.cursor.clone().unwrap_or_else(|| "it".into());
         let ms = self.t(cx, "(&[u32], bool)", format!("gm::members(arena(), {h})"));
         self.check(cx, format!("{ms}.1"), Kind::Error);
         let n = self.t(cx, "u64", format!("{ms}.0.len() as u64"));
         let at = self.t(
             cx,
             "u64",
-            format!("if it[{j}] == 0 {{ 0 }} else {{ it[{j}] - 1 }}"),
+            format!("if {it}[{j}] == 0 {{ 0 }} else {{ {it}[{j}] - 1 }}"),
         );
         let cur = self.t(
             cx,
             "u32",
             format!("{ms}.0.get({at} as usize).copied().unwrap_or(0)"),
         );
-        let level = Level {
-            cur: cur.clone(),
-            has: format!("{n} > 0"),
-            next: format!("if {at} + 1 < {n} {{ {at} + 2 }} else {{ 0 }}"),
-        };
+        let level = self.loop_level(
+            site,
+            cur.clone(),
+            format!("{n} > 0"),
+            format!("if {at} + 1 < {n} {{ {at} + 2 }} else {{ 0 }}"),
+        );
         (V::H(cur), level)
     }
 
@@ -434,7 +448,7 @@ impl Gen<'_> {
                     if inner.checks != cx.checks {
                         return Err("interning a function whose values raise errors".into());
                     }
-                    let body = inner.stmts.join(" ");
+                    let body = crate::stage::Stmt::join_rendered(&inner.stmts);
                     pushes.push_str(&format!("if {gc} {{ {body} m.push(({kh}, {xh})); }} "));
                 }
                 self.h_call(
@@ -471,7 +485,7 @@ impl Gen<'_> {
                     if inner.checks != cx.checks {
                         return Err("interning a function whose values raise errors".into());
                     }
-                    let body = inner.stmts.join(" ");
+                    let body = crate::stage::Stmt::join_rendered(&inner.stmts);
                     pushes.push_str(&format!(
                         "if (({code}) >> {}) & 1 != 0 {{ {body} m.push(({kh}, {xh})); }} ",
                         i % 64
@@ -842,7 +856,7 @@ impl Gen<'_> {
     ) -> R<V> {
         let n = self.tmp.get();
         self.tmp.set(n + 1);
-        let elem = format!("v{n}");
+        let elem = crate::stage::temp::Temp(n).to_string();
         let mut sub = cx.clone();
         sub.stmts = Vec::new();
         sub.checks = Vec::new();
@@ -893,7 +907,7 @@ impl Gen<'_> {
             Kind::Assert => 4,
         };
         oks.sort_by_key(|(k, _)| rank(k));
-        let mut stmts = sub.stmts.join(" ");
+        let mut stmts = crate::stage::Stmt::join_rendered(&sub.stmts);
         // the member's checks: the first member that fails one stops the loop
         for (k, (_, cs)) in oks.iter().enumerate() {
             if !cs.is_empty() {
@@ -907,6 +921,10 @@ impl Gen<'_> {
             "elems"
         } else {
             "members"
+        };
+        let walk = match fold {
+            Fold::Prod(Walk::FirstThenReverse) => "gm::forall_walk(ms)",
+            _ => "ms.iter()",
         };
         let (init, step, out) = match fold {
             Fold::All => (
@@ -950,7 +968,7 @@ impl Gen<'_> {
                 "",
             ),
             // an instance with no branch ends the action, as TLC stops evaluating `\A` there
-            Fold::Prod => (
+            Fold::Prod(_) => (
                 "1i64",
                 format!(
                     "acc = acc.saturating_mul({}); if acc == 0 {{ break; }}",
@@ -961,7 +979,7 @@ impl Gen<'_> {
         };
         let (ty, ret) = match fold {
             Fold::All | Fold::Any => ("bool", "(acc, true)".to_string()),
-            Fold::Sum | Fold::Prod => ("i64", "(acc, true)".to_string()),
+            Fold::Sum | Fold::Prod(_) => ("i64", "(acc, true)".to_string()),
             Fold::Choose => (
                 "u32",
                 // no member satisfies the body: TLC's error
@@ -970,11 +988,11 @@ impl Gen<'_> {
             _ => ("u32", out.to_string()),
         };
         let flags = (0..oks.len()).map(|k| format!("ok{k}")).collect::<Vec<_>>();
-        let t = self.t(
+        let t = self.fresh(
             cx,
             &format!("({ty}, bool, {})", vec!["bool"; oks.len()].join(", ")),
             format!(
-                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; {} for ({it}, &{elem}) in ms.iter().enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, {}) }}",
+                "{{ let (ms, okm) = gm::{src}(arena(), {s}); let mut acc = {init}; {} for ({it}, &{elem}) in {walk}.enumerate() {{ {stmts} {step} }} let (r, okr) = {ret}; (r, okm && okr, {}) }}",
                 flags
                     .iter()
                     .map(|f| format!("let mut {f} = true;"))
@@ -1090,7 +1108,16 @@ impl<'a> Gen<'a> {
         for s in &sets {
             hs.push(self.lift(cx, s)?);
         }
-        let fold = if all { Fold::Prod } else { Fold::Sum };
+        // TLC walks an action-level \A's one bound first-then-reverse before every variable
+        // is assigned, and in order after; several bounds nest loops that walk in order,
+        // which `act::enumerate_folded` does not take for an order that can show
+        let fold = if !all {
+            Fold::Sum
+        } else if hs.len() == 1 && !self.all_assigned(cx) {
+            Fold::Prod(Walk::FirstThenReverse)
+        } else {
+            Fold::Prod(Walk::InOrder)
+        };
         self.h_count(cx, env, &tlc_levels(bounds, hs), fold, body)
             .map(Some)
     }
@@ -1220,7 +1247,7 @@ impl<'a> Gen<'a> {
             let mut start = sub.clone();
             start.used_prime = false;
             let brs = self.enumerate(body, &env2, start)?;
-            let mut seen: HashSet<String> = sub.stmts.iter().cloned().collect();
+            let mut seen: HashSet<crate::stage::Stmt> = sub.stmts.iter().cloned().collect();
             let mut acc = V::C(CV::Bool(false));
             for b in brs {
                 for st in &b.stmts {

@@ -122,18 +122,14 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // Jump
-        let v0: u64 = (s[0] >> 0) & 0x3;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 == 0i64;
-        m[0] |= (((v2)) as u64) << 0;
-    }
-    {
-        // Step
-        let v3: u64 = (s[0] >> 0) & 0x3;
-        let v4: i64 = (v3 as i64) + 0;
-        let v5: bool = v4 < 2i64;
-        m[0] |= (((v5)) as u64) << 1;
+    // Jump
+    let v0: u64 = (s[0] >> 0) & 0x3;
+    let v1: i64 = (v0 as i64) + 0;
+    let v2: bool = v1 == 0i64;
+    m[0] |= (((v2)) as u64) << 0;
+    // Step
+    let v5: bool = v1 < 2i64;
+    m[0] |= (((v5)) as u64) << 1;
     }
     m
 }
@@ -732,6 +728,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -749,6 +751,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

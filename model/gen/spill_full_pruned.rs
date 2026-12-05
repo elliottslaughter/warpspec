@@ -185,264 +185,136 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // x'=0
-        m[0] |= ((true) as u64) << 0;
-    }
-    {
-        // x'=1
-        m[0] |= ((true) as u64) << 1;
-    }
-    {
-        // x'=2
-        m[0] |= ((true) as u64) << 2;
-    }
-    {
-        // x'=3
-        m[0] |= ((true) as u64) << 3;
-    }
-    {
-        // x'=4
-        m[0] |= ((true) as u64) << 4;
-    }
-    {
-        // x'=5
-        m[0] |= ((true) as u64) << 5;
-    }
-    {
-        // x'=6
-        m[0] |= ((true) as u64) << 6;
-    }
-    {
-        // x'=7
-        m[0] |= ((true) as u64) << 7;
-    }
-    {
-        // x'=8
-        m[0] |= ((true) as u64) << 8;
-    }
-    {
-        // x'=9
-        m[0] |= ((true) as u64) << 9;
-    }
-    {
-        // x'=10
-        m[0] |= ((true) as u64) << 10;
-    }
-    {
-        // x'=11
-        m[0] |= ((true) as u64) << 11;
-    }
-    {
-        // x'=12
-        m[0] |= ((true) as u64) << 12;
-    }
-    {
-        // x'=13
-        m[0] |= ((true) as u64) << 13;
-    }
-    {
-        // x'=14
-        m[0] |= ((true) as u64) << 14;
-    }
-    {
-        // x'=15
-        m[0] |= ((true) as u64) << 15;
-    }
-    {
-        // x'=16
-        m[0] |= ((true) as u64) << 16;
-    }
-    {
-        // x'=17
-        m[0] |= ((true) as u64) << 17;
-    }
-    {
-        // x'=18
-        m[0] |= ((true) as u64) << 18;
-    }
-    {
-        // x'=19
-        m[0] |= ((true) as u64) << 19;
-    }
-    {
-        // x'=20
-        m[0] |= ((true) as u64) << 20;
-    }
-    {
-        // x'=21
-        m[0] |= ((true) as u64) << 21;
-    }
-    {
-        // x'=22
-        m[0] |= ((true) as u64) << 22;
-    }
-    {
-        // x'=23
-        m[0] |= ((true) as u64) << 23;
-    }
-    {
-        // x'=24
-        m[0] |= ((true) as u64) << 24;
-    }
-    {
-        // x'=25
-        m[0] |= ((true) as u64) << 25;
-    }
-    {
-        // x'=26
-        m[0] |= ((true) as u64) << 26;
-    }
-    {
-        // x'=27
-        m[0] |= ((true) as u64) << 27;
-    }
-    {
-        // x'=28
-        m[0] |= ((true) as u64) << 28;
-    }
-    {
-        // x'=29
-        m[0] |= ((true) as u64) << 29;
-    }
-    {
-        // x'=30
-        m[0] |= ((true) as u64) << 30;
-    }
-    {
-        // x'=31
-        m[0] |= ((true) as u64) << 31;
-    }
-    {
-        // x'=32
-        m[0] |= ((true) as u64) << 32;
-    }
-    {
-        // x'=33
-        m[0] |= ((true) as u64) << 33;
-    }
-    {
-        // x'=34
-        m[0] |= ((true) as u64) << 34;
-    }
-    {
-        // x'=35
-        m[0] |= ((true) as u64) << 35;
-    }
-    {
-        // x'=36
-        m[0] |= ((true) as u64) << 36;
-    }
-    {
-        // x'=37
-        m[0] |= ((true) as u64) << 37;
-    }
-    {
-        // x'=38
-        m[0] |= ((true) as u64) << 38;
-    }
-    {
-        // x'=39
-        m[0] |= ((true) as u64) << 39;
-    }
-    {
-        // x'=40
-        m[0] |= ((true) as u64) << 40;
-    }
-    {
-        // x'=41
-        m[0] |= ((true) as u64) << 41;
-    }
-    {
-        // x'=42
-        m[0] |= ((true) as u64) << 42;
-    }
-    {
-        // x'=43
-        m[0] |= ((true) as u64) << 43;
-    }
-    {
-        // x'=44
-        m[0] |= ((true) as u64) << 44;
-    }
-    {
-        // x'=45
-        m[0] |= ((true) as u64) << 45;
-    }
-    {
-        // x'=46
-        m[0] |= ((true) as u64) << 46;
-    }
-    {
-        // x'=47
-        m[0] |= ((true) as u64) << 47;
-    }
-    {
-        // x'=48
-        m[0] |= ((true) as u64) << 48;
-    }
-    {
-        // x'=49
-        m[0] |= ((true) as u64) << 49;
-    }
-    {
-        // x'=50
-        m[0] |= ((true) as u64) << 50;
-    }
-    {
-        // x'=51
-        m[0] |= ((true) as u64) << 51;
-    }
-    {
-        // x'=52
-        m[0] |= ((true) as u64) << 52;
-    }
-    {
-        // x'=53
-        m[0] |= ((true) as u64) << 53;
-    }
-    {
-        // x'=54
-        m[0] |= ((true) as u64) << 54;
-    }
-    {
-        // x'=55
-        m[0] |= ((true) as u64) << 55;
-    }
-    {
-        // x'=56
-        m[0] |= ((true) as u64) << 56;
-    }
-    {
-        // x'=57
-        m[0] |= ((true) as u64) << 57;
-    }
-    {
-        // x'=58
-        m[0] |= ((true) as u64) << 58;
-    }
-    {
-        // x'=59
-        m[0] |= ((true) as u64) << 59;
-    }
-    {
-        // x'=60
-        m[0] |= ((true) as u64) << 60;
-    }
-    {
-        // x'=61
-        m[0] |= ((true) as u64) << 61;
-    }
-    {
-        // x'=62
-        m[0] |= ((true) as u64) << 62;
-    }
-    {
-        // x'=63
-        m[0] |= ((true) as u64) << 63;
-    }
-    {
-        // x'=64
-        m[1] |= ((true) as u64) << 0;
+    // x'=0
+    m[0] |= ((true) as u64) << 0;
+    // x'=1
+    m[0] |= ((true) as u64) << 1;
+    // x'=2
+    m[0] |= ((true) as u64) << 2;
+    // x'=3
+    m[0] |= ((true) as u64) << 3;
+    // x'=4
+    m[0] |= ((true) as u64) << 4;
+    // x'=5
+    m[0] |= ((true) as u64) << 5;
+    // x'=6
+    m[0] |= ((true) as u64) << 6;
+    // x'=7
+    m[0] |= ((true) as u64) << 7;
+    // x'=8
+    m[0] |= ((true) as u64) << 8;
+    // x'=9
+    m[0] |= ((true) as u64) << 9;
+    // x'=10
+    m[0] |= ((true) as u64) << 10;
+    // x'=11
+    m[0] |= ((true) as u64) << 11;
+    // x'=12
+    m[0] |= ((true) as u64) << 12;
+    // x'=13
+    m[0] |= ((true) as u64) << 13;
+    // x'=14
+    m[0] |= ((true) as u64) << 14;
+    // x'=15
+    m[0] |= ((true) as u64) << 15;
+    // x'=16
+    m[0] |= ((true) as u64) << 16;
+    // x'=17
+    m[0] |= ((true) as u64) << 17;
+    // x'=18
+    m[0] |= ((true) as u64) << 18;
+    // x'=19
+    m[0] |= ((true) as u64) << 19;
+    // x'=20
+    m[0] |= ((true) as u64) << 20;
+    // x'=21
+    m[0] |= ((true) as u64) << 21;
+    // x'=22
+    m[0] |= ((true) as u64) << 22;
+    // x'=23
+    m[0] |= ((true) as u64) << 23;
+    // x'=24
+    m[0] |= ((true) as u64) << 24;
+    // x'=25
+    m[0] |= ((true) as u64) << 25;
+    // x'=26
+    m[0] |= ((true) as u64) << 26;
+    // x'=27
+    m[0] |= ((true) as u64) << 27;
+    // x'=28
+    m[0] |= ((true) as u64) << 28;
+    // x'=29
+    m[0] |= ((true) as u64) << 29;
+    // x'=30
+    m[0] |= ((true) as u64) << 30;
+    // x'=31
+    m[0] |= ((true) as u64) << 31;
+    // x'=32
+    m[0] |= ((true) as u64) << 32;
+    // x'=33
+    m[0] |= ((true) as u64) << 33;
+    // x'=34
+    m[0] |= ((true) as u64) << 34;
+    // x'=35
+    m[0] |= ((true) as u64) << 35;
+    // x'=36
+    m[0] |= ((true) as u64) << 36;
+    // x'=37
+    m[0] |= ((true) as u64) << 37;
+    // x'=38
+    m[0] |= ((true) as u64) << 38;
+    // x'=39
+    m[0] |= ((true) as u64) << 39;
+    // x'=40
+    m[0] |= ((true) as u64) << 40;
+    // x'=41
+    m[0] |= ((true) as u64) << 41;
+    // x'=42
+    m[0] |= ((true) as u64) << 42;
+    // x'=43
+    m[0] |= ((true) as u64) << 43;
+    // x'=44
+    m[0] |= ((true) as u64) << 44;
+    // x'=45
+    m[0] |= ((true) as u64) << 45;
+    // x'=46
+    m[0] |= ((true) as u64) << 46;
+    // x'=47
+    m[0] |= ((true) as u64) << 47;
+    // x'=48
+    m[0] |= ((true) as u64) << 48;
+    // x'=49
+    m[0] |= ((true) as u64) << 49;
+    // x'=50
+    m[0] |= ((true) as u64) << 50;
+    // x'=51
+    m[0] |= ((true) as u64) << 51;
+    // x'=52
+    m[0] |= ((true) as u64) << 52;
+    // x'=53
+    m[0] |= ((true) as u64) << 53;
+    // x'=54
+    m[0] |= ((true) as u64) << 54;
+    // x'=55
+    m[0] |= ((true) as u64) << 55;
+    // x'=56
+    m[0] |= ((true) as u64) << 56;
+    // x'=57
+    m[0] |= ((true) as u64) << 57;
+    // x'=58
+    m[0] |= ((true) as u64) << 58;
+    // x'=59
+    m[0] |= ((true) as u64) << 59;
+    // x'=60
+    m[0] |= ((true) as u64) << 60;
+    // x'=61
+    m[0] |= ((true) as u64) << 61;
+    // x'=62
+    m[0] |= ((true) as u64) << 62;
+    // x'=63
+    m[0] |= ((true) as u64) << 63;
+    // x'=64
+    m[1] |= ((true) as u64) << 0;
     }
     m
 }
@@ -3142,6 +3014,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -3159,6 +3037,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

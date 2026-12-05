@@ -364,6 +364,14 @@ pub fn members(a: &InternArena, s: u32) -> (&[u32], bool) {
     }
 }
 
+/// The members `ms` of a set in the order TLC walks an action-level `\\A` over it before
+/// every variable is assigned: the first, then the rest last first (Tool.java
+/// getNextStates, OPCODE_bf)
+#[inline]
+pub fn forall_walk(ms: &[u32]) -> impl Iterator<Item = &u32> {
+    ms.iter().take(1).chain(ms.iter().skip(1).rev())
+}
+
 /// A sequence's elements, head first
 #[inline]
 pub fn elems(a: &InternArena, s: u32) -> (&[u32], bool) {

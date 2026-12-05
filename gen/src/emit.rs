@@ -6,7 +6,8 @@
 //! and `fingerprint`. Constants are baked in, so `Params` is empty, and Init is a table
 
 use crate::cv::{CV, Sym, Univ};
-use crate::stage::{Kind, SparseHelpers, V};
+use crate::stage::temp::{self, Temp};
+use crate::stage::{Kind, SparseHelpers, Stmt, V};
 use crate::text;
 use crate::ty::{Lay, Pos, Ty};
 use crate::{InitFail, InitStop, Model, Pruned, Report, Slot};
@@ -14,46 +15,23 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
-/// The statements of `stmts` that `roots` depend on, in order
-pub fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
-    fn temps(s: &str) -> Vec<String> {
-        let b = s.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'v' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
-                let mut j = i + 1;
-                while j < b.len() && b[j].is_ascii_digit() {
-                    j += 1;
-                }
-                if j > i + 1 && (j == b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_')) {
-                    out.push(s[i..j].to_string());
-                }
-                i = j;
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-    let mut def: HashMap<String, usize> = HashMap::new();
+/// The statements of `stmts` that `roots` depend on, in order: those whose temps the roots
+/// read, and those the read statements' own expressions read, by the temps staged into them
+pub fn needed(stmts: &[Stmt], roots: &[&str]) -> Vec<Stmt> {
+    let mut def: HashMap<Temp, usize> = HashMap::new();
     for (i, s) in stmts.iter().enumerate() {
-        let name = s
-            .trim_start_matches("let ")
-            .split(':')
-            .next()
-            .unwrap()
-            .to_string();
-        def.entry(name).or_insert(i);
+        def.entry(s.name).or_insert(i);
     }
     let mut want: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<String> = roots.iter().flat_map(|r| temps(r)).collect();
+    let mut stack: Vec<Temp> = roots
+        .iter()
+        .flat_map(|r| temp::refs(r).map(|(_, t)| t))
+        .collect();
     while let Some(t) = stack.pop() {
         if let Some(&i) = def.get(&t)
             && want.insert(i)
         {
-            let rhs = stmts[i].split_once('=').map(|x| x.1).unwrap_or("");
-            stack.extend(temps(rhs));
+            stack.extend(temp::refs(&stmts[i].expr).map(|(_, t)| t));
         }
     }
     let mut idx: Vec<usize> = want.into_iter().collect();
@@ -61,12 +39,64 @@ pub fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
     idx.into_iter().map(|i| stmts[i].clone()).collect()
 }
 
+/// The lets one scope of `enabled` holds before the next slot opens a new one
+const ENABLED_LETS: usize = 512;
+
+/// Straight-line statements written into one block, each temp defined once: a statement
+/// another list already wrote is skipped, as a temp's name is its definition, and a reusable
+/// binding whose type and value repeat an earlier one's is dropped for the earlier temp, which
+/// the statements and roots after it read instead. The atoms of a liveness pass and the guards
+/// of the slots each restage what they read from a fresh staging, so most of their statements
+/// repeat
+#[derive(Clone, Default)]
+pub struct Block {
+    /// each dropped temp, and the temp that holds its value
+    ren: HashMap<Temp, Temp>,
+    defined: HashSet<Temp>,
+    /// each `(type, value)` written, and its temp
+    values: HashMap<(String, String), Temp>,
+}
+
+impl Block {
+    /// `stmt` with the dropped temps it reads renamed, or None where it is not written
+    pub fn push(&mut self, stmt: &Stmt) -> Option<String> {
+        if !self.defined.insert(stmt.name) {
+            return None;
+        }
+        let expr = self.rename(&stmt.expr);
+        // runtime effects and local loops are marked non-reusable when staged (`Stmt::impure`)
+        if !stmt.reusable {
+            return Some(format!("let {}: {} = {};", stmt.name, stmt.ty, expr));
+        }
+        let key = (stmt.ty.clone(), expr);
+        match self.values.get(&key) {
+            Some(&t) => {
+                self.ren.insert(stmt.name, t);
+                None
+            }
+            None => {
+                let rendered = format!("let {}: {} = {};", stmt.name, key.0, key.1);
+                self.values.insert(key, stmt.name);
+                Some(rendered)
+            }
+        }
+    }
+
+    /// `code` reading the temps that hold the dropped temps' values
+    pub fn rename(&self, code: &str) -> String {
+        if self.ren.is_empty() {
+            return code.to_string();
+        }
+        temp::rename(code, |t| self.ren.get(&t).copied())
+    }
+}
+
 /// Whether `root`, through the statements it depends on, reads temp `t`
-pub fn reads(stmts: &[String], root: &str, t: &str) -> bool {
-    let p = format!("let {t}:");
-    root.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|w| w == t)
-        || needed(stmts, &[root]).iter().any(|s| s.starts_with(&p))
+pub fn reads(stmts: &[Stmt], root: &str, t: &str) -> bool {
+    let Some(t) = Temp::of(t) else {
+        return false;
+    };
+    temp::refs(root).any(|(_, r)| r == t) || needed(stmts, &[root]).iter().any(|s| s.name == t)
 }
 
 fn conj(xs: &[String]) -> String {
@@ -670,10 +700,44 @@ fn rt_items(o: &mut String, r: &crate::rt::RtModel) {
     o.push_str("    0\n}\n\n");
 }
 
+/// The most initial states `INIT` lists one by one; past this it is written as runs
+pub const INIT_LISTED: usize = 1 << 16;
+
+/// `states` as runs `(first, step, n)`, in order: the `n` states from `first` on, each
+/// `step` past the one before it, word by word with wrapping
+pub fn init_runs(states: &[Vec<u64>]) -> Vec<(&[u64], Vec<u64>, u64)> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < states.len() {
+        let first = &states[i];
+        let step: Vec<u64> = match states.get(i + 1) {
+            Some(next) => next
+                .iter()
+                .zip(first)
+                .map(|(b, a)| b.wrapping_sub(*a))
+                .collect(),
+            None => vec![0; first.len()],
+        };
+        let mut n = 1;
+        while let Some(s) = states.get(i + n)
+            && s.iter()
+                .zip(&states[i + n - 1])
+                .zip(&step)
+                .all(|((b, a), d)| b.wrapping_sub(*a) == *d)
+        {
+            n += 1;
+        }
+        runs.push((first.as_slice(), step, n as u64));
+        i += n;
+    }
+    runs
+}
+
 /// The generated Rust file of model `m`, which defines the helpers on wide sequences its
 /// staging and this emission call
 pub fn file(m: &Model, r: &Report) -> String {
-    crate::stage::emitting_word_helpers(&m.word_helpers, || file_in(m, r))
+    let staged = crate::stage::emitting_word_helpers(&m.word_helpers, || file_in(m, r));
+    temp::spell(&staged)
 }
 
 fn file_in(m: &Model, r: &Report) -> String {
@@ -820,22 +884,29 @@ pub const FAULT_ASSERT: u32 = 3;
     let idx: Vec<usize> = (0..w).collect();
     writeln!(o, "/// Reads one state from `W` consecutive words\n///\n/// # Safety\n/// `p` must point to `W` readable words\n#[inline(always)]\npub unsafe fn load(p: *const u64) -> State {{\n    unsafe {{ [{}] }}\n}}\n", idx.iter().map(|i| format!("*p.add({i})")).collect::<Vec<_>>().join(", ")).unwrap();
     writeln!(o, "/// Writes one state to `W` consecutive words\n///\n/// # Safety\n/// `p` must point to `W` writable words\n#[inline(always)]\npub unsafe fn store(p: *mut u64, s: &State) {{\n    unsafe {{\n{}    }}\n}}\n", idx.iter().map(|i| format!("        *p.add({i}) = s[{i}];\n")).collect::<String>()).unwrap();
-    writeln!(
-        o,
-        "/// Init's states that satisfy the CONSTRAINT\npub const INIT: [State; {}] = [",
-        m.init.len()
-    )
-    .unwrap();
-    for s in &m.init {
+    let words = |s: &[u64]| {
+        s.iter()
+            .map(|x| format!("{x:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // millions of initial states listed one per line would be too much code to compile, while
+    // the states a product of ranges lists step through its last range a word at a time
+    if m.init.len() > INIT_LISTED {
+        writeln!(o, "/// Init's states that satisfy the CONSTRAINT, too many to list: each run `(first, step, n)`\n/// stands for the `n` states `first + i * step`, word by word with wrapping, for `i` in `0..n`\npub const INIT: &[(State, State, u64)] = &[").unwrap();
+        for (first, step, n) in init_runs(&m.init) {
+            writeln!(o, "    ([{}], [{}], {n}),", words(first), words(&step)).unwrap();
+        }
+    } else {
         writeln!(
             o,
-            "    [{}],",
-            s.iter()
-                .map(|x| format!("{x:#x}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "/// Init's states that satisfy the CONSTRAINT\npub const INIT: [State; {}] = [",
+            m.init.len()
         )
         .unwrap();
+        for s in &m.init {
+            writeln!(o, "    [{}],", words(s)).unwrap();
+        }
     }
     writeln!(o, "];\n/// Init's states as TLC counts them generated, before the CONSTRAINT\npub const INIT_GENERATED: u64 = {};", m.init_generated).unwrap();
     // no blank line before either, so a model without a VIEW, whose checkpoint identity
@@ -866,25 +937,40 @@ pub const FAULT_ASSERT: u32 = 3;
 
     // enabled
     writeln!(o, "/// Bit k of word k / 64 set when slot k's guards over the current state hold\n#[inline(always)]\npub fn enabled(s: &State) -> [u64; MASK_WORDS] {{\n    let mut m = [0u64; MASK_WORDS];").unwrap();
+    // the slots' guards share a block, as every slot's are evaluated and the slots fork
+    // from common prefixes; a new scope starts after ENABLED_LETS lets, as each let nests
+    // the debug info's scope a level deeper and rustc overflows its stack on a chain of
+    // a few thousand
+    let mut block = Block::default();
+    let mut lets = 0;
+    writeln!(o, "    {{").unwrap();
     for (k, sl) in m.slots.iter().enumerate() {
+        if lets >= ENABLED_LETS {
+            writeln!(o, "    }}\n    {{").unwrap();
+            block = Block::default();
+            lets = 0;
+        }
         let pre: Vec<String> = sl.cx.pre.iter().map(|c| format!("({c})")).collect();
         let roots: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
         // an action with no label of its own leaves no trailing space
-        let line = format!("        // {}", text::comment(&sl.label));
-        writeln!(o, "    {{\n{}", line.trim_end()).unwrap();
+        let line = format!("    // {}", text::comment(&sl.label));
+        writeln!(o, "{}", line.trim_end()).unwrap();
         for s in needed(&sl.cx.stmts, &roots) {
-            writeln!(o, "        {s}").unwrap();
+            if let Some(s) = block.push(&s) {
+                lets += 1;
+                writeln!(o, "    {s}").unwrap();
+            }
         }
         writeln!(
             o,
-            "        m[{}] |= (({}) as u64) << {};\n    }}",
+            "    m[{}] |= (({}) as u64) << {};",
             k / 64,
-            conj(&pre),
+            block.rename(&conj(&pre)),
             k % 64
         )
         .unwrap();
     }
-    writeln!(o, "    m\n}}\n").unwrap();
+    writeln!(o, "    }}\n    m\n}}\n").unwrap();
 
     // build
     let fam = m.slots.iter().map(|s| s.cx.family.len()).max().unwrap_or(0);
@@ -1080,14 +1166,14 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     }
     // with the runtime's effects, each invariant's code runs only once those before it hold,
     // as TLC stops at the first that fails
-    let mut emitted: HashSet<String> = HashSet::new();
+    let mut emitted: HashSet<Temp> = HashSet::new();
     // a failed check leaves the invariant's value meaningless, so it is reported first
     for (k, i) in inv.each.iter().enumerate() {
         if let Some(r) = &m.rt {
             let mut roots = roots_of(i);
             roots.extend(r.invariants[k].iter().map(String::as_str));
             for s in needed(&inv.stmts, &roots) {
-                if emitted.insert(s.clone()) {
+                if emitted.insert(s.name) {
                     writeln!(o, "    {s}").unwrap();
                 }
             }
@@ -1252,6 +1338,9 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
     );
     live(&mut o, &m.live);
     o.push_str(&sparse_helpers(&m.sparse));
+    if m.subset_walk {
+        o.push_str(SUBSET_NEXT);
+    }
     // last, as emitting the trace decoders may call helpers too
     let helpers = crate::stage::word_helpers();
     if !helpers.is_empty() {
@@ -1280,6 +1369,44 @@ fn sparse_helpers(h: &SparseHelpers) -> String {
     }
     out
 }
+
+/// The helper a loop level walking `SUBSET S` over a bitset steps its cursor with
+/// (`act::Gen::family`): the subset of `avail` after `sub` in TLC's order
+/// (`SubsetValue.elementsNormalized`), which is by size, then by the lowest member at which
+/// two subsets differ, the one holding it first; 0 after `avail` itself, the last. Its loop
+/// runs over a constant bound, so it inlines into straight-line code on the GPU
+pub const SUBSET_NEXT: &str = r#"
+/// The subset of `avail` after `sub` in TLC's order: by size, then member by member from the
+/// lowest; 0 after `avail` itself
+#[inline(always)]
+fn subset_next(sub: u64, avail: u64) -> u64 {
+    let free = avail & !sub;
+    // the highest member `sub` leaves out: `sub` holds every member above it
+    let h = 63 - (free | 1).leading_zeros();
+    let below = sub & ((1u64 << h) - 1);
+    // with no member of `sub` below `h`, the next subset is the lowest one a member larger;
+    // else the highest member below `h` moves up to the next member of `avail`, and those
+    // above it follow right after
+    let grow = below == 0;
+    let p = if grow { 0 } else { 63 - below.leading_zeros() };
+    let above = !((2u64 << p).wrapping_sub(1));
+    let rest = avail & above;
+    let q = rest & rest.wrapping_neg();
+    let mut out = if grow { 0 } else { (sub & ((1u64 << p) - 1)) | q };
+    let mut from = if grow { avail } else { rest & !q };
+    let t = if grow { sub.count_ones() + 1 } else { (sub & above).count_ones() };
+    let mut i = 0u32;
+    while i < 64 {
+        if i < t {
+            let b = from & from.wrapping_neg();
+            out |= b;
+            from &= !b;
+        }
+        i += 1;
+    }
+    if free == 0 { 0 } else { out }
+}
+"#;
 
 /// The helper sparse sets (`Ty::Sparse`) are built with, for `SP_K` slots and `SP_L`
 /// candidates. Its loops run over constant bounds and index arrays only below them, so it
@@ -1359,6 +1486,50 @@ fn sp_keep_SP_K(a: [u64; SP_K], keep: [bool; SP_K]) -> ([u64; SP_K], u64) {
 }
 "#;
 
+/// The body of a `live` function that sets the bits of state atoms `ks`, in order, each
+/// guarded by its definedness checks; `init` where the function takes the `init` flag, else
+/// the atoms only initial-state conjuncts read are skipped
+fn state_atoms(o: &mut String, l: &crate::liveness::LiveCode, ks: &[usize], init: bool) {
+    let only = |k: usize| l.init_only.get(k).copied().unwrap_or(false);
+    let ks: Vec<usize> = ks.iter().copied().filter(|&k| init || !only(k)).collect();
+    let mut roots: Vec<&str> = Vec::new();
+    for &k in &ks {
+        let (h, oks) = &l.state[k];
+        roots.push(h);
+        roots.extend(oks.iter().map(|c| c.as_str()));
+    }
+    let mut block = Block::default();
+    for st in needed(&l.state_stmts, &roots) {
+        if let Some(st) = block.push(&st) {
+            writeln!(o, "        {st}").unwrap();
+        }
+    }
+    for k in ks {
+        let (h, oks) = &l.state[k];
+        let h = &block.rename(h);
+        let oks: &Vec<String> = &oks.iter().map(|c| block.rename(c)).collect();
+        // TLC evaluates an initial-state conjunct on the initial states alone
+        let only = if only(k) { "init && " } else { "" };
+        if !oks.is_empty() {
+            writeln!(
+                o,
+                "        if {only}!({}) {{\n            return {};\n        }}",
+                conj(oks),
+                k + 1
+            )
+            .unwrap();
+        }
+        writeln!(
+            o,
+            "        if {only}{h} {{\n            out[{}] |= 1 << {};\n        }}",
+            k / 64,
+            k % 64
+        )
+        .unwrap();
+    }
+    writeln!(o, "        0\n    }}\n").unwrap();
+}
+
 /// The `live` module: the liveness pass's atoms, fairness and tableaux. The host's liveness
 /// pass reads all of it; the GPU's (host/src/fair.rs, kernels/src/lib.rs) evaluates the atoms
 /// on the device, so they are inlined like the successor function
@@ -1409,39 +1580,18 @@ pub mod live {{
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
-    let mut roots: Vec<&str> = Vec::new();
-    for (h, oks) in &l.state {
-        roots.push(h);
-        roots.extend(oks.iter().map(|c| c.as_str()));
-    }
-    for st in needed(&l.state_stmts, &roots) {
-        writeln!(o, "        {st}").unwrap();
-    }
-    for (k, (h, oks)) in l.state.iter().enumerate() {
-        // TLC evaluates an initial-state conjunct on the initial states alone
-        let only = if l.init_only.get(k).copied().unwrap_or(false) {
-            "init && "
-        } else {
-            ""
-        };
-        if !oks.is_empty() {
-            writeln!(
-                o,
-                "        if {only}!({}) {{\n            return {};\n        }}",
-                conj(oks),
-                k + 1
-            )
-            .unwrap();
-        }
-        writeln!(
-            o,
-            "        if {only}{h} {{\n            out[{}] |= 1 << {};\n        }}",
-            k / 64,
-            k % 64
-        )
-        .unwrap();
-    }
-    writeln!(o, "        0\n    }}\n").unwrap();
+    let all: Vec<usize> = (0..l.state.len()).collect();
+    state_atoms(o, l, &all, true);
+
+    // the tableaux's atoms alone, which TLC tests on each successor under a VIEW
+    writeln!(
+        o,
+        "    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {{"
+    )
+    .unwrap();
+    state_atoms(o, l, &l.tableau_atoms, false);
 
     // step atoms, each staged on its own
     writeln!(
@@ -1465,30 +1615,49 @@ pub mod live {{
     // the [][A]_v conjuncts' atoms come first
     let actions = order.len();
     order.extend((0..l.step.len()).filter(|k| !l.actions.iter().any(|&(_, a)| a == *k)));
+    // the atoms evaluated on every step share one block; one evaluated only on a real
+    // transition reads what is already in it, in a block of its own
+    let mut shared = Block::default();
     for &k in &order {
         let (stmts, h, oks) = &l.step[k];
         let oks: Vec<String> = oks.iter().map(|(c, _)| c.clone()).collect();
         let mut roots: Vec<&str> = vec![h];
         roots.extend(oks.iter().map(|c| c.as_str()));
         // TLC checks a PROPERTY's [][A]_v only on the transitions it generates
-        if l.real_only.get(k).copied().unwrap_or(false) {
+        let real_only = l.real_only.get(k).copied().unwrap_or(false);
+        let mut own = shared.clone();
+        let (block, ind) = if real_only {
             writeln!(o, "        if real {{").unwrap();
+            (&mut own, "            ")
         } else {
-            writeln!(o, "        {{").unwrap();
-        }
+            (&mut shared, "        ")
+        };
         for st in needed(stmts, &roots) {
-            writeln!(o, "            {st}").unwrap();
+            if let Some(st) = block.push(&st) {
+                writeln!(o, "{ind}{st}").unwrap();
+            }
         }
+        let oks: Vec<String> = oks.iter().map(|c| block.rename(c)).collect();
         if !oks.is_empty() {
             writeln!(
                 o,
-                "            if !({}) {{\n                return {};\n            }}",
+                "{ind}if !({}) {{\n{ind}    return {};\n{ind}}}",
                 conj(&oks),
                 k + 1
             )
             .unwrap();
         }
-        writeln!(o, "            if {h} {{\n                out[{}] |= 1 << {};\n            }}\n        }}", k / 64, k % 64).unwrap();
+        writeln!(
+            o,
+            "{ind}if {} {{\n{ind}    out[{}] |= 1 << {};\n{ind}}}",
+            block.rename(h),
+            k / 64,
+            k % 64
+        )
+        .unwrap();
+        if real_only {
+            writeln!(o, "        }}").unwrap();
+        }
     }
     writeln!(o, "        0\n    }}\n").unwrap();
 
@@ -1527,6 +1696,10 @@ pub mod live {{
         .collect();
     writeln!(o, "    /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[{}];", fair.join(", ")).unwrap();
+    let tableau: Vec<String> = l.tableau_atoms.iter().map(usize::to_string).collect();
+    writeln!(o, "    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[{}];", tableau.join(", ")).unwrap();
     let pairs = |xs: &[(String, usize)]| {
         xs.iter()
             .map(|(n, k)| format!("({}, {k})", text::str_lit(n)))
@@ -2686,3 +2859,65 @@ pub mod trace {
     }
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::{Block, needed, reads};
+    use crate::stage::Stmt;
+    use crate::stage::temp::{Temp, spell};
+    use crate::text;
+
+    #[test]
+    fn block_reuses_pure_stmts_and_keeps_impure_ones() {
+        let t: Vec<Temp> = (0..6).map(Temp).collect();
+        // a spec string that spells the names of dropped temps
+        let lit = text::str_lit("v1 v3");
+        let mut block = Block::default();
+        let a = Stmt::pure(t[0], "i64".into(), "s[0] as i64".into());
+        let b = Stmt::pure(t[1], "i64".into(), "s[0] as i64".into());
+        let c = Stmt::pure(t[2], "i64".into(), format!("{}.wrapping_add(1)", t[1]));
+        let d = Stmt::impure(t[3], "u64".into(), "rt::pr_begin(true, 1u64)".into());
+        let e = Stmt::impure(t[4], "u64".into(), "rt::pr_begin(true, 1u64)".into());
+        let f = Stmt::impure(t[5], "u64".into(), format!("rt::put({lit}, {})", t[2]));
+        let pushed = |b: &mut Block, s: &Stmt| b.push(s).map(|x| spell(&x));
+
+        assert_eq!(
+            pushed(&mut block, &a).as_deref(),
+            Some("let v0: i64 = s[0] as i64;")
+        );
+        // repeated pure expression aliases v1 onto v0
+        assert_eq!(pushed(&mut block, &b), None);
+        assert_eq!(
+            pushed(&mut block, &c).as_deref(),
+            Some("let v2: i64 = v0.wrapping_add(1);")
+        );
+        // identical impure statements are never deduplicated
+        assert_eq!(
+            pushed(&mut block, &d).as_deref(),
+            Some("let v3: u64 = rt::pr_begin(true, 1u64);")
+        );
+        assert_eq!(
+            pushed(&mut block, &e).as_deref(),
+            Some("let v4: u64 = rt::pr_begin(true, 1u64);")
+        );
+        // the literal's text is no temp, so it stays as it is
+        assert_eq!(
+            pushed(&mut block, &f).as_deref(),
+            Some(r#"let v5: u64 = rt::put("v1 v3", v2);"#)
+        );
+        let root = format!("{} + {} + {} + {lit}", t[1], t[2], t[4]);
+        assert_eq!(spell(&block.rename(&root)), r#"v0 + v2 + v4 + "v1 v3""#);
+
+        let stmts = vec![a, b, c, d, e, f];
+        let keep = needed(&stmts, &[&t[2].to_string()]);
+        let names: Vec<Temp> = keep.iter().map(|s| s.name).collect();
+        assert_eq!(names, [t[1], t[2]]);
+        // the literal in v5 reads neither v1 nor v3
+        let keep = needed(&stmts, &[&t[5].to_string()]);
+        let names: Vec<Temp> = keep.iter().map(|s| s.name).collect();
+        assert_eq!(names, [t[1], t[2], t[5]]);
+        assert!(reads(&stmts, &t[2].to_string(), &t[1].to_string()));
+        assert!(!reads(&stmts, &t[2].to_string(), &t[0].to_string()));
+        assert!(!reads(&stmts, &lit, &t[1].to_string()));
+    }
+}

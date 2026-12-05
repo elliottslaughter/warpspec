@@ -132,10 +132,10 @@ fn walks_the_cpu_s_behaviors_on_the_gpu() {
     };
     let out = sim.run(&opts(&model, 500, 100, 1)).unwrap();
     assert_eq!(out.failed, None);
-    assert_eq!(out.totals.generated + model.meta.init_generated, 156050);
+    assert_eq!(out.totals.generated + model.meta.init_generated, 146148);
     assert_eq!(
         (out.totals.completed, out.totals.steps, out.totals.max_depth),
-        (500, 25097, 100)
+        (500, 23548, 100)
     );
 
     let Some((model, sim)) = simulator(&nvrtc, "trace_deadlock") else {

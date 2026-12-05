@@ -1,0 +1,28 @@
+# java -XX:+UseParallelGC -Xmx1g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar tlc2.TLC -workers 1 -fp 0 -config InitUniqueStringsTrace.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/init_unique_strings_trace ViewInitUniqueStrings.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 0 and seed 7608513148415794848 with 1 worker on 24 cores with 910MB heap and 64MB offheap memory [pid: 3463580] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/_scratch/pr130-r12-fix/tlcreg/ViewInitUniqueStrings.tla
+Parsing file /tmp/tlc-17275863129150954777/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-17275863129150954777/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-17275863129150954777/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-17275863129150954777/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-17275863129150954777/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-17275863129150954777/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-17275863129150954777/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ViewInitUniqueStrings
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ViewInitUniqueStrings
+Starting... (2026-12-05 06:51:43)
+Computing initial states...
+Error: Invariant Inv is violated by the initial state:
+x = "zz_value_pr130"
+
+Finished in 00s at (2026-12-05 06:51:43)

@@ -134,198 +134,198 @@ pub unsafe fn store(p: *mut u64, s: &State) {
 
 /// Init's states that satisfy the CONSTRAINT
 pub const INIT: [State; 192] = [
-    [0x249b739c],
-    [0x449b739c],
-    [0x649b739c],
-    [0x10249b739c],
-    [0x10449b739c],
-    [0x10649b739c],
-    [0x8249b739c],
-    [0x8449b739c],
-    [0x8649b739c],
-    [0x18249b739c],
-    [0x18449b739c],
-    [0x18649b739c],
-    [0x4249b739c],
-    [0x4449b739c],
-    [0x4649b739c],
-    [0x14249b739c],
-    [0x14449b739c],
-    [0x14649b739c],
-    [0xc249b739c],
-    [0xc449b739c],
-    [0xc649b739c],
     [0x1c249b739c],
     [0x1c449b739c],
     [0x1c649b739c],
-    [0x2249b739c],
-    [0x2449b739c],
-    [0x2649b739c],
-    [0x12249b739c],
-    [0x12449b739c],
-    [0x12649b739c],
-    [0xa249b739c],
-    [0xa449b739c],
-    [0xa649b739c],
-    [0x1a249b739c],
-    [0x1a449b739c],
-    [0x1a649b739c],
-    [0x6249b739c],
-    [0x6449b739c],
-    [0x6649b739c],
-    [0x16249b739c],
-    [0x16449b739c],
-    [0x16649b739c],
-    [0xe249b739c],
-    [0xe449b739c],
-    [0xe649b739c],
+    [0xc249b739c],
+    [0xc449b739c],
+    [0xc649b739c],
+    [0x14249b739c],
+    [0x14449b739c],
+    [0x14649b739c],
+    [0x4249b739c],
+    [0x4449b739c],
+    [0x4649b739c],
+    [0x18249b739c],
+    [0x18449b739c],
+    [0x18649b739c],
+    [0x8249b739c],
+    [0x8449b739c],
+    [0x8649b739c],
+    [0x10249b739c],
+    [0x10449b739c],
+    [0x10649b739c],
+    [0x249b739c],
+    [0x449b739c],
+    [0x649b739c],
     [0x1e249b739c],
     [0x1e449b739c],
     [0x1e649b739c],
-    [0x1249b739c],
-    [0x1449b739c],
-    [0x1649b739c],
-    [0x11249b739c],
-    [0x11449b739c],
-    [0x11649b739c],
-    [0x9249b739c],
-    [0x9449b739c],
-    [0x9649b739c],
-    [0x19249b739c],
-    [0x19449b739c],
-    [0x19649b739c],
-    [0x5249b739c],
-    [0x5449b739c],
-    [0x5649b739c],
-    [0x15249b739c],
-    [0x15449b739c],
-    [0x15649b739c],
-    [0xd249b739c],
-    [0xd449b739c],
-    [0xd649b739c],
+    [0xe249b739c],
+    [0xe449b739c],
+    [0xe649b739c],
+    [0x16249b739c],
+    [0x16449b739c],
+    [0x16649b739c],
+    [0x6249b739c],
+    [0x6449b739c],
+    [0x6649b739c],
+    [0x1a249b739c],
+    [0x1a449b739c],
+    [0x1a649b739c],
+    [0xa249b739c],
+    [0xa449b739c],
+    [0xa649b739c],
+    [0x12249b739c],
+    [0x12449b739c],
+    [0x12649b739c],
+    [0x2249b739c],
+    [0x2449b739c],
+    [0x2649b739c],
     [0x1d249b739c],
     [0x1d449b739c],
     [0x1d649b739c],
-    [0x3249b739c],
-    [0x3449b739c],
-    [0x3649b739c],
-    [0x13249b739c],
-    [0x13449b739c],
-    [0x13649b739c],
-    [0xb249b739c],
-    [0xb449b739c],
-    [0xb649b739c],
-    [0x1b249b739c],
-    [0x1b449b739c],
-    [0x1b649b739c],
-    [0x7249b739c],
-    [0x7449b739c],
-    [0x7649b739c],
-    [0x17249b739c],
-    [0x17449b739c],
-    [0x17649b739c],
-    [0xf249b739c],
-    [0xf449b739c],
-    [0xf649b739c],
+    [0xd249b739c],
+    [0xd449b739c],
+    [0xd649b739c],
+    [0x15249b739c],
+    [0x15449b739c],
+    [0x15649b739c],
+    [0x5249b739c],
+    [0x5449b739c],
+    [0x5649b739c],
+    [0x19249b739c],
+    [0x19449b739c],
+    [0x19649b739c],
+    [0x9249b739c],
+    [0x9449b739c],
+    [0x9649b739c],
+    [0x11249b739c],
+    [0x11449b739c],
+    [0x11649b739c],
+    [0x1249b739c],
+    [0x1449b739c],
+    [0x1649b739c],
     [0x1f249b739c],
     [0x1f449b739c],
     [0x1f649b739c],
-    [0xa49b739c],
-    [0xc49b739c],
-    [0xe49b739c],
-    [0x10a49b739c],
-    [0x10c49b739c],
-    [0x10e49b739c],
-    [0x8a49b739c],
-    [0x8c49b739c],
-    [0x8e49b739c],
-    [0x18a49b739c],
-    [0x18c49b739c],
-    [0x18e49b739c],
-    [0x4a49b739c],
-    [0x4c49b739c],
-    [0x4e49b739c],
-    [0x14a49b739c],
-    [0x14c49b739c],
-    [0x14e49b739c],
-    [0xca49b739c],
-    [0xcc49b739c],
-    [0xce49b739c],
+    [0xf249b739c],
+    [0xf449b739c],
+    [0xf649b739c],
+    [0x17249b739c],
+    [0x17449b739c],
+    [0x17649b739c],
+    [0x7249b739c],
+    [0x7449b739c],
+    [0x7649b739c],
+    [0x1b249b739c],
+    [0x1b449b739c],
+    [0x1b649b739c],
+    [0xb249b739c],
+    [0xb449b739c],
+    [0xb649b739c],
+    [0x13249b739c],
+    [0x13449b739c],
+    [0x13649b739c],
+    [0x3249b739c],
+    [0x3449b739c],
+    [0x3649b739c],
     [0x1ca49b739c],
     [0x1cc49b739c],
     [0x1ce49b739c],
-    [0x2a49b739c],
-    [0x2c49b739c],
-    [0x2e49b739c],
-    [0x12a49b739c],
-    [0x12c49b739c],
-    [0x12e49b739c],
-    [0xaa49b739c],
-    [0xac49b739c],
-    [0xae49b739c],
-    [0x1aa49b739c],
-    [0x1ac49b739c],
-    [0x1ae49b739c],
-    [0x6a49b739c],
-    [0x6c49b739c],
-    [0x6e49b739c],
-    [0x16a49b739c],
-    [0x16c49b739c],
-    [0x16e49b739c],
-    [0xea49b739c],
-    [0xec49b739c],
-    [0xee49b739c],
+    [0xca49b739c],
+    [0xcc49b739c],
+    [0xce49b739c],
+    [0x14a49b739c],
+    [0x14c49b739c],
+    [0x14e49b739c],
+    [0x4a49b739c],
+    [0x4c49b739c],
+    [0x4e49b739c],
+    [0x18a49b739c],
+    [0x18c49b739c],
+    [0x18e49b739c],
+    [0x8a49b739c],
+    [0x8c49b739c],
+    [0x8e49b739c],
+    [0x10a49b739c],
+    [0x10c49b739c],
+    [0x10e49b739c],
+    [0xa49b739c],
+    [0xc49b739c],
+    [0xe49b739c],
     [0x1ea49b739c],
     [0x1ec49b739c],
     [0x1ee49b739c],
-    [0x1a49b739c],
-    [0x1c49b739c],
-    [0x1e49b739c],
-    [0x11a49b739c],
-    [0x11c49b739c],
-    [0x11e49b739c],
-    [0x9a49b739c],
-    [0x9c49b739c],
-    [0x9e49b739c],
-    [0x19a49b739c],
-    [0x19c49b739c],
-    [0x19e49b739c],
-    [0x5a49b739c],
-    [0x5c49b739c],
-    [0x5e49b739c],
-    [0x15a49b739c],
-    [0x15c49b739c],
-    [0x15e49b739c],
-    [0xda49b739c],
-    [0xdc49b739c],
-    [0xde49b739c],
+    [0xea49b739c],
+    [0xec49b739c],
+    [0xee49b739c],
+    [0x16a49b739c],
+    [0x16c49b739c],
+    [0x16e49b739c],
+    [0x6a49b739c],
+    [0x6c49b739c],
+    [0x6e49b739c],
+    [0x1aa49b739c],
+    [0x1ac49b739c],
+    [0x1ae49b739c],
+    [0xaa49b739c],
+    [0xac49b739c],
+    [0xae49b739c],
+    [0x12a49b739c],
+    [0x12c49b739c],
+    [0x12e49b739c],
+    [0x2a49b739c],
+    [0x2c49b739c],
+    [0x2e49b739c],
     [0x1da49b739c],
     [0x1dc49b739c],
     [0x1de49b739c],
-    [0x3a49b739c],
-    [0x3c49b739c],
-    [0x3e49b739c],
-    [0x13a49b739c],
-    [0x13c49b739c],
-    [0x13e49b739c],
-    [0xba49b739c],
-    [0xbc49b739c],
-    [0xbe49b739c],
-    [0x1ba49b739c],
-    [0x1bc49b739c],
-    [0x1be49b739c],
-    [0x7a49b739c],
-    [0x7c49b739c],
-    [0x7e49b739c],
-    [0x17a49b739c],
-    [0x17c49b739c],
-    [0x17e49b739c],
-    [0xfa49b739c],
-    [0xfc49b739c],
-    [0xfe49b739c],
+    [0xda49b739c],
+    [0xdc49b739c],
+    [0xde49b739c],
+    [0x15a49b739c],
+    [0x15c49b739c],
+    [0x15e49b739c],
+    [0x5a49b739c],
+    [0x5c49b739c],
+    [0x5e49b739c],
+    [0x19a49b739c],
+    [0x19c49b739c],
+    [0x19e49b739c],
+    [0x9a49b739c],
+    [0x9c49b739c],
+    [0x9e49b739c],
+    [0x11a49b739c],
+    [0x11c49b739c],
+    [0x11e49b739c],
+    [0x1a49b739c],
+    [0x1c49b739c],
+    [0x1e49b739c],
     [0x1fa49b739c],
     [0x1fc49b739c],
     [0x1fe49b739c],
+    [0xfa49b739c],
+    [0xfc49b739c],
+    [0xfe49b739c],
+    [0x17a49b739c],
+    [0x17c49b739c],
+    [0x17e49b739c],
+    [0x7a49b739c],
+    [0x7c49b739c],
+    [0x7e49b739c],
+    [0x1ba49b739c],
+    [0x1bc49b739c],
+    [0x1be49b739c],
+    [0xba49b739c],
+    [0xbc49b739c],
+    [0xbe49b739c],
+    [0x13a49b739c],
+    [0x13c49b739c],
+    [0x13e49b739c],
+    [0x3a49b739c],
+    [0x3c49b739c],
+    [0x3e49b739c],
 ];
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 192;
@@ -351,122 +351,74 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // Next System InitiateProbe
-        let v0: u64 = (s[0] >> 37) & 0x1;
-        let v1: u64 = (s[0] >> 29) & 0x3;
-        let v2: i64 = (v1 as i64) + -1;
-        let v3: u64 = (s[0] >> 15) & 0x1f;
-        let v4: i64 = (v3 as i64) + -22;
-        let v5: bool = v2 == 0i64;
-        let v6: bool = v0 == 0;
-        let v7: i64 = if v6 { 1i64 } else { 0i64 };
-        let v8: u64 = (s[0] >> 34) & 0x1;
-        let v11: bool = v8 == 0;
-        let v12: i64 = if v11 { 1i64 } else { 0i64 };
-        let v13: i64 = v7 + v12;
-        let v14: u64 = (s[0] >> 0) & 0x1f;
-        let v15: i64 = (v14 as i64) + -28;
-        let v20: i64 = v15.wrapping_add(v4);
-        let v21: bool = 0i64 < v20;
-        let v22: i64 = if v21 { 1i64 } else { 0i64 };
-        let v23: i64 = v13 + v22;
-        let v24: bool = 0i64 < v23;
-        m[0] |= (((v5) && (v24)) as u64) << 0;
-    }
-    {
-        // Next System i=1 PassToken(1)
-        let v39: u64 = (s[0] >> 32) & 0x1;
-        let v40: bool = v39 != 0;
-        let v43: bool = !v40;
-        let v45: u64 = (s[0] >> 29) & 0x3;
-        let v46: i64 = (v45 as i64) + -1;
-        let v49: bool = v46 == 1i64;
-        m[0] |= (((v43) && (v49)) as u64) << 1;
-    }
-    {
-        // Next System i=2 PassToken(2)
-        let v73: u64 = (s[0] >> 33) & 0x1;
-        let v74: bool = v73 != 0;
-        let v75: bool = !v74;
-        let v77: u64 = (s[0] >> 29) & 0x3;
-        let v78: i64 = (v77 as i64) + -1;
-        let v81: bool = v78 == 2i64;
-        m[0] |= (((v75) && (v81)) as u64) << 2;
-    }
-    {
-        // Next Environment i=0 SendMsg(0) j=1
-        let v101: u64 = (s[0] >> 31) & 0x1;
-        let v102: bool = v101 != 0;
-        m[0] |= (((v102)) as u64) << 3;
-    }
-    {
-        // Next Environment i=0 SendMsg(0) j=2
-        let v101: u64 = (s[0] >> 31) & 0x1;
-        let v102: bool = v101 != 0;
-        m[0] |= (((v102)) as u64) << 4;
-    }
-    {
-        // Next Environment i=0 RecvMsg(0)
-        let v144: u64 = (s[0] >> 20) & 0x7;
-        let v145: i64 = (v144 as i64) + -1;
-        let v150: bool = 0i64 < v145;
-        m[0] |= (((v150)) as u64) << 5;
-    }
-    {
-        // Next Environment i=0 Deactivate(0)
-        let v173: u64 = (s[0] >> 31) & 0x1;
-        let v174: bool = v173 != 0;
-        m[0] |= (((v174)) as u64) << 6;
-    }
-    {
-        // Next Environment i=1 SendMsg(1) j=0
-        let v201: u64 = (s[0] >> 32) & 0x1;
-        let v202: bool = v201 != 0;
-        m[0] |= (((v202)) as u64) << 7;
-    }
-    {
-        // Next Environment i=1 SendMsg(1) j=2
-        let v201: u64 = (s[0] >> 32) & 0x1;
-        let v202: bool = v201 != 0;
-        m[0] |= (((v202)) as u64) << 8;
-    }
-    {
-        // Next Environment i=1 RecvMsg(1)
-        let v244: u64 = (s[0] >> 23) & 0x7;
-        let v245: i64 = (v244 as i64) + -1;
-        let v248: bool = 0i64 < v245;
-        m[0] |= (((v248)) as u64) << 9;
-    }
-    {
-        // Next Environment i=1 Deactivate(1)
-        let v273: u64 = (s[0] >> 32) & 0x1;
-        let v274: bool = v273 != 0;
-        m[0] |= (((v274)) as u64) << 10;
-    }
-    {
-        // Next Environment i=2 SendMsg(2) j=0
-        let v301: u64 = (s[0] >> 33) & 0x1;
-        let v302: bool = v301 != 0;
-        m[0] |= (((v302)) as u64) << 11;
-    }
-    {
-        // Next Environment i=2 SendMsg(2) j=1
-        let v301: u64 = (s[0] >> 33) & 0x1;
-        let v302: bool = v301 != 0;
-        m[0] |= (((v302)) as u64) << 12;
-    }
-    {
-        // Next Environment i=2 RecvMsg(2)
-        let v344: u64 = (s[0] >> 26) & 0x7;
-        let v345: i64 = (v344 as i64) + -1;
-        let v346: bool = 0i64 < v345;
-        m[0] |= (((v346)) as u64) << 13;
-    }
-    {
-        // Next Environment i=2 Deactivate(2)
-        let v373: u64 = (s[0] >> 33) & 0x1;
-        let v374: bool = v373 != 0;
-        m[0] |= (((v374)) as u64) << 14;
+    // Next System InitiateProbe
+    let v0: u64 = (s[0] >> 37) & 0x1;
+    let v1: u64 = (s[0] >> 29) & 0x3;
+    let v2: i64 = (v1 as i64) + -1;
+    let v3: u64 = (s[0] >> 15) & 0x1f;
+    let v4: i64 = (v3 as i64) + -22;
+    let v5: bool = v2 == 0i64;
+    let v6: bool = v0 == 0;
+    let v7: i64 = if v6 { 1i64 } else { 0i64 };
+    let v8: u64 = (s[0] >> 34) & 0x1;
+    let v11: bool = v8 == 0;
+    let v12: i64 = if v11 { 1i64 } else { 0i64 };
+    let v13: i64 = v7 + v12;
+    let v14: u64 = (s[0] >> 0) & 0x1f;
+    let v15: i64 = (v14 as i64) + -28;
+    let v20: i64 = v15.wrapping_add(v4);
+    let v21: bool = 0i64 < v20;
+    let v22: i64 = if v21 { 1i64 } else { 0i64 };
+    let v23: i64 = v13 + v22;
+    let v24: bool = 0i64 < v23;
+    m[0] |= (((v5) && (v24)) as u64) << 0;
+    // Next System i=1 PassToken(1)
+    let v39: u64 = (s[0] >> 32) & 0x1;
+    let v40: bool = v39 != 0;
+    let v43: bool = !v40;
+    let v49: bool = v2 == 1i64;
+    m[0] |= (((v43) && (v49)) as u64) << 1;
+    // Next System i=2 PassToken(2)
+    let v73: u64 = (s[0] >> 33) & 0x1;
+    let v74: bool = v73 != 0;
+    let v75: bool = !v74;
+    let v81: bool = v2 == 2i64;
+    m[0] |= (((v75) && (v81)) as u64) << 2;
+    // Next Environment i=0 SendMsg(0) j=1
+    let v101: u64 = (s[0] >> 31) & 0x1;
+    let v102: bool = v101 != 0;
+    m[0] |= (((v102)) as u64) << 3;
+    // Next Environment i=0 SendMsg(0) j=2
+    m[0] |= (((v102)) as u64) << 4;
+    // Next Environment i=0 RecvMsg(0)
+    let v144: u64 = (s[0] >> 20) & 0x7;
+    let v145: i64 = (v144 as i64) + -1;
+    let v150: bool = 0i64 < v145;
+    m[0] |= (((v150)) as u64) << 5;
+    // Next Environment i=0 Deactivate(0)
+    m[0] |= (((v102)) as u64) << 6;
+    // Next Environment i=1 SendMsg(1) j=0
+    m[0] |= (((v40)) as u64) << 7;
+    // Next Environment i=1 SendMsg(1) j=2
+    m[0] |= (((v40)) as u64) << 8;
+    // Next Environment i=1 RecvMsg(1)
+    let v244: u64 = (s[0] >> 23) & 0x7;
+    let v245: i64 = (v244 as i64) + -1;
+    let v248: bool = 0i64 < v245;
+    m[0] |= (((v248)) as u64) << 9;
+    // Next Environment i=1 Deactivate(1)
+    m[0] |= (((v40)) as u64) << 10;
+    // Next Environment i=2 SendMsg(2) j=0
+    m[0] |= (((v74)) as u64) << 11;
+    // Next Environment i=2 SendMsg(2) j=1
+    m[0] |= (((v74)) as u64) << 12;
+    // Next Environment i=2 RecvMsg(2)
+    let v344: u64 = (s[0] >> 26) & 0x7;
+    let v345: i64 = (v344 as i64) + -1;
+    let v346: bool = 0i64 < v345;
+    m[0] |= (((v346)) as u64) << 13;
+    // Next Environment i=2 Deactivate(2)
+    m[0] |= (((v74)) as u64) << 14;
     }
     m
 }
@@ -4175,6 +4127,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -4192,6 +4150,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

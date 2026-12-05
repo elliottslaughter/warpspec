@@ -902,20 +902,55 @@ impl ModuleCx {
         match name.as_str() {
             // Init's states and the names live in the metadata, not the code
             "INIT" => {
-                let SynExpr::Array(states) = &*c.expr else {
-                    return Err("INIT is not an array".into());
-                };
-                for s in &states.elems {
-                    let SynExpr::Array(words) = s else {
+                let words = |e: &SynExpr| -> R<Vec<u64>> {
+                    let SynExpr::Array(words) = e else {
                         return Err("an INIT state is not an array".into());
                     };
-                    for w in &words.elems {
-                        self.init.push(
+                    words
+                        .elems
+                        .iter()
+                        .map(|w| {
                             u64::try_from(self.eval(w, &T::Int(Int::U64))?)
-                                .map_err(|_| "INIT word out of range")?,
-                        );
+                                .map_err(|_| "INIT word out of range".into())
+                        })
+                        .collect()
+                };
+                let mut init = Vec::new();
+                match &*c.expr {
+                    SynExpr::Array(states) => {
+                        for s in &states.elems {
+                            init.extend(words(s)?);
+                        }
                     }
+                    // too many states to list, as runs `(first, step, n)`: the n states
+                    // `first + i * step`, word by word with wrapping
+                    SynExpr::Reference(r) => {
+                        let SynExpr::Array(runs) = &*r.expr else {
+                            return Err("INIT is not an array of runs".into());
+                        };
+                        for run in &runs.elems {
+                            let SynExpr::Tuple(t) = run else {
+                                return Err("an INIT run is not a tuple".into());
+                            };
+                            let [first, step, n] = t.elems.iter().collect::<Vec<_>>()[..] else {
+                                return Err("an INIT run is not (first, step, n)".into());
+                            };
+                            let (first, step) = (words(first)?, words(step)?);
+                            let n = u64::try_from(self.eval(n, &T::Int(Int::U64))?)
+                                .map_err(|_| "INIT run length out of range")?;
+                            for i in 0..n {
+                                init.extend(
+                                    first
+                                        .iter()
+                                        .zip(&step)
+                                        .map(|(a, d)| a.wrapping_add(d.wrapping_mul(i))),
+                                );
+                            }
+                        }
+                    }
+                    _ => return Err("INIT is not an array".into()),
                 }
+                self.init.extend(init);
                 return Ok(());
             }
             "INIT_EVAL_ERROR" => {

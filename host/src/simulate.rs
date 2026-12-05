@@ -838,7 +838,7 @@ mod tests {
         let sim = SimArgs { num_traces: 500, depth: 100, seed: Some(1), replay: None };
         let v = simulate("ewd998_n3", 4, sim).expect("EWD998's invariants hold");
         let s = &v["simulation"];
-        assert_eq!((s["states_generated"].as_u64(), s["max_depth_reached"].as_u64(), s["mean_depth"].as_f64()), (Some(156050), Some(100), Some(50.194)), "{v}");
+        assert_eq!((s["states_generated"].as_u64(), s["max_depth_reached"].as_u64(), s["mean_depth"].as_f64()), (Some(146148), Some(100), Some(47.096)), "{v}");
     }
 
     #[test]

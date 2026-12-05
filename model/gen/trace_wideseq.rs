@@ -134,58 +134,27 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // Rot
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        m[0] |= (((v2)) as u64) << 0;
-    }
-    {
-        // Bump
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        let v14: [u64; 4] = [s[0], s[1], s[2], ((s[3] >> 0) & 0x7fffff)];
-        let v15: i64 = (((v14)[0] & 0x1f)) as i64;
-        let v16: bool = 3i64 <= v15;
-        m[0] |= (((v2) && (v16)) as u64) << 1;
-    }
-    {
-        // Cut
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        let v24: [u64; 4] = [s[0], s[1], s[2], ((s[3] >> 0) & 0x7fffff)];
-        let v25: i64 = (((v24)[0] & 0x1f)) as i64;
-        let v26: bool = 2i64 < v25;
-        m[0] |= (((v2) && (v26)) as u64) << 2;
-    }
-    {
-        // Cat
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        let v36: [u64; 4] = [s[0], s[1], s[2], ((s[3] >> 0) & 0x7fffff)];
-        let v37: i64 = (((v36)[0] & 0x1f)) as i64;
-        let v38: bool = v37 <= 18i64;
-        m[0] |= (((v2) && (v38)) as u64) << 3;
-    }
-    {
-        // Keep
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        m[0] |= (((v2)) as u64) << 4;
-    }
-    {
-        // Grow
-        let v0: u64 = (s[3] >> 23) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 < 5i64;
-        let v237: [u64; 4] = [s[0], s[1], s[2], ((s[3] >> 0) & 0x7fffff)];
-        let v238: i64 = (((v237)[0] & 0x1f)) as i64;
-        let v239: bool = v238 < 20i64;
-        m[0] |= (((v2) && (v239)) as u64) << 5;
+    // Rot
+    let v0: u64 = (s[3] >> 23) & 0x7;
+    let v1: i64 = (v0 as i64) + 0;
+    let v2: bool = v1 < 5i64;
+    m[0] |= (((v2)) as u64) << 0;
+    // Bump
+    let v14: [u64; 4] = [s[0], s[1], s[2], ((s[3] >> 0) & 0x7fffff)];
+    let v15: i64 = (((v14)[0] & 0x1f)) as i64;
+    let v16: bool = 3i64 <= v15;
+    m[0] |= (((v2) && (v16)) as u64) << 1;
+    // Cut
+    let v26: bool = 2i64 < v15;
+    m[0] |= (((v2) && (v26)) as u64) << 2;
+    // Cat
+    let v38: bool = v15 <= 18i64;
+    m[0] |= (((v2) && (v38)) as u64) << 3;
+    // Keep
+    m[0] |= (((v2)) as u64) << 4;
+    // Grow
+    let v239: bool = v15 < 20i64;
+    m[0] |= (((v2) && (v239)) as u64) << 5;
     }
     m
 }
@@ -2281,6 +2250,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -2298,6 +2273,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

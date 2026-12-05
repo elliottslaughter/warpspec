@@ -221,6 +221,11 @@ pub struct Loops {
     failed: RefCell<HashSet<String>>,
     /// The top-level definitions that reach themselves through another definition
     mutual: std::cell::OnceCell<HashSet<String>>,
+    /// The region of recursion a call on runtime values is staging (`cycle`)
+    pub(super) region: RefCell<Option<super::cycle::Region>>,
+    /// The bound each recursive operator's last region of recursion settled on, by body and
+    /// scope
+    pub(super) bounds: RefCell<HashMap<String, usize>>,
 }
 
 impl Loops {
@@ -242,7 +247,7 @@ enum Comp {
 
 /// One step of the loop, staged over its packed state
 struct Step {
-    stmts: Vec<String>,
+    stmts: Vec<crate::stage::Stmt>,
     /// whether the base arm is taken
     stop: String,
     /// each component's next value
@@ -255,7 +260,7 @@ struct Step {
 
 /// What staging a loop body saves of the context around it
 struct Outer {
-    stmts: Vec<String>,
+    stmts: Vec<crate::stage::Stmt>,
     checks: Vec<(String, Kind)>,
     check_ix: HashMap<(String, CheckClass), CheckIx>,
     err_at: Vec<(String, usize, usize, usize, Kind)>,
@@ -308,7 +313,7 @@ impl Outer {
     }
 
     /// Restores the context, returning the body's statements and checks
-    fn leave(self, cx: &mut Cx) -> (Vec<String>, Vec<(String, Kind)>, bool) {
+    fn leave(self, cx: &mut Cx) -> (Vec<crate::stage::Stmt>, Vec<(String, Kind)>, bool) {
         let stmts = std::mem::replace(&mut cx.stmts, self.stmts);
         let checks = std::mem::replace(&mut cx.checks, self.checks);
         // a body that ended its branch or forked cannot be a loop's step, nor one that
@@ -433,7 +438,9 @@ impl<'a> Gen<'a> {
         match r {
             Ok(v) => Ok(Some(v)),
             Err(m) if m == UNROLL => {
-                self.rec.failed.borrow_mut().insert(sig);
+                if !self.region_dropped() {
+                    self.rec.failed.borrow_mut().insert(sig);
+                }
                 Ok(None)
             }
             Err(m) => Err(m),
@@ -843,7 +850,8 @@ impl<'a> Gen<'a> {
             };
             let n = self.fresh_n();
             let (fl, it) = (format!("rf{n}"), format!("ri{n}"));
-            let res = format!("v{}", self.fresh_n());
+            let res_temp = crate::stage::temp::Temp(self.fresh_n());
+            let res = res_temp.to_string();
             // only the first check that fails sets its bit, so an Assert TLC meets before
             // an error is the one reported, whichever kind comes first in the flag word
             let mut flags = String::new();
@@ -863,7 +871,7 @@ impl<'a> Gen<'a> {
             let looped = format!(
                 "{{ let mut {src}: [u64; {w}] = [{first}]; let mut {fl}: u64 = 0; let mut {it}: u64 = 0; loop {{ {body} {flags}if {fl} != 0 || {stop} {{ break; }} {it} += 1; if {it} >= {MAX_ITERS} {{ {fl} |= 1 << {DEEP_BIT}; break; }} {src} = [{next}]; }} [{outs}] }}",
                 first = words(&first),
-                body = step.stmts.join(" "),
+                body = crate::stage::Stmt::join_rendered(&step.stmts),
                 stop = step.stop,
                 next = words(&step.words),
                 outs = outs.join(", "),
@@ -879,8 +887,11 @@ impl<'a> Gen<'a> {
                 self.mark_guarded();
                 format!("if {reach} {looped} else {{ [0u64; {}] }}", w + 1)
             };
-            cx.stmts
-                .push(format!("let {res}: [u64; {}] = {rhs};", w + 1));
+            cx.stmts.push(crate::stage::Stmt::impure(
+                res_temp,
+                format!("[u64; {}]", w + 1),
+                rhs,
+            ));
             let fword = format!("{res}[{w}]");
             for (bit, kind) in kinds.iter().enumerate() {
                 self.check(cx, format!("(({fword} >> {bit}) & 1) == 0"), *kind);

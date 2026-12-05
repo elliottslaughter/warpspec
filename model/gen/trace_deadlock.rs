@@ -130,62 +130,40 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // p=P Acquire(P) (error before a later guard)
-        let v0: u64 = (s[0] >> 0) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v4: bool = v1 < 2i64;
-        m[0] |= (((v4)) as u64) << 0;
-    }
-    {
-        // p=P Acquire(P)
-        let v0: u64 = (s[0] >> 0) & 0x7;
-        let v1: i64 = (v0 as i64) + 0;
-        let v4: bool = v1 < 2i64;
-        let v5: u64 = (s[0] >> 6) & 0x3;
-        let v6: u64 = (s[0] >> 8) & 0x3;
-        let v7: i64 = v1.wrapping_add(1i64);
-        let v9: bool = v7 == 1i64;
-        let v10: u64 = if v9 { 0u64 } else { 1u64 };
-        let v11: bool = v10 == 0;
-        let v12: u64 = if v11 { v5 } else { v6 };
-        let v13: bool = v12 == 0;
-        m[0] |= (((v4) && (v13)) as u64) << 1;
-    }
-    {
-        // p=P Release(P)
-        let v17: u64 = (s[0] >> 0) & 0x7;
-        let v18: i64 = (v17 as i64) + 0;
-        let v21: bool = v18 == 2i64;
-        m[0] |= (((v21)) as u64) << 2;
-    }
-    {
-        // p=Q Acquire(Q) (error before a later guard)
-        let v30: u64 = (s[0] >> 3) & 0x7;
-        let v31: i64 = (v30 as i64) + 0;
-        let v32: bool = v31 < 2i64;
-        m[0] |= (((v32)) as u64) << 3;
-    }
-    {
-        // p=Q Acquire(Q)
-        let v30: u64 = (s[0] >> 3) & 0x7;
-        let v31: i64 = (v30 as i64) + 0;
-        let v32: bool = v31 < 2i64;
-        let v33: u64 = (s[0] >> 6) & 0x3;
-        let v34: u64 = (s[0] >> 8) & 0x3;
-        let v35: i64 = v31.wrapping_add(1i64);
-        let v37: bool = v35 == 1i64;
-        let v38: u64 = if v37 { 1u64 } else { 0u64 };
-        let v39: bool = v38 == 0;
-        let v40: u64 = if v39 { v33 } else { v34 };
-        let v41: bool = v40 == 0;
-        m[0] |= (((v32) && (v41)) as u64) << 4;
-    }
-    {
-        // p=Q Release(Q)
-        let v47: u64 = (s[0] >> 3) & 0x7;
-        let v48: i64 = (v47 as i64) + 0;
-        let v49: bool = v48 == 2i64;
-        m[0] |= (((v49)) as u64) << 5;
+    // p=P Acquire(P) (error before a later guard)
+    let v0: u64 = (s[0] >> 0) & 0x7;
+    let v1: i64 = (v0 as i64) + 0;
+    let v4: bool = v1 < 2i64;
+    m[0] |= (((v4)) as u64) << 0;
+    // p=P Acquire(P)
+    let v5: u64 = (s[0] >> 6) & 0x3;
+    let v6: u64 = (s[0] >> 8) & 0x3;
+    let v7: i64 = v1.wrapping_add(1i64);
+    let v9: bool = v7 == 1i64;
+    let v10: u64 = if v9 { 0u64 } else { 1u64 };
+    let v11: bool = v10 == 0;
+    let v12: u64 = if v11 { v5 } else { v6 };
+    let v13: bool = v12 == 0;
+    m[0] |= (((v4) && (v13)) as u64) << 1;
+    // p=P Release(P)
+    let v21: bool = v1 == 2i64;
+    m[0] |= (((v21)) as u64) << 2;
+    // p=Q Acquire(Q) (error before a later guard)
+    let v30: u64 = (s[0] >> 3) & 0x7;
+    let v31: i64 = (v30 as i64) + 0;
+    let v32: bool = v31 < 2i64;
+    m[0] |= (((v32)) as u64) << 3;
+    // p=Q Acquire(Q)
+    let v35: i64 = v31.wrapping_add(1i64);
+    let v37: bool = v35 == 1i64;
+    let v38: u64 = if v37 { 1u64 } else { 0u64 };
+    let v39: bool = v38 == 0;
+    let v40: u64 = if v39 { v5 } else { v6 };
+    let v41: bool = v40 == 0;
+    m[0] |= (((v32) && (v41)) as u64) << 4;
+    // p=Q Release(Q)
+    let v49: bool = v31 == 2i64;
+    m[0] |= (((v49)) as u64) << 5;
     }
     m
 }
@@ -1038,6 +1016,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -1055,6 +1039,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

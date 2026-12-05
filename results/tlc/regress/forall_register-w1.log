@@ -1,0 +1,38 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 0 and seed 5445904346879637227 with 1 worker on 24 cores with 575MB heap and 64MB offheap memory [pid: 1637007] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/pr130-r9-fix-38d90597f3788a12/specs/regress/ForallRegister.tla
+Parsing file /tmp/tlc-14888174853467853541/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14888174853467853541/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14888174853467853541/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14888174853467853541/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14888174853467853541/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-14888174853467853541/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14888174853467853541/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ForallRegister
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ForallRegister
+Starting... (2026-12-05 03:22:48)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 03:22:48.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 3
+/\ x = 0
+
+State 2: <Step line 7, col 9 to line 11, col 47 of module ForallRegister>
+/\ n = 3
+/\ x = 1
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-05 03:22:48)
+Trace exploration spec path: /home/praveen/.t3/worktrees/tla-gpu-model-checker/pr130-r9-fix-38d90597f3788a12/specs/regress/ForallRegister_TTrace_1796462568.tla

@@ -69,6 +69,11 @@ pub const LISTED_SUBSET_BASE: usize = 12;
 /// The most members a described finite set may have for a SUBSET of it to list it as its base
 const MAX_LISTED_BASE: u128 = 1 << 16;
 
+/// The most members a function, record or tuple set described rather than listed may have to
+/// be listed: past this its members would not fit in memory, so it is refused before any is
+/// built rather than exhausting memory building them
+pub const MAX_LISTED: u128 = 1 << 24;
+
 /// The start of a message for an error TLC's evaluation reports too, such as applying a
 /// function outside its domain, as opposed to something the generator cannot lower
 pub const EVAL_ERROR: &str = "evaluation error: ";
@@ -270,6 +275,25 @@ impl CV {
         }
     }
 
+    /// The least and greatest integers anywhere in the value, through records, tuples,
+    /// functions and sets; None when it holds none
+    pub fn int_extent(&self) -> Option<(i64, i64)> {
+        let join = |a: Option<(i64, i64)>, b: Option<(i64, i64)>| match (a, b) {
+            (Some((l, h)), Some((m, k))) => Some((l.min(m), h.max(k))),
+            (a, b) => a.or(b),
+        };
+        match self {
+            CV::Int(i) => Some((*i, *i)),
+            CV::Tup(xs) | CV::Set(xs) => xs.iter().map(CV::int_extent).fold(None, join),
+            CV::Rec(fs) => fs.iter().map(|(_, x)| x.int_extent()).fold(None, join),
+            CV::Fun(kv) => kv
+                .iter()
+                .map(|(k, x)| join(k.int_extent(), x.int_extent()))
+                .fold(None, join),
+            CV::Bool(_) | CV::Str(_) | CV::Model(_) | CV::Sym(_) => None,
+        }
+    }
+
     pub fn as_bool(&self) -> R<bool> {
         match self {
             CV::Bool(b) => Ok(*b),
@@ -332,47 +356,9 @@ impl CV {
         match self {
             CV::Set(xs) => Ok(xs.clone()),
             CV::Sym(s) => match &**s {
-                Sym::FuncSet(d, c) => {
-                    let d = d.elems()?;
-                    if d.is_empty() {
-                        return Ok(vec![CV::fun(vec![])]);
-                    }
-                    let c = c.elems()?;
-                    let mut out = vec![vec![]];
-                    for k in &d {
-                        let mut next = Vec::new();
-                        for partial in &out {
-                            for v in &c {
-                                let mut p: Vec<(CV, CV)> = partial.clone();
-                                p.push((k.clone(), v.clone()));
-                                next.push(p);
-                            }
-                        }
-                        out = next;
-                    }
-                    Ok(CV::set(out.into_iter().map(CV::fun).collect())).map(|s| {
-                        if let CV::Set(xs) = s {
-                            xs
-                        } else {
-                            unreachable!()
-                        }
-                    })
-                }
-                Sym::RecSet(fs) => {
-                    let mut out: Vec<Vec<(String, CV)>> = vec![vec![]];
-                    for (n, s) in fs {
-                        let vs = s.elems()?;
-                        let mut next = Vec::new();
-                        for partial in &out {
-                            for v in &vs {
-                                let mut p = partial.clone();
-                                p.push((n.clone(), v.clone()));
-                                next.push(p);
-                            }
-                        }
-                        out = next;
-                    }
-                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::rec).collect()) else {
+                // listed one at a time by `members`, in value order
+                Sym::FuncSet(..) | Sym::RecSet(_) | Sym::Product(_) => {
+                    let CV::Set(xs) = CV::set(self.members()?.collect()) else {
                         unreachable!()
                     };
                     Ok(xs)
@@ -400,25 +386,6 @@ impl CV {
                     };
                     Ok(xs)
                 }
-                Sym::Product(ss) => {
-                    let mut out: Vec<Vec<CV>> = vec![vec![]];
-                    for s in ss {
-                        let vs = s.elems()?;
-                        let mut next = Vec::new();
-                        for partial in &out {
-                            for v in &vs {
-                                let mut p = partial.clone();
-                                p.push(v.clone());
-                                next.push(p);
-                            }
-                        }
-                        out = next;
-                    }
-                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::Tup).collect()) else {
-                        unreachable!()
-                    };
-                    Ok(xs)
-                }
                 Sym::Perms(b) => Err(format!(
                     "Permutations of {} elements is too large to list",
                     b.elems()?.len()
@@ -436,6 +403,114 @@ impl CV {
     /// Whether this is TLC's `Any`
     pub fn is_any(&self) -> bool {
         matches!(self, CV::Sym(s) if matches!(**s, Sym::Any))
+    }
+
+    /// The members of a finite set one at a time, in the value order `elems` lists them, a
+    /// described function, record or tuple set's built as they are taken rather than listed
+    /// first: a filter over millions of records holds only those it keeps
+    pub fn members(&self) -> R<Box<dyn Iterator<Item = CV>>> {
+        let CV::Sym(s) = self else {
+            return Ok(Box::new(self.elems()?.into_iter()));
+        };
+        if matches!(&**s, Sym::FuncSet(..) | Sym::RecSet(_) | Sym::Product(_)) && self.too_many()? {
+            return Err(match self.count() {
+                Some(n) => format!(
+                    "{} has {} members, too many to enumerate",
+                    self.brief(),
+                    grouped(n)
+                ),
+                None => format!(
+                    "{} has more than 2^128 members, too many to enumerate",
+                    self.brief()
+                ),
+            });
+        }
+        // each choice of one member per part, the last part stepping first, comes in value
+        // order: its parts' members are, and the sets' members compare part by part, a
+        // record's in the order of its sorted field names
+        Ok(match &**s {
+            Sym::FuncSet(d, c) => {
+                let d = d.elems()?;
+                // [{} -> C] is {<<>>} whatever C is, an infinite C included
+                let c = if d.is_empty() { Vec::new() } else { c.elems()? };
+                Box::new(
+                    Choices::new(vec![c; d.len()])
+                        .map(move |vs| CV::fun(d.iter().cloned().zip(vs).collect())),
+                )
+            }
+            Sym::RecSet(fs) => {
+                let mut fs = fs.clone();
+                fs.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut parts = Vec::new();
+                for (_, s) in &fs {
+                    parts.push(s.elems()?);
+                }
+                let names: Vec<String> = fs.into_iter().map(|(n, _)| n).collect();
+                Box::new(
+                    Choices::new(parts)
+                        .map(move |vs| CV::rec(names.iter().cloned().zip(vs).collect())),
+                )
+            }
+            Sym::Product(ss) => {
+                let mut parts = Vec::new();
+                for s in ss {
+                    parts.push(s.elems()?);
+                }
+                Box::new(Choices::new(parts).map(CV::Tup))
+            }
+            _ => Box::new(self.elems()?.into_iter()),
+        })
+    }
+
+    /// Whether this finite described set has more than `MAX_LISTED` members, counted past
+    /// `u128` too; false for an infinite one, which `elems` refuses for that instead
+    fn too_many(&self) -> R<bool> {
+        Ok(match self.count() {
+            Some(n) => n > MAX_LISTED,
+            None => self.finite()?,
+        })
+    }
+
+    /// The set written short for a message, as TLC writes an interval: `a..b` for a run of
+    /// consecutive integers, and a long listed set by its first members and its size
+    pub fn brief(&self) -> String {
+        let all = |xs: &[CV], sep: &str| xs.iter().map(CV::brief).collect::<Vec<_>>().join(sep);
+        match self {
+            CV::Set(xs)
+                if xs.len() > 2
+                    && xs.iter().enumerate().all(|(i, x)| match (x, &xs[0]) {
+                        (CV::Int(x), CV::Int(lo)) => *x == lo + i as i64,
+                        _ => false,
+                    }) =>
+            {
+                format!("{}..{}", xs[0], xs[xs.len() - 1])
+            }
+            CV::Set(xs) if xs.len() > 8 => {
+                format!("{{{}, ... ({} members)}}", all(&xs[..3], ", "), xs.len())
+            }
+            CV::Set(xs) => format!("{{{}}}", all(xs, ", ")),
+            CV::Sym(s) => match &**s {
+                Sym::Nat => "Nat".into(),
+                Sym::Int => "Int".into(),
+                Sym::Str => "STRING".into(),
+                Sym::Any => "ANY".into(),
+                Sym::Seq(e) => format!("Seq({})", e.brief()),
+                Sym::FuncSet(d, c) => format!("[{} -> {}]", d.brief(), c.brief()),
+                Sym::Subset(b) => format!("SUBSET {}", b.brief()),
+                Sym::RecSet(fs) => format!(
+                    "[{}]",
+                    fs.iter()
+                        .map(|(n, x)| format!("{n} : {}", x.brief()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Sym::Product(xs) => all(xs, " \\X "),
+                Sym::Cup(xs) => all(xs, " \\cup "),
+                Sym::Diff(a, b) => format!("{} \\ {}", a.brief(), b.brief()),
+                Sym::Perms(b) => format!("Permutations({})", b.brief()),
+            },
+            _ => self.to_string(),
+        }
     }
 
     /// Whether a constant set is finite, as TLC's IsFiniteSet
@@ -767,6 +842,62 @@ pub fn set_eq(a: &CV, b: &CV) -> R<bool> {
     Ok(a.elems()? == b.elems()?)
 }
 
+/// Every choice of one item from each of `parts`, one at a time, the first part varying
+/// slowest; none when a part is empty, and one empty choice of no parts
+struct Choices<T> {
+    parts: Vec<Vec<T>>,
+    /// The item of each part the next choice takes, none once every choice is taken
+    at: Option<Vec<usize>>,
+}
+
+impl<T> Choices<T> {
+    fn new(parts: Vec<Vec<T>>) -> Self {
+        let at = (!parts.iter().any(Vec::is_empty)).then(|| vec![0; parts.len()]);
+        Choices { parts, at }
+    }
+}
+
+impl<T: Clone> Iterator for Choices<T> {
+    type Item = Vec<T>;
+
+    fn next(&mut self) -> Option<Vec<T>> {
+        let at = self.at.as_mut()?;
+        let out = at
+            .iter()
+            .zip(&self.parts)
+            .map(|(&i, p)| p[i].clone())
+            .collect();
+        // the last part steps first, carrying into the ones before it
+        let mut k = at.len();
+        loop {
+            if k == 0 {
+                self.at = None;
+                break;
+            }
+            k -= 1;
+            at[k] += 1;
+            if at[k] < self.parts[k].len() {
+                break;
+            }
+            at[k] = 0;
+        }
+        Some(out)
+    }
+}
+
+/// `n` with its digits grouped in threes, as `25,937,424,601`
+fn grouped(n: u128) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 impl fmt::Display for CV {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -811,8 +942,21 @@ impl fmt::Display for CV {
     }
 }
 
+/// The integers an inferred universe's members listed from a runtime value's possible values
+/// may hold (see `stage::want_listed`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IntRoom {
+    /// Init's integers, with `slack` values past each side
+    pub span: (i64, i64),
+    /// The encoding's slack, `2^bits - 1`
+    pub slack: i64,
+    /// Whether members past `span` still widen the universe: a finite set Next builds from
+    /// other values, as `s' = {x + 100}` lists, widens it, but a universe that creeps on past
+    /// `span` from its own members is held to `span` (see `stage::PAST_ROOM`)
+    pub open: bool,
+}
+
 /// A finite universe of constants with an index, for enums and bitsets
-#[derive(Debug)]
 pub struct Univ {
     /// The members in value order, so that ranging over a bitset's members, and `CHOOSE`
     /// taking the first that fits, follow TLC's order
@@ -821,6 +965,53 @@ pub struct Univ {
     /// For a universe inferred from Init rather than declared by TypeOK, the name that
     /// a request to widen it is filed under (see `stage::WIDEN`)
     pub tag: Option<String>,
+    /// For an inferred universe, the integers a member listed from a runtime value's possible
+    /// values may hold for it to widen the universe (see `stage::want_listed`)
+    pub room: Option<IntRoom>,
+    /// a 128-bit digest of `list`, taken when first asked for
+    digest: std::cell::OnceCell<(u64, u64)>,
+}
+
+thread_local! {
+    /// Whether `Univ`'s Debug renders the digest of its members rather than the members
+    static UNIV_DIGESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with every universe rendered by Debug as a digest of its members: a key of
+/// values that hold enums of a large universe, as a ledger of records does, then stays
+/// short, and equal universes still render alike
+pub fn with_univ_digests<T>(f: impl FnOnce() -> T) -> T {
+    let was = UNIV_DIGESTS.replace(true);
+    let r = f();
+    UNIV_DIGESTS.set(was);
+    r
+}
+
+impl fmt::Debug for Univ {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if UNIV_DIGESTS.get() {
+            let (a, b) = self.digest.get_or_init(|| {
+                use std::hash::{Hash, Hasher};
+                // two hashers seeded apart
+                let mut h = [
+                    std::hash::DefaultHasher::new(),
+                    std::hash::DefaultHasher::new(),
+                ];
+                h[1].write_u8(1);
+                for h in &mut h {
+                    self.list.hash(h);
+                }
+                (h[0].finish(), h[1].finish())
+            });
+            return write!(f, "Univ#{a:016x}{b:016x}{:?}{:?}", self.tag, self.room);
+        }
+        f.debug_struct("Univ")
+            .field("list", &self.list)
+            .field("idx", &self.idx)
+            .field("tag", &self.tag)
+            .field("room", &self.room)
+            .finish()
+    }
 }
 
 impl Univ {
@@ -837,6 +1028,8 @@ impl Univ {
             list,
             idx,
             tag: None,
+            room: None,
+            digest: Default::default(),
         }
     }
 
@@ -844,6 +1037,15 @@ impl Univ {
         Univ {
             tag: Some(tag),
             ..Univ::new(list)
+        }
+    }
+
+    /// An inferred universe of `list`'s members whose listed members keep their integers
+    /// within `room`
+    pub fn roomed(list: Vec<CV>, tag: String, room: IntRoom) -> Self {
+        Univ {
+            room: Some(room),
+            ..Univ::tagged(list, tag)
         }
     }
 

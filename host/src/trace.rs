@@ -879,6 +879,23 @@ fn successor_with<P: Spec>(from: &P::St, fp: u64) -> Option<(u32, P::St)> {
     found
 }
 
+/// The step of a lasso from the state shown before it, `from`, to graph state `to`, and the
+/// state it shows. Under VIEW the graph has a node per view, standing for every state with
+/// it, so as TLC does the lasso goes from each state shown to the first successor in `to`'s
+/// view, which may not be `to` itself
+fn lasso_step<P: Spec>(from: &P::St, to: &P::St) -> Option<(u32, P::St)> {
+    if P::meta().view {
+        successor_with::<P>(from, P::fingerprint(to))
+    } else {
+        slot_between::<P>(from, to).map(|k| (k, *to))
+    }
+}
+
+/// Under VIEW, the first successor of `from` in `to`'s view, as TLC recovers a trace step
+pub(crate) fn first_of_view_step<P: Spec>(from: &P::St, to: &P::St) -> Option<(u32, P::St)> {
+    successor_with::<P>(from, P::fingerprint(to))
+}
+
 /// Kept state `s` as TLC prints a state
 pub(crate) fn state_text<P: Spec>(s: &P::St) -> Result<String> {
     Shown::Kept(s).text::<P>()
@@ -1226,19 +1243,29 @@ fn slot_name<P: Spec>(k: u32) -> &'static str {
 /// JSON: `{"stem": [state], "cycle": [state], "back_to": {"state", "action", "slot"}}` where
 /// each state is shaped like a safety trace's and `back_to` is the step that closes the cycle,
 /// with `"action": "Stuttering"` and no slot when the last state stutters forever
+///
+/// Under VIEW the lasso is replayed strictly as TLC replays it, from each state shown to the
+/// first successor in the next node's view; it fails when that concrete state has no step to
+/// the next view, never substituting another state of the view
 pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Rendered> {
     crate::progress::pause();
     let mut text = format!("Error: Temporal property {property} was violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
     let all: Vec<&P::St> = lasso.stem.iter().chain(&lasso.cycle).collect();
     let (mut stem, mut cycle) = (Vec::new(), Vec::new());
+    // the states shown, each the step's from the one before
+    let mut shown_states: Vec<P::St> = Vec::new();
     for (i, s) in all.iter().enumerate() {
-        let slot = match i {
-            0 => None,
-            _ => Some(slot_between::<P>(all[i - 1], s).ok_or_else(|| eyre!("no slot builds lasso state {} from state {i}", i + 1))?),
+        let (slot, s) = match i {
+            0 => (None, **s),
+            _ => {
+                let (k, t) = lasso_step::<P>(&shown_states[i - 1], s).ok_or_else(|| eyre!("no slot builds lasso state {} from state {i}", i + 1))?;
+                (Some(k), t)
+            }
         };
+        shown_states.push(s);
         let action = slot.map_or("Initial predicate", slot_name::<P>);
         text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
-        let shown = Shown::Kept(*s);
+        let shown = Shown::Kept(&s);
         text.push_str(&shown.text::<P>()?);
         text.push_str("\n\n");
         let step = step_json::<P>(&shown, i + 1, action, slot)?;
@@ -1253,8 +1280,9 @@ pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Ren
     // a one-state cycle repeats that state, which TLC prints as stuttering even when an
     // action of Next leaves it unchanged
     let back = match lasso.back {
-        Back::First => slot_between::<P>(all[last - 1], &lasso.cycle[0]),
-        Back::Orbit => successor_with::<P>(all[last - 1], P::fingerprint(&lasso.cycle[0])).map(|(k, _)| k),
+        // the closing step only returns to the first state's view, as TLC's `Back to state`
+        Back::First => lasso_step::<P>(&shown_states[last - 1], &lasso.cycle[0]).map(|(k, _)| k),
+        Back::Orbit => successor_with::<P>(&shown_states[last - 1], P::fingerprint(&lasso.cycle[0])).map(|(k, _)| k),
     };
     let back_to = match (lasso.cycle.len(), back) {
         (1, _) => {

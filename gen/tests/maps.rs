@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 fn regress(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -62,6 +63,66 @@ fn bags_widen_their_keys_from_next() {
     let src = generate_and_build("MapBag.tla", "MapBag.cfg");
     // Init gives keys "a" and "b"; Send stores "c"
     assert!(src.contains("//! - net: function over a subset of 3 keys -> 0..31"));
+}
+
+/// Generates `spec` with `cfg`, under `--int-bits bits` where given, asserting it succeeds
+/// within `limit`; returns the model's source
+fn generate_within(spec: &Path, cfg: &Path, bits: Option<u32>, limit: Duration) -> String {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("maps_room");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = cfg.file_stem().unwrap().to_string_lossy().to_lowercase();
+    let out = dir.join(format!("{name}-{bits:?}.rs"));
+    let start = Instant::now();
+    let g = Command::new(env!("CARGO_BIN_EXE_tla-gpu-gen"))
+        .arg(spec)
+        .arg(cfg)
+        .arg(&out)
+        .args(
+            bits.iter()
+                .flat_map(|b| ["--int-bits".to_string(), b.to_string()]),
+        )
+        .current_dir(spec.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stderr));
+    assert!(start.elapsed() < limit, "took {:?}", start.elapsed());
+    std::fs::read_to_string(&out).unwrap()
+}
+
+#[test]
+fn bag_keys_built_by_arithmetic_settle_at_the_integer_room() {
+    // Init gives the token q = 0, and node 1 passes on q + c for c up to the 2-bit encoding's
+    // 3: the keys widen past 3 of Init's once, and creeping on by at most 3 a round after
+    // that are held to it, rather than widening 3 further each round until the round limit
+    let src = generate_within(
+        &regress("MapBagArith.tla"),
+        &regress("MapBagArith.cfg"),
+        Some(2),
+        Duration::from_secs(30),
+    );
+    assert!(src.contains("//! - net: [2 keys -> function over a subset of 4 keys -> -3..4]"));
+}
+
+/// EWD998PCal's token passes on q + counter in a bag of messages, which widened until the
+/// round limit, past five minutes; settled, its keys are the payload message and a token of
+/// either color for each q in the default encoding's room. The key count is the check; the
+/// time limit only stops a run that widens to the round limit, with room for a slow debug
+/// build
+#[test]
+fn ewd998_pcal_bag_keys_settle() {
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/examples/specifications/ewd998");
+    if !dir.is_dir() {
+        eprintln!("skipped: corpus/examples is not checked out");
+        return;
+    }
+    let src = generate_within(
+        &dir.join("EWD998PCal.tla"),
+        &dir.join("EWD998PCal.cfg"),
+        None,
+        Duration::from_secs(240),
+    );
+    assert!(src.contains("function over a subset of 65 keys"));
 }
 
 #[test]

@@ -166,6 +166,15 @@ struct Args {
     /// packed type but no variable stores it; set by `generate_interned`
     #[arg(skip)]
     arena_temps: Option<String>,
+    /// Walk an action-level `\E` over a runtime set of more than `WITNESS_ELEMS` members in a
+    /// loop rather than unrolling up to `FAMILY_ELEMS` of them; set when the unrolled code is
+    /// over the size limit (see `run`)
+    #[arg(skip)]
+    member_loops: bool,
+    /// Inferred universes, by tag, held to the integer room Init gives them (see `cv::IntRoom`
+    /// and `stage::PAST_ROOM`); set by `generate_rounds`
+    #[arg(skip)]
+    held_rooms: BTreeSet<String>,
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
@@ -1797,7 +1806,7 @@ pub struct SlotConstraint {
 /// fit the layout
 pub struct Pruned {
     /// The slot's statements, then those these checks add
-    pub stmts: Vec<String>,
+    pub stmts: Vec<stage::Stmt>,
     /// The invariants, then the `[]P` properties, in `INVARIANT_NAMES` order
     pub invs: Vec<Invariant>,
     /// Each `[][A]_v` conjunct, in `live::ACTION` order: its value and the checks that must
@@ -1808,7 +1817,7 @@ pub struct Pruned {
     /// printed, which costs only a trace ending in this successor
     pub shown: BTreeMap<String, Result<V, String>>,
     /// `stmts`, then those `shown` adds, which only the trace module runs
-    pub shown_stmts: Vec<String>,
+    pub shown_stmts: Vec<stage::Stmt>,
 }
 
 impl Pruned {
@@ -1879,6 +1888,12 @@ pub struct Model {
     /// Whether some slot's primeless forks can count one successor past `stage::MULT_MAX`,
     /// whose copy `successors` checks before raising the count's overflow
     pub wide_forks: bool,
+    /// whether an action unrolled an `\E` over more than `stage::WITNESS_ELEMS` members, which
+    /// `Args::member_loops` would walk in a loop instead
+    pub unrolled_members: bool,
+    /// Whether some loop level walks a powerset through the `subset_next` helper, which
+    /// the model's file then defines
+    pub subset_walk: bool,
 }
 
 /// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
@@ -1886,7 +1901,7 @@ pub struct Model {
 pub struct ViewCode {
     /// The definition the cfg's VIEW names, after substitution
     pub name: String,
-    pub stmts: Vec<String>,
+    pub stmts: Vec<stage::Stmt>,
     pub ok: String,
     pub writes: Vec<(usize, u32, u32, String)>,
     pub words: usize,
@@ -1899,7 +1914,7 @@ pub struct ViewCode {
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
 /// then one entry per invariant in the order TLC checks them
 pub struct Invariants {
-    pub stmts: Vec<String>,
+    pub stmts: Vec<stage::Stmt>,
     pub each: Vec<Invariant>,
 }
 
@@ -2612,6 +2627,12 @@ fn new_gen<'a>(
     let inst_scope = stage::instance_scopes(&defs, &fresh_sets);
     Gen {
         defs,
+        action_unroll: stage::FAMILY_ELEMS,
+        unrolled_members: std::cell::Cell::new(false),
+        subset_walk: std::cell::Cell::new(false),
+        branch_cap: std::cell::Cell::new(usize::MAX),
+        over_cap: std::cell::Cell::new(false),
+        unroll_sites: Default::default(),
         natives,
         evaluated,
         vars,
@@ -2642,6 +2663,7 @@ fn new_gen<'a>(
         ibounds: Default::default(),
         card_bounds: Default::default(),
         intervals: Default::default(),
+        range_spaces: Default::default(),
         state_reads: Default::default(),
         guarded_code: Default::default(),
         resolving: Default::default(),
@@ -2661,6 +2683,22 @@ fn new_gen<'a>(
         startup: Vec::new(),
         tlc_ints: false,
     }
+}
+
+/// Each variable's constant values over the initial states Init's branches `brs` stand for
+fn init_values(brs: &[Cx]) -> HashMap<&str, Vec<&CV>> {
+    let mut m: HashMap<&str, Vec<&CV>> = HashMap::new();
+    for b in brs {
+        for (n, x) in &b.assigns {
+            if let V::C(c) = x {
+                m.entry(n).or_default().push(c);
+            }
+        }
+        if let Some((v, ms)) = &b.init_members {
+            m.entry(v).or_default().extend(ms.iter());
+        }
+    }
+    m
 }
 
 fn compile_staged(
@@ -2696,6 +2734,9 @@ fn compile_staged(
         const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
     );
     g.tlc_ints = args.tlc_ints;
+    if args.member_loops {
+        g.action_unroll = stage::WITNESS_ELEMS;
+    }
     check_constants(&modules, &g.defs, &cfg)?;
     let e = |s: String| eyre!(s);
     // TLC refuses the conflict while it reads the cfg, before it evaluates any ASSUME
@@ -2942,15 +2983,12 @@ fn compile_staged(
                     {
                         return Err(init_eval_error(why));
                     }
-                    let mut m: HashMap<String, Vec<CV>> = HashMap::new();
-                    for b in &brs {
-                        for (n, x) in &b.assigns {
-                            if let V::C(c) = x {
-                                m.entry(n.clone()).or_default().push(c.clone());
-                            }
-                        }
-                    }
-                    init_vals = Some(m);
+                    init_vals = Some(
+                        init_values(&brs)
+                            .into_iter()
+                            .map(|(n, vs)| (n.to_string(), vs.into_iter().cloned().collect()))
+                            .collect(),
+                    );
                 }
                 let vals = init_vals
                     .as_ref()
@@ -2961,6 +2999,7 @@ fn compile_staged(
                 let mut promote = Promotion {
                     stay: args.int_leaves.clone(),
                     made: BTreeSet::new(),
+                    held: args.held_rooms.clone(),
                 };
                 let mut t = Ty::infer(v, &vals, extra, args.int_bits, &mut promote).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
                 promoted.extend(promote.made);
@@ -3028,9 +3067,10 @@ fn compile_staged(
             Gen::apply_bound(&mut types, &path, is_len, (lo, hi), leaf, false);
         }
     }
-    // Init's values, when Init enumerates before a layout, so an open integer bound covers them
-    let init_cvs: HashMap<String, Vec<CV>> = match &init_vals {
-        Some(m) => m.clone(),
+    // Init's values, when Init enumerates before a layout, so an open integer bound covers
+    // them; read from its branches, as a copy would hold millions of initial states twice
+    let early_brs = match &init_vals {
+        Some(_) => Vec::new(),
         None => g
             .enumerate(
                 init_ast,
@@ -3044,26 +3084,25 @@ fn compile_staged(
                     ..Default::default()
                 },
             )
-            .map(|brs| {
-                let mut m: HashMap<String, Vec<CV>> = HashMap::new();
-                for b in &brs {
-                    for (n, x) in &b.assigns {
-                        if let V::C(c) = x {
-                            m.entry(n.clone()).or_default().push(c.clone());
-                        }
-                    }
-                }
-                m
-            })
             .unwrap_or_default(),
+    };
+    let init_cvs: HashMap<&str, Vec<&CV>> = match &init_vals {
+        Some(m) => m
+            .iter()
+            .map(|(n, vs)| (n.as_str(), vs.iter().collect()))
+            .collect(),
+        None => init_values(&early_brs),
     };
     // while the invariant bounds are still claimed, so an initial state past one is encoded
     // and reported as the violation TLC reports, whatever the CONSTRAINT
     for (n, t) in &mut types {
-        if let Some(vals) = init_cvs.get(n) {
+        if let Some(vals) = init_cvs.get(n.as_str()) {
             t.fit_init(int_bits, n, vals, &mut notes);
         }
     }
+    // Init is enumerated again below, once the layout is known
+    drop(init_cvs);
+    drop(early_brs);
     // a CONSTRAINT conjunct checked at run time prunes a successor before its invariants
     // are checked, where TLC checks them first; a successor widened past an invariant bound
     // could then be pruned and its violation missed, so the bounds stay as written (or as
@@ -3129,7 +3168,7 @@ fn compile_staged(
                 view_code(&g, n, body, kept, (int_bits, args.seq_words), &mut notes)?;
             type_lines.push(line);
             notes.push(format!(
-                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which can differ from TLC's even with one worker: TLC orders strings by their first appearance in the spec, and several threads or the GPU fix no order"
+                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which follows TLC's with one worker on the CPU but not with several threads or on the GPU, which fix no order"
             ));
             Some(code)
         }
@@ -3184,8 +3223,10 @@ fn compile_staged(
     let mut init_pruned = Vec::new();
     // Init's branches can repeat a state, and Init is a set of states: kept once, in the
     // order first reached, so the search finds the same levels and a simulation picks each
-    // initial state as often as any other
+    // initial state as often as any other. One branch repeats none, as the members of the set
+    // its last conjunct ranges over are distinct, so a set of millions is not held twice
     let mut seen = HashSet::new();
+    let one_branch = init_brs.iter().filter(|b| !b.dead).count() == 1;
     let lay = g.layout.as_ref().unwrap();
     // the packed views of the initial states kept so far, and whether TLC stops on the view
     // of the state after them
@@ -3196,25 +3237,21 @@ fn compile_staged(
     // TLC checks each initial state's CONSTRAINT and invariants as Init finds it, so they read
     // the registers as Init's effects up to that state and the checks before it left them
     g.rt.restart();
+    // whether some initial state was not packed into `init`: pruned, dropped for its view,
+    // or past the one whose view stops the run
+    let mut unpacked = false;
     // the Init branch that raises TLC's error after the states before it
     let mut cut = None;
-    for (i, b) in init_brs.iter().enumerate() {
+    'brs: for (i, b) in init_brs.iter().enumerate() {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
         }
-        let mut words = vec![0u64; lay.words];
         for x in b.effects.start() {
             if started.insert(x.id) {
                 g.rt.replay(x);
                 start.push(x.clone());
             }
         }
-        let mut cx = Cx {
-            init: true,
-            when: rt::When::InitState,
-            assigns: b.assigns.clone(),
-            ..Default::default()
-        };
         // an Init that fails an Assert or a range check is a TLC error, not a state; Init is
         // constant, so a check that fails is constant false. TLC stops on it where no initial
         // state came before it, since an earlier one's failed invariant would be reported first
@@ -3251,136 +3288,149 @@ fn compile_staged(
             }
             continue;
         }
-        let mut ok = true;
-        for c in &cfg.constraints {
-            // TLC stops at the first CONSTRAINT that is false, so the ones after it never fail
-            if !ok {
-                break;
-            }
-            match g
-                .ev(&mut cx, &None, checked(&g, &named, c).unwrap())
-                .map_err(e)?
-            {
-                V::C(CV::Bool(x)) => ok &= x,
-                v => bail!("constraint {c} on an initial state is not constant: {v:?}"),
-            }
-        }
-        if let Some((c, _)) = cx.checks.first() {
-            bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
-        }
-        start.append(&mut cx.effects.take_start());
-        for (n, _) in &lay.vars {
-            if !matches!(b.assigns.get(n), Some(V::C(_))) {
-                bail!("Init leaves {n} unassigned or not constant")
-            }
-        }
-        // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set, but
-        // TLC still checks the invariants and the PROPERTIES' initial-state conjuncts on it, so
-        // the first that fails is recorded for the run to report
-        if !ok {
-            // whether the check fails on the state: Some(true) where evaluating it raises
-            // TLC's error, which a value that is no Boolean is too
-            let mut fails = |what: &str, env: &Env, p: &Ast| -> Result<Option<bool>> {
-                let mut cx = Cx {
-                    init: true,
-                    when: rt::When::InitState,
-                    assigns: b.assigns.clone(),
-                    ..Default::default()
-                };
-                let held = g.ev(&mut cx, env, p);
-                start.append(&mut cx.effects.take_start());
-                // the state's values are constants, so a check that is simply false, such as
-                // a failed Assert's, is one TLC raises evaluating it
-                let raised = cx.checks.iter().any(|(c, k)| c == "false" && k.raises());
-                match held {
-                    _ if raised => Ok(Some(true)),
-                    Ok(V::C(CV::Bool(x))) if cx.checks.is_empty() => Ok((!x).then_some(false)),
-                    Ok(V::C(_)) if cx.checks.is_empty() => Ok(Some(true)),
-                    Err(m) if m.starts_with(EVAL_ERROR) => Ok(Some(true)),
-                    Ok(v) => bail!(
-                        "{what} on an initial state the CONSTRAINT prunes, which TLC checks, is not a constant boolean: {v:?}"
-                    ),
-                    Err(m) => bail!(
-                        "{what} on an initial state the CONSTRAINT prunes, which TLC checks: {m}"
-                    ),
-                }
+        for assigns in b.init_states() {
+            let mut words = vec![0u64; lay.words];
+            let mut cx = Cx {
+                init: true,
+                when: rt::When::InitState,
+                assigns: assigns.clone().into_owned(),
+                ..Default::default()
             };
-            let mut fail = None;
-            for (i, (n, p, env)) in inv_list.iter().enumerate() {
-                if let Some(error) = fails(&format!("invariant {n}"), env, p)? {
-                    fail = Some(InitFail::Invariant { at: i, error });
+            let mut ok = true;
+            for c in &cfg.constraints {
+                // TLC stops at the first CONSTRAINT that is false, so the ones after it never
+                // fail
+                if !ok {
                     break;
                 }
+                match g
+                    .ev(&mut cx, &None, checked(&g, &named, c).unwrap())
+                    .map_err(e)?
+                {
+                    V::C(CV::Bool(x)) => ok &= x,
+                    v => bail!("constraint {c} on an initial state is not constant: {v:?}"),
+                }
             }
-            if fail.is_none() {
-                for (k, (n, a)) in live.inits.iter().enumerate() {
-                    let at = &live.state[*a];
-                    if let Some(error) = fails(&format!("PROPERTY {n}"), &at.env, at.ast)? {
-                        fail = Some(InitFail::Property { at: k, error });
+            if let Some((c, _)) = cx.checks.first() {
+                bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
+            }
+            start.append(&mut cx.effects.take_start());
+            for (n, _) in &lay.vars {
+                if !matches!(assigns.get(n), Some(V::C(_))) {
+                    bail!("Init leaves {n} unassigned or not constant")
+                }
+            }
+            // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set,
+            // but TLC still checks the invariants and the PROPERTIES' initial-state conjuncts
+            // on it, so the first that fails is recorded for the run to report
+            if !ok {
+                unpacked = true;
+                // whether the check fails on the state: Some(true) where evaluating it raises
+                // TLC's error, which a value that is no Boolean is too
+                let mut fails = |what: &str, env: &Env, p: &Ast| -> Result<Option<bool>> {
+                    let mut cx = Cx {
+                        init: true,
+                        when: rt::When::InitState,
+                        assigns: assigns.clone().into_owned(),
+                        ..Default::default()
+                    };
+                    let held = g.ev(&mut cx, env, p);
+                    start.append(&mut cx.effects.take_start());
+                    // the state's values are constants, so a check that is simply false, such
+                    // as a failed Assert's, is one TLC raises evaluating it
+                    let raised = cx.checks.iter().any(|(c, k)| c == "false" && k.raises());
+                    match held {
+                        _ if raised => Ok(Some(true)),
+                        Ok(V::C(CV::Bool(x))) if cx.checks.is_empty() => Ok((!x).then_some(false)),
+                        Ok(V::C(_)) if cx.checks.is_empty() => Ok(Some(true)),
+                        Err(m) if m.starts_with(EVAL_ERROR) => Ok(Some(true)),
+                        Ok(v) => bail!(
+                            "{what} on an initial state the CONSTRAINT prunes, which TLC checks, is not a constant boolean: {v:?}"
+                        ),
+                        Err(m) => bail!(
+                            "{what} on an initial state the CONSTRAINT prunes, which TLC checks: {m}"
+                        ),
+                    }
+                };
+                let mut fail = None;
+                for (i, (n, p, env)) in inv_list.iter().enumerate() {
+                    if let Some(error) = fails(&format!("invariant {n}"), env, p)? {
+                        fail = Some(InitFail::Invariant { at: i, error });
                         break;
                     }
                 }
-            }
-            if let Some(f) = fail {
-                let vals = lay
-                    .vars
-                    .iter()
-                    .map(|(n, _)| match b.assigns.get(n) {
-                        Some(V::C(c)) => c.clone(),
-                        _ => unreachable!("checked constant above"),
-                    })
-                    .collect();
-                init_pruned.push((f, vals));
-            }
-            continue;
-        }
-        // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
-        // there, and keeps only the first state found with each view; `--all-init` keeps
-        // them all, as a log may start in any of them
-        if let (Some((n, body, _)), Some(vc), false) = (view_def, &view, args.all_init) {
-            let mut cx = Cx {
-                init: true,
-                assigns: b.assigns.clone(),
-                ..Default::default()
-            };
-            // on an initial state every check is constant, so one left is one that fails,
-            // such as a false Assert
-            let ev = match g.ev(&mut cx, &None, body) {
-                _ if vc.ok == "false" => Err(cv::eval_error("it fails on every state".into())),
-                Ok(V::C(_)) if !cx.checks.is_empty() => {
-                    Err(cv::eval_error(format!("a check fails: {}", cx.checks[0].0)))
-                }
-                r => r,
-            };
-            match ev {
-                Ok(V::C(v)) => {
-                    let mut vw = vec![0u64; vc.words];
-                    g.pack_const(&vc.lay, &v, &mut vw)
-                        .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
-                    if !init_views.insert(vw) {
-                        continue;
+                if fail.is_none() {
+                    for (k, (n, a)) in live.inits.iter().enumerate() {
+                        let at = &live.state[*a];
+                        if let Some(error) = fails(&format!("PROPERTY {n}"), &at.env, at.ast)? {
+                            fail = Some(InitFail::Property { at: k, error });
+                            break;
+                        }
                     }
                 }
-                // TLC stops here, once the initial states before this one are checked
-                Err(m) if m.starts_with(cv::EVAL_ERROR) => {
-                    notes.push(format!(
-                        "VIEW {n}: evaluating it on an initial state fails ({m}), so the run stops there, as TLC does"
-                    ));
-                    init_error = Some(InitStop::View);
-                    break;
+                if let Some(f) = fail {
+                    let vals = lay
+                        .vars
+                        .iter()
+                        .map(|(n, _)| match assigns.get(n) {
+                            Some(V::C(c)) => c.clone(),
+                            _ => unreachable!("checked constant above"),
+                        })
+                        .collect();
+                    init_pruned.push((f, vals));
                 }
-                Err(m) => bail!("VIEW {n} of an initial state: {m}"),
-                Ok(v) => bail!("VIEW {n} of an initial state is not constant: {v:?}"),
+                continue;
             }
-        }
-        for (n, l) in &lay.vars {
-            let Some(V::C(v)) = b.assigns.get(n) else {
-                unreachable!()
-            };
-            g.pack_const(l, v, &mut words).map_err(e)?;
-        }
-        if seen.insert(words.clone()) {
-            init.push(words);
+            // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
+            // there, and keeps only the first state found with each view; `--all-init` keeps
+            // them all, as a log may start in any of them
+            if let (Some((n, body, _)), Some(vc), false) = (view_def, &view, args.all_init) {
+                let mut cx = Cx {
+                    init: true,
+                    assigns: assigns.clone().into_owned(),
+                    ..Default::default()
+                };
+                // on an initial state every check is constant, so one left is one that fails,
+                // such as a false Assert
+                let ev = match g.ev(&mut cx, &None, body) {
+                    _ if vc.ok == "false" => Err(cv::eval_error("it fails on every state".into())),
+                    Ok(V::C(_)) if !cx.checks.is_empty() => {
+                        Err(cv::eval_error(format!("a check fails: {}", cx.checks[0].0)))
+                    }
+                    r => r,
+                };
+                match ev {
+                    Ok(V::C(v)) => {
+                        let mut vw = vec![0u64; vc.words];
+                        g.pack_const(&vc.lay, &v, &mut vw)
+                            .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
+                        if !init_views.insert(vw) {
+                            unpacked = true;
+                            continue;
+                        }
+                    }
+                    // TLC stops here, once the initial states before this one are checked
+                    Err(m) if m.starts_with(cv::EVAL_ERROR) => {
+                        notes.push(format!(
+                            "VIEW {n}: evaluating it on an initial state fails ({m}), so the run stops there, as TLC does"
+                        ));
+                        init_error = Some(InitStop::View);
+                        unpacked = true;
+                        break 'brs;
+                    }
+                    Err(m) => bail!("VIEW {n} of an initial state: {m}"),
+                    Ok(v) => bail!("VIEW {n} of an initial state is not constant: {v:?}"),
+                }
+            }
+            for (n, l) in &lay.vars {
+                let Some(V::C(v)) = assigns.get(n) else {
+                    unreachable!()
+                };
+                g.pack_const(l, v, &mut words).map_err(e)?;
+            }
+            if one_branch || seen.insert(words.clone()) {
+                init.push(words);
+            }
         }
     }
     // TLC never evaluates the branches from the one that raised its error
@@ -3392,7 +3442,7 @@ fn compile_staged(
     // Init is evaluated whole before the checks of its states, where TLC evaluates the
     // CONSTRAINT on each state before it finds the next, or before a later branch of Init
     // turns out false
-    let several_inits = init_brs.len() > 1;
+    let several_inits = init_brs.iter().map(Cx::init_count).sum::<usize>() > 1;
     // the kept states' invariants are staged below, and may write too
     let init_checks_set = g.rt.sets() > sets_before_checks;
     let init_brs: Vec<Cx> = init_brs.into_iter().filter(|b| !b.dead).collect();
@@ -3440,6 +3490,20 @@ fn compile_staged(
     g.dead_actions.borrow_mut().clear();
     g.note_action(&cx);
     let brs = g.enumerate(next_ast, &None, cx).map_err(e)?;
+    // no family loop level may span multiple slots, as each slot walks its loop in full before
+    // the next slot runs
+    {
+        let mut seen_levels: std::collections::HashSet<usize> = Default::default();
+        for b in &brs {
+            for l in &b.family {
+                if !seen_levels.insert(l.id) {
+                    bail!(
+                        "internal error: a runtime loop level was split across multiple action slots"
+                    );
+                }
+            }
+        }
+    }
     let actions = g.actions.take();
     let dead_actions = g.dead_actions.take();
     let mut slots = Vec::new();
@@ -3851,11 +3915,13 @@ fn compile_staged(
         .lower(&g, canon.is_some())
         .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
     // TLC checks them over the views' graph, with the first state found for each view standing
-    // for it, where a cycle need not be one of the behaviors'
+    // for it: its predicates and ENABLED are that state's, and its steps go to the views of
+    // its own successors. The host's graph is keyed by `fingerprint`, which hashes the view,
+    // so it is that graph, and a cycle in it need not be one of the behaviors'
     if let (Some(n), true) = (&cfg.view, live.on()) {
-        bail!(
-            "liveness PROPERTIES under VIEW {n} are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)"
-        );
+        notes.push(format!(
+            "VIEW {n} with temporal PROPERTIES: as in TLC, the liveness graph has a node per view, standing for the first state found with it, whose successors are its edges; a cycle there need not be one of any behavior, and which state stands for a view, so the verdict, can depend on the exploration order"
+        ));
     }
     notes.extend(live_notes);
 
@@ -3888,16 +3954,23 @@ fn compile_staged(
     // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
     // to its fingerprint set's size after Init), while Init's branches can repeat a state, as
     // the disjuncts of a P => Q that both hold do
-    let init_generated = init_brs
-        .iter()
-        .map(|b| {
-            lay.vars
-                .iter()
-                .map(|(n, _)| format!("{:?}", b.assigns.get(n)))
-                .collect::<Vec<_>>()
-        })
-        .collect::<BTreeSet<_>>()
-        .len();
+    // the states packed into `init` are those distinct states, as their encoding keeps
+    // distinct values apart, unless some were not packed
+    let init_generated = if unpacked {
+        init_brs
+            .iter()
+            .flat_map(Cx::init_states)
+            .map(|a| {
+                lay.vars
+                    .iter()
+                    .map(|(n, _)| format!("{:?}", a.get(n)))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<BTreeSet<_>>()
+            .len()
+    } else {
+        init.len()
+    };
     let pruned_slots = slots.iter().filter(|s| s.pruned.is_some()).count();
     if pruned_slots > 0 {
         notes.push(format!(
@@ -3940,16 +4013,20 @@ fn compile_staged(
     // there, a `_format` included, is left to the trace's own steps, whose successors differ
     if let Some(n) = &cfg.alias {
         let a = alias::Alias::new(&g, n, &levels).map_err(e)?;
-        let consts = |b: &Cx| -> Option<BTreeMap<String, CV>> {
+        let consts = |a: &BTreeMap<String, V>| -> Option<BTreeMap<String, CV>> {
             g.vars
                 .iter()
-                .map(|v| match b.assigns.get(v)? {
+                .map(|v| match a.get(v)? {
                     V::C(c) => Some((v.clone(), c.clone())),
                     _ => None,
                 })
                 .collect()
         };
-        if let Some(s) = init_brs.iter().find_map(consts) {
+        if let Some(s) = init_brs
+            .iter()
+            .flat_map(Cx::init_states)
+            .find_map(|a| consts(&a))
+        {
             // the behavior TLCExt's Trace gives there is that one state
             let state = CV::rec(s.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
             g.builtins.set_trace(Some(const_eval::Behavior {
@@ -3999,6 +4076,8 @@ fn compile_staged(
         sites: stage::SITES.with(|t| t.borrow().0.clone()),
         word_helpers: stage::take_word_helpers(),
         wide_forks,
+        unrolled_members: g.unrolled_members.get(),
+        subset_walk: g.subset_walk.get(),
     };
     notes.extend(g.builtins.take_notes());
     let report = Report {
@@ -4201,7 +4280,7 @@ fn stage_pruned<'a>(
         });
     }
     cx.primed = false;
-    let mut seen: std::collections::HashSet<String> = cx.stmts.iter().cloned().collect();
+    let mut seen: std::collections::HashSet<stage::Stmt> = cx.stmts.iter().cloned().collect();
     let mut actions = Vec::new();
     for (n, k) in &live.actions {
         let base = Cx {
@@ -4402,6 +4481,14 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
     const_eval::begin_generation();
     // the failure that made the sparse variables interned, reported if the model still fails
     let mut sparse_err: Option<(Vec<String>, color_eyre::eyre::Report)> = None;
+    // why an action's `\E` over many members walks them in a loop, noted on the result
+    let mut loops_why: Option<String> = None;
+    let loops_note = |why: &str| {
+        format!(
+            "an action's \\E over a runtime set of more than {} members walks them in a loop, as unrolling them {why}",
+            stage::WITNESS_ELEMS
+        )
+    };
     loop {
         stage::DYN_WANT.with(|w| w.borrow_mut().clear());
         stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
@@ -4416,10 +4503,21 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
             }
         }
         let err = match res {
-            Ok(out) if !grew => {
+            Ok(mut out) if !grew => {
+                if let Some(why) = &loops_why {
+                    out.1.notes.push(loops_note(why));
+                }
                 let src = emit::file(&out.0, &out.1);
                 if src.len() <= MAX_BYTES {
                     return Ok((out.0, out.1, src));
+                }
+                // unrolling an action's `\E` over a set's members folds each one, which is
+                // smaller than a loop for most models, but not where each member's branch is
+                // large; a packed loop is tried before any variable is interned
+                if !args.member_loops && out.0.unrolled_members {
+                    args.member_loops = true;
+                    loops_why = Some(format!("is over the {} MB limit", MAX_BYTES >> 20));
+                    continue;
                 }
                 // the code unrolls a set operation per element of a wide set: held as a
                 // handle, the set is looped over at run time instead
@@ -4461,6 +4559,11 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
         if let Some(e) = err {
             if grew {
                 // a variable flagged during the failed run may be what failed it
+            } else if !args.member_loops && format!("{e}").contains("temporaries") {
+                // staging an action's `\E` per member can pass the limit where a loop stays
+                // within it
+                args.member_loops = true;
+                loops_why = Some(format!("passes {} temporaries", stage::MAX_TEMPS));
             } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
                 && !args.dyn_vars.contains_key(&v)
             {
@@ -4595,6 +4698,89 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
     Ok(out)
 }
 
+/// The least and greatest integers `xs` hold
+fn int_extent<'x>(xs: impl Iterator<Item = &'x CV>) -> Option<(i64, i64)> {
+    xs.filter_map(CV::int_extent)
+        .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+}
+
+/// The inferred universes widened past their integer room across generation rounds (see
+/// `stage::PAST_ROOM`)
+#[derive(Default)]
+struct Rooms {
+    /// The values that widened each universe past its room, dropped if it is held there
+    past: BTreeMap<String, BTreeSet<CV>>,
+    /// The values that widened each universe past its room under the current invariant
+    /// bounds, which a round's values creep on from
+    phase: BTreeMap<String, BTreeSet<CV>>,
+    /// The rounds under the current invariant bounds in which each universe widened past its
+    /// room
+    rounds: BTreeMap<String, usize>,
+    /// The rounds under the current invariant bounds in which each universe crept on past
+    /// its room
+    creeps: BTreeMap<String, usize>,
+}
+
+impl Rooms {
+    /// Starts the rounds under widened invariant bounds: a value listed from a widened
+    /// integer's range reaches past the ones before by as much as the bound widened, which is
+    /// no creep from the universe's own members, so creeping and rounds count afresh
+    fn widened_bounds(&mut self) {
+        self.phase.clear();
+        self.rounds.clear();
+        self.creeps.clear();
+    }
+
+    /// Widens `extra` by the round's `stage::WIDEN` requests and takes its `stage::PAST_ROOM`
+    /// ones, holding each universe that keeps creeping on past its room, or widened past it
+    /// too many rounds, to the room in `args` and dropping its values past the room from
+    /// `extra`: whether a universe grew or was newly held, so the round must run again
+    fn settle(&mut self, args: &mut Args, extra: &mut BTreeMap<String, BTreeSet<CV>>) -> bool {
+        // a value another universe widened to hold in an earlier round is a copy of one a
+        // variable may hold, as `dst' = src` stores a round after `src` widens, rather than
+        // one listed from a runtime integer's range; a value only another variable's Init
+        // gives, or one two universes reach in the same round, is listed
+        let copied = |t: &str, x: &CV| extra.iter().any(|(w, xs)| w != t && xs.contains(x));
+        let mut wider: BTreeMap<String, (Vec<CV>, i64)> = BTreeMap::new();
+        for (t, x, slack) in stage::PAST_ROOM.with(|p| p.take()) {
+            if !copied(&t, &x) {
+                wider.entry(t).or_insert((Vec::new(), slack)).0.push(x);
+            }
+        }
+        let mut grew = false;
+        for (t, x) in stage::WIDEN.with(|w| w.take()) {
+            grew |= extra.entry(t).or_default().insert(x);
+        }
+        for (t, (xs, slack)) in wider {
+            let before = self.phase.get(&t).and_then(|p| int_extent(p.iter()));
+            let creeps = match (before, int_extent(xs.iter())) {
+                (Some((pl, ph)), Some((nl, nh))) => {
+                    (ph < nh && nh - ph <= slack) || (nl < pl && pl - nl <= slack)
+                }
+                _ => false,
+            };
+            self.phase
+                .entry(t.clone())
+                .or_default()
+                .extend(xs.iter().cloned());
+            self.past.entry(t.clone()).or_default().extend(xs);
+            let crept = self.creeps.entry(t.clone()).or_insert(0);
+            *crept += usize::from(creeps);
+            let n = self.rounds.entry(t.clone()).or_insert(0);
+            *n += 1;
+            if (*crept >= stage::CREEP_ROUNDS || *n > stage::PAST_ROOM_ROUNDS)
+                && args.held_rooms.insert(t.clone())
+            {
+                if let (Some(e), Some(p)) = (extra.get_mut(&t), self.past.get(&t)) {
+                    e.retain(|x| !p.contains(x));
+                }
+                grew = true;
+            }
+        }
+        grew
+    }
+}
+
 /// Generates the model, regenerating while inferred universes or invariant bounds widen
 fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
     // inferred universes grow until no successor stores a value outside them
@@ -4602,14 +4788,14 @@ fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
     let mut round = 0;
     let none = BTreeMap::new();
     let mut promoted = BTreeSet::new();
+    let mut args = args.clone();
+    let mut rooms = Rooms::default();
     let out = loop {
         stage::WIDEN.with(|w| w.borrow_mut().clear());
         stage::REACH.with(|r| r.borrow_mut().clear());
-        let res = compile(args, &extra, &none, &mut promoted);
-        let mut grew = false;
-        for (t, x) in stage::WIDEN.with(|w| w.take()) {
-            grew |= extra.entry(t).or_default().insert(x);
-        }
+        stage::PAST_ROOM.with(|p| p.borrow_mut().clear());
+        let res = compile(&args, &extra, &none, &mut promoted);
+        let grew = rooms.settle(&mut args, &mut extra);
         if !grew {
             let reach = stage::REACH.with(|r| r.take());
             if reach.is_empty() || res.is_err() {
@@ -4625,13 +4811,13 @@ fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
             // overflow, as before widening
             let mut wide_extra = extra.clone();
             let mut wide_round = 0;
+            rooms.widened_bounds();
             let wide = loop {
                 stage::WIDEN.with(|w| w.borrow_mut().clear());
-                let out = compile(args, &wide_extra, &reach, &mut BTreeSet::new());
-                let mut grew = false;
-                for (t, x) in stage::WIDEN.with(|w| w.take()) {
-                    grew |= wide_extra.entry(t).or_default().insert(x);
-                }
+                stage::PAST_ROOM.with(|p| p.borrow_mut().clear());
+                let out = compile(&args, &wide_extra, &reach, &mut BTreeSet::new());
+                // a successor past a widened bound can store into a universe past its room too
+                let grew = rooms.settle(&mut args, &mut wide_extra);
                 wide_round += 1;
                 if out.is_err() || !grew || wide_round > 64 {
                     break out.and_then(|o| {
@@ -6450,6 +6636,23 @@ mod tests {
         assert_eq!(m.init_error, Some(crate::InitStop::View));
         // the set is enumerated in value order, so x = 0, 1 and 2 come before x = 3
         assert_eq!(m.init.len(), 3);
+        // and in TLC's value order, which takes strings by when TLC interned each, so a VIEW
+        // every state shares keeps the first written, whatever its text
+        let strings = "VARIABLE x\nInit == x \\in {\"zz_kept\", \"aa_dropped\"}\nNext == UNCHANGED x\nV == 0\nInv == x # \"aa_dropped\"";
+        let cfg_strings = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+        let (all, _) =
+            compile_model("view-init-strings", &[("Main", strings)], cfg_strings).unwrap();
+        let (m, _) = compile_model(
+            "view-init-strings",
+            &[("Main", strings)],
+            &format!("{cfg_strings}VIEW V\n"),
+        )
+        .unwrap();
+        // x packs as its code in the enum, which lists the strings by their text: "aa_dropped"
+        // is 0 and "zz_kept" 1
+        assert_eq!(all.init, [[1], [0]], "x = \"zz_kept\" comes first");
+        assert_eq!(m.init_generated, 2);
+        assert_eq!(m.init, [[1]], "the VIEW keeps x = \"zz_kept\"");
     }
 
     /// The view TLC evaluates is the cfg's substitute for it, and one that fails, or that TLC
@@ -6658,16 +6861,28 @@ mod tests {
         assert_eq!(m.init_error, Some(crate::InitStop::View));
     }
 
-    /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's
-    /// least state in its own order; both are refused, as is a VIEW that names no definition
+    /// TLC fingerprints the view of each orbit's least state in its own order, which is
+    /// refused, as is a VIEW that names no definition; liveness under a VIEW is checked over
+    /// the graph of views, as TLC checks it
     #[test]
     fn view_refusals_name_the_reason() {
         let main = "EXTENDS Naturals, TLC\nCONSTANT P\nVARIABLES x, n\nInit == x = 0 /\\ n = 0\nNext == x' = 1 - x /\\ n' = (n + 1) % 3\nView == x\nViewOf(a) == a\nSpec == Init /\\ [][Next]_<<x, n>> /\\ WF_<<x, n>>(Next)\nLive == []<>(x = 1)\nSym == Permutations(P)";
+        let (m, report) = compile_model(
+            "view-live",
+            &[("Main", main)],
+            "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n",
+        )
+        .expect("liveness under the VIEW generates");
+        assert!(m.view.is_some() && m.live.on());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with("VIEW View with temporal PROPERTIES")),
+            "{:?}",
+            report.notes
+        );
         let cases = [
-            (
-                "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n",
-                "liveness PROPERTIES under VIEW View are not supported",
-            ),
             (
                 "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW View\nSYMMETRY Sym\n",
                 "VIEW View together with SYMMETRY Sym is not supported",
@@ -8142,6 +8357,44 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
                 assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
             }
         }
+        // a sparse set whose strings TLC interns out of text order reorders via a reversible
+        // TLC-order key and lowers to both GPU dialects
+        let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseMemberOrderNoView.rs");
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/SparseMemberOrder.tla"),
+            &format!("{dir}/SparseMemberOrderNoView.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let (model, report) = generate(&args).expect("SparseMemberOrderNoView");
+        let src = crate::emit::file(&model, &report);
+        assert!(src.contains("fn sp_build_"), "no sparse helper");
+        for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+            let low = warpspec_lir::lower_model(&src, "SparseMemberOrderNoView", d)
+                .unwrap_or_else(|e| panic!("SparseMemberOrderNoView {d:?}: {}", e.reason));
+            assert!(
+                low.code.contains("sp_build_"),
+                "SparseMemberOrderNoView {d:?}"
+            );
+        }
+        // a sparse set whose element type holds nested sets cannot be keyed in TLC order and
+        // is refused cleanly when enumerated in successor order
+        let unkeyable_set = "\
+EXTENDS Naturals, FiniteSets
+VARIABLES x, s
+Init == x = <<{\"zz\"}, 0>> /\\ s = {<<{\"zz\"}, 0>>, <<{\"aa\"}, 0>>}
+Next == x' \\in s /\\ UNCHANGED s
+TypeOK == x \\in ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ s \\subseteq ((SUBSET {\"zz\", \"aa\"}) \\X (0..3000)) /\\ Cardinality(s) <= 4
+";
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+        let err = match compile_model("sparse-unkeyable-set", &[("Main", unkeyable_set)], cfg) {
+            Ok(_) => panic!("sparse set of nested sets must refuse ordered enumeration"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            err.contains("sparse set") && err.contains("TLC order"),
+            "{err}"
+        );
     }
 
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
@@ -8789,8 +9042,15 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
             .stack_size(crate::GEN_STACK)
             .spawn(move || {
                 let (m, _) = compile_model("recassert", &[("Main", body)], cfg).expect("generates");
-                let next: Vec<String> = m.slots.iter().flat_map(|s| s.cx.stmts.clone()).collect();
-                (next.join(" "), m.invariants.stmts.join(" "))
+                let next: Vec<String> = m
+                    .slots
+                    .iter()
+                    .flat_map(|s| s.cx.stmts.iter().map(ToString::to_string))
+                    .collect();
+                (
+                    next.join(" "),
+                    crate::stage::Stmt::join_rendered(&m.invariants.stmts),
+                )
             })
             .unwrap()
             .join()

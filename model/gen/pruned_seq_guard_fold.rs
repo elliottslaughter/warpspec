@@ -127,8 +127,8 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        //
-        m[0] |= ((true) as u64) << 0;
+    //
+    m[0] |= ((true) as u64) << 0;
     }
     m
 }
@@ -176,12 +176,12 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let v1: u64 = (s[1] >> 0) & 0xf;
     let v2: i64 = (v1 as i64) + 1;
     let v40: bool = (v2 >= 1) & (v2 <= 13);
-    let v41: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-    let v42: u64 = v41 & 0xf;
+    let v42: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+    let v43: u64 = v42 & 0xf;
     if !(v40) {
         return 1;
     }
-    if !((!(true) || (!(true) || (v42 < 12)))) {
+    if !((!(true) || (!(true) || (v43 < 12)))) {
         return PRUNED_PROPERTY | INV_OVERFLOW | 1;
     }
     0
@@ -300,10 +300,10 @@ pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 /// when a check its evaluation raised failed
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
-    let v83: u64 = (s[1] >> 0) & 0xf;
-    let v84: i64 = (v83 as i64) + 1;
-    let v85: bool = (v84 >= 1) & (v84 <= 13);
-    if !(v85) {
+    let v84: u64 = (s[1] >> 0) & 0xf;
+    let v85: i64 = (v84 as i64) + 1;
+    let v86: bool = (v85 >= 1) & (v85 <= 13);
+    if !(v86) {
         return 1;
     }
     0
@@ -314,11 +314,11 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
 /// only as `invariants_hold` runs them, and the runner checks it that way
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v83: u64 = (s[1] >> 0) & 0xf;
-    let v84: i64 = (v83 as i64) + 1;
-    let v85: bool = (v84 >= 1) & (v84 <= 13);
+    let v84: u64 = (s[1] >> 0) & 0xf;
+    let v85: i64 = (v84 as i64) + 1;
+    let v86: bool = (v85 >= 1) & (v85 <= 13);
     if k == 1 {
-        if !(v85) {
+        if !(v86) {
             return 1;
         }
     }
@@ -655,6 +655,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -662,9 +668,9 @@ pub mod live {
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         if real {
-            let v89: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-            let v90: u64 = v89 & 0xf;
-            if !((!(true) || (!(true) || (v90 < 12)))) {
+            let v92: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+            let v93: u64 = v92 & 0xf;
+            if !((!(true) || (!(true) || (v93 < 12)))) {
                 return 1;
             }
             if true {
@@ -678,9 +684,9 @@ pub mod live {
     /// conjuncts on the transition `s -> t`, in the order `step` evaluates them; 0 when none
     pub fn step_fault(s: &State, t: &State) -> u32 {
         {
-            let v89: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-            let v90: u64 = v89 & 0xf;
-            if !(!(true) || (!(true) || (v90 < 12))) {
+            let v92: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+            let v93: u64 = v92 & 0xf;
+            if !(!(true) || (!(true) || (v93 < 12))) {
                 return FAULT_OVERFLOW;
             }
         }
@@ -689,6 +695,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

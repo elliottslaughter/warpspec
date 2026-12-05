@@ -383,23 +383,38 @@ impl Desugar {
     }
 
     /// `for pat in s.iter()` or `for (i, pat) in s.iter().enumerate()` over a slice
-    /// `(handle, len)`, as a `while` loop reading each element with `gm::at`
+    /// `(handle, len)`, as a `while` loop reading each element with `gm::at`; with
+    /// `gm::forall_walk(s)` for `s.iter()`, the first element and then the rest last first
     fn for_loop(&mut self, fl: &syn::ExprForLoop) -> R<Option<Expr>> {
-        let (recv, enumerate) = match &*fl.expr {
+        // the slice a walk reads and whether it walks first-then-reverse
+        let walk = |e: &Expr| -> Option<(Expr, bool)> {
+            match e {
+                Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => {
+                    Some(((*it.receiver).clone(), false))
+                }
+                Expr::Call(c)
+                    if callee(c).is_some_and(|p| {
+                        p.ends_with(&["gm".to_string(), "forall_walk".to_string()])
+                    }) && c.args.len() == 1 =>
+                {
+                    Some((c.args[0].clone(), true))
+                }
+                _ => None,
+            }
+        };
+        let (recv, enumerate, reverse_rest) = match &*fl.expr {
             Expr::MethodCall(e) if e.method == "enumerate" && e.args.is_empty() => {
-                match &*e.receiver {
-                    Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => {
-                        (&*it.receiver, true)
-                    }
-                    _ => return Ok(None),
+                match walk(&e.receiver) {
+                    Some((r, rev)) => (r, true, rev),
+                    None => return Ok(None),
                 }
             }
-            Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => {
-                (&*it.receiver, false)
-            }
             // `for &x in ms.0` over a member slice
-            e if self.slice_field(e) => (e, false),
-            _ => return Ok(None),
+            e if self.slice_field(e) => (e.clone(), false, false),
+            e => match walk(e) {
+                Some((r, rev)) => (r, false, rev),
+                None => return Ok(None),
+            },
         };
         let (index, elem) = match (&*fl.pat, enumerate) {
             (Pat::Tuple(t), true) if t.elems.len() == 2 => (Some(&t.elems[0]), &t.elems[1]),
@@ -420,7 +435,11 @@ impl Desugar {
         match elem {
             Pat::Ident(p) => {
                 let p = &p.ident;
-                head.push(parse_quote!(let #p: u32 = gm::at(#s.0, #i);));
+                if reverse_rest {
+                    head.push(parse_quote!(let #p: u32 = gm::at(#s.0, if #i == 0 { 0 } else { #s.1 - #i });));
+                } else {
+                    head.push(parse_quote!(let #p: u32 = gm::at(#s.0, #i);));
+                }
             }
             Pat::Wild(_) => {}
             _ => return Err("a loop over handles binding a pattern".into()),

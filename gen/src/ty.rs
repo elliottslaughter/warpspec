@@ -13,7 +13,7 @@
 //! code as a u128 (two words) or a `[u64; n]` and stored as one leaf per word: every word
 //! but the last fills a word of the state, and the rest is placed like any leaf
 
-use crate::cv::{CV, R, Sym, Univ};
+use crate::cv::{CV, IntRoom, R, Sym, Univ};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -686,11 +686,31 @@ impl Ty {
                 .cloned()
                 .collect::<Vec<_>>()
         };
+        // `2^bits - 1` values of room past each side of the integers Init's members hold, the
+        // slack `--int-bits` gives an integer leaf: a member listed from a runtime value's
+        // range widens the universe past it, and a universe that creeps on past it from its
+        // own members, as arithmetic such as a token's `q + counter` stored into a bag's keys
+        // does each round the keys widen, is held to it, so it settles (see
+        // `stage::PAST_ROOM`)
+        let held = promote.held.clone();
+        let room = |t: &str, init: &[CV]| {
+            let span = (1i64 << slack.unwrap_or(crate::DEFAULT_INT_BITS)) - 1;
+            let (lo, hi) = init
+                .iter()
+                .filter_map(CV::int_extent)
+                .fold((0, 0), |(l, h), (m, k)| (l.min(m), h.max(k)));
+            IntRoom {
+                span: (lo - span, hi + span),
+                slack: span,
+                open: !held.contains(t),
+            }
+        };
         let atoms = |t: &str, xs: Vec<CV>| {
+            let r = room(t, &xs);
             let mut all: Vec<CV> = xs.into_iter().chain(more(t)).collect();
             all.sort();
             all.dedup();
-            Ty::Enum(Rc::new(Univ::tagged(all, t.to_string())))
+            Ty::Enum(Rc::new(Univ::roomed(all, t.to_string(), r)))
         };
         // a tuple of another length or a record with other fields that Next stores types the
         // path as Init's values would if Init gave it too: a sequence or an enum of records
@@ -744,10 +764,12 @@ impl Ty {
             CV::Bool(_) if vals.iter().all(|v| matches!(v, CV::Bool(_))) => Ty::Bool,
             CV::Set(_) if vals.iter().all(|v| matches!(v, CV::Set(_))) => {
                 let t = format!("{path}{{}}");
-                let mut all: Vec<CV> = vals.iter().flat_map(|v| v.elems().unwrap()).chain(more(&t)).collect();
+                let init: Vec<CV> = vals.iter().flat_map(|v| v.elems().unwrap()).collect();
+                let r = room(&t, &init);
+                let mut all: Vec<CV> = init.into_iter().chain(more(&t)).collect();
                 all.sort();
                 all.dedup();
-                Ty::Set(Rc::new(Univ::tagged(all, t)))
+                Ty::Set(Rc::new(Univ::roomed(all, t, r)))
             }
             // records of one shape; a record of other fields Next stores, filed under the
             // record's path, makes it an enum of the records stored, as one Init gives does
@@ -785,7 +807,9 @@ impl Ty {
                     keys.sort();
                     keys.dedup();
                     let val = Ty::infer(&t, &stored, extra, slack, promote)?;
-                    return Ok(Ty::Map { keys: Rc::new(Univ::tagged(keys, format!("{path}[dom]"))), val: Box::new(val) });
+                    let dom = format!("{path}[dom]");
+                    let r = room(&dom, &[]);
+                    return Ok(Ty::Map { keys: Rc::new(Univ::roomed(keys, dom, r)), val: Box::new(val) });
                 }
                 let elem = if !elems.is_empty() {
                     Ty::infer(&t, &elems, extra, slack, promote)?
@@ -806,7 +830,9 @@ impl Ty {
                     // sequence's do: a map over every key Init gives, widened by the keys Next
                     // stores, its values sharing one inferred type
                     let t = format!("{path}[dom]");
-                    let mut keys: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(k, _)| k.clone())).chain(more(&t)).collect();
+                    let init: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(k, _)| k.clone())).collect();
+                    let r = room(&t, &init);
+                    let mut keys: Vec<CV> = init.into_iter().chain(more(&t)).collect();
                     keys.sort();
                     keys.dedup();
                     let col: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(_, v)| v.clone())).collect();
@@ -814,7 +840,7 @@ impl Ty {
                         return Err(format!("{path}: Init gives only empty functions; give it a TypeOK conjunct"));
                     }
                     let val = Ty::infer(&format!("{path}[_]"), &col, extra, slack, promote)?;
-                    return Ok(Ty::Map { keys: Rc::new(Univ::tagged(keys, t)), val: Box::new(val) });
+                    return Ok(Ty::Map { keys: Rc::new(Univ::roomed(keys, t, r)), val: Box::new(val) });
                 }
                 if dom.is_empty() {
                     return Err(format!("{path}: Init gives an empty function or sequence; give it a TypeOK conjunct"));
@@ -917,7 +943,12 @@ impl Ty {
             let Ok(mut t) = Ty::infer(&fpath, &col, extra, slack, promote) else {
                 return Ok(None);
             };
-            t.fit_init(bits, &fpath, &col, &mut Vec::new());
+            t.fit_init(
+                bits,
+                &fpath,
+                &col.iter().collect::<Vec<_>>(),
+                &mut Vec::new(),
+            );
             fields.push((n.clone(), t));
         }
         NULLABLE_RECORDS.set(Nullable::Used);
@@ -1064,7 +1095,7 @@ impl Ty {
     /// invariant, which TLC reports. An integer bound the type leaves open, which `close`
     /// would place a fixed span from the other bound or from zero, is moved past the extreme
     /// value Init gives that leaf when that value would not fit, keeping the same span beyond it
-    pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[CV], notes: &mut Vec<String>) {
+    pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[&CV], notes: &mut Vec<String>) {
         if vals.is_empty() {
             return;
         }
@@ -1122,13 +1153,13 @@ impl Ty {
             Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
                 for (n, t) in fs {
                     let sub: Vec<CV> = vals.iter().filter_map(|v| v.field(n).ok()).collect();
-                    t.fit_init(slack, &format!("{path}.{n}"), &sub, notes);
+                    t.fit_init(slack, &format!("{path}.{n}"), &refs(&sub), notes);
                 }
             }
             Ty::Fun(kv) => {
                 for (k, t) in kv {
                     let sub: Vec<CV> = vals.iter().filter_map(|v| v.apply(k).ok()).collect();
-                    t.fit_init(slack, &format!("{path}[{k}]"), &sub, notes);
+                    t.fit_init(slack, &format!("{path}[{k}]"), &refs(&sub), notes);
                 }
             }
             Ty::Seq { elem, cap, cap_c } => {
@@ -1142,7 +1173,7 @@ impl Ty {
                     *cap = Some(n);
                 }
                 let sub: Vec<CV> = graphs.into_iter().flatten().map(|(_, x)| x).collect();
-                elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
+                elem.fit_init(slack, &format!("{path}[_]"), &refs(&sub), notes);
             }
             Ty::Map { val, .. } => {
                 let sub: Vec<CV> = vals
@@ -1151,7 +1182,7 @@ impl Ty {
                     .flatten()
                     .map(|(_, x)| x)
                     .collect();
-                val.fit_init(slack, &format!("{path}[_]"), &sub, notes);
+                val.fit_init(slack, &format!("{path}[_]"), &refs(&sub), notes);
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } | Ty::Dyn => {}
         }
@@ -1935,6 +1966,8 @@ pub struct Promotion {
     pub stay: BTreeSet<String>,
     /// Leaves typed as such an enum
     pub made: BTreeSet<String>,
+    /// Inferred universes, by tag, held to the integer room Init gives them (see `cv::IntRoom`)
+    pub held: BTreeSet<String>,
 }
 
 /// A bound `far` placed past `from` for an open side, kept within TLC's 32-bit integers but
@@ -1947,4 +1980,9 @@ fn tlc_side(far: i64, from: i64) -> i64 {
     } else {
         far.max(lo).min(from)
     }
+}
+
+/// Each of `xs`, borrowed
+fn refs(xs: &[CV]) -> Vec<&CV> {
+    xs.iter().collect()
 }

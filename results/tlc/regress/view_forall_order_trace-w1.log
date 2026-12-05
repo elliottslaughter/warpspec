@@ -1,0 +1,42 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 0 and seed -2223352445260423867 with 1 worker on 24 cores with 245MB heap and 64MB offheap memory [pid: 310633] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/pr130-r8-fix-1861b3d0a0a73428/specs/regress/ViewForallOrder.tla
+Parsing file /tmp/tlc-1581319589110403941/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-1581319589110403941/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-1581319589110403941/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-1581319589110403941/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-1581319589110403941/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-1581319589110403941/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-1581319589110403941/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ViewForallOrder
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ViewForallOrder
+Starting... (2026-12-05 02:13:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 02:13:07.
+Error: Invariant BadSum is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 3
+/\ x = 0
+/\ phase = 0
+/\ y = 0
+
+State 2: <Step line 8, col 9 to line 14, col 31 of module ViewForallOrder>
+/\ n = 3
+/\ x = 1
+/\ phase = 1
+/\ y = 0
+
+3 states generated, 3 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-05 02:13:07)
+Trace exploration spec path: ./ViewForallOrder_TTrace_1796458387.tla

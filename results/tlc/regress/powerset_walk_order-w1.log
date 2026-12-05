@@ -1,0 +1,97 @@
+# java -XX:+UseParallelGC -Xmx1g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar tlc2.TLC -workers 1 -config PowersetWalkOrder.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/powerset_walk_order PowersetWalkOrder.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 67 and seed 5359175197031470343 with 1 worker on 24 cores with 910MB heap and 64MB offheap memory [pid: 3073232] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/_scratch/pr130-r10-fix/tlcreg/PowersetWalkOrder.tla
+Parsing file /tmp/tlc-9699220967659355841/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-9699220967659355841/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-9699220967659355841/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-9699220967659355841/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-9699220967659355841/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-9699220967659355841/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-9699220967659355841/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module PowersetWalkOrder
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module PowersetWalkOrder
+Starting... (2026-12-05 04:19:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 04:19:37.
+{}
+{1}
+{3}
+{4}
+{6}
+{7}
+{8}
+{1, 3}
+{1, 4}
+{1, 6}
+{1, 7}
+{1, 8}
+{3, 4}
+{3, 6}
+{3, 7}
+{3, 8}
+{4, 6}
+{4, 7}
+{4, 8}
+{6, 7}
+{6, 8}
+{7, 8}
+{1, 3, 4}
+{1, 3, 6}
+{1, 3, 7}
+{1, 3, 8}
+{1, 4, 6}
+{1, 4, 7}
+{1, 4, 8}
+{1, 6, 7}
+{1, 6, 8}
+{1, 7, 8}
+{3, 4, 6}
+{3, 4, 7}
+{3, 4, 8}
+{3, 6, 7}
+{3, 6, 8}
+{3, 7, 8}
+{4, 6, 7}
+{4, 6, 8}
+{4, 7, 8}
+{6, 7, 8}
+{1, 3, 4, 6}
+{1, 3, 4, 7}
+{1, 3, 4, 8}
+{1, 3, 6, 7}
+{1, 3, 6, 8}
+{1, 3, 7, 8}
+{1, 4, 6, 7}
+{1, 4, 6, 8}
+{1, 4, 7, 8}
+{1, 6, 7, 8}
+{3, 4, 6, 7}
+{3, 4, 6, 8}
+{3, 4, 7, 8}
+{3, 6, 7, 8}
+{4, 6, 7, 8}
+{1, 3, 4, 6, 7}
+{1, 3, 4, 6, 8}
+{1, 3, 4, 7, 8}
+{1, 3, 6, 7, 8}
+{1, 4, 6, 7, 8}
+{3, 4, 6, 7, 8}
+{1, 3, 4, 6, 7, 8}
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.0E-17
+66 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-05 04:19:37)

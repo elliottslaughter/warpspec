@@ -124,18 +124,13 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // GoOne
-        let v0: u64 = (s[0] >> 0) & 0x1f;
-        let v1: i64 = (v0 as i64) + 0;
-        let v2: bool = v1 == 0i64;
-        m[0] |= (((v2)) as u64) << 0;
-    }
-    {
-        // GoTwo
-        let v3: u64 = (s[0] >> 0) & 0x1f;
-        let v4: i64 = (v3 as i64) + 0;
-        let v5: bool = v4 == 0i64;
-        m[0] |= (((v5)) as u64) << 1;
+    // GoOne
+    let v0: u64 = (s[0] >> 0) & 0x1f;
+    let v1: i64 = (v0 as i64) + 0;
+    let v2: bool = v1 == 0i64;
+    m[0] |= (((v2)) as u64) << 0;
+    // GoTwo
+    m[0] |= (((v2)) as u64) << 1;
     }
     m
 }
@@ -640,6 +635,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -647,26 +648,26 @@ pub mod live {
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         if real {
-            let v6: u64 = (t[0] >> 0) & 0x1f;
-            let v7: i64 = (v6 as i64) + 0;
-            let v8: bool = v7 == 1i64;
-            let v9: u64 = (s[0] >> 0) & 0x1f;
-            let v10: i64 = (v9 as i64) + 0;
-            let v11: bool = v7 == v10;
-            let v13: bool = v8 | v11;
-            if v13 {
+            let v7: u64 = (t[0] >> 0) & 0x1f;
+            let v8: i64 = (v7 as i64) + 0;
+            let v9: bool = v8 == 1i64;
+            let v10: u64 = (s[0] >> 0) & 0x1f;
+            let v11: i64 = (v10 as i64) + 0;
+            let v12: bool = v8 == v11;
+            let v14: bool = v9 | v12;
+            if v14 {
                 out[0] |= 1 << 0;
             }
         }
         if real {
-            let v14: u64 = (t[0] >> 0) & 0x1f;
-            let v15: i64 = (v14 as i64) + 0;
-            let v16: bool = v15 == 2i64;
-            let v17: u64 = (s[0] >> 0) & 0x1f;
-            let v18: i64 = (v17 as i64) + 0;
-            let v19: bool = v15 == v18;
-            let v21: bool = v16 | v19;
-            if v21 {
+            let v16: u64 = (t[0] >> 0) & 0x1f;
+            let v17: i64 = (v16 as i64) + 0;
+            let v18: bool = v17 == 2i64;
+            let v19: u64 = (s[0] >> 0) & 0x1f;
+            let v20: i64 = (v19 as i64) + 0;
+            let v21: bool = v17 == v20;
+            let v23: bool = v18 | v21;
+            if v23 {
                 out[0] |= 1 << 1;
             }
         }
@@ -685,6 +686,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

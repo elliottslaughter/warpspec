@@ -1063,6 +1063,70 @@ fn a_pruned_runtime_tree_is_rewritten() {
     assert!(tree.join("host/Cargo.toml").is_file());
 }
 
+/// Bag keys holding a token whose q each pass adds a count to, with no TypeOK, settle at the
+/// integer room rather than widen every generation round until the round limit, and the model
+/// matches TLC's counts; a room of 3 keeps the model small
+#[test]
+fn bag_keys_built_by_arithmetic_settle_and_match_tlc() {
+    let out = run(&[
+        "check",
+        "specs/regress/MapBagArith.tla",
+        "specs/regress/MapBagArith.cfg",
+        "--cpu",
+        "--json",
+        "--int-bits",
+        "2",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok", "{v}");
+    assert_eq!(counts(&v), (36, 85, 9));
+}
+
+/// A set that creeps past its integer room is still held there when an unrelated variable
+/// holds the values it creeps through, a finite set that creeps once widens, so a violation
+/// past a widened invariant bound is reported rather than an overflow, and a copy of another
+/// variable's members widens past the room however it is reached
+#[test]
+fn room_holds_only_what_creeps_on_and_matches_tlc() {
+    // TLC's distinct states, states generated and depth, or the invariant it reports violated
+    // with the trace's length
+    for (spec, cfg, bits, want) in [
+        ("SetUnrelated", "SetUnrelated", "1", Ok((2, 4, 1))),
+        ("MapBagUnrelated", "MapBagUnrelated", "2", Ok((36, 85, 9))),
+        ("WideHeld", "WideHeld", "2", Err(("TypeOK", 2))),
+        ("CopyEnumSet", "CopyEnumSet", "2", Ok((5, 6, 5))),
+        ("CopyEnumSet", "CopyEnumViolation", "2", Err(("Inv", 3))),
+        ("CopySelect", "CopySelect", "2", Ok((24, 32, 5))),
+    ] {
+        let tla = format!("specs/regress/{spec}.tla");
+        let cfg = format!("specs/regress/{cfg}.cfg");
+        let out = run(&[
+            "check",
+            &tla,
+            &cfg,
+            "--cpu",
+            "--threads",
+            "1",
+            "--json",
+            "--int-bits",
+            bits,
+        ]);
+        let v = json(&out);
+        match want {
+            Ok(want) => {
+                assert_eq!(out.status.code(), Some(0), "{cfg}: {v}");
+                assert_eq!(counts(&v), want, "{cfg}: {v}");
+            }
+            Err((name, len)) => {
+                assert_eq!(out.status.code(), Some(12), "{cfg}: {v}");
+                assert_eq!(v["violation"]["property"], name, "{cfg}: {v}");
+                assert_eq!(v["trace"].as_array().map(Vec::len), Some(len), "{cfg}: {v}");
+            }
+        }
+    }
+}
+
 #[test]
 fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
     let spec = "cli/tests/specs/SparseOverflow.tla";
@@ -1492,6 +1556,23 @@ fn subexpression_selectors_match_tlc() {
     assert_eq!(xs, ["0", "2", "4"], "{v}");
 }
 
+/// Tree and mutual recursion that walks a ledger the state holds, whose calls may reach
+/// themselves as far as the generator can tell, is staged to a bound and matches TLC's counts
+#[test]
+fn recursion_walking_state_data_matches_tlc() {
+    let out = run(&[
+        "check",
+        "specs/regress/RecDataWalk.tla",
+        "specs/regress/RecDataWalk.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    assert_eq!(counts(&v), (36, 469, 3));
+}
+
 /// The VIEW fails on Init's second state (ViewEvalErrorInit), or on its first, so that no
 /// initial state is kept (ViewEvalErrorNat): TLC's exit 75, named for the view rather than for
 /// a successor's encoding, which wider ints cannot fix
@@ -1520,8 +1601,10 @@ fn view_error_on_an_initial_state_exits_75() {
     }
 }
 
+/// Liveness under a VIEW walks the graph of views, as TLC does: Done fails by stuttering
+/// at x = 2, the last new view, with TLC's counts (2 distinct, 3 generated, depth 2)
 #[test]
-fn unsupported_construct_exits_1_with_the_generators_reason() {
+fn view_liveness_finds_tlcs_counterexample() {
     let out = run(&[
         "check",
         "cli/tests/specs/Countdown.tla",
@@ -1529,15 +1612,74 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
         "--cpu",
         "--json",
     ]);
+    assert_eq!(out.status.code(), Some(13), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "violation", "{v}");
+    assert_eq!(v["violation"]["property"], "Done", "{v}");
+    let stats = &v["stats"];
+    assert_eq!(
+        (&stats["distinct"], &stats["generated"], &stats["depth"]),
+        (
+            &serde_json::json!(2),
+            &serde_json::json!(3),
+            &serde_json::json!(2)
+        ),
+        "{v}"
+    );
+}
+
+/// A function set too large to list is refused at once, named with its size, rather than
+/// listed until memory runs out
+#[test]
+fn a_function_set_too_large_to_list_is_refused_with_its_size() {
+    let out = run(&[
+        "check",
+        "specs/regress/FuncSetTooMany.tla",
+        "specs/regress/FuncSetTooMany.cfg",
+        "--cpu",
+        "--json",
+    ]);
     assert_eq!(out.status.code(), Some(1));
     let v = json(&out);
-    assert_eq!(v["result"], "stopped");
-    assert_eq!(v["error"]["kind"], "generation");
+    assert_eq!(v["error"]["kind"], "generation", "{v}");
     let message = v["error"]["message"].as_str().expect("a message");
     assert!(
-        message.starts_with("liveness PROPERTIES under VIEW Parity are not supported"),
+        message.contains("[1..5 -> 1..121] has 25,937,424,601 members, too many to enumerate"),
         "{message}"
     );
+}
+
+/// TLC's counts for models whose generation once ran out of memory: an Init over a filter
+/// of 80,600 records, written as runs of states, on each CPU backend; and the permutations
+/// of a runtime sequence, as Quicksort's PermsOf takes them
+#[test]
+fn wide_inits_and_runtime_permutations_match_tlc() {
+    // TLC 2026.11.28: (distinct, generated, depth)
+    for (spec, backend, want) in [
+        ("InitFilterRuns", "jit", (80601, 160800, 2)),
+        ("InitFilterRuns", "rustc", (80601, 160800, 2)),
+        ("PermsOfRuntime", "jit", (120, 588, 1)),
+    ] {
+        let tla = format!("specs/regress/{spec}.tla");
+        let cfg = format!("specs/regress/{spec}.cfg");
+        let out = run(&[
+            "check",
+            &tla,
+            &cfg,
+            "--cpu",
+            "--json",
+            "--cpu-backend",
+            backend,
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{spec} {backend}: {v}");
+        let s = &v["stats"];
+        assert_eq!(
+            (&s["distinct"], &s["generated"], &s["depth"]),
+            (&want.0.into(), &want.1.into(), &want.2.into()),
+            "{spec} {backend}: {v}"
+        );
+    }
 }
 
 /// TLC keeps the first state found with each view: x = 1 repeats x = 3's parity, so the
@@ -4892,6 +5034,226 @@ fn a_model_without_symmetry_const_builds() {
     assert_eq!(counts(&v), (62, 131, 10), "{v}");
 }
 
+/// SYMMETRY over a sparse set, whose permuted members' keys the image sorts again, and over
+/// sequences wider than a word, one of whose model value fields crosses the boundary between
+/// its words, finds TLC's orbits on both CPU backends; the counts are TLC's, from
+/// specs/regress/manifest.json
+#[test]
+fn symmetry_over_sparse_sets_and_wide_sequences_matches_tlc() {
+    for (spec, want) in [
+        ("specs/regress/SymSparse.tla", (7, 13, 3)),
+        ("specs/regress/SymWideSeq.tla", (4, 5, 3)),
+        ("specs/regress/SymWideSplit.tla", (24, 27, 17)),
+    ] {
+        for backend in ["jit", "rustc"] {
+            let o = run(&[
+                "check",
+                spec,
+                "--cpu",
+                "--threads",
+                "1",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(0), "{spec} {backend}: {v}");
+            assert_eq!(counts(&v), want, "{spec} {backend}: {v}");
+        }
+    }
+}
+
+/// An action's `\E` and the `ENABLED` its fairness asks for walk a 300-member universe in
+/// loops, a `[][A]_v` property whose `A` forks into 2^36 branches is staged as one Boolean,
+/// and liveness under a VIEW is checked on the graph of views; each verdict and pass's counts
+/// are TLC's, from specs/regress/manifest.json
+#[test]
+fn loops_wide_steps_and_view_liveness_match_tlc() {
+    for (spec, cfg, code, want) in [
+        ("LoopMembers", "LoopMembers", 0, Some((2107, 4201, 4))),
+        ("LoopMembers", "LoopMembersUnfair", 13, None),
+        ("BoxFork", "BoxFork", 0, Some((64, 194, 7))),
+        ("BoxFork", "BoxForkFail", 13, None),
+        ("ViewLive", "ViewLive", 0, Some((2, 3, 2))),
+        ("ViewLive", "ViewLiveFail", 13, None),
+    ] {
+        let tla = format!("specs/regress/{spec}.tla");
+        let cfg = format!("specs/regress/{cfg}.cfg");
+        let o = run(&["check", &tla, &cfg, "--cpu", "--threads", "1", "--json"]);
+        let v = json(&o);
+        assert_eq!(o.status.code(), Some(code), "{cfg}: {v}");
+        match want {
+            Some(want) => assert_eq!(counts(&v), want, "{cfg}: {v}"),
+            None => assert_eq!(v["result"], "violation", "{cfg}: {v}"),
+        }
+    }
+    // the failing property is the one TLC names
+    let v = json(&run(&[
+        "check",
+        "specs/regress/BoxFork.tla",
+        "specs/regress/BoxForkFail.cfg",
+        "--cpu",
+        "--json",
+    ]));
+    assert_eq!(v["violation"]["property"], "Fails", "{v}");
+}
+
+/// Under a VIEW the tableau reads each successor Next generates rather than its view's state,
+/// a tableau node first reached at an explored view through another of its states is refused,
+/// parallel steps to a view with different action atoms (where TLC's verdict flips with `-fp`)
+/// are refused, and a lasso closes on a state of its first state's view with the step TLC
+/// takes; a witness search tries every disjunct at a value, with the conjuncts after it,
+/// before the next value; `[A]_v` and `<<A>>_v` in an action skip the subscript A decides,
+/// `<<A>>_v` walks A first, and `ENABLED [A]_v` reads v only where A has no witness; and an
+/// inferred set widens past its integer room for a few rounds. Each verdict and pass's counts
+/// are TLC's, from specs/regress/manifest.json
+#[test]
+fn view_edges_witness_order_and_subscripts_match_tlc() {
+    enum Tlc {
+        /// Distinct states, states generated and depth
+        Pass(u64, u64, u64),
+        /// An error evaluating the named invariant
+        EvalError(&'static str),
+        /// An error evaluating the named action property
+        ActionEvalError(&'static str),
+        /// The named invariant violated by a trace of the given length
+        Violation(&'static str, usize),
+        /// TLC's verdict on the named temporal property rests on a tableau node it expands
+        /// from a successor the graph of views does not hold, so the check refuses it
+        Refused(&'static str),
+        /// Two steps from one state reach the same (view, tableau) node with different action
+        /// atoms, where TLC's verdict depends on `-fp`, so the check refuses it
+        RefusedEdge(&'static str),
+    }
+    for (spec, cfg, want) in [
+        // TLC flips on ViewEdge between -fp 0 (violated) and -fp 34 (passes) because Left and
+        // the stutter both reach (view 0, q0) with different <<Next>>_x bits
+        ("ViewEdge", "ViewEdge", Tlc::RefusedEdge("ReachesTwo")),
+        // TLC reports Response violated with 1 distinct state: x = 1 reaches the node
+        // pending x = 2 at x = 0's view, explored already, which TLC expands from x = 1
+        (
+            "ViewTableau",
+            "ViewTableauResponse",
+            Tlc::Refused("Response"),
+        ),
+        ("ViewTableau", "ViewTableauReaches", Tlc::Pass(1, 2, 1)),
+        (
+            "ViewTableau",
+            "ViewTableauError",
+            Tlc::EvalError("ReachesOneError"),
+        ),
+        // TLC flips on both ViewEdgeOrder configs between -fp 0 and -fp 34 because Wrong and
+        // Right both reach (view 0, q0) with different <<Right>>_x bits
+        ("ViewEdgeOrder", "ViewEdgeOrder", Tlc::RefusedEdge("Live")),
+        (
+            "ViewEdgeOrder",
+            "ViewEdgeOrderFirst",
+            Tlc::RefusedEdge("Live"),
+        ),
+        ("WitnessOrder", "WitnessOrder", Tlc::EvalError("Inv")),
+        (
+            "ActionWitnessOrder",
+            "ActionWitnessOrder",
+            Tlc::ActionEvalError("Prop"),
+        ),
+        ("WitnessNested", "WitnessNestedErr", Tlc::EvalError("Inv")),
+        ("WitnessNested", "WitnessNestedOk", Tlc::Pass(2, 4, 1)),
+        ("BoxShortCircuit", "BoxShortCircuit", Tlc::Pass(2, 4, 1)),
+        ("AngleShortCircuit", "AngleShortCircuit", Tlc::Pass(2, 4, 1)),
+        ("SetRoom", "SetRoom", Tlc::Pass(4, 8, 2)),
+        (
+            "WitnessSuffix",
+            "WitnessSuffixErr",
+            Tlc::EvalError("InvErr"),
+        ),
+        ("WitnessSuffix", "WitnessSuffixOk", Tlc::Pass(2, 4, 1)),
+        ("SetRoomRounds", "SetRoomRounds", Tlc::Pass(5, 7, 3)),
+        ("CopyBagRoom", "CopyBagRoom", Tlc::Pass(7, 11, 3)),
+        ("CopyUnionRoom", "CopyUnionRoom", Tlc::Pass(3, 4, 3)),
+        ("WideSetRoom", "WideSetRoom", Tlc::Violation("TypeOK", 2)),
+        ("AngleWalk", "AngleWalk", Tlc::Pass(2, 3, 2)),
+        ("AngleWitness", "AngleWitness", Tlc::Pass(2, 4, 1)),
+        (
+            "BoxEnabledShortCircuit",
+            "BoxEnabledShortCircuit",
+            Tlc::Pass(2, 4, 1),
+        ),
+    ] {
+        let tla = format!("specs/regress/{spec}.tla");
+        let cfg = format!("specs/regress/{cfg}.cfg");
+        let o = run(&["check", &tla, &cfg, "--cpu", "--threads", "1", "--json"]);
+        let v = json(&o);
+        match want {
+            Tlc::Pass(d, g, depth) => {
+                assert_eq!(o.status.code(), Some(0), "{cfg}: {v}");
+                assert_eq!(counts(&v), (d, g, depth), "{cfg}: {v}");
+            }
+            Tlc::EvalError(name) => {
+                assert_eq!(v["error"]["kind"], "evaluation", "{cfg}: {v}");
+                let message = v["error"]["message"].as_str().unwrap_or_default();
+                assert!(
+                    message.starts_with(&format!("Error: Evaluating invariant {name}")),
+                    "{cfg}: {v}"
+                );
+            }
+            Tlc::ActionEvalError(name) => {
+                assert_eq!(
+                    v["error"]["kind"], "action_property_evaluation",
+                    "{cfg}: {v}"
+                );
+                assert_eq!(v["error"]["property"], name, "{cfg}: {v}");
+            }
+            Tlc::Violation(name, len) => {
+                assert_eq!(o.status.code(), Some(12), "{cfg}: {v}");
+                assert_eq!(v["violation"]["property"], name, "{cfg}: {v}");
+                assert_eq!(v["trace"].as_array().map(Vec::len), Some(len), "{cfg}: {v}");
+            }
+            Tlc::Refused(name) => {
+                assert_eq!(o.status.code(), Some(1), "{cfg}: {v}");
+                let message = v["error"]["message"].as_str().unwrap_or_default();
+                assert!(message.contains(&format!("{name}'s tableau")), "{cfg}: {v}");
+            }
+            Tlc::RefusedEdge(name) => {
+                assert_eq!(o.status.code(), Some(1), "{cfg}: {v}");
+                let message = v["error"]["message"].as_str().unwrap_or_default();
+                assert!(
+                    message.contains("different action atoms") && message.contains(name),
+                    "{cfg}: {v}"
+                );
+            }
+        }
+    }
+    // TLC's lasso: x = 0, n = 0 steps to x = 1, n = 1, whose step to x = 0, n = 2 is back to
+    // state 1's view
+    let v = json(&run(&[
+        "check",
+        "specs/regress/ViewLive.tla",
+        "specs/regress/ViewLiveFail.cfg",
+        "--cpu",
+        "--threads",
+        "1",
+        "--json",
+    ]));
+    let lasso = &v["lasso_trace"];
+    let states: Vec<_> = lasso["cycle"]
+        .as_array()
+        .expect("a cycle")
+        .iter()
+        .map(|s| (s["vars"]["x"].clone(), s["vars"]["n"].clone()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (serde_json::json!(0), serde_json::json!(0)),
+            (serde_json::json!(1), serde_json::json!(1))
+        ],
+        "{v}"
+    );
+    assert_eq!(lasso["stem"], serde_json::json!([]), "{v}");
+    assert_eq!(lasso["back_to"]["state"], 1, "{v}");
+    assert_eq!(lasso["back_to"]["action"], "Next", "{v}");
+}
+
 #[test]
 fn liveness_action_guard_and_temporal_if_preserve_eval_errors() {
     let dir = target().join(format!("cli-test-live-eval-err-{}", std::process::id()));
@@ -5563,19 +5925,43 @@ fn violation_after_recover_prints_the_trace_from_init() {
 /// recovered search reads the same handles
 #[test]
 fn interned_values_match_tlc_and_survive_a_checkpoint() {
-    let spec = "specs/regress/InternSym.tla";
-    let cpu = |cfg: &str, extra: &[&str]| -> (Output, Value) {
+    let spec = "specs/regress/InternSymSeqs.tla";
+    let cpu = |spec: &str, cfg: &str, extra: &[&str]| -> (Output, Value) {
         let out = run(&[&["check", spec, cfg, "--cpu", "--json"][..], extra].concat());
         let v = json(&out);
         (out, v)
     };
 
-    // a set of sets over a universe of 2^15 values, which SYMMETRY permutes inside: no
-    // sparse set holds it, so it is interned and canonicalized by permuting the arena's values
-    let (out, v) = cpu("specs/regress/InternSym.cfg", &[]);
+    // a sequence of sequences that SelectSeq filters, which SYMMETRY permutes inside: no
+    // length bound packs it, so it is interned and canonicalized by permuting the arena's
+    // values
+    let (out, v) = cpu(spec, "specs/regress/InternSymSeqs.cfg", &[]);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (115, 223, 8), "{v}");
+    assert!(v["notes"].to_string().contains("held as handles"), "{v}");
+
+    // a set of sets over a universe of 2^15 values that SYMMETRY permutes packs as a sparse
+    // set, whose slots each image sorts again, and its trace prints the sets
+    let sym = "specs/regress/InternSym.tla";
+    let (out, v) = cpu(sym, "specs/regress/InternSym.cfg", &[]);
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(counts(&v), (31, 86, 3), "{v}");
-    assert!(v["notes"].to_string().contains("held as handles"), "{v}");
+    assert!(!v["notes"].to_string().contains("held as handles"), "{v}");
+    let (out, v) = cpu(sym, "specs/regress/InternSymTrace.cfg", &[]);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Small", "{v}");
+    let steps = v["trace"].as_array().expect("trace array");
+    assert_eq!(steps.len(), 3, "{v}");
+    assert_eq!(steps[0]["tla"]["groups"], "{}", "{v}");
+    let last = steps[2]["vars"]["groups"]
+        .as_array()
+        .expect("groups as a JSON list");
+    assert_eq!(last.len(), 2, "{v}");
+    assert!(
+        last.iter()
+            .all(|t| t.as_array().is_some_and(|t| t.len() == 13)),
+        "{v}"
+    );
 
     // a set of sets with no SYMMETRY packs statically as a sparse set instead
     let sets = run(&[
@@ -5603,30 +5989,39 @@ fn interned_values_match_tlc_and_survive_a_checkpoint() {
     assert_eq!(temps.status.code(), Some(0), "{v}");
     assert_eq!(counts(&v), (121, 121, 5), "{v}");
 
-    // the trace decodes each handle back into the set it names
-    let trace_cfg = "specs/regress/InternSymTrace.cfg";
-    let (out, v) = cpu(trace_cfg, &[]);
+    // the trace decodes each handle back into the sequence it names, the least image of
+    // each state as TLC prints it
+    let trace_cfg = "specs/regress/InternSymSeqsTrace.cfg";
+    let trace = [
+        "<<>>",
+        "<<<<p1>>>>",
+        "<<<<p1>>, <<p1, p1>>>>",
+        "<<<<p1>>, <<p1, p1>>, <<p1, p1, p1, p1>>>>",
+    ];
+    let tla = |v: &Value| -> Vec<String> {
+        v["trace"]
+            .as_array()
+            .expect("trace array")
+            .iter()
+            .map(|s| s["tla"]["q"].as_str().expect("q as TLA+").to_string())
+            .collect()
+    };
+    let (out, v) = cpu(spec, trace_cfg, &[]);
     assert_eq!(out.status.code(), Some(12), "{v}");
-    assert_eq!(v["violation"]["property"], "Small", "{v}");
-    let steps = v["trace"].as_array().expect("trace array");
-    assert_eq!(steps.len(), 3, "{v}");
-    assert_eq!(steps[0]["tla"]["groups"], "{}", "{v}");
-    let last = steps[2]["vars"]["groups"]
-        .as_array()
-        .expect("groups as a JSON list");
-    assert_eq!(last.len(), 2, "{v}");
-    assert!(
-        last.iter()
-            .all(|t| t.as_array().is_some_and(|t| t.len() == 13)),
-        "{v}"
-    );
+    assert_eq!(v["violation"]["property"], "Short", "{v}");
+    assert_eq!(tla(&v), trace, "{v}");
 
     // a paused search saves the arena beside the frontier, and recovering it ends with
     // TLC's counts and a trace whose handles still decode
-    // the trace's violation is three states deep, so its search pauses one level in
+    // the trace's violation is four states deep, so its search pauses two levels in
     for (name, cfg, code, pause) in [
-        ("checkpoint-interned", "specs/regress/InternSym.cfg", 0, "2"),
-        ("checkpoint-interned-trace", trace_cfg, 12, "1"),
+        (
+            "checkpoint-interned",
+            "specs/regress/InternSymSeqs.cfg",
+            0,
+            "3",
+        ),
+        ("checkpoint-interned-trace", trace_cfg, 12, "2"),
     ] {
         let dir = fresh_dir(name);
         let d = dir.to_str().expect("utf-8");
@@ -5657,21 +6052,14 @@ fn interned_values_match_tlc_and_survive_a_checkpoint() {
             "{manifest}"
         );
 
-        let (done, v) = cpu(cfg, &["--recover", d]);
+        let (done, v) = cpu(spec, cfg, &["--recover", d]);
         assert_eq!(done.status.code(), Some(code), "{v}");
         if code == 0 {
-            assert_eq!(v["checkpoint"]["recovered_depth"], 2, "{v}");
-            assert_eq!(counts(&v), (31, 86, 3), "{v}");
+            assert_eq!(v["checkpoint"]["recovered_depth"], 3, "{v}");
+            assert_eq!(counts(&v), (115, 223, 8), "{v}");
             continue;
         }
-        let steps = v["trace"].as_array().expect("trace array");
-        assert_eq!(steps.len(), 3, "{v}");
-        assert!(
-            steps[2]["tla"]["groups"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("{{")),
-            "{v}"
-        );
+        assert_eq!(tla(&v), trace, "{v}");
 
         // the recovered states' handles mean nothing without their arena, so a damaged one
         // stops the recovery
@@ -5680,7 +6068,7 @@ fn interned_values_match_tlc_and_survive_a_checkpoint() {
         let last = bytes.len() - 1;
         bytes[last] ^= 0xff;
         std::fs::write(&path, bytes).expect("write arena.bin");
-        let (bad, v) = cpu(cfg, &["--recover", d]);
+        let (bad, v) = cpu(spec, cfg, &["--recover", d]);
         assert_eq!(bad.status.code(), Some(1), "{v}");
         assert!(
             v["error"]["message"]
@@ -5854,8 +6242,8 @@ fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
         "InternSkippedMemo",
         "InternSkippedMemoNest",
         "InternSkippedNames",
-        "InternSym",
-        "InternSymTrace",
+        "InternSymSeqs",
+        "InternSymSeqsTrace",
         "InternTemps",
         "InternTupleBind",
         "EmptyFunApply",
@@ -5900,8 +6288,8 @@ fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
 /// same handles
 #[test]
 fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
-    let spec = "specs/regress/InternSym.tla";
-    let trace_cfg = "specs/regress/InternSymTrace.cfg";
+    let spec = "specs/regress/InternSymSeqs.tla";
+    let trace_cfg = "specs/regress/InternSymSeqsTrace.cfg";
     let jit = |cfg: &str, extra: &[&str]| {
         let out = run_without_toolchain(
             &[
@@ -5935,21 +6323,21 @@ fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
     assert_eq!(rustc["cpu_backend"], "rustc", "{rustc}");
     let (out, v) = jit(trace_cfg, &[]);
     assert_eq!(out.status.code(), Some(12), "{v}");
-    assert_eq!(v["violation"]["property"], "Small", "{v}");
+    assert_eq!(v["violation"]["property"], "Short", "{v}");
     assert_eq!(v["trace"], rustc["trace"], "{v}");
-    assert_eq!(v["trace"].as_array().map(Vec::len), Some(3), "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(4), "{v}");
 
     // --continue reports every violation, each with its shortest trace
     let (out, v) = jit(trace_cfg, &["--continue"]);
     assert_eq!(out.status.code(), Some(12), "{v}");
-    assert_eq!(counts(&v), (31, 86, 3), "{v}");
+    assert_eq!(counts(&v), (115, 223, 8), "{v}");
 
     // a paused search saves the JIT's arena beside the frontier; one the rustc runner paused
     // saves its own, which the JIT installs before it first interns a value
     for (name, cfg, pauser, pause) in [
         (
             "cranelift-ckpt-sym",
-            "specs/regress/InternSym.cfg",
+            "specs/regress/InternSymSeqs.cfg",
             "cranelift",
             "2",
         ),
@@ -6000,7 +6388,7 @@ fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
         } else {
             assert_eq!(done.status.code(), Some(0), "{name}: {v}");
             assert_eq!(v["checkpoint"]["recovered_depth"], 2, "{name}: {v}");
-            assert_eq!(counts(&v), (31, 86, 3), "{name}: {v}");
+            assert_eq!(counts(&v), (115, 223, 8), "{name}: {v}");
         }
     }
 }
@@ -6211,7 +6599,7 @@ fn interned_coverage_and_state_graph_match_on_cranelift_and_rustc() {
 #[test]
 fn interned_values_keep_a_model_on_the_cpu() {
     let cache = fresh_dir("interned-gpu-cache");
-    let spec = ["specs/regress/InternSym.tla"];
+    let spec = ["specs/regress/InternSymSeqs.tla"];
     let out = nvrtc_check_of(&spec, &cache, &["--json"])
         .output()
         .expect("run warpspec");
@@ -6220,13 +6608,13 @@ fn interned_values_keep_a_model_on_the_cpu() {
     assert_eq!(v["error"]["kind"], "generation", "{v}");
     let message = v["error"]["message"].as_str().expect("message");
     assert!(
-        message.starts_with("--gpu: variable `groups` holds handles into the interned-value arena")
-            && message.ends_with("(InternSym.tla:8:10)"),
+        message.starts_with("--gpu: variable `q` holds handles into the interned-value arena")
+            && message.ends_with("(InternSymSeqs.tla:7:10)"),
         "{v}"
     );
     let hint = v["error"]["hint"].as_str().expect("hint");
     assert!(
-        hint.starts_with("bound `groups`'s shape") && hint.ends_with(", or rerun with --cpu"),
+        hint.starts_with("bound `q`'s shape") && hint.ends_with(", or rerun with --cpu"),
         "{v}"
     );
     let b = &v["gpu_ineligible"]["blockers"][0];
@@ -6234,11 +6622,11 @@ fn interned_values_keep_a_model_on_the_cpu() {
     assert_eq!(b["kind"], "interned_handle", "{v}");
     assert_eq!(
         (&b["subject"]["kind"], &b["subject"]["name"]),
-        (&"variable".into(), &"groups".into())
+        (&"variable".into(), &"q".into())
     );
     assert_eq!(
         (&b["location"]["line"], &b["location"]["column"]),
-        (&8.into(), &10.into())
+        (&7.into(), &10.into())
     );
 
     // WARPSPEC_ARCH skips the probe and no device is visible, so the check can only pass if
@@ -6258,7 +6646,7 @@ fn interned_values_keep_a_model_on_the_cpu() {
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(v["backend"], "cpu", "{v}");
     assert_eq!(v["cpu_backend"], "jit", "{v}");
-    assert_eq!(counts(&v), (31, 86, 3), "{v}");
+    assert_eq!(counts(&v), (115, 223, 8), "{v}");
     assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     assert_eq!(
         v["gpu_ineligible"]["blockers"][0]["kind"], "interned_handle",
@@ -6270,7 +6658,7 @@ fn interned_values_keep_a_model_on_the_cpu() {
     let (gpu, msl) = (dir.path().join("gpu.json"), dir.path().join("model.metal"));
     let gen_out = Command::new(generator())
         .arg(repo().join(spec[0]))
-        .arg(repo().join("specs/regress/InternSym.cfg"))
+        .arg(repo().join("specs/regress/InternSymSeqs.cfg"))
         .arg(dir.path().join("model.rs"))
         .arg("--gpu-eligibility")
         .arg(&gpu)
@@ -6282,7 +6670,7 @@ fn interned_values_keep_a_model_on_the_cpu() {
     let v: Value =
         serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON");
     assert_eq!(v["blockers"][0]["kind"], "interned_handle", "{v}");
-    assert_eq!(v["blockers"][0]["subject"]["name"], "groups", "{v}");
+    assert_eq!(v["blockers"][0]["subject"]["name"], "q", "{v}");
     assert!(!msl.exists(), "no MSL for a model Metal cannot hold");
 
     // while the CPU lowering, which the Cranelift JIT runs, holds the arena's calls
@@ -6302,6 +6690,20 @@ fn interned_values_keep_a_model_on_the_cpu() {
         serde_json::from_str(&std::fs::read_to_string(&cpu).expect("cpu.json")).expect("JSON");
     assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
     assert!(lir.exists(), "the CPU lowering's IR");
+
+    // a set of sets that SYMMETRY permutes packs as a sparse set, which the GPU holds
+    let gen_out = Command::new(generator())
+        .arg(repo().join("specs/regress/InternSym.tla"))
+        .arg(repo().join("specs/regress/InternSym.cfg"))
+        .arg(dir.path().join("sym.rs"))
+        .arg("--gpu-eligibility")
+        .arg(&gpu)
+        .output()
+        .expect("run tla-gpu-gen");
+    assert!(gen_out.status.success(), "{gen_out:?}");
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON");
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
 
     // a model that computes in the arena with no interned variable names the invariant
     let gen_out = Command::new(generator())
@@ -7785,6 +8187,25 @@ fn dump_dot_and_coverage_under_a_view_match_tlc() {
     let v = json(&out);
     assert_eq!(out.status.code(), Some(75), "{v}");
     assert_eq!(v["error"]["kind"], "view_evaluation", "{v}");
+
+    // with liveness PROPERTIES the liveness pass on the graph of views runs first and gives
+    // the plain search's verdict, TLC's: Live holds, and Settles fails
+    for (cfg, code, property) in [("ViewLive", 0, None), ("ViewLiveFail", 13, Some("Settles"))] {
+        let out = run(&[
+            "check",
+            "specs/regress/ViewLive.tla",
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--coverage",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(code), "{cfg}: {v}");
+        match property {
+            None => assert_eq!(counts(&v), (2, 3, 2), "{cfg}: {v}"),
+            Some(p) => assert_eq!(v["violation"]["property"], p, "{cfg}: {v}"),
+        }
+    }
 }
 
 /// Coverage rows as (action, distinct, generated)
@@ -11554,13 +11975,6 @@ fn review_fixtures_exit_as_tlc_does() {
             .output()
             .expect("run warpspec");
         assert_eq!(out.status.code(), Some(code), "{spec}: {}", stdout(&out));
-        if spec == "SetToSeqSparse" {
-            assert!(
-                stdout(&out).contains("SetToSeq of a sparse set"),
-                "{}",
-                stdout(&out)
-            );
-        }
         if spec == "TextErrors" {
             assert_eq!(
                 std::fs::read_to_string(dir.path().join("ro.txt")).expect("ro.txt"),

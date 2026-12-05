@@ -292,12 +292,12 @@ fn cuda_simulates_the_cpu_s_behaviors_on_the_host() {
             v["steps"].as_u64(),
             v["max_depth"].as_u64()
         ),
-        (Some(500), Some(25097), Some(100)),
+        (Some(500), Some(23548), Some(100)),
         "{v}"
     );
     assert_eq!(
         v["generated"].as_u64().unwrap() + meta.init_generated,
-        156050,
+        146148,
         "{v}"
     );
 

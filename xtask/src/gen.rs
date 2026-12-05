@@ -520,6 +520,27 @@ pub const GEN_MODELS: &[GenModel] = &[
         "SpillFullPruned.cfg",
         &[],
     ),
+    m(
+        "sym_sparse",
+        "regress",
+        "SymSparse.tla",
+        "SymSparse.cfg",
+        &[],
+    ),
+    m(
+        "sym_wide_seq",
+        "regress",
+        "SymWideSeq.tla",
+        "SymWideSeq.cfg",
+        &[],
+    ),
+    m(
+        "sym_wide_split",
+        "regress",
+        "SymWideSplit.tla",
+        "SymWideSplit.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary

@@ -75,10 +75,17 @@ pub fn to_string(module: &Module, src: &str) -> Option<String> {
 }
 
 /// The module a file's `text` holds for the generated Rust `src`, or why it cannot be read:
-/// another build's IR, a lowering of other Rust, or text that is not such a file
+/// another build's IR, a lowering of other Rust, or text that is not such a file. Reading
+/// recurses as deeply as the module's expressions nest, as lowering `src` does, so it needs
+/// the stack lowering that model takes
 pub fn from_str(text: &str, src: &str) -> Result<Module, String> {
-    let wire: In =
-        serde_json::from_str(text).map_err(|e| format!("read the lowered model: {e}"))?;
+    // a set copied member by member between two universes ORs up to 64 terms, which nest past
+    // serde_json's default limit of 128 levels
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let wire = In::deserialize(&mut de)
+        .and_then(|w| de.end().map(|()| w))
+        .map_err(|e| format!("read the lowered model: {e}"))?;
     if wire.format != format() {
         return Err(format!(
             "the lowered model is of IR {}, and this build reads IR {}",

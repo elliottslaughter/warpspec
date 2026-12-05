@@ -1,0 +1,39 @@
+# java -XX:+UseParallelGC -Xmx1g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar tlc2.TLC -workers 1 -config StringOrderTrace.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/string_order_trace ViewStringOrder.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 15 and seed -776486164943182552 with 1 worker on 24 cores with 910MB heap and 64MB offheap memory [pid: 3074111] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/_scratch/pr130-r10-fix/tlcreg/ViewStringOrder.tla
+Parsing file /tmp/tlc-2428023055589172480/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-2428023055589172480/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-2428023055589172480/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-2428023055589172480/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-2428023055589172480/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-2428023055589172480/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-2428023055589172480/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ViewStringOrder
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ViewStringOrder
+Starting... (2026-12-05 04:19:38)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 04:19:38.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = "init"
+/\ phase = FALSE
+
+State 2: <Step line 7, col 9 to line 9, col 30 of module ViewStringOrder>
+/\ x = "zq"
+/\ phase = TRUE
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-05 04:19:38)
+Trace exploration spec path: ./ViewStringOrder_TTrace_1796465978.tla

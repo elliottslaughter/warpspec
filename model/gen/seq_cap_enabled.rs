@@ -124,8 +124,8 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        //
-        m[0] |= ((true) as u64) << 0;
+    //
+    m[0] |= ((true) as u64) << 0;
     }
     m
 }
@@ -288,11 +288,11 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v42: u64 = (s[1] >> 0) & 0x1;
     let v43: i64 = (v42 as i64) + 0;
     let v44: bool = (v43 >= 0) & (v43 <= 1);
-    let v45: u64 = v4 & 0xf;
+    let v46: u64 = v4 & 0xf;
     if !(v44) {
         return 1;
     }
-    if !((!(true) || (v45 < 12))) {
+    if !((!(true) || (v46 < 12))) {
         return INV_OVERFLOW | 2;
     }
     0
@@ -307,14 +307,14 @@ pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v42: u64 = (s[1] >> 0) & 0x1;
     let v43: i64 = (v42 as i64) + 0;
     let v44: bool = (v43 >= 0) & (v43 <= 1);
-    let v45: u64 = v4 & 0xf;
+    let v46: u64 = v4 & 0xf;
     if k == 1 {
         if !(v44) {
             return 1;
         }
     }
     if k == 2 {
-        if !((!(true) || (v45 < 12))) {
+        if !((!(true) || (v46 < 12))) {
             return INV_OVERFLOW | 2;
         }
     }
@@ -640,6 +640,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -657,6 +663,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)

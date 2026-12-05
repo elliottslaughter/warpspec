@@ -201,284 +201,146 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-        // k=1
-        m[0] |= ((true) as u64) << 0;
-    }
-    {
-        // k=2
-        m[0] |= ((true) as u64) << 1;
-    }
-    {
-        // k=3
-        m[0] |= ((true) as u64) << 2;
-    }
-    {
-        // k=4
-        m[0] |= ((true) as u64) << 3;
-    }
-    {
-        // k=5
-        m[0] |= ((true) as u64) << 4;
-    }
-    {
-        // k=6
-        m[0] |= ((true) as u64) << 5;
-    }
-    {
-        // k=7
-        m[0] |= ((true) as u64) << 6;
-    }
-    {
-        // k=8
-        m[0] |= ((true) as u64) << 7;
-    }
-    {
-        // k=9
-        m[0] |= ((true) as u64) << 8;
-    }
-    {
-        // k=10
-        m[0] |= ((true) as u64) << 9;
-    }
-    {
-        // k=11
-        m[0] |= ((true) as u64) << 10;
-    }
-    {
-        // k=12
-        m[0] |= ((true) as u64) << 11;
-    }
-    {
-        // k=13
-        m[0] |= ((true) as u64) << 12;
-    }
-    {
-        // k=14
-        m[0] |= ((true) as u64) << 13;
-    }
-    {
-        // k=15
-        m[0] |= ((true) as u64) << 14;
-    }
-    {
-        // k=16
-        m[0] |= ((true) as u64) << 15;
-    }
-    {
-        // k=17
-        m[0] |= ((true) as u64) << 16;
-    }
-    {
-        // k=18
-        m[0] |= ((true) as u64) << 17;
-    }
-    {
-        // k=19
-        m[0] |= ((true) as u64) << 18;
-    }
-    {
-        // k=20
-        m[0] |= ((true) as u64) << 19;
-    }
-    {
-        // k=21
-        m[0] |= ((true) as u64) << 20;
-    }
-    {
-        // k=22
-        m[0] |= ((true) as u64) << 21;
-    }
-    {
-        // k=23
-        m[0] |= ((true) as u64) << 22;
-    }
-    {
-        // k=24
-        m[0] |= ((true) as u64) << 23;
-    }
-    {
-        // k=25
-        m[0] |= ((true) as u64) << 24;
-    }
-    {
-        // k=26
-        m[0] |= ((true) as u64) << 25;
-    }
-    {
-        // k=27
-        m[0] |= ((true) as u64) << 26;
-    }
-    {
-        // k=28
-        m[0] |= ((true) as u64) << 27;
-    }
-    {
-        // k=29
-        m[0] |= ((true) as u64) << 28;
-    }
-    {
-        // k=30
-        m[0] |= ((true) as u64) << 29;
-    }
-    {
-        // k=31
-        m[0] |= ((true) as u64) << 30;
-    }
-    {
-        // k=32
-        m[0] |= ((true) as u64) << 31;
-    }
-    {
-        // k=33
-        m[0] |= ((true) as u64) << 32;
-    }
-    {
-        // k=34
-        m[0] |= ((true) as u64) << 33;
-    }
-    {
-        // k=35
-        m[0] |= ((true) as u64) << 34;
-    }
-    {
-        // k=36
-        m[0] |= ((true) as u64) << 35;
-    }
-    {
-        // k=37
-        m[0] |= ((true) as u64) << 36;
-    }
-    {
-        // k=38
-        m[0] |= ((true) as u64) << 37;
-    }
-    {
-        // k=39
-        m[0] |= ((true) as u64) << 38;
-    }
-    {
-        // k=40
-        m[0] |= ((true) as u64) << 39;
-    }
-    {
-        // k=41
-        m[0] |= ((true) as u64) << 40;
-    }
-    {
-        // k=42
-        m[0] |= ((true) as u64) << 41;
-    }
-    {
-        // k=43
-        m[0] |= ((true) as u64) << 42;
-    }
-    {
-        // k=44
-        m[0] |= ((true) as u64) << 43;
-    }
-    {
-        // k=45
-        m[0] |= ((true) as u64) << 44;
-    }
-    {
-        // k=46
-        m[0] |= ((true) as u64) << 45;
-    }
-    {
-        // k=47
-        m[0] |= ((true) as u64) << 46;
-    }
-    {
-        // k=48
-        m[0] |= ((true) as u64) << 47;
-    }
-    {
-        // k=49
-        m[0] |= ((true) as u64) << 48;
-    }
-    {
-        // k=50
-        m[0] |= ((true) as u64) << 49;
-    }
-    {
-        // k=51
-        m[0] |= ((true) as u64) << 50;
-    }
-    {
-        // k=52
-        m[0] |= ((true) as u64) << 51;
-    }
-    {
-        // k=53
-        m[0] |= ((true) as u64) << 52;
-    }
-    {
-        // k=54
-        m[0] |= ((true) as u64) << 53;
-    }
-    {
-        // k=55
-        m[0] |= ((true) as u64) << 54;
-    }
-    {
-        // k=56
-        m[0] |= ((true) as u64) << 55;
-    }
-    {
-        // k=57
-        m[0] |= ((true) as u64) << 56;
-    }
-    {
-        // k=58
-        m[0] |= ((true) as u64) << 57;
-    }
-    {
-        // k=59
-        m[0] |= ((true) as u64) << 58;
-    }
-    {
-        // k=60
-        m[0] |= ((true) as u64) << 59;
-    }
-    {
-        // k=61
-        m[0] |= ((true) as u64) << 60;
-    }
-    {
-        // k=62
-        m[0] |= ((true) as u64) << 61;
-    }
-    {
-        // k=63
-        m[0] |= ((true) as u64) << 62;
-    }
-    {
-        // k=64
-        m[0] |= ((true) as u64) << 63;
-    }
-    {
-        // k=65
-        m[1] |= ((true) as u64) << 0;
-    }
-    {
-        // k=66
-        m[1] |= ((true) as u64) << 1;
-    }
-    {
-        // k=67
-        m[1] |= ((true) as u64) << 2;
-    }
-    {
-        // k=68
-        m[1] |= ((true) as u64) << 3;
-    }
-    {
-        // k=69
-        m[1] |= ((true) as u64) << 4;
-    }
-    {
-        // k=70
-        m[1] |= ((true) as u64) << 5;
+    // k=1
+    m[0] |= ((true) as u64) << 0;
+    // k=2
+    m[0] |= ((true) as u64) << 1;
+    // k=3
+    m[0] |= ((true) as u64) << 2;
+    // k=4
+    m[0] |= ((true) as u64) << 3;
+    // k=5
+    m[0] |= ((true) as u64) << 4;
+    // k=6
+    m[0] |= ((true) as u64) << 5;
+    // k=7
+    m[0] |= ((true) as u64) << 6;
+    // k=8
+    m[0] |= ((true) as u64) << 7;
+    // k=9
+    m[0] |= ((true) as u64) << 8;
+    // k=10
+    m[0] |= ((true) as u64) << 9;
+    // k=11
+    m[0] |= ((true) as u64) << 10;
+    // k=12
+    m[0] |= ((true) as u64) << 11;
+    // k=13
+    m[0] |= ((true) as u64) << 12;
+    // k=14
+    m[0] |= ((true) as u64) << 13;
+    // k=15
+    m[0] |= ((true) as u64) << 14;
+    // k=16
+    m[0] |= ((true) as u64) << 15;
+    // k=17
+    m[0] |= ((true) as u64) << 16;
+    // k=18
+    m[0] |= ((true) as u64) << 17;
+    // k=19
+    m[0] |= ((true) as u64) << 18;
+    // k=20
+    m[0] |= ((true) as u64) << 19;
+    // k=21
+    m[0] |= ((true) as u64) << 20;
+    // k=22
+    m[0] |= ((true) as u64) << 21;
+    // k=23
+    m[0] |= ((true) as u64) << 22;
+    // k=24
+    m[0] |= ((true) as u64) << 23;
+    // k=25
+    m[0] |= ((true) as u64) << 24;
+    // k=26
+    m[0] |= ((true) as u64) << 25;
+    // k=27
+    m[0] |= ((true) as u64) << 26;
+    // k=28
+    m[0] |= ((true) as u64) << 27;
+    // k=29
+    m[0] |= ((true) as u64) << 28;
+    // k=30
+    m[0] |= ((true) as u64) << 29;
+    // k=31
+    m[0] |= ((true) as u64) << 30;
+    // k=32
+    m[0] |= ((true) as u64) << 31;
+    // k=33
+    m[0] |= ((true) as u64) << 32;
+    // k=34
+    m[0] |= ((true) as u64) << 33;
+    // k=35
+    m[0] |= ((true) as u64) << 34;
+    // k=36
+    m[0] |= ((true) as u64) << 35;
+    // k=37
+    m[0] |= ((true) as u64) << 36;
+    // k=38
+    m[0] |= ((true) as u64) << 37;
+    // k=39
+    m[0] |= ((true) as u64) << 38;
+    // k=40
+    m[0] |= ((true) as u64) << 39;
+    // k=41
+    m[0] |= ((true) as u64) << 40;
+    // k=42
+    m[0] |= ((true) as u64) << 41;
+    // k=43
+    m[0] |= ((true) as u64) << 42;
+    // k=44
+    m[0] |= ((true) as u64) << 43;
+    // k=45
+    m[0] |= ((true) as u64) << 44;
+    // k=46
+    m[0] |= ((true) as u64) << 45;
+    // k=47
+    m[0] |= ((true) as u64) << 46;
+    // k=48
+    m[0] |= ((true) as u64) << 47;
+    // k=49
+    m[0] |= ((true) as u64) << 48;
+    // k=50
+    m[0] |= ((true) as u64) << 49;
+    // k=51
+    m[0] |= ((true) as u64) << 50;
+    // k=52
+    m[0] |= ((true) as u64) << 51;
+    // k=53
+    m[0] |= ((true) as u64) << 52;
+    // k=54
+    m[0] |= ((true) as u64) << 53;
+    // k=55
+    m[0] |= ((true) as u64) << 54;
+    // k=56
+    m[0] |= ((true) as u64) << 55;
+    // k=57
+    m[0] |= ((true) as u64) << 56;
+    // k=58
+    m[0] |= ((true) as u64) << 57;
+    // k=59
+    m[0] |= ((true) as u64) << 58;
+    // k=60
+    m[0] |= ((true) as u64) << 59;
+    // k=61
+    m[0] |= ((true) as u64) << 60;
+    // k=62
+    m[0] |= ((true) as u64) << 61;
+    // k=63
+    m[0] |= ((true) as u64) << 62;
+    // k=64
+    m[0] |= ((true) as u64) << 63;
+    // k=65
+    m[1] |= ((true) as u64) << 0;
+    // k=66
+    m[1] |= ((true) as u64) << 1;
+    // k=67
+    m[1] |= ((true) as u64) << 2;
+    // k=68
+    m[1] |= ((true) as u64) << 3;
+    // k=69
+    m[1] |= ((true) as u64) << 4;
+    // k=70
+    m[1] |= ((true) as u64) << 5;
     }
     m
 }
@@ -4395,6 +4257,12 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
+    /// evaluating no other atom; returns as `state` on a state that is not initial
+    pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
@@ -4412,6 +4280,9 @@ pub mod live {
 
     /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
     pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// The state atoms the checks' tableaux read, which TLC tests on each successor as Next
+    /// generates it rather than on the state its VIEW stands for
+    pub const TABLEAU_ATOMS: &[u32] = &[];
     /// Property conjuncts checked on the initial states: (property, state atom)
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
