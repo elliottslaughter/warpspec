@@ -6654,6 +6654,18 @@
           "stateDepth": 301
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseUnionNewBitset.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseUnionNewBitset.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }
