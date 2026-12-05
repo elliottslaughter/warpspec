@@ -11,7 +11,7 @@
 //! `Gen::sparse` as it is staged, and the model defines the helpers from that record alone
 
 use super::*;
-use crate::ty::{KeySeg, MAX_SET_CAP};
+use crate::ty::{KeySeg, Lay, MAX_SET_CAP};
 
 /// The value of a literal key or count, such as `12u64` or `0x1fu64`
 pub(super) fn lit(s: &str) -> Option<u64> {
@@ -1067,21 +1067,56 @@ impl Gen<'_> {
         Ok(V::Elems(xs))
     }
 
+    /// Whether a state variable, or a part of one, is a bitset over `u`
+    fn var_univ(&self, u: &Rc<Univ>) -> bool {
+        fn same(v: &Rc<Univ>, u: &Rc<Univ>) -> bool {
+            Rc::ptr_eq(v, u) || v.list == u.list
+        }
+        fn in_ty(t: &Ty, u: &Rc<Univ>) -> bool {
+            match t {
+                Ty::Set(v) => same(v, u),
+                Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs.iter().any(|(_, t)| in_ty(t, u)),
+                Ty::Fun(xs) => xs.iter().any(|(_, t)| in_ty(t, u)),
+                Ty::Seq { elem, .. } | Ty::Sparse { elem, .. } => in_ty(elem, u),
+                _ => false,
+            }
+        }
+        fn in_lay(l: &Lay, u: &Rc<Univ>) -> bool {
+            match l {
+                Lay::Set(v, _) => same(v, u),
+                Lay::Leaf(_, t) | Lay::Wide(_, t) => in_ty(t, u),
+                Lay::Sparse(t, ..) => in_ty(t, u),
+                Lay::Rec(xs) => xs.iter().any(|(_, l)| in_lay(l, u)),
+                Lay::Fun(xs) => xs.iter().any(|(_, l)| in_lay(l, u)),
+                Lay::Map { val, .. } => in_ty(val, u),
+            }
+        }
+        self.layout
+            .as_ref()
+            .is_some_and(|lay| lay.vars.iter().any(|(_, l)| in_lay(l, u)))
+    }
+
     /// `a op b` for \cup, \cap and \ where an operand is a sparse set
     pub(super) fn sp_set_op(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
         match op {
             "\\cup" => {
                 let (a, b) = (self.sp_operand(cx, a)?, self.sp_operand(cx, b)?);
-                // a bitset over a universe too wide to list beside the sparse set's slots in
-                // one sparse set takes the sparse set's members instead, each tested against
-                // its universe as `to_mask` tests them, so the union is a bitset over it and a
-                // member outside it stops the run as an overflow, as a guarded member joining
-                // a bitset does. Listed into a sparse set, the bitset's members would unroll
-                // per slot of a result of MAX_ITEMS slots, and more members than that would
-                // stop the run
+                // a bitset over a state variable's universe too wide to list beside the
+                // sparse set's slots in one sparse set takes the sparse set's members instead,
+                // each tested against its universe as `to_mask` tests them, so the union is a
+                // bitset over it and a member outside it stops the run as an overflow, as a
+                // guarded member joining a bitset does. Listed into a sparse set, the bitset's
+                // members would unroll per slot of a result of MAX_ITEMS slots, and more
+                // members than that would stop the run. Only a variable's universe: such a
+                // union is the variable's next value, as in `msgs' = msgs \cup New`, which
+                // holds only members of it anyway, where a bitset of other values, such as a
+                // set map of new messages joining a sparse `msgs`, may sit beside members of
+                // kinds it has no bit for
                 let wide = |s: &V, other: &V| -> R<Option<Rc<Univ>>> {
                     Ok(match s {
-                        V::Set(u, _) if u.len() + self.sp_room(other)? > MAX_ITEMS => {
+                        V::Set(u, _)
+                            if u.len() + self.sp_room(other)? > MAX_ITEMS && self.var_univ(u) =>
+                        {
                             Some(u.clone())
                         }
                         _ => None,
