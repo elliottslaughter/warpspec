@@ -1221,18 +1221,8 @@ impl<'a> Gen<'a> {
                 // on past it
                 let mut changed = None;
                 if let (false, false, Some((u, uenv))) = (error_only, b.moved, &unch) {
-                    let (n, ne) = (b.checks.len(), b.err_at.len());
-                    match self.ev(&mut b, uenv, u) {
-                        Ok(same) => changed = Some(self.not(&mut b, same)?),
-                        // a branch that raises an error wherever its guards hold never builds
-                        // a successor, so v is never compared
-                        Err(_) if b.checks[..n].iter().any(|(_, k)| k.raises()) => {
-                            b.checks.truncate(n);
-                            b.err_at.truncate(ne);
-                            error_only = true;
-                        }
-                        Err(m) => return Err(m),
-                    }
+                    changed = self.subscript_moved(&mut b, uenv, u)?;
+                    error_only = changed.is_none();
                 }
                 for st in &b.stmts {
                     if seen.insert(st.clone()) {
