@@ -3,7 +3,10 @@
 //!
 //! Only a model whose PROPERTIES need the liveness pass has them, and only that pass calls
 //! them, so they are compiled apart from [`crate::CompiledModel`], as the generated Rust
-//! model's `live` module keeps them apart from its search
+//! model's `live` module keeps them apart from its search. The atoms come in parts, the other
+//! functions of the module, which `live_state` and `live_step` call in order: each part is
+//! compiled as a function of its own, in parallel with the others, rather than inlined, since
+//! a model's atoms can be tens of MB of code
 
 use warpspec_lir::ir::{Int, Liveness, Module, Pass, Ty};
 use warpspec_lir::opt;
@@ -138,7 +141,15 @@ impl LiveImage {
         with.funcs.extend(live.funcs.iter().cloned());
         with.live = Liveness::Off;
         // a model that calls the runtime has no liveness pass, which the generator refuses
-        let image = Image::compile(&opt::optimize(&with), &exports, false)?;
+        // the atoms' parts, each compiled with a plain export's signature, which the image
+        // refuses for any other
+        let apart: Vec<&str> = live
+            .funcs
+            .iter()
+            .map(|f| f.name.as_str())
+            .filter(|n| !exports.iter().any(|e| e.name == *n))
+            .collect();
+        let image = Image::compile_apart(&opt::optimize(&with), &exports, &apart, false)?;
         Ok(Some(LiveImage {
             image,
             words: m.meta.words as usize,

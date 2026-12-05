@@ -4,6 +4,7 @@
 
 ### Backends and performance
 
+- The Cranelift JIT compiles a liveness model's atoms in parts of about 16 KB of Rust, each a function of its own on up to 16 threads, instead of inlining every atom into one function, and compiles a model's other functions in parallel too.
 - `ENABLED` and the liveness atoms that search an action, such as the fairness of `\E m \in msgs : Recv(m)`, walk a sparse set of more than 4 slots in one loop instead of staging the action once per slot, and a set operation's operand in a liveness atom is no longer refused past 256 candidates.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.

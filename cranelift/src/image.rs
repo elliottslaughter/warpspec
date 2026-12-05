@@ -15,13 +15,13 @@
 //! abort rather than unwind on a panic, so nothing ever unwinds through it
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::{
-    ExternalName, Function, GlobalValue, GlobalValueData, UserExternalName, UserFuncName,
-    immediates::Imm64, types,
+    ExtFuncData, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData, Signature,
+    UserExternalName, UserFuncName, immediates::Imm64, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -34,6 +34,8 @@ use crate::{Arena, Error, Hosts, lower};
 
 /// The namespace of the symbols an image's code names: its constants and its import table
 const NS_DATA: u32 = 1;
+/// The namespace of the image's functions a call names, by their index among them
+const NS_FUNC: u32 = 2;
 /// The data index that names the import table rather than a constant
 const IMPORT_TABLE: u32 = u32::MAX;
 
@@ -153,6 +155,19 @@ impl Syms {
     pub(crate) fn import_table(func: &mut Function) -> GlobalValue {
         data_gv(func, IMPORT_TABLE)
     }
+
+    /// The image's function `k`, of signature `sig`, as a colocated callee of `func`, so a call
+    /// of it is PC-relative
+    pub(crate) fn func_ref(func: &mut Function, k: u32, sig: Signature) -> FuncRef {
+        let name = func.declare_imported_user_function(UserExternalName::new(NS_FUNC, k));
+        let signature = func.import_signature(sig);
+        func.import_function(ExtFuncData {
+            name: ExternalName::user(name),
+            signature,
+            colocated: true,
+            patchable: false,
+        })
+    }
 }
 
 /// A colocated symbol of `func` naming the image's data `index`, so the code reaches it
@@ -183,9 +198,56 @@ struct Fixup {
     /// Bytes into the function
     offset: u32,
     kind: Reloc,
-    /// The data index (`IMPORT_TABLE` for the table)
-    data: u32,
+    /// What it reaches: an image function or data, by its index (`IMPORT_TABLE` for the table)
+    target: (u32, u32),
     addend: i64,
+}
+
+/// Threads at most that compile an image's functions
+const COMPILE_THREADS: usize = 16;
+
+/// The stack of a compiling thread, the size of the one the CLI translates on: only what
+/// Cranelift touches of it is mapped
+const COMPILE_STACK: usize = 256 << 20;
+
+/// One function compiled: its code, its alignment and its relocations
+type Compiled = (Vec<u8>, u32, Vec<Fixup>);
+
+/// Compiles `ctx`'s function for `isa`, as one of the image's functions
+fn compile_one(ctx: &mut Context, isa: &dyn TargetIsa) -> Result<Compiled, String> {
+    let code = ctx
+        .compile(isa, &mut ControlPlane::default())
+        .map_err(|e| codegen_error(&e.inner, e.func))?;
+    let align = code
+        .buffer
+        .min_alignment
+        .max(isa.function_alignment().preferred);
+    let bytes = code.code_buffer().to_vec();
+    let relocs = code.buffer.relocs().to_vec();
+    let mut fixups = Vec::new();
+    for r in &relocs {
+        let target = match &r.target {
+            RelocTarget::ExternalName(ExternalName::User(u)) => {
+                let n = &ctx.func.params.user_named_funcs()[*u];
+                if n.namespace != NS_DATA && n.namespace != NS_FUNC {
+                    return Err(format!("a relocation against {n:?}"));
+                }
+                (n.namespace, n.index)
+            }
+            t => {
+                return Err(format!(
+                    "Cranelift emitted a relocation the image cannot resolve: {t:?}"
+                ));
+            }
+        };
+        fixups.push(Fixup {
+            offset: r.offset,
+            kind: r.kind,
+            target,
+            addend: r.addend,
+        });
+    }
+    Ok((bytes, align, fixups))
 }
 
 /// A function an image exports
@@ -220,6 +282,20 @@ impl Image {
         exports: &[Export<'_>],
         runtime: bool,
     ) -> Result<Self, Error> {
+        Self::compile_apart(m, exports, &[], runtime)
+    }
+
+    /// [`Image::compile`], with the functions `apart` compiled as functions of their own, which
+    /// the exports call, as plain exports are called, where every other call is inlined, so a
+    /// large function's parts compile in parallel. The functions are translated one by one on
+    /// this thread and compiled on up to [`COMPILE_THREADS`] others as they come, each to the
+    /// code it would compile to alone, and laid out in order
+    pub(crate) fn compile_apart(
+        m: &Module,
+        exports: &[Export<'_>],
+        apart: &[&str],
+        runtime: bool,
+    ) -> Result<Self, Error> {
         let isa = host_isa()?;
         let call_conv = isa.default_call_conv();
         let consts = consts(m)?;
@@ -228,62 +304,82 @@ impl Image {
             .enumerate()
             .map(|(k, c)| (c.name.clone(), k as u32))
             .collect();
-        let cx = lower::ModuleCx::new(m, data, runtime).map_err(|(item, e)| Error::new(item, e))?;
+        let all: Vec<Export<'_>> = exports
+            .iter()
+            .copied()
+            .chain(apart.iter().map(|&n| Export::plain(n)))
+            .collect();
+        let apart_ids = apart
+            .iter()
+            .enumerate()
+            .map(|(j, n)| (n.to_string(), (exports.len() + j) as u32))
+            .collect();
+        let cx = lower::ModuleCx::new(m, data, runtime)
+            .map_err(|(item, e)| Error::new(item, e))?
+            .with_apart(apart_ids);
         let mut syms = Syms {
             isa: isa.clone(),
             imports: Vec::new(),
         };
 
-        let mut ctx = Context::new();
-        let mut fctx = FunctionBuilderContext::new();
-        let mut funcs: Vec<(&str, Vec<u8>, u32, Vec<Fixup>)> = Vec::new();
-        for (k, &Export { name, ctx: lead }) in exports.iter().enumerate() {
-            let f = m
-                .func(name)
-                .ok_or_else(|| Error::new(name, "the model has no such function"))?;
-            let sig = crate::signature(f, call_conv, lead).map_err(|e| Error::new(name, e))?;
-            ctx.func = Function::with_name_signature(UserFuncName::user(0, k as u32), sig);
-            {
-                let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-                lower::translate(&cx, &mut syms, b, f, lead).map_err(|e| Error::new(name, e))?;
-            }
-            let code = ctx
-                .compile(&*isa, &mut ControlPlane::default())
-                .map_err(|e| Error::new(name, codegen_error(&e.inner, e.func)))?;
-            let align = code
-                .buffer
-                .min_alignment
-                .max(isa.function_alignment().preferred);
-            let bytes = code.code_buffer().to_vec();
-            let relocs = code.buffer.relocs().to_vec();
-            let mut fixups = Vec::new();
-            for r in &relocs {
-                let data = match &r.target {
-                    RelocTarget::ExternalName(ExternalName::User(u)) => {
-                        let n = &ctx.func.params.user_named_funcs()[*u];
-                        if n.namespace != NS_DATA {
-                            return Err(Error::new(name, format!("a relocation against {n:?}")));
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, COMPILE_THREADS)
+            .min(all.len());
+        let (todo, jobs) = mpsc::channel::<(usize, Function)>();
+        let jobs = Mutex::new(jobs);
+        let (done, results) = mpsc::channel::<(usize, Result<Compiled, String>)>();
+        std::thread::scope(|scope| -> Result<(), Error> {
+            // dropped on every return, so the compiling threads finish what they have and stop
+            let todo = todo;
+            for _ in 0..threads {
+                let (jobs, done, isa) = (&jobs, done.clone(), &isa);
+                std::thread::Builder::new()
+                    .name("cranelift-compile".into())
+                    .stack_size(COMPILE_STACK)
+                    .spawn_scoped(scope, move || {
+                        let mut ctx = Context::new();
+                        loop {
+                            let job = jobs.lock().expect("no compiling thread panics").recv();
+                            let Ok((k, func)) = job else { break };
+                            ctx.func = func;
+                            let r = compile_one(&mut ctx, &**isa);
+                            ctx.clear();
+                            if done.send((k, r)).is_err() {
+                                break;
+                            }
                         }
-                        n.index
-                    }
-                    t => {
-                        return Err(Error::new(
-                            name,
-                            format!(
-                                "Cranelift emitted a relocation the image cannot resolve: {t:?}"
-                            ),
-                        ));
-                    }
-                };
-                fixups.push(Fixup {
-                    offset: r.offset,
-                    kind: r.kind,
-                    data,
-                    addend: r.addend,
-                });
+                    })
+                    .map_err(|e| Error::new("module", format!("start a compiling thread: {e}")))?;
             }
-            funcs.push((name, bytes, align, fixups));
-            ctx.clear();
+            let mut fctx = FunctionBuilderContext::new();
+            for (k, &Export { name, ctx: lead }) in all.iter().enumerate() {
+                let f = m
+                    .func(name)
+                    .ok_or_else(|| Error::new(name, "the model has no such function"))?;
+                let sig = crate::signature(f, call_conv, lead).map_err(|e| Error::new(name, e))?;
+                let mut func = Function::with_name_signature(UserFuncName::user(0, k as u32), sig);
+                {
+                    let b = FunctionBuilder::new(&mut func, &mut fctx);
+                    lower::translate(&cx, &mut syms, b, f, lead)
+                        .map_err(|e| Error::new(name, e))?;
+                }
+                if todo.send((k, func)).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        drop(done);
+        let mut compiled: Vec<Option<Compiled>> = (0..all.len()).map(|_| None).collect();
+        for (k, r) in results {
+            compiled[k] = Some(r.map_err(|e| Error::new(all[k].name, e))?);
+        }
+        let mut funcs: Vec<(&str, Vec<u8>, u32, Vec<Fixup>)> = Vec::with_capacity(all.len());
+        for (e, c) in all.iter().zip(compiled) {
+            let (bytes, align, fixups) =
+                c.ok_or_else(|| Error::new(e.name, "a compiling thread stopped"))?;
+            funcs.push((e.name, bytes, align, fixups));
         }
 
         // code, then constants, then the import table
@@ -310,9 +406,12 @@ impl Image {
 
         for ((name, _, _, fixups), &start) in funcs.iter().zip(&placed) {
             for x in fixups {
-                let target = match x.data {
-                    IMPORT_TABLE => imports_at,
-                    k => *const_at
+                let target = match x.target {
+                    (NS_FUNC, k) => *placed
+                        .get(k as usize)
+                        .ok_or_else(|| Error::new(*name, format!("no function of index {k}")))?,
+                    (_, IMPORT_TABLE) => imports_at,
+                    (_, k) => *const_at
                         .get(k as usize)
                         .ok_or_else(|| Error::new(*name, format!("no constant of index {k}")))?,
                 };
@@ -326,6 +425,7 @@ impl Image {
             funcs: funcs
                 .iter()
                 .zip(&placed)
+                .take(exports.len())
                 .map(|((n, ..), &at)| (n.to_string(), at as u32))
                 .collect(),
             imports: syms.imports,
@@ -487,6 +587,18 @@ fn apply(bytes: &mut [u8], at: usize, kind: Reloc, what: i64) -> Result<(), Stri
         Reloc::Aarch64AddAbsLo12Nc => {
             let lo12 = (what as u32) & 0xfff;
             patch32(&|i| i | (lo12 << 10))
+        }
+        // a call of one of the image's functions
+        Reloc::X86CallPCRel4 => {
+            let pcrel = i32::try_from(what - at).map_err(|_| "a call too far")?;
+            patch32(&|_| pcrel as u32)
+        }
+        Reloc::Arm64Call => {
+            let words = (what - at) >> 2;
+            if !(-(1 << 25)..1 << 25).contains(&words) {
+                return Err("a call too far".into());
+            }
+            patch32(&|i| i | ((words as u32) & 0x03ff_ffff))
         }
         k => Err(format!(
             "Cranelift emitted a {k:?} relocation, which the image cannot resolve"

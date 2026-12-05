@@ -2,12 +2,15 @@
 //!
 //! Every call is inlined: the generated models mark their functions `#[inline(always)]` and
 //! none recurses, so a reference parameter becomes an alias of the caller's place rather than
-//! a pointer. A local lives in Cranelift variables, one per scalar leaf, which
-//! cranelift-frontend's SSA construction keeps in registers. Only a local written through an
-//! index not known at compile time, or read through one over a large array (here or in a
-//! callee that takes it by reference), lives in a stack slot instead; a small array read
-//! through such an index picks the element with selects. An aggregate constant folds where its
-//! indices are constants and is read from read-only data elsewhere
+//! a pointer. The exception is a function the image compiles apart ([`ModuleCx::with_apart`],
+//! the liveness atoms' parts): a call of one is a call, its by-value arguments scalars and
+//! its references the addresses of their places, which must be in memory, as the parts' are
+//! (their caller's own reference parameters). A local lives in Cranelift variables, one per
+//! scalar leaf, which cranelift-frontend's SSA construction keeps in registers. Only a local
+//! written through an index not known at compile time, or read through one over a large array
+//! (here or in a callee that takes it by reference), lives in a stack slot instead; a small
+//! array read through such an index picks the element with selects. An aggregate constant
+//! folds where its indices are constants and is read from read-only data elsewhere
 //!
 //! Integer operations keep Rust's release semantics: Cranelift's arithmetic wraps and its
 //! shifts mask the amount to the width as Rust's do, division traps where Rust panics, and
@@ -137,6 +140,9 @@ pub(crate) struct ModuleCx<'m> {
     runtime: bool,
     /// Whether the code may call the model's arena, which a model with one needs
     arena: bool,
+    /// The functions the image compiles apart, which a call calls rather than inlines, each
+    /// with its index among the image's functions
+    apart: HashMap<String, u32>,
 }
 
 impl<'m> ModuleCx<'m> {
@@ -168,7 +174,15 @@ impl<'m> ModuleCx<'m> {
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
             runtime,
             arena: m.intern.is_some(),
+            apart: HashMap::new(),
         })
+    }
+
+    /// The context with the functions `apart` compiled apart, each named by its index among
+    /// the image's functions, so a call of one calls it
+    pub(crate) fn with_apart(mut self, apart: HashMap<String, u32>) -> Self {
+        self.apart = apart;
+        self
     }
 }
 
@@ -630,6 +644,15 @@ impl<'a> Tr<'a, '_> {
         match m.dynoff {
             Some(d) => self.b.ins().iadd(p, d),
             None => p,
+        }
+    }
+
+    /// The address of place `m`, its constant offset included
+    fn addr_with_off(&mut self, m: &Mem) -> Value {
+        let a = self.addr(m);
+        match m.off {
+            0 => a,
+            off => self.b.ins().iadd_imm_s(a, i64::from(off)),
         }
     }
 
@@ -1804,6 +1827,9 @@ impl<'a> Tr<'a, '_> {
             .get(func)
             .copied()
             .ok_or_else(|| format!("a call of unknown function {func}"))?;
+        if let Some(&k) = self.cx.apart.get(func) {
+            return self.call_apart(f, k, args);
+        }
         if self.frames.iter().any(|fr| fr.f.name == f.name) {
             return Err(format!("a recursive call of {func}"));
         }
@@ -1874,6 +1900,70 @@ impl<'a> Tr<'a, '_> {
         Ok(match &ret_vars {
             Some(v) => self.read_vars(v),
             None => Val::Unit,
+        })
+    }
+
+    /// A call of `f`, compiled apart as the image's function `k`, with the signature of a
+    /// plain export
+    fn call_apart(&mut self, f: &'a Func, k: u32, args: &'a [Arg]) -> R<Val> {
+        let func = f.name.as_str();
+        if f.sink {
+            return Err(format!(
+                "{func}: a function compiled apart that takes the sink"
+            ));
+        }
+        if args.len() != f.params.len() {
+            return Err(format!(
+                "{func}: {} arguments for {} parameters",
+                args.len(),
+                f.params.len()
+            ));
+        }
+        let mut vals = Vec::with_capacity(args.len());
+        for (a, p) in args.iter().zip(&f.params) {
+            let want: &'a Ty = f
+                .locals
+                .get(p.local.0 as usize)
+                .map(|d| &d.ty)
+                .ok_or_else(|| format!("{func}: parameter local {} undeclared", p.local.0))?;
+            match (a, p.pass) {
+                (Arg::Value(x), Pass::Value) => vals.push(self.eval(x)?.s()?),
+                (Arg::Place(pl), Pass::Value) => {
+                    let (loc, t) = self.place(pl)?;
+                    vals.push(self.read(&loc, &t)?.s()?);
+                }
+                (Arg::Value(_), _) => {
+                    return Err(format!(
+                        "{func}: a value for a reference parameter of a function compiled apart"
+                    ));
+                }
+                (Arg::Place(pl), pass) => {
+                    if pass == Pass::RefMut {
+                        self.writable(pl)?;
+                    }
+                    let (loc, t) = self.place(pl)?;
+                    if t != *want {
+                        return Err(format!(
+                            "{func}: a reference to a {t:?} for a parameter of type {want:?}"
+                        ));
+                    }
+                    let Loc::Mem(m) = loc else {
+                        return Err(format!(
+                            "{func}: a reference to a place in variables for a function compiled apart"
+                        ));
+                    };
+                    vals.push(self.addr_with_off(&m));
+                }
+            }
+        }
+        let sig = crate::signature(f, self.syms.call_conv(), false)?;
+        let callee = Syms::func_ref(self.b.func, k, sig);
+        let call = self.b.ins().call(callee, &vals);
+        let ret = self.b.inst_results(call).first().copied();
+        Ok(match (ret, &f.ret) {
+            (_, Ty::Unit) => Val::Unit,
+            (Some(v), _) => Val::S(v),
+            (None, t) => return Err(format!("{func}: a call returning no {t:?}")),
         })
     }
 

@@ -628,11 +628,9 @@ pub mod live {
     /// Labels of the state atoms, then the step atoms
     pub const ATOM_NAMES: &[&str] = &["ReachesTwo: state predicate 0", "fairness 0 (WF): ENABLED <<A>>_v", "fairness 0 (WF): <<A>>_v"];
 
-    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
-    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
-    /// read are evaluated where `init` is set
+    /// State atoms 0 to 1 of `state`, over the statements they read
     #[inline(always)]
-    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
+    fn live_state_0(s: &State, init: bool, out: &mut [u64]) -> u32 {
         let v6: u64 = (s[0] >> 0) & 0x1f;
         let v7: i64 = (v6 as i64) + 0;
         let v8: bool = v7 == 2i64;
@@ -649,6 +647,19 @@ pub mod live {
         0
     }
 
+    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
+    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
+    /// read are evaluated where `init` is set. The atoms are in parts, `live_state_<p>`, which
+    /// a backend may compile apart
+    #[inline(always)]
+    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
+        let e0 = live_state_0(s, init, out);
+        if e0 != 0 {
+            return e0;
+        }
+        0
+    }
+
     /// Sets bit k of `out` for each state atom k in [`TABLEAU_ATOMS`] that holds in `s`,
     /// evaluating no other atom; returns as `state` on a state that is not initial
     pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
@@ -661,12 +672,9 @@ pub mod live {
         0
     }
 
-    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
-    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
-    /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
-    /// generated
+    /// Step atoms 0 of `step`, in its order
     #[inline(always)]
-    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
+    fn live_step_0(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         let v15: u64 = (t[0] >> 0) & 0x1f;
         let v16: i64 = (v15 as i64) + 0;
         let v17: u64 = (s[0] >> 0) & 0x1f;
@@ -679,6 +687,19 @@ pub mod live {
         let v26: bool = v25 & v20;
         if v26 {
             out[0] |= 1 << 0;
+        }
+        0
+    }
+
+    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
+    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
+    /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
+    /// generated. The atoms are in parts, `live_step_<p>`, as `state`'s are
+    #[inline(always)]
+    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
+        let e0 = live_step_0(s, t, real, out);
+        if e0 != 0 {
+            return e0;
         }
         0
     }
