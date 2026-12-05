@@ -9,10 +9,11 @@
 //! each tableau with the state graph for a cycle that is accepting and fair under the
 //! SPECIFICATION's `WF_v(A)` and `SF_v(A)`; one is a behavior that violates the property.
 //!
-//! Atoms are state predicates over `s` and step predicates over a step `s -> t`. A step atom is
-//! staged by enumerating its action from `s` with every primed variable already bound to `t`'s
-//! value, so each assignment becomes a test of `t`. `WF_v(A)` and `SF_v(A)` each take the state
-//! atom `ENABLED <<A>>_v` and the step atom `<<A>>_v`
+//! Atoms are state predicates over `s` and step predicates over a step `s -> t`. A step atom
+//! evaluates its action as an expression over `s`, every primed variable read from `t`, as TLC's
+//! liveness evaluates it, so it stops where TLC's evaluation does. `ENABLED` enumerates the
+//! action's branches from `s`. `WF_v(A)` and `SF_v(A)` each take the state atom
+//! `ENABLED <<A>>_v` and the step atom `<<A>>_v`
 
 use crate::cv::{CV, R};
 use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup};
@@ -506,11 +507,11 @@ pub fn implied_step<'a>(
     }
 }
 
-/// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
-/// go to `out` (`seen` holds those already there), and it returns the value and the checks
-/// that must hold for it to be defined, each with the kind of error its failure raises. A
-/// branch's checks apply only where no earlier branch witnessed A, as TLC's search stops at
-/// the first witness
+/// Stages the atom's action A as `form` from `base`; its statements go to `out` (`seen` holds
+/// those already there), and it returns the value and the checks that must hold for it to be
+/// defined, each with the kind of error its failure raises. On a step A is one expression; for
+/// `ENABLED` it is searched over the branches it takes, and a branch's checks apply only where
+/// no earlier branch witnessed A, as TLC's search stops at the first witness
 fn action<'a>(
     g: &Gen<'a>,
     at: &Atom<'a>,
@@ -550,6 +551,42 @@ fn action<'a>(
         }
     }
     let base_after = base.clone();
+    if step {
+        // TLC evaluates A on a step as an expression (LNAction.eval, and Tool.isValid for a
+        // PROPERTY's [][A]_v), left to right, stopping at the first conjunct, disjunct or
+        // witness that decides it, so A is staged as one, every primed variable read from the
+        // successor; Next's forks would each raise their own errors, even past a disjunct or a
+        // witness that decides A
+        let mut b = base;
+        let r = g.ev(&mut b, &at.env, at.ast);
+        merge(out, &b.stmts);
+        let open = code(moved.clone())?;
+        let reached = |ok: &str| format!("(!({open}) || ({ok}))");
+        oks.extend(
+            b.checks
+                .iter()
+                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .map(|(ok, k)| (reached(ok), *k)),
+        );
+        match r {
+            Ok(a @ (V::C(CV::Bool(_)) | V::B(_))) => {
+                let mut gd = a;
+                if form == Form::Angle {
+                    gd = g.and(out, gd, moved)?;
+                }
+                acc = g.or(out, acc, gd)?;
+            }
+            // a value that is no Boolean is TLC's error evaluating A
+            Ok(a) if !crate::stage::may_be_bool(&a) => oks.push((reached("false"), Kind::Error)),
+            Ok(a) => return Err(format!("action is not a boolean: {a:?}")),
+            // an error A raises on every step it is evaluated on
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                oks.push((reached("false"), Kind::Error))
+            }
+            Err(m) => return Err(m),
+        }
+        return finish(g, at, unch, form, acc, oks, base_after, out, &mut merge);
+    }
     // `\E x \in S : B` over a sparse set searched by one runtime loop over its slots, which
     // stages B once rather than once per slot; ENABLED compares v inside the loop, per branch
     let unch_in = (form == Form::Enabled).then_some((unch, &at.env));
@@ -581,7 +618,7 @@ fn action<'a>(
         }
         let mut error_only = b.dead || b.failed.is_some();
         let mut changed = None;
-        if !error_only && !step && !b.moved {
+        if !error_only && !b.moved {
             let (n, ne) = (b.checks.len(), b.err_at.len());
             match g.ev(&mut b, &at.env, unch) {
                 Ok(same) => changed = Some(g.not(&mut b, same)?),
@@ -617,16 +654,13 @@ fn action<'a>(
         if let Some(c) = changed {
             gd = g.and(out, gd, c)?;
         }
-        if form == Form::Angle {
-            gd = g.and(out, gd, moved.clone())?;
-        }
         acc = g.or(out, acc, gd)?;
     }
     finish(g, at, unch, form, acc, oks, base_after, out, &mut merge)
 }
 
-/// The end of `action` once A's branches are searched: for `Form::Implied`, `UNCHANGED v`
-/// where A is false, then the value and the checks
+/// The end of `action` once A is staged: for `Form::Implied`, `UNCHANGED v` where A is false,
+/// then the value and the checks
 #[allow(clippy::too_many_arguments)]
 fn finish<'a>(
     g: &Gen<'a>,
