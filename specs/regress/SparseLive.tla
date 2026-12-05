@@ -5,8 +5,9 @@
 \* ZeroLeadsOut a state atom over them. Under SF on Drop every message is dropped; under WF
 \* Drop is enabled only every other step of the bounce, so a message may bounce forever.
 \* Drop counts drops at the message's id, which the interned arena msgs went to before
-\* liveness atoms took a sparse set could not stage
-EXTENDS Naturals
+\* liveness atoms took a sparse set could not stage. With 16 slots the atoms loop over them
+\* at run time; SparseLiveSmall.cfg's Small bound leaves 3, which they unroll
+EXTENDS Naturals, FiniteSets
 CONSTANT Two
 VARIABLES msgs, drops
 vars == <<msgs, drops>>
@@ -25,6 +26,7 @@ Strong == Init /\ [][Next]_vars /\ WF_vars(\E m \in msgs : Bounce(m))
                                 /\ SF_vars(\E m \in msgs : Drop(m))
 Weak == Init /\ [][Next]_vars /\ WF_vars(\E m \in msgs : Bounce(m))
                               /\ WF_vars(\E m \in msgs : Drop(m))
+Small == Cardinality(msgs) <= 2
 Drained == <>(msgs = {})
 ZeroLeadsOut == (\E m \in msgs : m.sv = 0) ~> (\A m \in msgs : m.sv > 0)
 ====

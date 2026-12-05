@@ -6081,7 +6081,8 @@ fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
 /// Cranelift JIT with no Rust toolchain: the temporal atoms read the search's arena, and the
 /// verdicts, the lasso and the POSTCONDITION's failure under simulation are TLC's
 /// Fairness of `\E m \in msgs : A(m)` over a sparse set: its ENABLED and step atoms, and a
-/// PROPERTY's state atom, range over the set's slots, on the JIT and the rustc runner alike.
+/// PROPERTY's state atom, range over the set's slots, by a runtime loop past 4 slots and
+/// unrolled below, on the JIT and the rustc runner alike.
 /// Under SF every message is dropped, as TLC finds; under WF a message bounces forever, on
 /// TLC's lasso
 #[test]
@@ -6113,6 +6114,10 @@ fn sparse_set_fairness_ranges_over_its_slots() {
             v
         };
         check("SparseLive");
+        // a Cardinality bound leaves 3 slots, which the atoms unroll rather than loop over
+        check("SparseLiveSmall");
+        // a union's guarded singleton over 301 candidates, staged as Next stages it
+        check("SparseLiveSend");
         let v = check("SparseLiveWeak");
         // TLC: the stem {[1, 2]}, {[2, 1]}, then {[1, 0]}, {[2, 0]} and back to state 3
         let msgs = |k: &str| -> Vec<String> {

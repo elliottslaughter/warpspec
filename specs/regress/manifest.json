@@ -6302,6 +6302,25 @@
         {
           "path": "specs/regress/SparseLiveWeak.cfg",
           "result": "liveness failure: Drained"
+        },
+        {
+          "path": "specs/regress/SparseLiveSmall.cfg",
+          "result": "success",
+          "distinctStates": 15,
+          "totalStates": 25,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseLiveSend.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseLiveSend.cfg",
+          "result": "success",
+          "distinctStates": 20,
+          "totalStates": 33,
+          "stateDepth": 7
         }
       ]
     },
