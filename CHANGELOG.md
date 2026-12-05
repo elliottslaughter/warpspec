@@ -4,6 +4,7 @@
 
 ### Backends and performance
 
+- Generated models write each slot's code once, in a `slot_<k>` function that `build`, the cold `fault` and the `successors_inline` ablation all call, where each held a copy. Realm's MCNotifySmall model shrinks from 24 to 9 MB of Rust, under the 16 MB limit, with the same counts and search speed.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.
 - `--simulate` on NVIDIA GPUs no longer needs NVRTC, and `--no-deadlock` runs on the GPU instead of the CPU.
