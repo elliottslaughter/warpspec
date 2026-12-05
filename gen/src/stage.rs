@@ -1194,6 +1194,31 @@ pub const PAST_ROOM_ROUNDS: usize = 4;
 pub const CREEP_ROUNDS: usize = 2;
 
 thread_local! {
+    /// The values of constant definitions computed so far in one run of the driver's rounds
+    /// (`generate_rounds`), by name, kept only for those whose evaluation drew, printed and
+    /// wrote nothing; None outside such a run. Each round stages the same spec and cfg with
+    /// other inferred types, which constants do not read, so a later round reads these rather
+    /// than computing a universe such as Realm's half a million messages again
+    pub static CONSTS: RefCell<Option<HashMap<String, CV>>> = const { RefCell::new(None) };
+}
+
+/// Holds `CONSTS` for the rounds of one generation, dropping it when they end however they do
+pub struct ConstScope;
+
+impl ConstScope {
+    pub fn new() -> Self {
+        CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
+        ConstScope
+    }
+}
+
+impl Drop for ConstScope {
+    fn drop(&mut self) {
+        CONSTS.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+thread_local! {
     /// How far successors were staged to reach past invariant integer bounds, by leaf; the
     /// driver widens those bounds and generates again (see `Ty::widen`)
     pub static REACH: RefCell<BTreeMap<Rc<str>, Reach>> = const { RefCell::new(BTreeMap::new()) };
@@ -8941,6 +8966,14 @@ impl<'a> Gen<'a> {
                 self.builtins.read_def(n);
                 return Ok(V::C(c.clone()));
             }
+            // a pure constant an earlier round computed, interned or not alike
+            let key = format!("{}{n}", if self.interned() { "H" } else { "" });
+            if let Some(c) = CONSTS.with(|k| k.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
+            {
+                self.builtins.read_def(n);
+                self.memo.borrow_mut().insert(n.to_string(), c.clone());
+                return Ok(V::C(c));
+            }
             let before = self.state_reads.get();
             let raised = (cx.raised, cx.unlogged);
             // TLC computes a constant definition once, so what its Java operators draw,
@@ -8965,6 +8998,13 @@ impl<'a> Gen<'a> {
                 && left.memoize
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
+                if left.pure {
+                    CONSTS.with(|k| {
+                        if let Some(m) = k.borrow_mut().as_mut() {
+                            m.insert(key, c.clone());
+                        }
+                    });
+                }
             }
             return Ok(v);
         }

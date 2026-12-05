@@ -134,6 +134,9 @@ struct Frame {
 pub struct Leave {
     /// Whether the frame's value may be memoized for the whole model
     pub memoize: bool,
+    /// Whether it may be memoized and the frame drew, printed and wrote nothing, nor read a
+    /// value something drew, so computing it again gives the same value and does nothing else
+    pub pure: bool,
 }
 
 /// A file write an ASSUME or a constant definition made, performed once the model is
@@ -506,6 +509,8 @@ impl Builtins {
     pub fn leave(&self, constant: bool, name: &str) -> R<Leave> {
         let mut frames = self.frames.borrow_mut();
         let f = frames.pop().expect("leave without enter");
+        let quiet =
+            f.drawn.is_none() && f.via.is_none() && f.prints.is_empty() && f.writes.is_empty();
         self.rng.set(f.outer_rng);
         let settled = f.kind != FrameKind::Def || (constant && !f.volatile);
         // a constant frame that only read a count, inside an ASSUME, settles with the ASSUME
@@ -570,6 +575,7 @@ impl Builtins {
         }
         Ok(Leave {
             memoize: constant && !f.volatile,
+            pure: constant && !f.volatile && quiet,
         })
     }
 

@@ -2095,6 +2095,10 @@ impl<'a> Gen<'a> {
     /// (path, what it bounds, lo, hi)
     fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
+        // only a comparison bounds, so `msgs \subseteq Msgs` evaluates neither side here
+        if !matches!(*op, "<=" | "=<" | "\\leq" | "<" | ">=" | "\\geq" | ">") {
+            return None;
+        }
         let flip = |op: &str| match op {
             "<=" | "=<" | "\\leq" => ">=",
             "<" => ">",
@@ -4784,6 +4788,8 @@ impl Rooms {
 
 /// Generates the model, regenerating while inferred universes or invariant bounds widen
 fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
+    // the rounds share the constant definitions they compute
+    let _consts = stage::ConstScope::new();
     // inferred universes grow until no successor stores a value outside them
     let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
     let mut round = 0;
