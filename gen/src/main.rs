@@ -2539,6 +2539,8 @@ fn new_gen<'a>(
         ibounds: Default::default(),
         card_bounds: Default::default(),
         sp_parts: Default::default(),
+        sp_keys: Default::default(),
+        sp_walked: Default::default(),
         intervals: Default::default(),
         state_reads: Default::default(),
         guarded_code: Default::default(),
