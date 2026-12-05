@@ -78,6 +78,11 @@ impl<'a> Gen<'a> {
                 }
                 Some(br)
             }
+            // a guard read from the arena is TLC's error where it is no Boolean
+            V::H(h) => {
+                let b = self.h_bool(&mut br, &h);
+                return self.guard(br, b);
+            }
             _ => return Err(format!("action guard is not a boolean: {v:?}")),
         })
     }
@@ -271,13 +276,18 @@ impl<'a> Gen<'a> {
     /// normalized enumeration does: its cursor is 0 before the empty set and after each
     /// subset holds the next with bit 63 set. A range level's cursor is 0 before `a`, or
     /// one more than the offset from `a`
+    ///
+    /// D may also be a set the arena lists: a set of interned values, `SUBSET` of one, or a
+    /// large constant in a model that has an arena, whose level walks the members in TLC's
+    /// order (`h_level`). The flag returned is whether only the arena lists D, so that no
+    /// unrolling can stand in
     fn family(
         &self,
         br: &Cx,
         env: &Env<'a>,
         bounds: &'a [Bound],
         site: usize,
-    ) -> R<Option<(Cx, Env<'a>)>> {
+    ) -> R<Option<(Cx, Env<'a>, bool)>> {
         if br.init || br.no_family || self.unroll_sites.borrow().contains(&site) {
             return Ok(None);
         }
@@ -301,6 +311,7 @@ impl<'a> Gen<'a> {
                 .collect(),
             _ => None,
         };
+        let mut only = false;
         let value = if let Some(ranges) = ranges {
             if br.family.len() + ranges.len() > FAMILY_LEVELS {
                 return Ok(None);
@@ -364,7 +375,8 @@ impl<'a> Gen<'a> {
                 let Some((b1, x)) = self.member_level(br, b0, u, ws, it, site)? else {
                     return Ok(None);
                 };
-                return Ok(Some(self.family_branch(br, b1, env, name, x)));
+                let (b1, e2) = self.family_branch(br, b1, env, name, x);
+                return Ok(Some((b1, e2, false)));
             }
             // a set of interned values, or SUBSET of one, which the arena lists: the level
             // walks its members in TLC's order
@@ -397,6 +409,7 @@ impl<'a> Gen<'a> {
             if let Some(h) = listed {
                 let (cur, level) = self.h_level(&mut b0, &h, site);
                 b0.family.push(level);
+                only = Self::h_set(&set);
                 cur
             } else {
                 let V::X(sx) = set else {
@@ -477,7 +490,8 @@ impl<'a> Gen<'a> {
                 V::Set(u, vec![(value, may)])
             }
         };
-        Ok(Some(self.family_branch(br, b0, env, name, value)))
+        let (b0, e2) = self.family_branch(br, b0, env, name, value);
+        Ok(Some((b0, e2, only)))
     }
 
     /// The branch `b0` of `\E name \in D` from `br`, with a new loop level, and its scope
@@ -1138,15 +1152,70 @@ impl<'a> Gen<'a> {
         br: Cx,
     ) -> R<Vec<Cx>> {
         let site = e as *const Ast as usize;
-        // a body the loop cannot stage, or whose forks it would undercount, or that
-        // hits a fatal evaluation error on one iteration, unrolls
+        self.exists_in(site, bounds, env, br, &|e2, b| self.enumerate(body, e2, b))
+    }
+
+    /// Whether the bounds' sets begin with one only the arena lists and every such set comes
+    /// before every other, staged on a copy of `br`; a set that fails to stage there is
+    /// taken as no interned one, to fail where the bounds unroll
+    fn h_prefix(&self, br: &Cx, env: &Env<'a>, bounds: &'a [Bound]) -> bool {
+        let mut probe = br.clone();
+        let mut held = Vec::new();
+        for b in bounds {
+            match self.ev(&mut probe, env, &b.set) {
+                Ok(v) => held.push(Self::h_set(&v)),
+                Err(_) => return false,
+            }
+        }
+        held[0] && held.windows(2).all(|w| w[0] || !w[1])
+    }
+
+    /// `enumerate_exists` at `site` with `body` the branches that `then` makes of each
+    /// binding. Over several bounds whose first ones range over sets only the arena lists,
+    /// the bounds nest one by one, the last outermost: the interned ones become loop levels
+    /// of the slot, the first innermost, and the others unroll into slots around them, so the
+    /// first bound varies fastest as TLC enumerates them. TLC evaluates every domain, left to
+    /// right, before it enumerates any, so they are all staged first, and an error in one
+    /// fails the branch even past an empty domain. The bounds' names are new, so a later
+    /// bound's set reads none of the earlier ones' as another
+    fn exists_in(
+        &self,
+        site: usize,
+        bounds: &'a [Bound],
+        env: &Env<'a>,
+        br: Cx,
+        then: &dyn Fn(&Env<'a>, Cx) -> R<Vec<Cx>>,
+    ) -> R<Vec<Cx>> {
+        if bounds.len() > 1
+            && let Some((last, rest)) = bounds.split_last()
+            && !br.witness
+            && self.interned()
+            && self.h_prefix(&br, env, bounds)
+        {
+            let mut b0 = br;
+            let mark = (b0.checks.len(), b0.err_at.len());
+            for b in bounds {
+                if let Err(m) = self.ev(&mut b0, env, &b.set) {
+                    self.fail_branch(&mut b0, mark, m)?;
+                    return Ok(vec![b0]);
+                }
+            }
+            return self.exists_in(site, std::slice::from_ref(last), env, b0, &|e2, b| {
+                self.exists_in(site, rest, e2, b, then)
+            });
+        }
+        // a body the loop cannot stage, or whose forks it would undercount, or that hits a
+        // fatal evaluation error on one iteration, unrolls; over a set only the arena lists,
+        // which cannot unroll, the loop raises the error where TLC reaches it, and a body it
+        // cannot stage, or whose forks would each walk the members on their own, is refused
+        // for its own reason
         let fam = match self.family(&br, env, bounds, site) {
             // a domain TLC fails to evaluate fails the branch below
             Err(m) if m.starts_with(EVAL_ERROR) => None,
             r => r?,
         };
         let (outer, witness) = (br.family.len(), br.witness);
-        if let Some((b, e2)) = fam {
+        if let Some((b, e2, listed)) = fam {
             let snap = self.snap_enum();
             let new: Vec<usize> = b.family[outer..].iter().map(|l| l.id).collect();
             // each branch is a slot that walks the domain on its own, all its members before
@@ -1161,11 +1230,34 @@ impl<'a> Gen<'a> {
                             <= 1
                     })
             };
-            if let Ok(out) = self.enumerate(body, &e2, b)
-                && !out.iter().any(|b| b.collapsed || b.failed.is_some())
-                && one_slot(&out)
-            {
-                return Ok(out);
+            let out = match then(&e2, b) {
+                Err(m) if listed => return Err(m),
+                r => r,
+            };
+            if let Ok(out) = out {
+                if !out
+                    .iter()
+                    .any(|b| b.collapsed || (b.failed.is_some() && !listed))
+                    && one_slot(&out)
+                {
+                    return Ok(out);
+                }
+                if listed && out.iter().any(|b| b.collapsed) {
+                    return Err(
+                        "an action's \\E over a set of interned values forks inside as many \
+                         times as a function or RECURSIVE operator applied to the member \
+                         decides, which one loop over the members does not count"
+                            .into(),
+                    );
+                }
+                if listed {
+                    return Err(
+                        "an action's \\E over a set of interned values forks inside: each fork's \
+                         loop would walk every member before the next fork's, where TLC tries \
+                         every fork at a member before the next member, and the set cannot unroll"
+                            .into(),
+                    );
+                }
             }
             self.restore_enum(&snap);
         }
@@ -1195,7 +1287,7 @@ impl<'a> Gen<'a> {
             b.label.extend(lab);
             // a domain known only at run time ends TLC's split of Next
             b.act.fixed |= !constant;
-            out.extend(self.enumerate(body, &e2, b)?);
+            out.extend(then(&e2, b)?);
         }
         Ok(out)
     }
@@ -1249,6 +1341,7 @@ impl<'a> Gen<'a> {
                 out.push(b0);
                 return Ok(out);
             };
+            let cv = self.unh_bool(&mut b0, cv);
             let used = b0.used_prime;
             // a constant condition leaves one live side, which keeps the errors raised
             // so far, so the other side is dropped rather than kept as a dead branch
@@ -1492,6 +1585,7 @@ impl<'a> Gen<'a> {
         let Some(cv) = cv else {
             return Ok(vec![b0]);
         };
+        let cv = self.unh_bool(&mut b0, cv);
         if let V::C(CV::Bool(_)) = cv {
             self.raise_folded_cuts(&mut b0, &seen);
         }

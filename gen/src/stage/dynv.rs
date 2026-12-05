@@ -238,6 +238,15 @@ impl Gen<'_> {
         }
     }
 
+    /// `unh_bool` of a condition TLC evaluates only where `reached` holds, as a CASE arm's
+    /// after the ones before it, so it is TLC's error only there where it is no Boolean
+    pub fn unh_bool_reached(&self, cx: &mut Cx, reached: &V, v: V) -> R<V> {
+        match v {
+            V::H(_) => self.test_reached(cx, reached, |cx| Ok(self.unh_bool(cx, v))),
+            v => Ok(v),
+        }
+    }
+
     /// The handle literal of constant `c`, interned into the seed on first use
     pub fn h_const(&self, c: &CV) -> R<String> {
         Ok(format!("{}u32", self.h_seed(c)?))
@@ -323,6 +332,14 @@ impl Gen<'_> {
     /// runs only where TLC evaluates it, since a call can intern a new string and so rank it
     /// before strings TLC builds first
     pub fn h_call(&self, cx: &mut Cx, ty: &str, f: &str, args: &str) -> String {
+        let t = self.h_try(cx, ty, f, args);
+        self.check(cx, format!("{t}.1"), Kind::Error);
+        self.t(cx, ty, format!("{t}.0"))
+    }
+
+    /// `h_call` without the check: the temp of the call's `(value, ok)`, for a caller that
+    /// decides itself where a failure is TLC's error
+    pub fn h_try(&self, cx: &mut Cx, ty: &str, f: &str, args: &str) -> String {
         let call = format!("gm::{f}(arena(), {args})");
         let call = match self.conds_guard(cx) {
             None => call,
@@ -337,9 +354,23 @@ impl Gen<'_> {
                 format!("if {g} {{ {call} }} else {{ ({unread}, true) }}")
             }
         };
-        let t = self.t(cx, &format!("({ty}, bool)"), call);
-        self.check(cx, format!("{t}.1"), Kind::Error);
-        self.t(cx, ty, format!("{t}.0"))
+        self.t(cx, &format!("({ty}, bool)"), call)
+    }
+
+    /// `f`, lifting a function's value, staged where its key is in the domain, `held`: its
+    /// arena calls run and its checks are raised only there, and outside it the value's bits
+    /// are not read. The handle built is read only where `held` holds too, so with no conds
+    /// around it the staging is no more guarded than before (`mark_guarded`)
+    fn lift_held<T>(&self, cx: &mut Cx, held: &str, f: impl FnOnce(&mut Cx) -> R<T>) -> R<T> {
+        if held == "true" {
+            return f(cx);
+        }
+        let (outer, guarded) = (cx.conds.is_empty(), self.guarded_code.get());
+        let r = Self::under(cx, held, true, f);
+        if outer {
+            self.guarded_code.set(guarded);
+        }
+        r
     }
 
     /// `v` as a handle expression: a constant's seeded id, or code that interns it
@@ -357,7 +388,13 @@ impl Gen<'_> {
             }
             V::E(u, code) => {
                 let tab = self.h_table(u)?;
-                self.t(cx, "u32", format!("{tab}[({code}) as usize]"))
+                // in an arm TLC may skip the code may be any bits, so it stays in the table
+                if cx.conds.is_empty() {
+                    self.t(cx, "u32", format!("{tab}[({code}) as usize]"))
+                } else {
+                    let last = u.len().saturating_sub(1);
+                    self.t(cx, "u32", format!("{tab}[(({code}) as usize).min({last})]"))
+                }
             }
             V::Tup(xs) => {
                 let hs = xs.iter().map(|x| self.lift(cx, x)).collect::<R<Vec<_>>>()?;
@@ -389,12 +426,13 @@ impl Gen<'_> {
                     hs.push(self.lift(cx, &x)?);
                 }
                 let n = iv(&len)?;
-                self.h_call(
-                    cx,
-                    "u32",
-                    "seq_of",
-                    &format!("&[{}][..({n}).max(0) as usize]", hs.join(", ")),
-                )
+                // in an arm TLC may skip the length may be any bits, so it stays in the elements
+                let n = if cx.conds.is_empty() {
+                    format!("({n}).max(0) as usize")
+                } else {
+                    format!("(({n}).max(0) as usize).min({})", hs.len())
+                };
+                self.h_call(cx, "u32", "seq_of", &format!("&[{}][..{n}]", hs.join(", ")))
             }
             V::Set(u, ws) => {
                 let tab = self.h_table(u)?;
@@ -442,14 +480,9 @@ impl Gen<'_> {
                         g => bv(g)?,
                     };
                     // a value outside the domain may be any bits, so it is lifted only there
-                    let mut inner = cx.clone();
-                    inner.stmts = Vec::new();
-                    let (kh, xh) = (self.lift(&mut inner, k)?, self.lift(&mut inner, x)?);
-                    if inner.checks != cx.checks {
-                        return Err("interning a function whose values raise errors".into());
-                    }
-                    let body = crate::stage::Stmt::join_rendered(&inner.stmts);
-                    pushes.push_str(&format!("if {gc} {{ {body} m.push(({kh}, {xh})); }} "));
+                    let (kh, xh) =
+                        self.lift_held(cx, &gc, |cx| Ok((self.lift(cx, k)?, self.lift(cx, x)?)))?;
+                    pushes.push_str(&format!("if {gc} {{ m.push(({kh}, {xh})); }} "));
                 }
                 self.h_call(
                     cx,
@@ -478,18 +511,10 @@ impl Gen<'_> {
                         continue;
                     }
                     let kh = self.h_const(k)?;
+                    let held = self.t(cx, "bool", format!("(({code}) >> {}) & 1 != 0", i % 64));
                     // a value outside the domain may be any bits, so it is lifted only there
-                    let mut inner = cx.clone();
-                    inner.stmts = Vec::new();
-                    let xh = self.lift(&mut inner, x)?;
-                    if inner.checks != cx.checks {
-                        return Err("interning a function whose values raise errors".into());
-                    }
-                    let body = crate::stage::Stmt::join_rendered(&inner.stmts);
-                    pushes.push_str(&format!(
-                        "if (({code}) >> {}) & 1 != 0 {{ {body} m.push(({kh}, {xh})); }} ",
-                        i % 64
-                    ));
+                    let xh = self.lift_held(cx, &held, |cx| self.lift(cx, x))?;
+                    pushes.push_str(&format!("if {held} {{ m.push(({kh}, {xh})); }} "));
                 }
                 self.h_call(
                     cx,
