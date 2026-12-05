@@ -1070,13 +1070,12 @@ mod tests {
     fn a_model_without_a_view_hashes_as_before_view_support() {
         let src = include_str!("../../model/gen/trace_diehard.rs");
         let lines: Vec<&str> = src.split('\n').collect();
-        let at = lines.iter().position(|l| l.starts_with("pub const INIT_GENERATED")).expect("INIT_GENERATED") + 1;
-        // the flags and their doc comments, which the generator emitted nothing in place of
-        let flags = &lines[at..at + 5];
-        assert_eq!(flags.iter().filter(|l| l.starts_with("///")).count(), 3, "{flags:?}");
-        assert_eq!((flags[2], flags[4]), ("pub const INIT_ERROR: bool = false;", "pub const VIEW: bool = false;"));
-        let before = [&lines[..at], &lines[at + 5..]].concat().join("\n");
-        assert_eq!(source_hash(src.as_bytes()), source_hash(before.as_bytes()));
+        // the flags, which the generator emitted nothing in place of, wherever the lines the
+        // generator emits beside them since put them
+        let flags: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| NO_VIEW_LINES.contains(&l.as_bytes())).map(|(i, _)| i).collect();
+        assert_eq!(flags.len(), 2, "{src}");
+        let before: Vec<&str> = lines.iter().enumerate().filter(|(i, _)| !flags.contains(i)).map(|(_, l)| *l).collect();
+        assert_eq!(source_hash(src.as_bytes()), source_hash(before.join("\n").as_bytes()));
         for flag in ["INIT_ERROR", "VIEW"] {
             let set = src.replace(&format!("pub const {flag}: bool = false;"), &format!("pub const {flag}: bool = true;"));
             assert_ne!(source_hash(set.as_bytes()), source_hash(src.as_bytes()), "{flag}");
