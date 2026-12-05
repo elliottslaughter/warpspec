@@ -483,7 +483,8 @@ enum Form {
     Enabled,
     /// `<<A>>_v` on a step
     Angle,
-    /// `[A]_v` on a step, inside a temporal formula: v compared first
+    /// `[A]_v` on a step, inside a temporal formula: `A \/ UNCHANGED v`, A evaluated first,
+    /// on every edge, a stuttering one included (Tool.java eval, OPCODE_sa)
     Box,
     /// `[A]_v` as a PROPERTY conjunct TLC checks on each transition: `A \/ UNCHANGED v`,
     /// A evaluated first
@@ -531,11 +532,12 @@ fn action<'a>(
     };
     let mut acc = V::C(CV::Bool(false));
     let mut oks = Vec::new();
-    // on a step TLC compares v first: a step leaving v unchanged makes [A]_v true and
-    // <<A>>_v false without evaluating A
+    // on a step TLC compares v first for <<A>>_v (LNAction.eval): a step leaving v unchanged
+    // makes it false without evaluating A. [A]_v evaluates A first, and v only where A is
+    // false (`finish`)
     let step = form != Form::Enabled;
     let mut moved = V::C(CV::Bool(true));
-    if matches!(form, Form::Angle | Form::Box) {
+    if form == Form::Angle {
         let mut b = base.clone();
         let same = g.ev(&mut b, &at.env, unch)?;
         merge(out, &b.stmts);
@@ -545,10 +547,7 @@ fn action<'a>(
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
                 .map(|(ok, k)| (format!("({ok})"), *k)),
         );
-        moved = g.not(out, same.clone())?;
-        if form == Form::Box {
-            acc = same;
-        }
+        moved = g.not(out, same)?;
     }
     let base_after = base.clone();
     if step {
@@ -634,8 +633,8 @@ fn action<'a>(
     finish(g, at, unch, form, acc, oks, base_after, out, &mut merge)
 }
 
-/// The end of `action` once A is staged: for `Form::Implied`, `UNCHANGED v` where A is false,
-/// then the value and the checks
+/// The end of `action` once A is staged: for `[A]_v`, a PROPERTY's `[][A]_v` or one in a
+/// temporal formula, `UNCHANGED v` where A is false, then the value and the checks
 #[allow(clippy::too_many_arguments)]
 fn finish<'a>(
     g: &Gen<'a>,
@@ -648,7 +647,7 @@ fn finish<'a>(
     out: &mut Cx,
     merge: &mut impl FnMut(&mut Cx, &[String]),
 ) -> R<(String, Vec<(String, Kind)>)> {
-    if form == Form::Implied {
+    if matches!(form, Form::Implied | Form::Box) {
         // UNCHANGED v, evaluated only where A is false
         let mut b = base_after;
         let same = g.ev(&mut b, &at.env, unch)?;
