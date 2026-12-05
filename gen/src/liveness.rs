@@ -9,10 +9,12 @@
 //! each tableau with the state graph for a cycle that is accepting and fair under the
 //! SPECIFICATION's `WF_v(A)` and `SF_v(A)`; one is a behavior that violates the property.
 //!
-//! Atoms are state predicates over `s` and step predicates over a step `s -> t`. A step atom is
-//! staged by enumerating its action from `s` with every primed variable already bound to `t`'s
-//! value, so each assignment becomes a test of `t`. `WF_v(A)` and `SF_v(A)` each take the state
-//! atom `ENABLED <<A>>_v` and the step atom `<<A>>_v`
+//! Atoms are state predicates over `s` and step predicates over a step `s -> t`. A step atom
+//! reads every primed variable from `t`'s value. TLC evaluates its action as a Boolean, stopping
+//! where its evaluation is decided, so an action whose branches could raise an error is staged
+//! as one expression; any other is walked into its branches, each assignment a test of `t`.
+//! `ENABLED` enumerates the action's branches from `s`. `WF_v(A)` and `SF_v(A)` each take the
+//! state atom `ENABLED <<A>>_v` and the step atom `<<A>>_v`
 
 use crate::cv::{CV, R};
 use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup, witness_groups};
@@ -525,11 +527,12 @@ pub fn implied_step<'a>(
     }
 }
 
-/// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
-/// go to `out` (`seen` holds those already there), and it returns the value and the checks
-/// that must hold for it to be defined, each with the kind of error its failure raises. A
-/// branch's checks apply only where no earlier branch witnessed A, as TLC's search stops at
-/// the first witness
+/// Stages the atom's action A as `form` from `base`; its statements go to `out` (`seen` holds
+/// those already there), and it returns the value and the checks that must hold for it to be
+/// defined, each with the kind of error its failure raises. On a step A is a Boolean, staged as
+/// one expression where a branch of it could raise an error; for `ENABLED`, and on a step
+/// otherwise, it is searched over the branches it takes, and a branch's checks apply only where
+/// no earlier branch witnessed A, as TLC's search stops at the first witness
 fn action<'a>(
     g: &Gen<'a>,
     at: &Atom<'a>,
@@ -572,47 +575,72 @@ fn action<'a>(
     }
     let base_after = base.clone();
     // on a step every primed variable holds the successor's value, so A is a Boolean, which
-    // TLC evaluates as one (Tool.isValid), stopping at the first disjunct or instance that
-    // decides it; walking it as an action forks at every \/, \E and =>, exponentially in a
-    // conjunction of them, so past `STEP_BRANCHES` branches A is staged as a Boolean instead.
-    // Below that the branches are kept, which stage less code than the Boolean's disjunctions
-    let brs = if step {
+    // TLC evaluates as one (LNAction.eval, Tool.isValid), left to right, stopping at the first
+    // conjunct, disjunct or witness that decides it. A walk of A's branches stages less code
+    // than the Boolean's disjunctions, but each branch raises its own errors, even past a
+    // disjunct or witness that decides A, and it forks at every \/, \E and =>, exponentially
+    // in a conjunction of them. So A is walked only where no branch can raise an error, within
+    // `STEP_BRANCHES` branches, and is staged as a Boolean otherwise, unless it cannot be staged
+    // as one, such as a quantifier over more candidates than a liveness atom unrolls, where
+    // the branches it was walked into are kept
+    let (brs, boolean) = if step {
         let cap = g.branch_cap.replace(STEP_BRANCHES);
         let brs = g.enumerate(at.ast, &at.env, base.clone());
         g.branch_cap.set(cap);
-        if g.over_cap.replace(false) {
-            None
-        } else {
-            Some(brs?)
+        let over = g.over_cap.replace(false);
+        match brs {
+            _ if over => (None, true),
+            // a branch count that evaluates every disjunct and member fails on one TLC skips
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => (None, true),
+            Err(m) => return Err(m),
+            Ok(brs) => {
+                let raises = brs.iter().any(|b| may_raise(b, &base));
+                (Some(brs), raises)
+            }
         }
     } else {
-        Some(g.enumerate(at.ast, &at.env, base.clone())?)
+        (Some(g.enumerate(at.ast, &at.env, base.clone())?), false)
     };
-    let Some(brs) = brs else {
-        let mut b = base;
-        let v = g.ev(&mut b, &at.env, at.ast)?;
-        {
-            merge(out, seen, &b.stmts);
-            // A is evaluated only where the step changes v, except under [][A]_v
-            let open = if form == Form::Implied {
-                "true".to_string()
-            } else {
-                code(moved.clone())?
-            };
-            oks.extend(
-                b.checks
-                    .iter()
-                    .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
-                    .map(|(ok, k)| (format!("(!({open}) || ({ok}))"), *k)),
-            );
-            let gd = if form == Form::Angle {
-                g.and(out, v, moved.clone())?
-            } else {
-                v
-            };
-            acc = g.or(out, acc, gd)?;
-            return implied_tail(g, at, form, base_after, unch, acc, oks, out, seen, merge);
+    let mut b = base.clone();
+    let r = boolean.then(|| g.ev(&mut b, &at.env, at.ast));
+    let staged = match &r {
+        Some(Err(m)) => m.starts_with(crate::cv::EVAL_ERROR) || brs.is_none(),
+        Some(Ok(_)) => true,
+        None => false,
+    };
+    if let (true, Some(r)) = (staged, r) {
+        merge(out, seen, &b.stmts);
+        // A is evaluated only where the step changes v, except under [][A]_v; its checks hold
+        // where its evaluation reaches them
+        let open = code(moved.clone())?;
+        let reached = |ok: &str| format!("(!({open}) || ({ok}))");
+        oks.extend(
+            b.checks
+                .iter()
+                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .map(|(ok, k)| (reached(ok), *k)),
+        );
+        match r {
+            Ok(a @ (V::C(CV::Bool(_)) | V::B(_))) => {
+                let gd = match form {
+                    Form::Angle => g.and(out, a, moved)?,
+                    _ => a,
+                };
+                acc = g.or(out, acc, gd)?;
+            }
+            // a value that is no Boolean is TLC's error evaluating A
+            Ok(a) if !crate::stage::may_be_bool(&a) => oks.push((reached("false"), Kind::Error)),
+            Ok(a) => return Err(format!("action is not a boolean: {a:?}")),
+            // an error A raises on every step it is evaluated on
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                oks.push((reached("false"), Kind::Error))
+            }
+            Err(m) => return Err(m),
         }
+        return implied_tail(g, at, form, base_after, unch, acc, oks, out, seen, merge);
+    }
+    let Some(brs) = brs else {
+        return Err("a liveness step staged neither as branches nor as a Boolean".into());
     };
     // a branch over a runtime domain witnesses the action where a value's guards hold and
     // the step changes v; one that only raises errors witnesses nothing. Each other branch
@@ -725,6 +753,16 @@ fn implied_tail<'a>(
         acc = g.or(out, acc, same)?;
     }
     Ok((code(acc)?, oks))
+}
+
+/// Whether step branch `b`, walked from `base`, may raise an error: one where TLC's
+/// evaluation of the action as a Boolean may stop before reaching it
+fn may_raise(b: &Cx, base: &Cx) -> bool {
+    b.failed.is_some()
+        || b.err_at.len() > base.err_at.len()
+        || b.checks[base.checks.len().min(b.checks.len())..]
+            .iter()
+            .any(|(ok, k)| ok != "true" && *k != Kind::Constrained)
 }
 
 /// The code of a staged boolean, a constant or a runtime one

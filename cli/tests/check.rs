@@ -9918,7 +9918,7 @@ fn comparable(mut v: Value) -> Value {
 /// included), and TLC's verdict, on the regress liveness models (WF, SF, `~>`, `[]<>`, `<>[]`,
 /// initial and `[][A]_v` conjuncts, ENABLED), a two-process lock under strong and weak
 /// fairness, atoms that raise evaluation errors or leave TLC's integers in state, ENABLED and
-/// step atoms, `[][A]_v` under a SYMMETRY, and the same models under `--skip-liveness`
+/// step atoms, step atoms that raise only the errors TLC's evaluation of the action reaches, `[][A]_v` under a SYMMETRY, and the same models under `--skip-liveness`
 #[test]
 fn cpu_backends_agree_on_liveness() {
     let r = "specs/regress";
@@ -10022,6 +10022,30 @@ fn cpu_backends_agree_on_liveness() {
         (r, "FairScope", "FairScopeOwn", &[], "violation", 13),
         // its atom raises on the initial state, where TLC exits 255 (TLC 2026.11.28)
         (r, "SearchOrder", "SearchOrderLiveFails", &[], "error", 255),
+        // a step atom raises only the errors TLC's evaluation of A reaches
+        (r, "LiveStepEval", "LiveStepEvalOr", &[], "ok", 0),
+        (r, "LiveStepEval", "LiveStepEvalExists", &[], "ok", 0),
+        (
+            r,
+            "LiveStepEval",
+            "LiveStepEvalForall",
+            &[],
+            "violation",
+            13,
+        ),
+        (r, "LiveStepEval", "LiveStepEvalFork", &[], "ok", 0),
+        (r, "LiveStepEval", "LiveStepEvalReached", &[], "error", 76),
+        (r, "LiveStepEval", "LiveStepEvalAction", &[], "ok", 0),
+        (r, "LiveStepEval", "LiveStepEvalBox", &[], "ok", 0),
+        (r, "LiveStepEvalArena", "LiveStepEvalArena", &[], "ok", 0),
+        (
+            r,
+            "LiveStepEvalArena",
+            "LiveStepEvalArenaAction",
+            &[],
+            "ok",
+            0,
+        ),
         (t, "MiniLock", "MiniLock", &[], "ok", 0),
         (t, "MiniLock", "MiniLockWeak", &[], "violation", 13),
         (t, "MiniLock", "MiniLockWeak", &["--skip-liveness"], "ok", 0),
