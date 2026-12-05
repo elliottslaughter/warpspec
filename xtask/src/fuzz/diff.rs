@@ -8,9 +8,13 @@
 //! | `bfs` | TLC, one worker | `--cpu --threads 1 --cpu-backend rustc` | verdict; on a pass the distinct and generated states and the depth; on a violation the trace length and the invariant |
 //! | `threads` | warpspec `bfs` | `--threads 4` | verdict; on a pass the counts |
 //! | `compact` | warpspec `bfs` | `--compact 2^14` | verdict, counts, trace length, invariant |
+//! | `spill` | warpspec `bfs` | `--compact 64 --spill DIR --spill-ram 0`: every state past 64 buckets goes to disk | verdict, counts, trace length, invariant |
 //! | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts and every violated invariant with its shortest trace |
 //! | `dfid` | TLC `-dfid D` | `--dfid D` | verdict; on a pass the distinct and generated states |
 //! | `jit` | warpspec `bfs` | `--cpu-backend jit`: Cranelift, driving the host's search | verdict, counts, trace length, invariant |
+//!
+//! Specs come from the typed random generator ([`super::spec`]) or, under `--template`, from
+//! one of the adversarial families in [`super::templates`], which minimize as text.
 //!
 //! Every run but `jit`'s is on the rustc runner, and a report that names another backend is a
 //! fault, so no backend is ever its own reference. A run with no answer (an encoding stop, a
@@ -38,6 +42,7 @@ use super::adapter::WarpspecBin;
 use super::minimize::{self, Shrink, TextCase};
 use super::oracle::{CpuBackend, Outcome, Run, Tlc, TlcMode, Unanswered, Warpspec, WsMode};
 use super::spec::{self, MODULE, Spec};
+use super::templates::Template;
 use crate::util;
 
 /// One comparison between a reference run and a warpspec run
@@ -47,6 +52,7 @@ pub enum Check {
     Bfs,
     Threads,
     Compact,
+    Spill,
     Continue,
     Dfid,
     Jit,
@@ -58,6 +64,7 @@ impl Check {
             Check::Bfs,
             Check::Threads,
             Check::Compact,
+            Check::Spill,
             Check::Continue,
             Check::Dfid,
             Check::Jit,
@@ -69,6 +76,7 @@ impl Check {
             Check::Bfs => "bfs",
             Check::Threads => "threads",
             Check::Compact => "compact",
+            Check::Spill => "spill",
             Check::Continue => "continue",
             Check::Dfid => "dfid",
             Check::Jit => "jit",
@@ -157,6 +165,11 @@ pub enum CheckResult {
         why: &'static str,
         detail: String,
     },
+    /// Skipped before running, with the reason why
+    Skipped {
+        why: &'static str,
+        detail: String,
+    },
 }
 
 /// A documented difference from TLC that explains a disagreement
@@ -225,6 +238,7 @@ fn ws_key(m: WsMode) -> WsModeKey {
         WsMode::Continue => (3, 0),
         WsMode::Dfid(d) => (4, d),
         WsMode::Backend(b) => (5, b as u32),
+        WsMode::Spill => (6, 0),
     }
 }
 
@@ -291,6 +305,7 @@ impl<'a> Session<'a> {
             Check::Bfs => (self.tlc(TlcMode::Bfs)?, ws_bfs),
             Check::Threads => (ws_bfs, self.ws(WsMode::Threads(4))?),
             Check::Compact => (ws_bfs, self.ws(WsMode::Compact)?),
+            Check::Spill => (ws_bfs, self.ws(WsMode::Spill)?),
             Check::Continue => (self.tlc(TlcMode::Continue)?, self.ws(WsMode::Continue)?),
             Check::Dfid => {
                 let d = self.dfid;
@@ -378,6 +393,7 @@ fn mode_name(kind: u8, n: u32, tlc: bool) -> String {
         (false, 2) => "compact".into(),
         (false, 3) => "continue".into(),
         (false, 4) => format!("dfid-{n}"),
+        (false, 6) => "spill".into(),
         (false, _) => match n {
             0 => "backend-rustc".into(),
             1 => "backend-jit".into(),
@@ -433,7 +449,7 @@ struct Rules {
 impl Rules {
     fn for_check(check: Check) -> Self {
         match check {
-            Check::Bfs | Check::Compact => Self {
+            Check::Bfs | Check::Compact | Check::Spill => Self {
                 pass_depth: true,
                 trace: true,
                 invariant: true,
@@ -535,9 +551,12 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
             ws.outcome.to_string(),
         ));
     }
-    // a -continue run searches every reachable state whatever it finds, so its counts compare
-    // even when the verdicts differ
-    let full_search = rules.violations || (same && reference.outcome == Outcome::Pass);
+    // a -continue run searches every reachable state past its violations, so its counts compare
+    // even when the verdicts differ, unless an error stopped it, as one evaluating Init does
+    // before any state is counted
+    let stopped = |r: &Run| matches!(r.outcome, Outcome::EvalError | Outcome::Assumption);
+    let full_search = (rules.violations && !stopped(reference) && !stopped(ws))
+        || (same && reference.outcome == Outcome::Pass);
     if full_search {
         let (r, w) = (reference.stats, ws.stats);
         let pick = |f: fn(&super::oracle::Stats) -> Option<u64>| {
@@ -578,7 +597,9 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
             out.push(mismatch(Field::Trace, opt(reference.trace), opt(ws.trace)));
         }
     }
-    if rules.violations && reference.violations != ws.violations {
+    // a run stopped before its search lists no violations, as TLC's lists none
+    let listed = |r: &Run| r.violations.clone().unwrap_or_default();
+    if rules.violations && listed(reference) != listed(ws) {
         out.push(mismatch(
             Field::Violations,
             format!("{:?}", reference.violations),
@@ -595,6 +616,9 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
 /// `cargo xtask fuzz diff`
 #[derive(Debug, Args)]
 pub struct DiffArgs {
+    /// The generator: the typed random one, or an adversarial family
+    #[arg(long, value_enum, default_value_t = Template::Random)]
+    pub template: Template,
     /// Specs to generate
     #[arg(long, default_value_t = 200)]
     pub count: u64,
@@ -764,14 +788,27 @@ impl SpecResult {
         match self.checks.get(&Check::Bfs) {
             Some(CheckResult::Agree) => "agree".into(),
             Some(CheckResult::Unanswered { why, .. }) => (*why).into(),
-            _ => self
-                .checks
-                .values()
-                .find_map(|c| match c {
-                    CheckResult::Unanswered { why, .. } => Some((*why).to_string()),
+            _ => {
+                if let Some(why) = self.checks.values().find_map(|c| match c {
+                    CheckResult::Unanswered { why, .. } => Some(*why),
                     _ => None,
-                })
-                .unwrap_or_else(|| "agree".into()),
+                }) {
+                    why.into()
+                } else if self
+                    .checks
+                    .values()
+                    .any(|c| matches!(c, CheckResult::Agree))
+                {
+                    "agree".into()
+                } else if let Some(why) = self.checks.values().find_map(|c| match c {
+                    CheckResult::Skipped { why, .. } => Some(*why),
+                    _ => None,
+                }) {
+                    format!("skipped/{why}")
+                } else {
+                    "no_checks".into()
+                }
+            }
         }
     }
 }
@@ -779,6 +816,62 @@ impl SpecResult {
 /// Writes a spec into `dir` as `Fuzz.tla` and `Fuzz.cfg`
 pub fn write_spec(dir: &Path, spec: &Spec) -> Result<()> {
     write_case(dir, MODULE, &spec.module(), &spec.cfg())
+}
+
+/// A campaign's case: a typed spec, which shrinks node by node, or a template's module and
+/// cfg, which shrink as text
+#[derive(Clone, Debug)]
+pub enum Case {
+    Typed(Spec),
+    Text(TextCase),
+}
+
+impl Case {
+    /// The case spec `seed` of `template` names, with the features it exercises
+    pub fn generate(template: Template, seed: u64) -> (Self, Vec<&'static str>) {
+        match template.generate(seed) {
+            Some(t) => (
+                Case::Text(TextCase::new(&t.module, &t.cfg)),
+                t.features.into_iter().collect(),
+            ),
+            None => {
+                let s = spec::generate(seed);
+                let f = s.features().into_iter().collect();
+                (Case::Typed(s), f)
+            }
+        }
+    }
+
+    /// Writes the case into `dir` as `Fuzz.tla` and `Fuzz.cfg`
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        match self {
+            Case::Typed(s) => write_spec(dir, s),
+            Case::Text(t) => write_case(dir, MODULE, &t.module_text(), &t.cfg_text()),
+        }
+    }
+}
+
+impl Shrink for Case {
+    fn size(&self) -> usize {
+        match self {
+            Case::Typed(s) => s.size(),
+            Case::Text(t) => t.size(),
+        }
+    }
+
+    fn candidates(&self) -> Vec<Self> {
+        match self {
+            Case::Typed(s) => s.candidates().into_iter().map(Case::Typed).collect(),
+            Case::Text(t) => t.candidates().into_iter().map(Case::Text).collect(),
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Case::Typed(s) => s.key(),
+            Case::Text(t) => t.key(),
+        }
+    }
 }
 
 fn write_case(dir: &Path, module: &str, tla: &str, cfg: &str) -> Result<()> {
@@ -831,6 +924,8 @@ fn write_siblings(dir: &Path, siblings: &[(String, String)]) -> Result<()> {
 /// What every spec of a campaign shares
 pub struct Campaign<'a> {
     pub oracles: &'a Oracles,
+    /// Where the specs come from
+    pub template: Template,
     pub seed: u64,
     pub checks: &'a [Check],
     /// Where each spec's working directory goes
@@ -848,6 +943,7 @@ pub struct Campaign<'a> {
 pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
     let Campaign {
         oracles,
+        template,
         seed,
         checks,
         work,
@@ -856,16 +952,26 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
         minimize_timeout,
     } = *c;
     let spec_seed = spec::spec_seed(seed, index);
-    let spec = spec::generate(spec_seed);
+    let (spec, features) = Case::generate(template, spec_seed);
     let dfid = dfid_depth(spec_seed);
     let dir = work.join(index.to_string());
-    write_spec(&dir, &spec)?;
+    spec.write(&dir)?;
     let mut results = BTreeMap::new();
     let runs;
     {
         let mut session = Session::for_spec(oracles, &dir, dfid);
         for &c in checks {
-            results.insert(c, session.check(c)?);
+            if let Some(skip) = template.skip_reason(c) {
+                results.insert(
+                    c,
+                    CheckResult::Skipped {
+                        why: skip.why,
+                        detail: skip.detail.into(),
+                    },
+                );
+            } else {
+                results.insert(c, session.check(c)?);
+            }
         }
         runs = session.runs();
     }
@@ -889,7 +995,7 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                     .unwrap_or("field")
                     .replace('_', "-")
             );
-            let minimized = shrink_spec(
+            let minimized = shrink_case(
                 &oracles.with_timeout(minimize_timeout),
                 &spec,
                 dfid,
@@ -916,8 +1022,8 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                     "unreproduced"
                 })
                 .join(&name);
-            write_spec(&target.join("original"), &spec)?;
-            write_spec(&target, published)?;
+            spec.write(&target.join("original"))?;
+            published.write(&target)?;
             let repro = json!({
                 "reproduces": reproduces,
                 "published": if min_kept { "minimized" } else { "original" },
@@ -927,7 +1033,8 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                 "dfid_depth": dfid,
                 "signature": sig,
                 "mismatch": m,
-                "features": spec.features(),
+                "template": template.label(),
+                "features": features,
                 "original": { "size": spec.size(), "runs": runs },
                 "minimized": {
                     "size": minimized.value.size(),
@@ -938,7 +1045,8 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                     "check": min_replay,
                 },
                 "reproduce": format!(
-                    "cargo xtask fuzz diff --seed {seed} --only {index} --checks {} --out <dir>",
+                    "cargo xtask fuzz diff --template {} --seed {seed} --only {index} --checks {} --out <dir>",
+                    template.label(),
                     m.check.label()
                 ),
                 "warpspec": oracles.warpspec.command(&target, MODULE, ws_mode(m.check, dfid))
@@ -958,7 +1066,7 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
     Ok(SpecResult {
         index,
         spec_seed,
-        features: spec.features().into_iter().collect(),
+        features,
         checks: results,
         reproducers,
     })
@@ -969,11 +1077,11 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
 fn replay(
     oracles: &Oracles,
     dir: &Path,
-    spec: &Spec,
+    spec: &Case,
     dfid: u32,
     sig: &Signature,
 ) -> Result<(bool, serde_json::Value)> {
-    write_spec(dir, spec)?;
+    spec.write(dir)?;
     let mut s = Session::for_spec(oracles, dir, dfid);
     let r = s.check(sig.check)?;
     let kept = matches!(&r, CheckResult::Mismatch { mismatches }
@@ -987,6 +1095,7 @@ fn ws_mode(check: Check, dfid: u32) -> WsMode {
         Check::Bfs => WsMode::Bfs,
         Check::Threads => WsMode::Threads(4),
         Check::Compact => WsMode::Compact,
+        Check::Spill => WsMode::Spill,
         Check::Continue => WsMode::Continue,
         Check::Dfid => WsMode::Dfid(dfid),
         Check::Jit => WsMode::Backend(CpuBackend::Jit),
@@ -998,34 +1107,50 @@ fn still_fails(
     oracles: &Oracles,
     dir: &Path,
     module: &str,
-    spec: Option<&Spec>,
     dfid: u32,
     sig: &Signature,
 ) -> Result<bool> {
-    let mut s = match spec {
-        Some(_) => Session::for_spec(oracles, dir, dfid),
-        None => Session::new(oracles, dir, module, dfid),
-    };
+    let mut s = Session::new(oracles, dir, module, dfid);
     Ok(match s.check(sig.check)? {
         CheckResult::Mismatch { mismatches } => mismatches.iter().any(|m| m.signature() == *sig),
         _ => false,
     })
 }
 
-fn shrink_spec(
+/// Whether `sig` still fails on the case in `dir` and TLC takes the case as a spec
+fn fails_where_tlc_parses(
     oracles: &Oracles,
-    spec: &Spec,
+    dir: &Path,
+    dfid: u32,
+    sig: &Signature,
+) -> Result<bool> {
+    let mut s = Session::new(oracles, dir, MODULE, dfid);
+    let fails = match s.check(sig.check)? {
+        CheckResult::Mismatch { mismatches } => mismatches.iter().any(|m| m.signature() == *sig),
+        _ => false,
+    };
+    Ok(fails && s.tlc(TlcMode::Bfs)?.outcome != Outcome::Unanswered(Unanswered::Tlc))
+}
+
+fn shrink_case(
+    oracles: &Oracles,
+    spec: &Case,
     dfid: u32,
     sig: &Signature,
     dir: &Path,
     budget: usize,
-) -> Result<minimize::Minimized<Spec>> {
+) -> Result<minimize::Minimized<Case>> {
     let mut n = 0;
     minimize::minimize(spec.clone(), budget, |cand| {
         n += 1;
         let d = dir.join(format!("min-{n}"));
-        write_spec(&d, cand)?;
-        let keeps = still_fails(oracles, &d, MODULE, Some(cand), dfid, sig);
+        cand.write(&d)?;
+        let keeps = match cand {
+            Case::Typed(_) => still_fails(oracles, &d, MODULE, dfid, sig),
+            // a text shrink can drop a definition the cfg names, which TLC rejects and every
+            // warpspec run stops on; such a candidate keeps a fault but is no reproducer
+            Case::Text(_) => fails_where_tlc_parses(oracles, &d, dfid, sig),
+        };
         let _ = fs::remove_dir_all(&d);
         keeps
     })
@@ -1034,6 +1159,29 @@ fn shrink_spec(
 /// Runs a campaign
 pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
     let started = Instant::now();
+    let checks = if a.checks.is_empty() {
+        Check::all()
+    } else {
+        a.checks.clone()
+    };
+    let runnable = checks
+        .iter()
+        .filter(|&&c| a.template.skip_reason(c).is_none())
+        .count();
+    if runnable == 0 {
+        let detail: Vec<String> = checks
+            .iter()
+            .map(|&c| match a.template.skip_reason(c) {
+                Some(s) => format!("{} ({})", c.label(), s.why),
+                None => c.label().to_string(),
+            })
+            .collect();
+        bail!(
+            "no runnable checks for template {}: all selected checks are skipped ({})",
+            a.template.label(),
+            detail.join(", ")
+        );
+    }
     let seed = a.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1054,18 +1202,14 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
         cache,
         a.timeout,
     )?;
-    let checks = if a.checks.is_empty() {
-        Check::all()
-    } else {
-        a.checks.clone()
-    };
     let indexes: Vec<u64> = if a.only.is_empty() {
         (a.first..a.first + a.count).collect()
     } else {
         a.only.clone()
     };
     util::say(&format!(
-        "fuzz diff: seed {seed}, {} specs, checks {}, {} jobs, TLC {}",
+        "fuzz diff: template {}, seed {seed}, {} specs, checks {}, {} jobs, TLC {}",
+        a.template.label(),
         indexes.len(),
         checks
             .iter()
@@ -1079,6 +1223,7 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
     fs::create_dir_all(&work)?;
     let campaign = Campaign {
         oracles: &oracles,
+        template: a.template,
         seed,
         checks: &checks,
         work: &work,
@@ -1111,7 +1256,14 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
     if !a.keep_work {
         let _ = fs::remove_dir_all(&work);
     }
-    let summary = summarize(seed, &checks, &results, &oracles, started.elapsed());
+    let summary = summarize(
+        a.template,
+        seed,
+        &checks,
+        &results,
+        &oracles,
+        started.elapsed(),
+    );
     fs::write(
         out.join("summary.json"),
         serde_json::to_string_pretty(&summary)? + "\n",
@@ -1123,10 +1275,11 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
             .iter()
             .map(|(c, res)| {
                 let s = match res {
-                    CheckResult::Agree => "agree",
-                    CheckResult::Mismatch { .. } => "mismatch",
-                    CheckResult::Deviation { kind, .. } => kind.label(),
-                    CheckResult::Unanswered { why, .. } => why,
+                    CheckResult::Agree => "agree".to_string(),
+                    CheckResult::Mismatch { .. } => "mismatch".to_string(),
+                    CheckResult::Deviation { kind, .. } => kind.label().to_string(),
+                    CheckResult::Unanswered { why, .. } => (*why).to_string(),
+                    CheckResult::Skipped { why, .. } => format!("skipped/{why}"),
                 };
                 format!("{}={s}", c.label())
             })
@@ -1153,6 +1306,7 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
 }
 
 fn summarize(
+    template: Template,
     seed: u64,
     checks: &[Check],
     results: &[SpecResult],
@@ -1190,6 +1344,7 @@ fn summarize(
                     }
                     format!("unanswered/{why}")
                 }
+                CheckResult::Skipped { why, .. } => format!("skipped/{why}"),
             };
             *per_check
                 .entry(c.label())
@@ -1202,6 +1357,7 @@ fn summarize(
     refusals.sort_by_key(|r| std::cmp::Reverse(r.1));
     refusals.truncate(25);
     json!({
+        "template": template.label(),
         "seed": seed,
         "specs": results.len(),
         "checks": checks.iter().map(|c| c.label()).collect::<Vec<_>>(),
@@ -1272,7 +1428,7 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
         let d = work.join(format!("min-{n}"));
         write_case(&d, &module, &c.module_text(), &c.cfg_text())?;
         write_siblings(&d, &siblings)?;
-        let keeps = still_fails(&shrinking, &d, &module, None, a.dfid, &sig);
+        let keeps = still_fails(&shrinking, &d, &module, a.dfid, &sig);
         let _ = fs::remove_dir_all(&d);
         keeps
     })?;
@@ -1282,7 +1438,7 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
         let d = work.join(name);
         write_case(&d, &module, tla, cfg)?;
         write_siblings(&d, &siblings)?;
-        still_fails(&oracles, &d, &module, None, a.dfid, &sig)
+        still_fails(&oracles, &d, &module, a.dfid, &sig)
     };
     let kept = replays("replay-min", &m.value.module_text(), &m.value.cfg_text())?;
     let (published, tla_out, cfg_out) = if kept {
@@ -1441,6 +1597,32 @@ mod tests {
     }
 
     #[test]
+    fn continue_compares_no_counts_of_a_search_init_stopped() {
+        // TLC counts no state of an Init it fails to evaluate and lists no violations; warpspec
+        // stops before its search and reports neither
+        let cont = Rules::for_check(Check::Continue);
+        let tlc = Run {
+            violations: Some(BTreeMap::new()),
+            ..run(Outcome::EvalError, Some((0, 0, 0)), None)
+        };
+        let ws = run(Outcome::EvalError, None, None);
+        assert_eq!(
+            compare(Check::Continue, &cont, &tlc, &ws),
+            CheckResult::Agree
+        );
+        // a violation one side lists is still a mismatch
+        let listed = Run {
+            violations: Some(BTreeMap::from([("Inv".to_string(), 1)])),
+            ..ws.clone()
+        };
+        let CheckResult::Mismatch { mismatches } = compare(Check::Continue, &cont, &tlc, &listed)
+        else {
+            panic!("no mismatch");
+        };
+        assert_eq!(mismatches[0].field, Field::Violations);
+    }
+
+    #[test]
     fn continue_compares_counts_whatever_the_verdicts() {
         // both -continue runs searched every state; only TLC found an invariant violated
         let cont = Rules::for_check(Check::Continue);
@@ -1506,5 +1688,61 @@ mod tests {
         checks.insert(Check::Dfid, CheckResult::Mismatch { mismatches: vec![] });
         let r = SpecResult { checks, ..r };
         assert_eq!(r.class(), "mismatch");
+    }
+
+    #[test]
+    fn empty_or_all_skipped_spec_never_classifies_as_agree() {
+        let empty = SpecResult {
+            index: 0,
+            spec_seed: 0,
+            features: vec![],
+            checks: BTreeMap::new(),
+            reproducers: vec![],
+        };
+        assert_eq!(empty.class(), "no_checks");
+        assert_ne!(empty.class(), "agree");
+
+        let mut skipped = BTreeMap::new();
+        skipped.insert(
+            Check::Dfid,
+            CheckResult::Skipped {
+                why: "random_tlc_order",
+                detail: "skipped".into(),
+            },
+        );
+        let all_skipped = SpecResult {
+            checks: skipped,
+            ..empty
+        };
+        assert_eq!(all_skipped.class(), "skipped/random_tlc_order");
+        assert_ne!(all_skipped.class(), "agree");
+    }
+
+    #[test]
+    fn symmetry_with_dfid_only_is_refused() {
+        let args = DiffArgs {
+            template: Template::Symmetry,
+            count: 3,
+            first: 0,
+            only: vec![],
+            seed: Some(7),
+            checks: vec![Check::Dfid],
+            jobs: 1,
+            out: PathBuf::from("unused-out"),
+            warpspec: None,
+            tla2tools: None,
+            java: PathBuf::from("java"),
+            cache_dir: None,
+            timeout: 120,
+            minimize_budget: 0,
+            minimize_timeout: 30,
+            keep_work: false,
+        };
+        let err = diff(Path::new("."), &args)
+            .expect_err("symmetry with --checks dfid must not succeed or report agree");
+        let msg = err.to_string();
+        assert!(msg.contains("no runnable checks"), "{msg}");
+        assert!(msg.contains("dfid"), "{msg}");
+        assert!(msg.contains("random_tlc_order"), "{msg}");
     }
 }

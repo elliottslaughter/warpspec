@@ -173,6 +173,9 @@ pub enum WsMode {
     Threads(u32),
     /// `--compact`: the visited set in compact buckets
     Compact,
+    /// `--compact 64 --spill DIR --spill-ram 0`: a compact set of 64 buckets whose overflow
+    /// goes to files under the case's `ws-spill/`, with no host memory between
+    Spill,
     /// `--continue --no-deadlock`, to compare with TLC's `-continue -deadlock`
     Continue,
     /// `--dfid N`
@@ -278,6 +281,8 @@ pub fn parse_tlc(out: &str, code: Option<i32>, mode: TlcMode) -> Run {
         .map(one_line)
         .unwrap_or_default();
     let outcome = match (mode, code) {
+        // `-dfid` prints an evaluation error and still exits 0
+        (_, Some(0)) if errors.is_empty() && !first_error.is_empty() => Outcome::EvalError,
         (TlcMode::Continue, Some(0 | 12)) => match errors.first() {
             Some((name, _)) => Outcome::Invariant(name.clone()),
             None => Outcome::Pass,
@@ -309,6 +314,9 @@ pub fn parse_tlc(out: &str, code: Option<i32>, mode: TlcMode) -> Run {
     }
     run
 }
+
+/// Where a [`WsMode::Spill`] run spills, under the case's directory
+const SPILL_DIR: &str = "ws-spill";
 
 /// warpspec, with the generator built beside it
 #[derive(Clone, Debug)]
@@ -343,6 +351,11 @@ impl Warpspec {
             WsMode::Compact => {
                 cmd.args(["--compact", "2^14"]);
             }
+            WsMode::Spill => {
+                cmd.args(["--compact", "64", "--spill"])
+                    .arg(dir.join(SPILL_DIR))
+                    .args(["--spill-ram", "0"]);
+            }
             WsMode::Continue => {
                 cmd.args(["--continue", "--no-deadlock"]);
             }
@@ -354,6 +367,9 @@ impl Warpspec {
     }
 
     pub fn check(&self, dir: &Path, module: &str, mode: WsMode) -> Result<Run> {
+        if mode == WsMode::Spill {
+            std::fs::create_dir_all(dir.join(SPILL_DIR))?;
+        }
         let mut cmd = self.command(dir, module, mode);
         // a model directory is this run's only if it was not there before: the cache may
         // hold the caller's models, or one another backend built
@@ -487,8 +503,12 @@ pub fn parse_warpspec(json: &str, code: Option<i32>, backend: CpuBackend) -> Run
         _ => Outcome::Fault,
     };
     // a search reports its backend; any other than the one asked for compares a backend with
-    // itself or with nothing
-    if report.result != "stopped" && report.cpu_backend.as_deref() != Some(backend.name()) {
+    // itself or with nothing. An evaluation error found before any backend ran (Init) names none
+    let unbuilt_error = report.result == "error" && report.cpu_backend.is_none();
+    if report.result != "stopped"
+        && !unbuilt_error
+        && report.cpu_backend.as_deref() != Some(backend.name())
+    {
         return Run::new(
             Outcome::Fault,
             format!(
@@ -612,6 +632,12 @@ mod tests {
         let initial = "Error: Invariant Inv1 is violated by the initial state:\n/\\ x = 0\n";
         assert_eq!(parse_tlc(initial, Some(12), TlcMode::Bfs).trace, Some(1));
 
+        // `-dfid` exits 0 after an evaluation error
+        let dfid = "Error: Attempted to check equality of integer 1 with non-integer:\n\"a\"\n1 states generated, 1 distinct states found.\n";
+        let run = parse_tlc(dfid, Some(0), TlcMode::Dfid(4));
+        assert_eq!(run.outcome, Outcome::EvalError);
+        assert!(run.detail.contains("integer 1"), "{}", run.detail);
+
         let rejected = "Error: The invariant of Inv1 is equal to FALSE\n";
         assert_eq!(
             parse_tlc(rejected, Some(150), TlcMode::Bfs).outcome,
@@ -645,6 +671,21 @@ mod tests {
         let unnamed = pass.replace(r#""cpu_backend":"rustc","#, "");
         assert_eq!(
             parse_warpspec(&unnamed, Some(0), rustc).outcome,
+            Outcome::Fault
+        );
+
+        // an Init evaluation error stops before any backend runs, so the report names none
+        let init = r#"{"result":"error","exit_code":75,"error":{"kind":"init_evaluation","message":"Error: Evaluating Init failed"}}"#;
+        assert_eq!(
+            parse_warpspec(init, Some(75), rustc).outcome,
+            Outcome::EvalError
+        );
+        let other = init.replace(
+            r#""exit_code":75,"#,
+            r#""exit_code":75,"cpu_backend":"jit","#,
+        );
+        assert_eq!(
+            parse_warpspec(&other, Some(75), rustc).outcome,
             Outcome::Fault
         );
 

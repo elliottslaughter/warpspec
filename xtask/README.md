@@ -115,9 +115,10 @@ refuses a run with a harness error, and only a full run can move the pin.
 `init`, `run`, `report`, `extract`, `recheck`, `adapter`). `cargo xtask fuzz diff` needs no
 FuzzTLA: it generates its own specs (records, variant records, sequences, functions with
 `EXCEPT`, `CHOOSE`, `LOCAL` definitions, quantifiers, `\div` and `%` on negative values,
-CONSTRAINT and ACTION_CONSTRAINT) and checks each with TLC and with warpspec's BFS,
-`--threads`, `--compact`, `--continue` and `--dfid`, and checks its Cranelift JIT and C CPU
-backends against its rustc runner. Every mismatch is minimized into a module, cfg and `repro.json` under
+CONSTRAINT and ACTION_CONSTRAINT), or with `--template` draws from an adversarial family
+(`override`, `symmetry`, `hostile-text`, `multiplicity`), and checks each with TLC and with
+warpspec's BFS, `--threads`, `--compact`, `--compact` with `--spill`, `--continue` and
+`--dfid`, and checks its Cranelift JIT and C CPU backends against its rustc runner. Every mismatch is minimized into a module, cfg and `repro.json` under
 `<out>/mismatches/`, and the command exits 1 when there is any. `cargo xtask fuzz minimize`
 shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.jar`
 (`--tla2tools` or `TLA2TOOLS_JAR`) and a release `warpspec` (`--warpspec` or

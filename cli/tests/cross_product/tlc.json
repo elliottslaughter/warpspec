@@ -1,0 +1,878 @@
+{
+  "interned/Constraint": {
+    "exit": 0,
+    "stats": {
+      "distinct": 966,
+      "generated": 7337,
+      "depth": 16
+    }
+  },
+  "interned/ConstraintViol": {
+    "exit": 12,
+    "violation": "BeyondBound",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "<<>>"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "<<<<>>>>"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0, 0>>",
+          "v": "<<<<>>, <<1>>>>"
+        }
+      }
+    ]
+  },
+  "interned/Live": {
+    "exit": 0,
+    "stats": {
+      "distinct": 9664,
+      "generated": 39628,
+      "depth": 14
+    }
+  },
+  "interned/LiveBad": {
+    "exit": 13,
+    "stats": {
+      "distinct": 9664,
+      "generated": 39628,
+      "depth": 14
+    },
+    "violation": "LiveBad"
+  },
+  "interned/Pass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 9664,
+      "generated": 39628,
+      "depth": 14
+    },
+    "coverage": [
+      [
+        "Init",
+        1,
+        1
+      ],
+      [
+        "Push",
+        1860,
+        15245
+      ],
+      [
+        "Map",
+        2206,
+        8895
+      ],
+      [
+        "Filter",
+        845,
+        4435
+      ],
+      [
+        "Bump",
+        4752,
+        11052
+      ]
+    ],
+    "dot": {
+      "nodes": 9664,
+      "edges": 39627,
+      "digest": "bf9b27b0a2d50532"
+    }
+  },
+  "interned/SymPass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5526,
+      "generated": 22671,
+      "depth": 14
+    }
+  },
+  "interned/SymViol": {
+    "exit": 12,
+    "violation": "AsymOK",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "<<>>"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "<<<<>>>>"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<1, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "<<<<>>>>"
+        }
+      }
+    ]
+  },
+  "interned/SymViol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5526,
+      "generated": 22671,
+      "depth": 14
+    },
+    "violation": "AsymOK",
+    "violations": {
+      "AsymOK": 3
+    }
+  },
+  "interned/View": {
+    "exit": 0,
+    "stats": {
+      "distinct": 303,
+      "generated": 1766,
+      "depth": 11
+    }
+  },
+  "interned/Viol": {
+    "exit": 12,
+    "violation": "Bad",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "<<>>"
+        }
+      },
+      {
+        "action": "Push(1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1>>",
+          "v": "<<<<>>>>"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "<<<<>>, <<1>>>>"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "<<<<>>, <<1>>>>"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "<<<<>>, <<1>>>>"
+        }
+      },
+      {
+        "action": "Bump(P2)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 1, d |-> <<2, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "<<<<>>, <<1>>>>"
+        }
+      }
+    ]
+  },
+  "interned/Viol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5205,
+      "generated": 16467,
+      "depth": 14
+    },
+    "violation": "Bad",
+    "violations": {
+      "Bad": 6
+    }
+  },
+  "nullable/Constraint": {
+    "exit": 0,
+    "stats": {
+      "distinct": 4200,
+      "generated": 31921,
+      "depth": 74
+    }
+  },
+  "nullable/ConstraintViol": {
+    "exit": 12,
+    "violation": "BeyondBound",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "NULL"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0, 0>>",
+          "v": "[a |-> 1]"
+        }
+      }
+    ]
+  },
+  "nullable/Live": {
+    "exit": 0,
+    "stats": {
+      "distinct": 44590,
+      "generated": 181301,
+      "depth": 64
+    }
+  },
+  "nullable/LiveBad": {
+    "exit": 13,
+    "stats": {
+      "distinct": 44590,
+      "generated": 181301,
+      "depth": 64
+    },
+    "violation": "LiveBad"
+  },
+  "nullable/Pass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 44590,
+      "generated": 181301,
+      "depth": 64
+    },
+    "coverage": [
+      [
+        "Init",
+        1,
+        1
+      ],
+      [
+        "Push",
+        13374,
+        68600
+      ],
+      [
+        "Map",
+        6077,
+        41160
+      ],
+      [
+        "Filter",
+        3298,
+        20580
+      ],
+      [
+        "Bump",
+        21840,
+        50960
+      ]
+    ],
+    "dot": {
+      "nodes": 44590,
+      "edges": 181300,
+      "digest": "df4257c4c0d6f7df"
+    }
+  },
+  "nullable/SymPass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 25480,
+      "generated": 103601,
+      "depth": 64
+    }
+  },
+  "nullable/SymViol": {
+    "exit": 12,
+    "violation": "AsymOK",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "NULL"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<1, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0]"
+        }
+      }
+    ]
+  },
+  "nullable/SymViol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 25480,
+      "generated": 103601,
+      "depth": 64
+    },
+    "violation": "AsymOK",
+    "violations": {
+      "AsymOK": 3
+    }
+  },
+  "nullable/View": {
+    "exit": 0,
+    "stats": {
+      "distinct": 377,
+      "generated": 2051,
+      "depth": 9
+    }
+  },
+  "nullable/Viol": {
+    "exit": 12,
+    "violation": "Bad",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "NULL"
+        }
+      },
+      {
+        "action": "Push(1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1>>",
+          "v": "[a |-> 1]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 2]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 2]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 2]"
+        }
+      },
+      {
+        "action": "Bump(P2)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 1, d |-> <<2, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 2]"
+        }
+      }
+    ]
+  },
+  "nullable/Viol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 43953,
+      "generated": 138139,
+      "depth": 89
+    },
+    "violation": "Bad",
+    "violations": {
+      "Bad": 6
+    }
+  },
+  "packed/Constraint": {
+    "exit": 0,
+    "stats": {
+      "distinct": 480,
+      "generated": 3649,
+      "depth": 13
+    }
+  },
+  "packed/ConstraintViol": {
+    "exit": 12,
+    "violation": "BeyondBound",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "[a |-> 0, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0, b |-> TRUE]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0, 0>>",
+          "v": "[a |-> 0, b |-> FALSE]"
+        }
+      }
+    ]
+  },
+  "packed/Live": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5096,
+      "generated": 20721,
+      "depth": 12
+    }
+  },
+  "packed/LiveBad": {
+    "exit": 13,
+    "stats": {
+      "distinct": 5096,
+      "generated": 20721,
+      "depth": 12
+    },
+    "violation": "LiveBad"
+  },
+  "packed/Pass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5096,
+      "generated": 20721,
+      "depth": 12
+    },
+    "coverage": [
+      [
+        "Init",
+        1,
+        1
+      ],
+      [
+        "Push",
+        1615,
+        7840
+      ],
+      [
+        "Map",
+        683,
+        4704
+      ],
+      [
+        "Filter",
+        301,
+        2352
+      ],
+      [
+        "Bump",
+        2496,
+        5824
+      ]
+    ],
+    "dot": {
+      "nodes": 5096,
+      "edges": 20720,
+      "digest": "98bd86d05b6be4ad"
+    }
+  },
+  "packed/SymPass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 2912,
+      "generated": 11841,
+      "depth": 12
+    }
+  },
+  "packed/SymViol": {
+    "exit": 12,
+    "violation": "AsymOK",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "[a |-> 0, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0, b |-> TRUE]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<1, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "[a |-> 0, b |-> TRUE]"
+        }
+      }
+    ]
+  },
+  "packed/SymViol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 2912,
+      "generated": 11841,
+      "depth": 12
+    },
+    "violation": "AsymOK",
+    "violations": {
+      "AsymOK": 3
+    }
+  },
+  "packed/View": {
+    "exit": 0,
+    "stats": {
+      "distinct": 392,
+      "generated": 1968,
+      "depth": 9
+    }
+  },
+  "packed/Viol": {
+    "exit": 12,
+    "violation": "Bad",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "[a |-> 0, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Push(1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1>>",
+          "v": "[a |-> 1, b |-> TRUE]"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 1, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 1, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 1, b |-> FALSE]"
+        }
+      },
+      {
+        "action": "Bump(P2)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 1, d |-> <<2, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "[a |-> 1, b |-> FALSE]"
+        }
+      }
+    ]
+  },
+  "packed/Viol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5096,
+      "generated": 16017,
+      "depth": 14
+    },
+    "violation": "Bad",
+    "violations": {
+      "Bad": 6
+    }
+  },
+  "sparse/Constraint": {
+    "exit": 0,
+    "stats": {
+      "distinct": 420,
+      "generated": 3193,
+      "depth": 11
+    }
+  },
+  "sparse/ConstraintViol": {
+    "exit": 12,
+    "violation": "BeyondBound",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "{}"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "{[from |-> 1, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0, 0>>",
+          "v": "{[from |-> 1, tag |-> \"t\"], [from |-> 2, tag |-> \"t\"]}"
+        }
+      }
+    ]
+  },
+  "sparse/Live": {
+    "exit": 0,
+    "stats": {
+      "distinct": 11368,
+      "generated": 49841,
+      "depth": 17
+    }
+  },
+  "sparse/LiveBad": {
+    "exit": 13,
+    "stats": {
+      "distinct": 11368,
+      "generated": 49841,
+      "depth": 17
+    },
+    "violation": "LiveBad"
+  },
+  "sparse/Pass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 11368,
+      "generated": 49841,
+      "depth": 17
+    },
+    "coverage": [
+      [
+        "Init",
+        1,
+        1
+      ],
+      [
+        "Push",
+        1748,
+        21560
+      ],
+      [
+        "Map",
+        2952,
+        10290
+      ],
+      [
+        "Filter",
+        1099,
+        4998
+      ],
+      [
+        "Bump",
+        5568,
+        12992
+      ]
+    ],
+    "dot": {
+      "nodes": 11368,
+      "edges": 49840,
+      "digest": "5453829ede65c741"
+    }
+  },
+  "sparse/SymPass": {
+    "exit": 0,
+    "stats": {
+      "distinct": 6496,
+      "generated": 28481,
+      "depth": 17
+    }
+  },
+  "sparse/SymViol": {
+    "exit": 12,
+    "violation": "AsymOK",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "{}"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "{[from |-> 1, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<1, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<0>>",
+          "v": "{[from |-> 1, tag |-> \"t\"]}"
+        }
+      }
+    ]
+  },
+  "sparse/SymViol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 6496,
+      "generated": 28481,
+      "depth": 17
+    },
+    "violation": "AsymOK",
+    "violations": {
+      "AsymOK": 3
+    }
+  },
+  "sparse/View": {
+    "exit": 0,
+    "stats": {
+      "distinct": 441,
+      "generated": 2538,
+      "depth": 12
+    }
+  },
+  "sparse/Viol": {
+    "exit": 12,
+    "violation": "Bad",
+    "trace": [
+      {
+        "action": "Initial predicate",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<>>",
+          "v": "{}"
+        }
+      },
+      {
+        "action": "Push(1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1>>",
+          "v": "{[from |-> 1001, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Push(0)",
+        "vars": {
+          "f": "(P1 :> [c |-> 0, d |-> <<0, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "{[from |-> 2, tag |-> \"t\"], [from |-> 1001, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 1, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "{[from |-> 2, tag |-> \"t\"], [from |-> 1001, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Bump(P1)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 0, d |-> <<0, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "{[from |-> 2, tag |-> \"t\"], [from |-> 1001, tag |-> \"t\"]}"
+        }
+      },
+      {
+        "action": "Bump(P2)",
+        "vars": {
+          "f": "(P1 :> [c |-> 2, d |-> <<2, 0>>] @@ P2 :> [c |-> 1, d |-> <<2, 0>>])",
+          "s": "<<1, 0>>",
+          "v": "{[from |-> 2, tag |-> \"t\"], [from |-> 1001, tag |-> \"t\"]}"
+        }
+      }
+    ]
+  },
+  "sparse/Viol/continue": {
+    "exit": 0,
+    "stats": {
+      "distinct": 5684,
+      "generated": 18453,
+      "depth": 16
+    },
+    "violation": "Bad",
+    "violations": {
+      "Bad": 6
+    }
+  }
+}

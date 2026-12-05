@@ -7,10 +7,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use xtask::fuzz::diff::{self, Check, CheckResult, Deviation, Oracles, Session};
+use xtask::fuzz::diff::{self, Case, Check, CheckResult, Deviation, Oracles, Session};
 use xtask::fuzz::minimize;
 use xtask::fuzz::oracle::{CpuBackend, Outcome, Stats, TlcMode, WsMode};
 use xtask::fuzz::spec::{Action, Cmp, Expr, Init, Kind, Spec, Update, Var};
+use xtask::fuzz::templates::Template;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -319,4 +320,48 @@ fn the_minimizer_shrinks_a_spec_under_a_real_tlc_predicate() {
             "Inv1 == (i1 < 1)"
         ]
     );
+}
+
+#[test]
+fn every_template_agrees_with_tlc_through_the_differential_checks() {
+    // each adversarial family's first two specs that TLC answers and that order their model
+    // values by text, as warpspec does (tests/cross_product.rs's tlc_value_order holds the
+    // rest), under TLC and warpspec's exact, spilling and JIT searches
+    let scratch = tempfile::tempdir().unwrap();
+    let oracles = oracles(&scratch.path().join("cache"));
+    for t in Template::ADVERSARIAL {
+        let mut agreed = 0;
+        for seed in 0..20 {
+            let (case, features) = Case::generate(t, seed);
+            if features.contains(&"unordered_names") {
+                continue;
+            }
+            let dir = scratch.path().join(format!("{}-{seed}", t.label()));
+            case.write(&dir).unwrap();
+            let mut s = Session::for_spec(&oracles, &dir, 3);
+            let bfs = s.check(Check::Bfs).unwrap();
+            assert!(
+                !matches!(bfs, CheckResult::Mismatch { .. }),
+                "{} seed {seed}: {bfs:?}",
+                t.label()
+            );
+            if bfs != CheckResult::Agree {
+                continue;
+            }
+            for check in [Check::Spill, Check::Jit] {
+                assert_eq!(
+                    s.check(check).unwrap(),
+                    CheckResult::Agree,
+                    "{} seed {seed} {}",
+                    t.label(),
+                    check.label()
+                );
+            }
+            agreed += 1;
+            if agreed == 2 {
+                break;
+            }
+        }
+        assert_eq!(agreed, 2, "{}: too few specs TLC answers", t.label());
+    }
 }

@@ -46,7 +46,8 @@ place left open somewhere else.
   `--cpu-backend jit`. No verdict, count or trace may get worse.
 - Run the representation × storage × feature cross-product: packed, interned and sparse
   values, under exact, `--compact` and `--spill`, with `SYMMETRY`, `VIEW`, `CONSTRAINT`,
-  liveness and `--tlc-ints`.
+  liveness and `--tlc-ints` (`cargo test --test cross_product`, whose TLC answers
+  `CROSS_PRODUCT_BLESS=1` rewrites from a TLC jar).
 - Run differential fuzzing (`cargo xtask fuzz`, `lir/tests/diff_fuzz`). Check that a GPU
   run filling its fingerprint table stops with `ERR_TABLE_FULL` in under 15 s.
 - Check performance and peak RSS on fixed hardware against the previous release. Send

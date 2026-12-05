@@ -13,6 +13,7 @@ pub mod minimize;
 pub mod oracle;
 pub mod setup;
 pub mod spec;
+pub mod templates;
 
 use std::ffi::OsString;
 use std::fs;
