@@ -1400,7 +1400,7 @@ enum Startup {
     Unknown,
 }
 
-fn startup_value(g: &Gen, body: &Ast) -> Startup {
+fn startup_value<'a>(g: &Gen<'a>, body: &'a Ast) -> Startup {
     let mut cx = Cx::default();
     match g.ev(&mut cx, &None, body) {
         Err(m) if m.starts_with(EVAL_ERROR) => Startup::Error(format!(": {m}")),
@@ -1496,7 +1496,9 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
     g.builtins.set_startup(true);
     for n in &g.startup {
         let mut cx = Cx::default();
-        if g.ev(&mut cx, &None, &Ast::Ident(n.clone())).is_ok() {
+        // a formula `g` stages lives as long as `g` (`Gen::live_unch`)
+        let id = Box::leak(Box::new(Ast::Ident(n.clone())));
+        if g.ev(&mut cx, &None, id).is_ok() {
             g.promote_unconditional_fn_norms(&cx);
         }
     }
@@ -2735,6 +2737,7 @@ fn new_gen<'a>(
         view_norms: None,
         quiet_mem: Default::default(),
         cont: Default::default(),
+        live_unch: Default::default(),
         cdot,
         bits: Default::default(),
         rt: Default::default(),
@@ -3467,7 +3470,7 @@ fn compile_staged(
             if !ok {
                 // whether the check fails on the state: Some(true) where evaluating it raises
                 // TLC's error, which a value that is no Boolean is too
-                let mut fails = |what: &str, env: &Env, p: &Ast| -> Result<Option<bool>> {
+                let mut fails = |what: &str, env, p| -> Result<Option<bool>> {
                     // TLC does not fingerprint an initial state the CONSTRAINT prunes
                     let mut cx = Cx {
                         init: true,

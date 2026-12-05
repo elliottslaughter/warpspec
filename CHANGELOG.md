@@ -50,6 +50,7 @@
 
 ### Fixes
 
+- `WF` and `SF` of an action that assigns inside an `\E` over a set held as interned handles now hold as in TLC: `ENABLED <<A>>_v` compares v on each witness inside the loop that searches the set, where it used to be FALSE on every state and report violations TLC does not have.
 - GPU `--compact` and `--spill` checks under `SYMMETRY` no longer report a false invariant violation (thanks to Pablo Opazo).
 - A CUDA check whose fingerprint table fills stops promptly instead of spinning, and Metal still reports a deadlock on a level whose table filled (thanks to Pablo Opazo).
 - An action that forks one successor `2^30` times or more no longer drops the transition and misses its invariant violation.

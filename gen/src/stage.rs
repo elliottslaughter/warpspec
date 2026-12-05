@@ -678,6 +678,10 @@ pub struct Cx {
     /// stops at the first branch that yields a successor, so a branch that fails even with no
     /// guard fails only where no earlier branch witnessed the action
     pub witness: bool,
+    /// The branch's guards already require that the subscript v of the `ENABLED <<A>>_v`
+    /// being staged changes: a search over a set of interned values compared v on each of
+    /// its witnesses inside its loop (`Gen::h_witness`), where their successors are known
+    pub moved: bool,
     /// Inside an `ENABLED` that an instantiated module states (`I!Spec`'s fairness, or an
     /// invariant `I!CanGo`): the substituted variables of the instances that enclose the
     /// statement, each primed as a variable of its own, unbound until the action assigns it,
@@ -1821,6 +1825,12 @@ pub struct Gen<'a> {
     pub quiet_mem: Cell<bool>,
     /// whether more conjuncts follow the action being enumerated
     pub cont: Cell<bool>,
+    /// While a liveness atom stages `ENABLED <<A>>_v`: `UNCHANGED v`, with its scope, which a
+    /// search over a set of interned values compares on each witness inside its loop, as TLC
+    /// compares v once A's branch has assigned (Tool.java enabled, OPCODE_aa). A nested
+    /// `ENABLED` clears it. Holding formulas in a cell makes `Gen` invariant in `'a`, so a
+    /// formula built to be staged must live as long as the `Gen`
+    pub live_unch: RefCell<Option<(&'a Ast, Env<'a>)>>,
     /// whether a module writes `\\cdot`, so `act::CDOT` is action composition
     pub cdot: bool,
     /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
@@ -19407,7 +19417,11 @@ impl<'a> Gen<'a> {
             enabled_at: frames_made(),
             ..Default::default()
         };
-        let brs = self.enumerate(a, env, base)?;
+        // a liveness atom's subscript is no part of an ENABLED its action states
+        let outer = self.live_unch.take();
+        let brs = self.enumerate(a, env, base);
+        *self.live_unch.borrow_mut() = outer;
+        let brs = brs?;
         let mut seen: std::collections::HashSet<Stmt> = cx.stmts.iter().cloned().collect();
         // TLC searches A only where the IF and CASE conditions around the ENABLED hold
         let mut reach = V::C(CV::Bool(true));

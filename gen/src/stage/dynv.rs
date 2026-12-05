@@ -1206,7 +1206,9 @@ impl<'a> Gen<'a> {
     /// a liveness atom), when a bound's set is interned: the action is enabled where some
     /// member's instance of `body` is, from the branch `br` so far, so the instances are
     /// searched by a runtime loop and the `\E` becomes the branch's guard, returned with the
-    /// branch. None when no bound's set is interned
+    /// branch. A member's assignments stay inside the loop, so for a liveness atom's
+    /// `ENABLED <<A>>_v` the loop compares v on each of its branches (`Gen::live_unch`), and
+    /// the branch returned is `moved`. None when no bound's set is interned
     pub fn h_witness(
         &self,
         br: &Cx,
@@ -1227,6 +1229,7 @@ impl<'a> Gen<'a> {
             hs.push(self.lift(&mut b0, s)?);
         }
         let g = self.h_witness_nest(&mut b0, env, &tlc_levels(bounds, hs), body)?;
+        b0.moved |= self.live_unch.borrow().is_some();
         Ok(Some((b0, g)))
     }
 
@@ -1249,7 +1252,27 @@ impl<'a> Gen<'a> {
             let brs = self.enumerate(body, &env2, start)?;
             let mut seen: HashSet<crate::stage::Stmt> = sub.stmts.iter().cloned().collect();
             let mut acc = V::C(CV::Bool(false));
-            for b in brs {
+            let unch = self.live_unch.borrow().clone();
+            for mut b in brs {
+                let mut error_only = b.dead || b.failed.is_some();
+                // `ENABLED <<A>>_v`: v is compared here, where the branch's assignments are,
+                // and a branch that leaves it unchanged witnesses nothing, so the search goes
+                // on past it
+                let mut changed = None;
+                if let (false, false, Some((u, uenv))) = (error_only, b.moved, &unch) {
+                    let (n, ne) = (b.checks.len(), b.err_at.len());
+                    match self.ev(&mut b, uenv, u) {
+                        Ok(same) => changed = Some(self.not(&mut b, same)?),
+                        // a branch that raises an error wherever its guards hold never builds
+                        // a successor, so v is never compared
+                        Err(_) if b.checks[..n].iter().any(|(_, k)| k.raises()) => {
+                            b.checks.truncate(n);
+                            b.err_at.truncate(ne);
+                            error_only = true;
+                        }
+                        Err(m) => return Err(m),
+                    }
+                }
                 for st in &b.stmts {
                     if seen.insert(st.clone()) {
                         sub.stmts.push(st.clone());
@@ -1263,8 +1286,11 @@ impl<'a> Gen<'a> {
                 for (c, k) in self.witness_checks(sub, &b, &g, &open)? {
                     self.push_check(sub, c, k);
                 }
-                if b.dead || b.failed.is_some() {
+                if error_only {
                     continue;
+                }
+                if let Some(c) = changed {
+                    g = self.and(sub, g, c)?;
                 }
                 acc = self.or(sub, acc, g)?;
                 if matches!(acc, V::C(CV::Bool(true))) {
