@@ -21,20 +21,20 @@ pkg-url = "{ repo }/releases/download/v{ version }/warpspec-v{ version }-{ targe
 pkg-fmt = "zip"
 
 [dependencies]
-warpspec-syntax = { path = "../syntax" }
+warpspec-syntax = { workspace = true }
 # the built-in modules, which the spec resolves through
-warpspec-modules = { path = "modules" }
+warpspec-modules = { workspace = true }
 color-eyre = "0.6"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
-warpspec-lir = { path = "../lir" }
+warpspec-lir = { workspace = true }
 # the state layout descriptor written beside the MSL lowering, which the Metal backend decodes
 # counterexample states with
-warpspec-trace = { path = "../trace" }
+warpspec-trace = { workspace = true }
 # the arena a variable with no packed shape holds handles into: the generator interns the
 # model's constants in its own arena to learn the ids it writes into the model
-warpspec-intern = { path = "../intern" }
+warpspec-intern = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

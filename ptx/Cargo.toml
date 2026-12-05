@@ -9,7 +9,7 @@ publish = false
 
 # pure Rust over the IR: no CUDA library, compiler or external crate is needed to write PTX
 [dependencies]
-warpspec-lir = { path = "../lir" }
+warpspec-lir = { workspace = true }
 
 [features]
 # the host simulator of the kernels, for a crate that drives them to test against with no GPU

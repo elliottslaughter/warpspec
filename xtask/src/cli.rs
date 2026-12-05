@@ -14,6 +14,7 @@ use crate::build::{self, Arch};
 use crate::fuzz::{self, FuzzCommand};
 use crate::generate::{self, ModelsOpts};
 use crate::gpu_run::{self, CudaSanitizers, LmOpts, Phases, SuiteOpts};
+use crate::package_check;
 use crate::ptx_sweep::{self, PtxSweepOpts};
 use crate::scan::{self, ScanArgs};
 use crate::submit::{self, SubmitCommand};
@@ -68,6 +69,13 @@ pub enum Cmd {
     /// Differential testing against TLC and Apalache with FuzzTLA
     #[command(subcommand)]
     Fuzz(FuzzCommand),
+    /// Check that each workspace crate's `cargo package` tarball builds on its own: versioned
+    /// path dependencies, no includes outside the crate, and under crates.io's size limit
+    PackageCheck {
+        /// List each test or example include that reaches outside its package
+        #[arg(long)]
+        verbose: bool,
+    },
 }
 
 /// `cargo xtask build`
@@ -573,6 +581,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
     let cache = util::cache_dir()?;
     match cli.cmd {
         Cmd::ScanFeatures(_) | Cmd::Fuzz(_) => unreachable!("handled before the root is needed"),
+        Cmd::PackageCheck { verbose } => return Ok(code(package_check::run(&root, verbose)?)),
         Cmd::Tlc(command) => {
             let repo = RepoRoot::resolve(Some(root))?;
             tlc::run(&repo, command)?;

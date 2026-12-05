@@ -53,10 +53,11 @@ function target(/** @type {string | undefined} */ name) {
 
 const WINDOWS = process.platform === "win32";
 
+class FatalError extends Error {}
+
 /** @param {string} msg @returns {never} */
 function die(msg) {
-  console.error(`npm.mjs: ${msg}`);
-  process.exit(1);
+  throw new FatalError(msg);
 }
 
 /**
@@ -139,15 +140,433 @@ function crateVersions() {
   return out;
 }
 
+/**
+ * @typedef {{ kind: "table", entries: Map<string, TomlNode> }} TomlTable
+ * @typedef {{ kind: "array", items: TomlNode[] }} TomlArray
+ * @typedef {{ kind: "string", value: string, start: number, end: number, quote: '"' | "'" }} TomlString
+ * @typedef {{ kind: "boolean", value: boolean, start: number, end: number }} TomlBool
+ * @typedef {{ kind: "scalar", raw: string, start: number, end: number }} TomlScalar
+ * @typedef {TomlTable | TomlArray | TomlString | TomlBool | TomlScalar} TomlNode
+ */
+
+/**
+ * Minimal TOML parser covering tables, arrays of tables, inline tables, dotted and quoted
+ * keys, basic/literal/multiline strings, booleans, arrays and comments, keeping source spans
+ * on string values so `setVersion` rewrites only the exact parsed nodes
+ * @param {string} text @param {string} file @returns {TomlTable}
+ */
+function parseToml(text, file) {
+  let i = text.startsWith("\uFEFF") ? 1 : 0;
+  const len = text.length;
+
+  /** @param {string} msg @returns {never} */
+  const fail = (msg) => {
+    const line = text.slice(0, i).split("\n").length;
+    die(`${file}:${line}: invalid TOML: ${msg}`);
+  };
+
+  const skipSpace = () => {
+    while (i < len && (text[i] === " " || text[i] === "\t")) i++;
+  };
+
+  const skipWsAndComments = () => {
+    while (i < len) {
+      const c = text[i];
+      if (c === " " || c === "\t" || c === "\r" || c === "\n") {
+        i++;
+      } else if (c === "#") {
+        while (i < len && text[i] !== "\n") i++;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const skipLineTail = () => {
+    skipSpace();
+    if (i < len && text[i] === "#") {
+      while (i < len && text[i] !== "\n") i++;
+    }
+    if (i < len) {
+      if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+      else if (text[i] === "\n") i++;
+      else fail(`unexpected character ${JSON.stringify(text[i])}`);
+    }
+  };
+
+  /** @param {number} digits */
+  const readHex = (digits) => {
+    const hex = text.slice(i, i + digits);
+    if (hex.length !== digits || !/^[0-9A-Fa-f]+$/.test(hex)) fail(`expected ${digits} hex digits`);
+    i += digits;
+    const code = Number.parseInt(hex, 16);
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) fail(`invalid Unicode scalar U+${hex}`);
+    return String.fromCodePoint(code);
+  };
+
+  /** @param {boolean} multiline @returns {TomlString} */
+  const readBasicString = (multiline) => {
+    const start = i;
+    i += multiline ? 3 : 1;
+    if (multiline) {
+      if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+      else if (text[i] === "\n") i++;
+    }
+    let value = "";
+    while (i < len) {
+      if (multiline && text.startsWith('"""', i)) {
+        i += 3;
+        // TOML allows one or two extra quotes immediately before the closing delimiter
+        let extra = 0;
+        while (extra < 2 && text[i] === '"') {
+          value += '"';
+          i++;
+          extra++;
+        }
+        return { kind: "string", value, start, end: i, quote: '"' };
+      }
+      const c = text[i];
+      if (!multiline && c === '"') {
+        i++;
+        return { kind: "string", value, start, end: i, quote: '"' };
+      }
+      if (!multiline && (c === "\n" || c === "\r")) fail("unterminated basic string");
+      if (c === "\\") {
+        i++;
+        if (i >= len) fail("unterminated escape sequence");
+        const esc = text[i];
+        if (multiline && (esc === " " || esc === "\t" || esc === "\r" || esc === "\n")) {
+          while (i < len && (text[i] === " " || text[i] === "\t")) i++;
+          if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+          else if (text[i] === "\n") i++;
+          else fail("expected newline after line-ending backslash");
+          while (i < len && (text[i] === " " || text[i] === "\t" || text[i] === "\r" || text[i] === "\n")) i++;
+          continue;
+        }
+        i++;
+        switch (esc) {
+          case '"': value += '"'; break;
+          case "\\": value += "\\"; break;
+          case "b": value += "\b"; break;
+          case "f": value += "\f"; break;
+          case "n": value += "\n"; break;
+          case "r": value += "\r"; break;
+          case "t": value += "\t"; break;
+          case "e": value += "\x1b"; break;
+          case "x": value += readHex(2); break;
+          case "u": value += readHex(4); break;
+          case "U": value += readHex(8); break;
+          default: fail(`unknown escape \\${esc}`);
+        }
+      } else {
+        value += c;
+        i++;
+      }
+    }
+    fail("unterminated basic string");
+  };
+
+  /** @param {boolean} multiline @returns {TomlString} */
+  const readLiteralString = (multiline) => {
+    const start = i;
+    i += multiline ? 3 : 1;
+    if (multiline) {
+      if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+      else if (text[i] === "\n") i++;
+    }
+    let value = "";
+    while (i < len) {
+      if (multiline && text.startsWith("'''", i)) {
+        i += 3;
+        let extra = 0;
+        while (extra < 2 && text[i] === "'") {
+          value += "'";
+          i++;
+          extra++;
+        }
+        return { kind: "string", value, start, end: i, quote: "'" };
+      }
+      const c = text[i];
+      if (!multiline && c === "'") {
+        i++;
+        return { kind: "string", value, start, end: i, quote: "'" };
+      }
+      if (!multiline && (c === "\n" || c === "\r")) fail("unterminated literal string");
+      value += c;
+      i++;
+    }
+    fail("unterminated literal string");
+  };
+
+  /** @returns {string} */
+  const readKeyPart = () => {
+    skipSpace();
+    if (text[i] === '"') return readBasicString(false).value;
+    if (text[i] === "'") return readLiteralString(false).value;
+    const start = i;
+    while (i < len && /[A-Za-z0-9_-]/.test(text[i])) i++;
+    if (i === start) fail("expected a key");
+    return text.slice(start, i);
+  };
+
+  /** @returns {string[]} */
+  const readKeyPath = () => {
+    const parts = [readKeyPart()];
+    while (true) {
+      skipSpace();
+      if (text[i] !== ".") break;
+      i++;
+      parts.push(readKeyPart());
+    }
+    return parts;
+  };
+
+  /** @param {TomlTable} base @param {string[]} keys @returns {TomlTable} */
+  const ensureTable = (base, keys) => {
+    let cur = base;
+    for (const key of keys) {
+      let next = cur.entries.get(key);
+      if (!next) {
+        next = { kind: "table", entries: new Map() };
+        cur.entries.set(key, next);
+      } else if (next.kind === "array") {
+        const last = next.items[next.items.length - 1];
+        if (!last || last.kind !== "table") fail(`expected table array at ${key}`);
+        next = last;
+      } else if (next.kind !== "table") {
+        fail(`expected table at ${key}`);
+      }
+      cur = next;
+    }
+    return cur;
+  };
+
+  /** @returns {TomlNode} */
+  const readValue = () => {
+    skipSpace();
+    if (text.startsWith('"""', i)) return readBasicString(true);
+    if (text[i] === '"') return readBasicString(false);
+    if (text.startsWith("'''", i)) return readLiteralString(true);
+    if (text[i] === "'") return readLiteralString(false);
+    if (text[i] === "{") {
+      i++;
+      /** @type {TomlTable} */
+      const tbl = { kind: "table", entries: new Map() };
+      while (true) {
+        skipWsAndComments();
+        if (text[i] === "}") {
+          i++;
+          return tbl;
+        }
+        const keys = readKeyPath();
+        skipSpace();
+        if (text[i] !== "=") fail("expected '=' in inline table");
+        i++;
+        const val = readValue();
+        const target = ensureTable(tbl, keys.slice(0, -1));
+        target.entries.set(keys[keys.length - 1], val);
+        skipWsAndComments();
+        if (text[i] === ",") {
+          i++;
+        } else if (text[i] === "}") {
+          i++;
+          return tbl;
+        } else {
+          fail("expected ',' or '}' in inline table");
+        }
+      }
+    }
+    if (text[i] === "[") {
+      i++;
+      /** @type {TomlNode[]} */
+      const items = [];
+      while (true) {
+        skipWsAndComments();
+        if (text[i] === "]") {
+          i++;
+          return { kind: "array", items };
+        }
+        items.push(readValue());
+        skipWsAndComments();
+        if (text[i] === ",") {
+          i++;
+        } else if (text[i] === "]") {
+          i++;
+          return { kind: "array", items };
+        } else {
+          fail("expected ',' or ']' in array");
+        }
+      }
+    }
+    const start = i;
+    while (i < len && !/[#,\[\]{}\r\n]/.test(text[i])) i++;
+    const raw = text.slice(start, i).trimEnd();
+    if (!raw) fail("expected a value");
+    const end = start + raw.length;
+    if (raw === "true") return { kind: "boolean", value: true, start, end };
+    if (raw === "false") return { kind: "boolean", value: false, start, end };
+    return { kind: "scalar", raw, start, end };
+  };
+
+  /** @type {TomlTable} */
+  const root = { kind: "table", entries: new Map() };
+  let current = root;
+  while (true) {
+    skipWsAndComments();
+    if (i >= len) break;
+    if (text[i] === "[") {
+      if (text[i + 1] === "[") {
+        i += 2;
+        const keys = readKeyPath();
+        skipSpace();
+        if (text[i] !== "]" || text[i + 1] !== "]") fail("expected ']]'");
+        i += 2;
+        skipLineTail();
+        const parent = ensureTable(root, keys.slice(0, -1));
+        const last = keys[keys.length - 1];
+        let arr = parent.entries.get(last);
+        if (!arr) {
+          arr = { kind: "array", items: [] };
+          parent.entries.set(last, arr);
+        } else if (arr.kind !== "array") {
+          fail(`expected array of tables at ${last}`);
+        }
+        /** @type {TomlTable} */
+        const entry = { kind: "table", entries: new Map() };
+        arr.items.push(entry);
+        current = entry;
+      } else {
+        i++;
+        const keys = readKeyPath();
+        skipSpace();
+        if (text[i] !== "]") fail("expected ']'");
+        i++;
+        skipLineTail();
+        current = ensureTable(root, keys);
+      }
+    } else {
+      const keys = readKeyPath();
+      skipSpace();
+      if (text[i] !== "=") fail("expected '='");
+      i++;
+      const val = readValue();
+      skipLineTail();
+      const target = ensureTable(current, keys.slice(0, -1));
+      target.entries.set(keys[keys.length - 1], val);
+    }
+  }
+  return root;
+}
+
+/**
+ * Looks up a nested key path in a parsed TOML table
+ * @param {TomlTable} root @param {...string} keys @returns {TomlNode | undefined}
+ */
+function tomlGet(root, ...keys) {
+  /** @type {TomlNode | undefined} */
+  let cur = root;
+  for (const key of keys) {
+    if (!cur || cur.kind !== "table") return undefined;
+    cur = cur.entries.get(key);
+  }
+  return cur;
+}
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   manifest: string,
+ *   version?: string,
+ *   versionSpan?: { start: number, end: number, quote: '"' | "'" },
+ *   inheritsWorkspace: boolean,
+ *   ownVersion?: string,
+ *   manifestError?: string,
+ * }} WorkspacePin
+ */
+
+/**
+ * Reads `[package].version` from a member Cargo.toml: either workspace-inherited or an
+ * explicit version string
+ * @param {string} manifest
+ * @returns {{ inheritsWorkspace: boolean, ownVersion?: string, manifestError?: string }}
+ */
+function readMemberVersion(manifest) {
+  if (!fs.existsSync(manifest)) {
+    return { inheritsWorkspace: false, manifestError: `${manifest} does not exist` };
+  }
+  const parsed = parseToml(fs.readFileSync(manifest, "utf8"), manifest);
+  const ver = tomlGet(parsed, "package", "version");
+  if (ver?.kind === "table") {
+    const ws = ver.entries.get("workspace");
+    if (ws?.kind === "boolean" && ws.value === true) {
+      return { inheritsWorkspace: true };
+    }
+  }
+  if (ver?.kind === "string") {
+    return { inheritsWorkspace: false, ownVersion: ver.value };
+  }
+  return { inheritsWorkspace: false, manifestError: `${manifest} has no version` };
+}
+
+/**
+ * Each path entry of [workspace.dependencies] in parsed `cargoToml`, paired with whether its
+ * member manifest inherits the workspace version or spells out its own
+ * @param {TomlTable} cargoToml
+ * @returns {WorkspacePin[]}
+ */
+function workspacePins(cargoToml) {
+  const deps = tomlGet(cargoToml, "workspace", "dependencies");
+  if (!deps || deps.kind !== "table") return [];
+  /** @type {WorkspacePin[]} */
+  const pins = [];
+  for (const [name, spec] of deps.entries) {
+    if (spec.kind !== "table") continue;
+    const pathNode = spec.entries.get("path");
+    if (!pathNode || pathNode.kind !== "string") continue;
+    const manifest = path.join(ROOT, pathNode.value, "Cargo.toml");
+    const verNode = spec.entries.get("version");
+    const version = verNode?.kind === "string" ? verNode.value : undefined;
+    const versionSpan =
+      verNode?.kind === "string" ? { start: verNode.start, end: verNode.end, quote: verNode.quote } : undefined;
+    pins.push({ name, manifest, version, versionSpan, ...readMemberVersion(manifest) });
+  }
+  return pins;
+}
+
+/**
+ * What a crate's pin must be: `=want` for a crate that inherits the workspace version, else
+ * its own spelled-out version, which a caret or exact pin may name
+ * @param {WorkspacePin} pin @param {string} want
+ */
+function pinProblem(pin, want) {
+  if (pin.version === undefined) return `Cargo.toml's [workspace.dependencies] gives ${pin.name} no version`;
+  if (pin.manifestError) return pin.manifestError;
+  if (pin.inheritsWorkspace) {
+    return pin.version === `=${want}` ? undefined : `Cargo.toml pins ${pin.name} at ${pin.version}, not =${want}`;
+  }
+  if (pin.ownVersion === undefined) return `${pin.manifest} has no version`;
+  return pin.version === pin.ownVersion || pin.version === `=${pin.ownVersion}`
+    ? undefined
+    : `Cargo.toml pins ${pin.name} at ${pin.version}, but the crate is ${pin.ownVersion}`;
+}
+
 /** Every mismatch between the crates, the packages and `want` */
 function versionProblems(/** @type {string} */ want) {
   const problems = [];
+  const cargoTomlPath = path.join(ROOT, "Cargo.toml");
+  const cargoToml = parseToml(fs.readFileSync(cargoTomlPath, "utf8"), cargoTomlPath);
+  const pins = workspacePins(cargoToml);
+  if (pins.length === 0) problems.push("Cargo.toml's [workspace.dependencies] lists no crates");
+  for (const pin of pins) {
+    const problem = pinProblem(pin, want);
+    if (problem) problems.push(problem);
+  }
   const crates = crateVersions();
   // cargo metadata --locked accepts a lockfile whose workspace entries are stale
   const lock = fs.readFileSync(path.join(ROOT, "Cargo.lock"), "utf8");
   for (const name of BINARIES) {
     if (crates[name] !== want) problems.push(`crate ${name} is ${crates[name] ?? "missing"}`);
-    const locked = lock.match(new RegExp(`\\n\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "([^"]*)"`));
+    const locked = lock.match(new RegExp(`\\r?\\n\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = "([^"]*)"`));
     if (!locked || locked[1] !== want) {
       problems.push(`Cargo.lock has ${name} at ${locked ? locked[1] : "no version"}`);
     }
@@ -184,51 +603,118 @@ function checkVersions(/** @type {string | undefined} */ tag) {
   console.log(`warpspec crates and npm packages are all ${want}`);
 }
 
+/**
+ * Applies non-overlapping `[start, end)` replacements to `text`
+ * @param {string} text @param {{ start: number, end: number, replacement: string }[]} edits
+ */
+function applyEdits(text, edits) {
+  const ordered = [...edits].sort((a, b) => b.start - a.start);
+  let out = text;
+  let lastStart = Infinity;
+  for (const edit of ordered) {
+    if (edit.end > lastStart) die("overlapping edits while rewriting Cargo.toml");
+    out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
+    lastStart = edit.start;
+  }
+  return out;
+}
+
 function setVersion(/** @type {string | undefined} */ v) {
   const version = parseVersion(v);
-  const cargoToml = path.join(ROOT, "Cargo.toml");
-  const text = fs.readFileSync(cargoToml, "utf8");
-  // only the [workspace.package] table's version, which every crate inherits
-  const updated = text.replace(
-    /(\[workspace\.package\][^[]*?\nversion\s*=\s*")[^"]*(")/,
-    `$1${version}$2`
-  );
-  if (updated === text && !text.includes(`version = "${version}"`)) {
+  const cargoTomlPath = path.join(ROOT, "Cargo.toml");
+  const text = fs.readFileSync(cargoTomlPath, "utf8");
+  const cargoToml = parseToml(text, cargoTomlPath);
+
+  const wsVersion = tomlGet(cargoToml, "workspace", "package", "version");
+  if (!wsVersion || wsVersion.kind !== "string") {
     die("found no version in Cargo.toml's [workspace.package]");
   }
-  const lockFile = path.join(ROOT, "Cargo.lock");
-  const lock = fs.readFileSync(lockFile, "utf8");
-  const xtaskManifest = path.join(ROOT, "xtask", "Cargo.toml");
-  const xtaskLockFile = path.join(ROOT, "xtask", "Cargo.lock");
-  const xtaskLock = fs.readFileSync(xtaskLockFile, "utf8");
-  fs.writeFileSync(cargoToml, updated);
-  // a failure puts Cargo.toml and both lockfiles back so nothing is left half bumped
-  const restore = (/** @type {string} */ why) => {
-    fs.writeFileSync(cargoToml, text);
-    fs.writeFileSync(lockFile, lock);
-    fs.writeFileSync(xtaskLockFile, xtaskLock);
-    die(`${why}; Cargo.toml and the lockfiles are unchanged`);
-  };
-  // rewrites only the workspace crates' entries in Cargo.lock, offline when the registry
-  // cache allows it
-  if (!cargoOfflineFirst(["update", "--workspace"])) restore("cargo update --workspace failed");
-  // xtask is its own workspace whose lockfile pins the root crates it uses by path, so
-  // resolving it refreshes those entries and keeps CI's `cargo metadata --locked` passing
-  if (!cargoOfflineFirst(["metadata", "--format-version", "1", "--manifest-path", xtaskManifest])) {
-    restore("cargo metadata on xtask failed");
+
+  // validate every workspace dependency entry before modifying any file on disk
+  const pins = workspacePins(cargoToml);
+  const preflight = [];
+  if (pins.length === 0) preflight.push("Cargo.toml's [workspace.dependencies] lists no crates");
+  for (const pin of pins) {
+    if (pin.version === undefined) {
+      preflight.push(`Cargo.toml's [workspace.dependencies] gives ${pin.name} no version`);
+    } else if (pin.manifestError) {
+      preflight.push(pin.manifestError);
+    } else if (!pin.inheritsWorkspace) {
+      const problem = pinProblem(pin, version);
+      if (problem) preflight.push(problem);
+    }
+  }
+  if (preflight.length) {
+    die(`cannot set version to ${version}:\n  ${preflight.join("\n  ")}`);
   }
 
-  for (const dir of [MAIN, ...platformDirs()]) {
-    const pkg = readJson(manifestPath(dir));
-    pkg.version = version;
-    if (pkg.optionalDependencies) {
-      for (const name of Object.keys(pkg.optionalDependencies)) {
-        pkg.optionalDependencies[name] = version;
-      }
+  // rewrite only [workspace.package].version and the pins of crates that inherit the
+  // workspace version, leaving independent crate pins and registry dependencies untouched
+  /** @type {{ start: number, end: number, replacement: string }[]} */
+  const edits = [{ start: wsVersion.start, end: wsVersion.end, replacement: `${wsVersion.quote}${version}${wsVersion.quote}` }];
+  for (const pin of pins) {
+    if (pin.inheritsWorkspace && pin.versionSpan) {
+      edits.push({
+        start: pin.versionSpan.start,
+        end: pin.versionSpan.end,
+        replacement: `${pin.versionSpan.quote}=${version}${pin.versionSpan.quote}`,
+      });
     }
-    writeJson(manifestPath(dir), pkg);
   }
-  checkVersions(version);
+  const updated = applyEdits(text, edits);
+
+  const lockFile = path.join(ROOT, "Cargo.lock");
+  const xtaskManifest = path.join(ROOT, "xtask", "Cargo.toml");
+  const xtaskLockFile = path.join(ROOT, "xtask", "Cargo.lock");
+  const npmFiles = [MAIN, ...platformDirs()].map(manifestPath);
+  // a missing file snapshots as `null`: cargo may create it during the bump (xtask's
+  // lockfile, say), so rollback deletes it rather than leaving it at the failed version
+  const trackedFiles = [cargoTomlPath, lockFile, xtaskLockFile, ...npmFiles];
+  const snapshots = trackedFiles.map((file) => ({
+    file,
+    bytes: fs.existsSync(file) ? fs.readFileSync(file) : null,
+  }));
+  const restoreAll = () => {
+    for (const { file, bytes } of snapshots) {
+      if (bytes === null) fs.rmSync(file, { force: true });
+      else fs.writeFileSync(file, bytes);
+    }
+  };
+
+  try {
+    fs.writeFileSync(cargoTomlPath, updated);
+    // rewrites only the workspace crates' entries in Cargo.lock, offline when the registry
+    // cache allows it
+    if (!cargoOfflineFirst(["update", "--workspace"])) {
+      die("cargo update --workspace failed");
+    }
+    // xtask is its own workspace whose lockfile pins the root crates it uses by path, so
+    // resolving it refreshes those entries and keeps CI's `cargo metadata --locked` passing
+    if (fs.existsSync(xtaskManifest) && !cargoOfflineFirst(["metadata", "--format-version", "1", "--manifest-path", xtaskManifest])) {
+      die("cargo metadata on xtask failed");
+    }
+
+    for (const dir of [MAIN, ...platformDirs()]) {
+      const pkg = readJson(manifestPath(dir));
+      pkg.version = version;
+      if (pkg.optionalDependencies) {
+        for (const name of Object.keys(pkg.optionalDependencies)) {
+          pkg.optionalDependencies[name] = version;
+        }
+      }
+      writeJson(manifestPath(dir), pkg);
+    }
+
+    const problems = versionProblems(version);
+    if (problems.length) {
+      die(`expected ${version} everywhere:\n  ${problems.join("\n  ")}`);
+    }
+    console.log(`warpspec crates and npm packages are all ${version}`);
+  } catch (err) {
+    restoreAll();
+    const msg = err instanceof Error ? err.message : String(err);
+    die(`${msg}; all files were restored`);
+  }
 }
 
 /** Runs cargo offline when the registry cache allows it, else online; true on success */
@@ -539,25 +1025,33 @@ function parseReport(how, res) {
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
-switch (cmd) {
-  case "version":
-    setVersion(rest[0]);
-    break;
-  case "check-versions":
-    checkVersions(rest[0]);
-    break;
-  case "stage":
-    stage(rest[0], rest[1]);
-    break;
-  case "prepare":
-    await prepare(rest[0]);
-    break;
-  case "smoke":
-    smoke(rest);
-    break;
-  case "publish":
-    publish(rest.includes("--dry-run"));
-    break;
-  default:
-    die("usage: npm.mjs version|check-versions|stage|prepare|smoke|publish (see the header)");
+try {
+  switch (cmd) {
+    case "version":
+      setVersion(rest[0]);
+      break;
+    case "check-versions":
+      checkVersions(rest[0]);
+      break;
+    case "stage":
+      stage(rest[0], rest[1]);
+      break;
+    case "prepare":
+      await prepare(rest[0]);
+      break;
+    case "smoke":
+      smoke(rest);
+      break;
+    case "publish":
+      publish(rest.includes("--dry-run"));
+      break;
+    default:
+      die("usage: npm.mjs version|check-versions|stage|prepare|smoke|publish (see the header)");
+  }
+} catch (err) {
+  if (err instanceof FatalError) {
+    console.error(`npm.mjs: ${err.message}`);
+    process.exit(1);
+  }
+  throw err;
 }

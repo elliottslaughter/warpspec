@@ -126,6 +126,42 @@ shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.j
 out and `.github/workflows/fuzztla-nightly.yml` runs each night before a 300-spec campaign.
 See [docs/fuzzing.md](../docs/fuzzing.md#generated-campaigns-fuzz-diff).
 
+## Crate packaging
+
+`cargo xtask package-check` is a fast static preflight for whether each workspace crate's
+`cargo package` tarball is self-contained. It lists each crate's files with
+`cargo package --list`, walks the module graph from Cargo's targets, and fails on any of
+these:
+
+- a normal or build path dependency with no version (cargo drops path-only dev dependencies)
+  or an explicit wildcard `*` version (which crates.io rejects)
+- a `#[path]` or `#[cfg_attr(..., path = "...")]` attribute (resolving inline module
+  directories as rustc does, under each directory a conditional `path` can select and the
+  default one), or an `include!`, `include_str!` or `include_bytes!` call (with `(`, `{` or
+  `[` delimiters, plain/escaped/raw strings, or `concat!(env!("CARGO_MANIFEST_DIR"), ...)`)
+  that leaves the crate or names a file the tarball omits
+- a plain `mod name;` whose `name.rs` or `name/mod.rs` exists in the source tree but not in
+  the tarball
+- a `CARGO_MANIFEST_DIR` path expression or local variable binding (including `.parent()`,
+  `.join(...)`, `.push(...)` and `.pop()` chains in `build.rs` or source files) that climbs
+  outside the crate, or that joins or pushes a rooted path (`/...`, `\...` or `C:...`),
+  which replaces the crate directory
+- a `.crate` archive over crates.io's 10 MiB limit (measured from
+  `cargo package --no-verify --allow-dirty --offline` when Cargo can package the crate,
+  falling back to a local tar+gzip estimate when unpublished or unversioned dependencies
+  prevent packaging yet)
+
+Static scanning covers manifest dependencies, literal/concat include paths, local
+`CARGO_MANIFEST_DIR` chains and archive size; full compilation verification of unpacked
+archives (such as dynamic `build.rs` logic or macro-generated paths) comes from running
+`cargo package` once dependencies resolve from published crates.
+
+Includes in test, example and bench targets and items or modules reachable only behind
+test-only `#[cfg(...)]` predicates (whether leaving the crate or omitted from the tarball)
+are counted but do not fail the check (`--verbose` lists them). Blockers left for the final
+rename and fold sit in `KNOWN_BLOCKERS` in `xtask/src/package_check.rs`. The check also
+fails when a listed blocker is gone, so the list only shrinks.
+
 ## PlusCal translation parity
 
 `cargo xtask verify pcal-parity` translates every module under `corpus/examples` and `specs`

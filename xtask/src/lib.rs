@@ -9,6 +9,7 @@ pub mod fuzz;
 #[path = "gen.rs"]
 pub mod generate;
 pub mod gpu_run;
+pub mod package_check;
 pub mod ptx_sweep;
 pub mod scan;
 pub mod submit;
