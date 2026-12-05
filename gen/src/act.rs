@@ -270,7 +270,9 @@ impl<'a> Gen<'a> {
     /// A subset level walks the subsets in increasing order from the empty set, as TLC's
     /// normalized enumeration does: its cursor is 0 before the empty set and after each
     /// subset holds the next with bit 63 set. A range level's cursor is 0 before `a`, or
-    /// one more than the offset from `a`
+    /// one more than the offset from `a`. D may also be a sparse set of more than
+    /// `FAMILY_MIN` slots, whose level walks its members in TLC's order, its cursor 0 before
+    /// the first and one more than the index after
     fn family(
         &self,
         br: &Cx,
@@ -396,6 +398,14 @@ impl<'a> Gen<'a> {
             };
             if let Some(h) = listed {
                 let (cur, level) = self.h_level(&mut b0, &h, site);
+                b0.family.push(level);
+                cur
+            } else if let V::Sparse(_, _, ks) = &set
+                && ks.len() > FAMILY_MIN as usize
+                && let Some((cur, level)) = self.sp_level(&mut b0, &set, site)?
+            {
+                // a sparse set of more slots than that: the level walks its members in
+                // TLC's order, where one slot per member would stage the body once each
                 b0.family.push(level);
                 cur
             } else {
