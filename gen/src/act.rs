@@ -303,6 +303,8 @@ impl<'a> Gen<'a> {
                 .collect(),
             _ => None,
         };
+        // whether TLC splits Next at this \E, over a constant domain
+        let mut split = false;
         let value = if let Some(ranges) = ranges {
             if br.family.len() + ranges.len() > FAMILY_LEVELS {
                 return Ok(None);
@@ -366,8 +368,11 @@ impl<'a> Gen<'a> {
                 let Some((b1, x)) = self.member_level(br, b0, u, ws, it, site)? else {
                     return Ok(None);
                 };
-                return Ok(Some(self.family_branch(br, b1, env, name, x)));
+                return Ok(Some(self.family_branch(br, b1, env, name, x, false)));
             }
+            // TLC splits Next at an \E over a constant domain, so each action the body calls
+            // keeps its own name there, as it does unrolled
+            split = matches!(set, V::C(_));
             // a set of interned values, or SUBSET of one, which the arena lists: the level
             // walks its members in TLC's order
             let listed = match &set {
@@ -487,7 +492,7 @@ impl<'a> Gen<'a> {
                 V::Set(u, vec![(value, may)])
             }
         };
-        Ok(Some(self.family_branch(br, b0, env, name, value)))
+        Ok(Some(self.family_branch(br, b0, env, name, value, split)))
     }
 
     /// The branch `b0` of `\E name \in D` from `br`, with a new loop level, and its scope
@@ -499,11 +504,12 @@ impl<'a> Gen<'a> {
         env: &Env<'a>,
         name: &str,
         value: V,
+        split: bool,
     ) -> (Cx, Env<'a>) {
         b0.used_prime = br.used_prime;
         b0.label.push(format!("{name}=*"));
         // TLC splits Next at an \E only over a constant domain
-        b0.act.fixed = true;
+        b0.act.fixed |= !split;
         (b0, bind(env, name, Bind::Val(value)))
     }
     /// The branch `b0` of `\E x \in S` over the runtime bitset S (universe `u`, words `ws`) with
@@ -1145,11 +1151,15 @@ impl<'a> Gen<'a> {
         };
         if let Some((b, e2)) = fam {
             let snap = self.snap_enum();
+            let witness = b.witness;
             // the branches the body forks into walk the level together, as one slot that tries
             // them in turn at each member (`group_slots`), and a witness search's loop tries
-            // them so too, as TLC tries every branch at a member before the next member
+            // them so too, as TLC tries every branch at a member before the next member. A
+            // slot is one action, so branches TLC names as several, over a constant domain it
+            // splits Next at, unroll
             if let Ok(out) = self.enumerate(body, &e2, b)
                 && !out.iter().any(|b| b.collapsed || b.failed.is_some())
+                && (witness || out.iter().all(|b| b.act.name == out[0].act.name))
             {
                 return Ok(out);
             }

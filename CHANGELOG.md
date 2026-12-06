@@ -47,6 +47,7 @@
 
 ### Fixes
 
+- Steps of an action-level `\E` over a constant set of more than 64 members, in a model whose values need the arena, are named for the action they take in traces, `--coverage`, `--dump-dot` and `warpspec conform`, as TLC names them, instead of `Next`.
 - GPU `--compact` and `--spill` checks under `SYMMETRY` no longer report a false invariant violation (thanks to Pablo Opazo).
 - A CUDA check whose fingerprint table fills stops promptly instead of spinning, and Metal still reports a deadlock on a level whose table filled (thanks to Pablo Opazo).
 - An action that forks one successor `2^30` times or more no longer drops the transition and misses its invariant violation.

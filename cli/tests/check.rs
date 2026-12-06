@@ -1304,6 +1304,76 @@ fn sparse_exists_tries_every_branch_at_a_member_in_one_slot() {
     }
 }
 
+/// An `\E` over a constant set of more than 64 members in a model with an arena is one loop
+/// over the seeded set, at which TLC splits Next: each step is named for the action it took, in
+/// a trace and in `--coverage`, as TLC names it (results/tlc/regress/const_loop_names*-w1.log).
+/// The body that forks into A and B unrolls, as one slot is one action; the one that calls C
+/// alone stays a loop named C
+#[test]
+fn a_constant_domain_loop_names_each_step_for_its_action() {
+    let log = |name: &str| {
+        std::fs::read_to_string(repo().join("results/tlc/regress").join(name)).expect("TLC log")
+    };
+    // TLC prints `<B(2) line ..>` for a step of B at 2, which a warpspec trace names B
+    let tlc_steps: Vec<String> = log("const_loop_names_trace-w1.log")
+        .lines()
+        .filter_map(|l| l.strip_prefix("State ")?.split_once(": <").map(|(_, a)| a))
+        .map(|a| {
+            let a = a.split(" line ").next().unwrap_or(a).trim_end_matches('>');
+            a.split('(').next().unwrap_or(a).to_string()
+        })
+        .collect();
+    let tlc_rows: Vec<String> = log("const_loop_names-w1.log")
+        .lines()
+        .filter(|l| l.starts_with('<') && l.contains(" line ") && l.matches(':').count() == 2)
+        .map(String::from)
+        .collect();
+    assert_eq!(tlc_steps, ["Initial predicate", "B", "A", "C"]);
+    for backend in ["jit", "rustc"] {
+        let (spec, cfg, result, _) = regress_verdict("ConstLoopNamesTrace");
+        let out = run(&[
+            "check",
+            &spec,
+            &cfg,
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_tlc_verdict(backend, &out, &v, &result, None);
+        let steps: Vec<&str> = (v["trace"].as_array().expect("a trace").iter())
+            .map(|s| s["action"].as_str().expect("an action"))
+            .collect();
+        assert_eq!(steps, tlc_steps, "{backend}: {v}");
+
+        let (spec, cfg, result, want) = regress_verdict("ConstLoopNames");
+        let out = run(&[
+            "check",
+            &spec,
+            &cfg,
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--coverage",
+        ]);
+        let text = stdout(&out);
+        let rows: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('<') && l.contains(" line ") && l.matches(':').count() == 2)
+            .map(String::from)
+            .collect();
+        assert_eq!(rows, tlc_rows, "{backend}: {text}");
+        assert_eq!(result, "success");
+        let (d, g, _) = want.expect("counts");
+        assert!(
+            text.contains(&format!("{g} states generated, {d} distinct states found")),
+            "{backend}: {text}"
+        );
+    }
+}
+
 /// The first trace a TLC log under results/tlc/regress prints, each state's values in the
 /// form `canon_tla` gives them
 fn tlc_first_trace(log: &str) -> Vec<std::collections::BTreeMap<String, String>> {

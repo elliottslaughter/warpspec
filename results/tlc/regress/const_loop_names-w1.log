@@ -1,0 +1,50 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 40 and seed -1300769079587154860 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1789303] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/ConstLoopNames.tla
+Parsing file /tmp/tlc-5372041028516585740/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-5372041028516585740/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module ConstLoopNames
+Linting of module ConstLoopNames
+Starting... (2026-12-06 07:50:51)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 07:50:51.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.4E-12
+The coverage statistics at 2026-12-06 07:50:51 (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).
+<q line 8, col 11 to line 8, col 11 of module ConstLoopNames>: 2
+<x line 8, col 14 to line 8, col 14 of module ConstLoopNames>: 11
+<y line 8, col 17 to line 8, col 17 of module ConstLoopNames>: 11
+<z line 8, col 20 to line 8, col 20 of module ConstLoopNames>: 8
+<Init line 10, col 1 to line 10, col 4 of module ConstLoopNames>: 1:1
+  line 10, col 9 to line 10, col 44 of module ConstLoopNames: 1
+<A line 11, col 1 to line 11, col 4 of module ConstLoopNames>: 130:19360
+  line 11, col 9 to line 11, col 17 of module ConstLoopNames: 154880
+  |line 11, col 9 to line 11, col 13 of module ConstLoopNames: 135520
+  line 11, col 22 to line 11, col 27 of module ConstLoopNames: 19360
+  line 11, col 32 to line 11, col 52 of module ConstLoopNames: 19360
+<B line 12, col 1 to line 12, col 4 of module ConstLoopNames>: 110:19360
+  line 12, col 9 to line 12, col 17 of module ConstLoopNames: 154880
+  |line 12, col 9 to line 12, col 13 of module ConstLoopNames: 135520
+  line 12, col 22 to line 12, col 27 of module ConstLoopNames: 19360
+  line 12, col 32 to line 12, col 52 of module ConstLoopNames: 19360
+<C line 13, col 1 to line 13, col 4 of module ConstLoopNames>: 1694:13552
+  line 13, col 9 to line 13, col 18 of module ConstLoopNames: 149072
+  |line 13, col 9 to line 13, col 14 of module ConstLoopNames: 135520
+  line 13, col 23 to line 13, col 28 of module ConstLoopNames: 13552
+  line 13, col 33 to line 13, col 53 of module ConstLoopNames: 13552
+<Grow line 14, col 1 to line 14, col 4 of module ConstLoopNames>: 1:968
+  line 14, col 9 to line 14, col 18 of module ConstLoopNames: 968
+  |line 14, col 9 to line 14, col 14 of module ConstLoopNames: 1936
+  line 14, col 23 to line 14, col 43 of module ConstLoopNames: 968
+  line 14, col 48 to line 14, col 68 of module ConstLoopNames: 968
+<TypeOK line 16, col 1 to line 16, col 6 of module ConstLoopNames>
+  line 16, col 11 to line 16, col 74 of module ConstLoopNames: 1936
+End of statistics.
+53241 states generated, 1936 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 28 and the 95th percentile is 7).
+Finished in 01s at (2026-12-06 07:50:51)
