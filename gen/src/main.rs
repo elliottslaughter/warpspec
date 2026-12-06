@@ -8459,6 +8459,33 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             .unwrap();
     }
 
+    /// A union of a sparse set with a bitset over a universe too wide to list beside its slots
+    /// is a bitset over that universe, so no sparse set of MAX_ITEMS slots lists the bitset's
+    /// members and unrolls per slot; the sparse operand stays sparse
+    #[test]
+    fn a_wide_bitset_takes_a_sparse_sets_members_in_a_union() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let name = "SparseBitsetUnion";
+        let out = std::env::temp_dir().join(format!("tla-gpu-gen-{name}.rs"));
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/{name}.tla"),
+            &format!("{dir}/{name}.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let (model, report) = generate(&args).expect(name);
+        let src = crate::emit::file(&model, &report);
+        assert!(
+            src.contains("fn sp_build_14_14("),
+            "New is a sparse set of 14 slots"
+        );
+        assert!(
+            !src.contains("fn sp_build_260_"),
+            "a union listed msgs' members"
+        );
+        assert!(src.len() < 8 << 20, "{} bytes", src.len());
+    }
+
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
     /// the members the generator packed, in slot order and up to the count
     #[test]

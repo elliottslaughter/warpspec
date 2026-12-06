@@ -7,6 +7,7 @@
 - Models with sparse sets generate and search faster: a family slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
 - Storing a union of a wider member type into a sparse set, as `msgs' = msgs \cup {[to |-> t]}` is when `t` is typed wider than the variable's field, rekeys the union's operands into the variable's type instead of decoding and re-encoding every slot of the union.
 - An action-level `\E m \in msgs` over a sparse set of more than four slots, whose body does not fork, is one family slot walking the members at run time instead of a slot per member, so its body is staged once.
+- A union of a sparse set with a state variable's bitset over a wide universe, as in `msgs' = msgs \cup New`, is a bitset over that universe instead of a sparse set listing every member, which cut Realm's MCNotify from 1.26 GB of Rust.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.
 - `--simulate` on NVIDIA GPUs no longer needs NVRTC, and `--no-deadlock` runs on the GPU instead of the CPU.
