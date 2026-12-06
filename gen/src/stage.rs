@@ -1880,6 +1880,10 @@ pub fn overflow_text(x: i64, op: &str, y: i64) -> String {
 /// recognizes
 pub const OVERFLOW_PREFIX: &str = "Overflow when computing ";
 
+/// The end of the error reading a primed variable no assignment has bound yet, after the
+/// variable's name
+pub const UNASSIGNED: &str = "' read before it is assigned";
+
 /// TLC's error for `0^0`
 pub const ZERO_POW: &str = "0^0 is undefined.";
 
@@ -10272,7 +10276,7 @@ impl<'a> Gen<'a> {
                 .assigns
                 .get(v)
                 .cloned()
-                .ok_or_else(|| format!("{v}' read before it is assigned"));
+                .ok_or_else(|| format!("{v}{UNASSIGNED}"));
         }
         if cx.init {
             return cx
@@ -17010,7 +17014,7 @@ impl<'a> Gen<'a> {
                 cx.assigns
                     .get(v)
                     .cloned()
-                    .ok_or_else(|| format!("{v}' read before it is assigned"))
+                    .ok_or_else(|| format!("{v}{UNASSIGNED}"))
             }
             _ if cx.init => Err(format!("prime of {x:?} in Init")),
             // e' for an expression: e with every variable read primed
@@ -17884,7 +17888,7 @@ impl<'a> Gen<'a> {
                 .assigns
                 .get(&v)
                 .cloned()
-                .ok_or_else(|| format!("{v}' read before it is assigned"))?;
+                .ok_or_else(|| format!("{v}{UNASSIGNED}"))?;
             let old = self.read_old(cx, &v)?;
             let same = self.eq(cx, &new, &old)?;
             acc = self.and(cx, acc, same)?;

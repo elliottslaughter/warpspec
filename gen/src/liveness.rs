@@ -631,18 +631,8 @@ fn action<'a>(
         let mut error_only = b.dead || b.failed.is_some();
         let mut changed = None;
         if !error_only && !step && !b.moved {
-            let (n, ne) = (b.checks.len(), b.err_at.len());
-            match g.ev(&mut b, &at.env, unch) {
-                Ok(same) => changed = Some(g.not(&mut b, same)?),
-                // a branch that raises an error wherever its guards hold, such as a CASE with
-                // no arm true, never builds a step, so its subscript is never compared
-                Err(_) if b.checks[..n].iter().any(|(_, k)| k.raises()) => {
-                    b.checks.truncate(n);
-                    b.err_at.truncate(ne);
-                    error_only = true;
-                }
-                Err(m) => return Err(m),
-            }
+            changed = g.subscript_moved(&mut b, &at.env, unch)?;
+            error_only = changed.is_none();
         }
         if b.family.is_empty() {
             flat.push((error_only, changed));

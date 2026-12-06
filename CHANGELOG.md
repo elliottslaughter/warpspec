@@ -50,6 +50,7 @@
 
 ### Fixes
 
+- `ENABLED <<A>>_v` of an action that leaves a variable of v unassigned raises TLC's error ("does not specify the primed value of the variable") where TLC's search reaches it. It used to drop such a branch, so `WF_v(A)` held vacuously, or refuse the model.
 - `WF` and `SF` of an action that assigns inside an `\E` over a set held as interned handles now hold as in TLC: `ENABLED <<A>>_v` compares v on each witness inside the loop that searches the set, where it used to be FALSE on every state and report violations TLC does not have.
 - GPU `--compact` and `--spill` checks under `SYMMETRY` no longer report a false invariant violation (thanks to Pablo Opazo).
 - A CUDA check whose fingerprint table fills stops promptly instead of spinning, and Metal still reports a deadlock on a level whose table filled (thanks to Pablo Opazo).
