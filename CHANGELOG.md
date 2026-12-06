@@ -41,6 +41,7 @@
 
 - A sparse set of records takes members that only a guard makes present, such as `msgs \cup (IF c THEN {[...]} ELSE {})`, in `\cup`, `\cap`, `\`, `UNION` and `IF`, instead of falling back to interned handles.
 - A set variable whose `TypeOK` type is a `SUBSET` of records with an unbounded `Nat` or `Int` field, such as Realm's BarrierNotify's `msgs`, is a sparse set whose members take `--int-bits` bits for that field, as an unbounded integer variable does, where the generator stopped with `cannot enumerate the infinite set`.
+- An action's `\E m \in msgs` over a set of interned values whose body assigns, the message-passing idiom `\E m \in msgs : ... /\ msgs' = msgs \ {m}`, is a loop over the members, where generation stopped with "an action quantifies over a set of interned values and assigns inside".
 - `POSTCONDITION` is evaluated once the check is done, as in TLC, and TLCExt's `CounterExample`, `ToTrace` and `Trace` work.
 - Recursive operators and functions that recurse on a state's values run as loops instead of being unrolled, so `MCbtree` and `TLCSailfish1` now generate.
 - Subexpression selectors (`Q!(2)`, `Q!@`, labels, `!<<`, `!:`) evaluate as in TLC. Operator symbols a spec defines, binds or substitutes with `WITH` are the ones called, and named instances of standard modules (`Q == INSTANCE Sequences`) work.

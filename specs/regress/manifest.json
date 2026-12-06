@@ -4811,6 +4811,55 @@
       ]
     },
     {
+      "path": "specs/regress/InternActionExists.tla",
+      "models": [
+        {
+          "path": "specs/regress/InternActionExists.cfg",
+          "result": "success",
+          "distinctStates": 49,
+          "totalStates": 80,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InternActionNest.tla",
+      "models": [
+        {
+          "path": "specs/regress/InternActionNest.cfg",
+          "result": "success",
+          "distinctStates": 158,
+          "totalStates": 727,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InternActionError.tla",
+      "models": [
+        {
+          "path": "specs/regress/InternActionError.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/InternActionErrorNone.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InternActionRecords.tla",
+      "models": [
+        {
+          "path": "specs/regress/InternActionRecords.cfg",
+          "result": "success",
+          "distinctStates": 8,
+          "totalStates": 13,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
       "path": "specs/regress/Selectors.tla",
       "models": [
         {
