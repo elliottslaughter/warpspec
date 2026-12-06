@@ -4,6 +4,7 @@
 
 ### Backends and performance
 
+- An action-level `\E` over a domain known only at run time whose body forks into several branches, such as IF arms that each assign, is one slot that tries every branch at a value before the next value, as TLC does, instead of a slot per value. Each branch is staged once, so Realm's barrier models with their message sets sparse generate about a fifth of the code (MCGateJump 3.6 MB where it made 22 MB), under the 16 MB limit.
 - An action-level `\E m \in msgs` over a sparse set of more than four slots, whose body does not fork, is one family slot walking the members at run time instead of a slot per member, so its body is staged once.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.
