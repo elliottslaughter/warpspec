@@ -8,6 +8,7 @@
 - Storing a union of a wider member type into a sparse set, as `msgs' = msgs \cup {[to |-> t]}` is when `t` is typed wider than the variable's field, rekeys the union's operands into the variable's type instead of decoding and re-encoding every slot of the union.
 - An action-level `\E m \in msgs` over a sparse set of more than four slots, whose body does not fork, is one family slot walking the members at run time instead of a slot per member, so its body is staged once.
 - A union of a sparse set with a state variable's bitset over a wide universe, as in `msgs' = msgs \cup New`, is a bitset over that universe instead of a sparse set listing every member, which cut Realm's MCNotify from 1.26 GB of Rust.
+- Generating a model that compares sparse-set members with a wide enum or bitset no longer scans that universe for its class of value at each comparison, which cut Realm's MCLate from over an hour and a half to about two minutes.
 - NVIDIA GPUs check liveness `PROPERTIES` and initial-state and `[][A]_v` properties with the default direct PTX kernels. Some models, such as one with a `SYMMETRY` or kernels NVRTC builds, still go to the CPU, with a note.
 - Metal and CUDA check the states a `CONSTRAINT` or `ACTION_CONSTRAINT` prunes, as TLC does, instead of falling back to the CPU, and CUDA traces violations on the GPU, as Metal does.
 - `--simulate` on NVIDIA GPUs no longer needs NVRTC, and `--no-deadlock` runs on the GPU instead of the CPU.
