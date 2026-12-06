@@ -1188,21 +1188,6 @@ fn sparse_store_of_a_wider_union_matches_tlc_or_overflows() {
                 "check",
                 spec,
                 cfg,
-/// A set member's unbounded integer field, `sv : Nat` in SparseNatFieldOverflow's TypeOK, is
-/// packed in `--int-bits` bits as an unbounded scalar is: TLC counts sv to 40, past the 31 that
-/// 5 bits hold, so without widening the run must stop with an encoding overflow rather than
-/// wrap sv to 0, and widened, by `warpspec check` itself or by `--int-bits 6`, it reaches
-/// TLC's counts
-#[test]
-fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
-    let (spec, cfg, result, want) = regress_verdict("SparseNatFieldOverflow");
-    assert_eq!(result, "success");
-    for backend in ["jit", "rustc"] {
-        let check = |extra: &[&str]| {
-            let mut args = vec![
-                "check",
-                spec.as_str(),
-                cfg.as_str(),
                 "--cpu",
                 "--cpu-backend",
                 backend,
@@ -1227,6 +1212,29 @@ fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
                 v["error"]["kind"], "encoding_overflow",
                 "{cfg} {backend}: {v}"
             );
+        }
+    }
+}
+
+/// A set member's unbounded integer field, `sv : Nat` in SparseNatFieldOverflow's TypeOK, is
+/// packed in `--int-bits` bits as an unbounded scalar is: TLC counts sv to 40, past the 31 that
+/// 5 bits hold, so without widening the run must stop with an encoding overflow rather than
+/// wrap sv to 0, and widened, by `warpspec check` itself or by `--int-bits 6`, it reaches
+/// TLC's counts
+#[test]
+fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
+    let (spec, cfg, result, want) = regress_verdict("SparseNatFieldOverflow");
+    assert_eq!(result, "success");
+    for backend in ["jit", "rustc"] {
+        let check = |extra: &[&str]| {
+            let mut args = vec![
+                "check",
+                spec.as_str(),
+                cfg.as_str(),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
             ];
             args.extend_from_slice(extra);
             let out = run(&args);
