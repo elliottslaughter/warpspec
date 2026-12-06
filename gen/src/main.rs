@@ -1806,6 +1806,109 @@ pub struct Slot {
     /// Where the ACTION_CONSTRAINT's checks start in `cx.checks`: TLC evaluates it only on a
     /// successor the CONSTRAINT keeps, so its errors come after the CONSTRAINT's pruning
     pub ac_from: usize,
+    /// For the slot of the branches one runtime loop level walks together, which `\\E`'s body
+    /// forked into: each branch as a slot of its own, in TLC's order, which the builder tries
+    /// in turn at each value of the levels they share, its cursor's word `arm_word` saying
+    /// which (`group_slots`). Such a slot's own `cx` holds nothing; empty for any other slot
+    pub arms: Vec<Slot>,
+}
+
+impl Slot {
+    /// The branches the slot builds: its arms, or the slot itself
+    pub fn arms(&self) -> &[Slot] {
+        if self.arms.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.arms
+        }
+    }
+
+    /// The TLC action the slot belongs to, which its arms share
+    pub fn act_name(&self) -> &str {
+        self.arms()[0].cx.act.name.as_deref().unwrap_or("Next")
+    }
+
+    /// The word of the cursor that says which arm the builder is at: the one past the levels
+    /// any arm walks
+    pub fn arm_word(&self) -> usize {
+        self.arms
+            .iter()
+            .map(|a| a.cx.family.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The words of the cursor its builder steps
+    pub fn cursor_words(&self) -> usize {
+        if self.arms.is_empty() {
+            self.cx.family.len()
+        } else {
+            self.arm_word() + 1
+        }
+    }
+}
+
+/// `slots` with each run of consecutive slots that walk one loop level as their first, the
+/// branches one `\\E`'s body forked into and the probes of their errors, made one slot whose
+/// builder tries them in turn at each value, as TLC tries every branch at a member before the
+/// next member. Within a run, the slots that share a deeper level are consecutive too, as the
+/// branches fork in TLC's order, so the builder walks the levels as nested loops
+fn group_slots(slots: Vec<Slot>) -> Result<Vec<Slot>> {
+    let mut out: Vec<Slot> = Vec::new();
+    let mut run: Vec<Slot> = Vec::new();
+    let first = |s: &Slot| s.cx.family.first().map(|l| l.id);
+    let flush = |run: &mut Vec<Slot>, out: &mut Vec<Slot>| -> Result<()> {
+        if run.len() < 2 {
+            out.append(run);
+            return Ok(());
+        }
+        let arms = std::mem::take(run);
+        // each level's arms are consecutive, and all belong to one action
+        let mut done: HashSet<usize> = HashSet::new();
+        let mut prev: Vec<usize> = Vec::new();
+        for a in &arms {
+            let ids: Vec<usize> = a.cx.family.iter().map(|l| l.id).collect();
+            let kept = ids.iter().zip(&prev).take_while(|(x, y)| x == y).count();
+            if prev[kept..].iter().any(|id| !done.insert(*id))
+                || ids[kept..].iter().any(|id| done.contains(id))
+            {
+                bail!("internal error: a runtime loop level's branches are not consecutive");
+            }
+            prev = ids;
+        }
+        if arms.iter().any(|a| a.cx.act.name != arms[0].cx.act.name) {
+            bail!("internal error: a runtime loop level walks branches of several actions");
+        }
+        let label = arms
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        out.push(Slot {
+            label,
+            cx: Cx::default(),
+            writes: Vec::new(),
+            pruned: None,
+            constraint: None,
+            ac_from: 0,
+            arms,
+        });
+        Ok(())
+    };
+    let mut walked: HashSet<usize> = HashSet::new();
+    for s in slots {
+        if first(&s).is_none() || run.last().and_then(first) != first(&s) {
+            flush(&mut run, &mut out)?;
+            if let Some(id) = first(&s)
+                && !walked.insert(id)
+            {
+                bail!("internal error: a runtime loop level's branches are not consecutive");
+            }
+        }
+        run.push(s);
+    }
+    flush(&mut run, &mut out)?;
+    Ok(out)
 }
 
 /// What one bound did to the type it bounds
@@ -3534,20 +3637,6 @@ fn compile_staged(
     g.dead_actions.borrow_mut().clear();
     g.note_action(&cx);
     let brs = g.enumerate(next_ast, &None, cx).map_err(e)?;
-    // no family loop level may span multiple slots, as each slot walks its loop in full before
-    // the next slot runs
-    {
-        let mut seen_levels: std::collections::HashSet<usize> = Default::default();
-        for b in &brs {
-            for l in &b.family {
-                if !seen_levels.insert(l.id) {
-                    bail!(
-                        "internal error: a runtime loop level was split across multiple action slots"
-                    );
-                }
-            }
-        }
-    }
     let actions = g.actions.take();
     let dead_actions = g.dead_actions.take();
     let mut slots = Vec::new();
@@ -3606,6 +3695,7 @@ fn compile_staged(
                 pruned: None,
                 constraint: None,
                 ac_from,
+                arms: Vec::new(),
             });
         }
         if b.dead {
@@ -3624,6 +3714,7 @@ fn compile_staged(
                     pruned: None,
                     constraint: None,
                     ac_from,
+                    arms: Vec::new(),
                 });
             }
             continue;
@@ -3766,8 +3857,12 @@ fn compile_staged(
             pruned,
             constraint,
             ac_from,
+            arms: Vec::new(),
         });
     }
+    // the branches a loop level walks together are one slot, which tries them in turn at each
+    // of its values
+    let slots = group_slots(slots)?;
     if !incomplete.is_empty() {
         notes.push(format!(
             "{} slots leave a variable unassigned and stop the run if enabled, as TLC does: {}",
@@ -4015,7 +4110,10 @@ fn compile_staged(
     } else {
         init.len()
     };
-    let pruned_slots = slots.iter().filter(|s| s.pruned.is_some()).count();
+    let pruned_slots = slots
+        .iter()
+        .filter(|s| s.arms().iter().any(|a| a.pruned.is_some()))
+        .count();
     if pruned_slots > 0 {
         notes.push(format!(
             "{pruned_slots} slots check the invariants{} on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does",
@@ -4026,6 +4124,7 @@ fn compile_staged(
     // only up to MULT_MAX
     let wide: BTreeSet<&str> = slots
         .iter()
+        .flat_map(Slot::arms)
         .filter(|s| {
             let most = s.cx.mult.iter().fold(1i64, |m, v| {
                 m.saturating_mul(g.irange(v).map_or(stage::MULT_CAP, |(_, hi)| hi))
@@ -4041,7 +4140,7 @@ fn compile_staged(
             stage::MULT_MAX
         ));
     }
-    for s in &slots {
+    for s in slots.iter().flat_map(Slot::arms) {
         let Some(p) = &s.pruned else { continue };
         for (n, v) in &p.shown {
             if let Err(m) = v {
@@ -4137,7 +4236,9 @@ fn compile_staged(
             .filter(|a| {
                 dead_actions.contains(a)
                     || model.slots.iter().any(|s| {
-                        s.cx.act
+                        s.arms()[0]
+                            .cx
+                            .act
                             .name
                             .as_deref()
                             .map(|n| n.split_once('(').map_or(n, |(b, _)| b))

@@ -1338,6 +1338,246 @@ fn sparse_exists_walks_its_members_in_one_slot() {
     }
 }
 
+/// An action-level `\E m \in msgs` over a sparse set of more than four slots whose body forks
+/// (IF arms that each assign; nested IFs beside a disjunct; an arm that divides by zero before
+/// a guard after it) is one slot that tries every branch at a member before the next member,
+/// as TLC does, rather than a slot per member and branch: TLC's verdicts and counts
+/// (specs/regress/manifest.json) on each CPU backend, the first trace TLC prints
+/// (results/tlc/regress), and the states a VIEW keeps. Walking each branch over every member
+/// in turn would reach the violating states through other states, and keep other ones
+#[test]
+fn sparse_exists_tries_every_branch_at_a_member_in_one_slot() {
+    for (stem, log) in [
+        ("SparseForkIf", None),
+        ("SparseForkIfTrace", Some("sparse_fork_if_trace-w1.log")),
+        ("SparseForkIfView", None),
+        ("SparseForkNested", None),
+        (
+            "SparseForkNestedTrace",
+            Some("sparse_fork_nested_trace-w1.log"),
+        ),
+        (
+            "SparseForkNestedTouch",
+            Some("sparse_fork_nested_touch-w1.log"),
+        ),
+        ("SparseForkErr", Some("sparse_fork_err-w1.log")),
+    ] {
+        let (spec, cfg, result, want) = regress_verdict(stem);
+        // a VIEW is checked by the rustc runner only
+        let backends: &[&str] = if stem.ends_with("View") {
+            &["rustc"]
+        } else {
+            &["jit", "rustc"]
+        };
+        for backend in backends {
+            let name = format!("{stem} {backend}");
+            let out = run(&[
+                "check",
+                &spec,
+                &cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            assert!(
+                v["model"].as_str().is_some_and(|m| m.contains(" 1 slots")),
+                "{name}: {v}"
+            );
+            if result == "evaluation error" {
+                // an error computing a successor, as TLC's
+                assert_eq!(out.status.code(), Some(75), "{name}: {v}");
+                assert_eq!(v["error"]["kind"], "next_evaluation", "{name}: {v}");
+            } else {
+                assert_tlc_verdict(&name, &out, &v, &result, want);
+            }
+            if let Some(log) = log {
+                let ours: Vec<std::collections::BTreeMap<String, String>> = v["trace"]
+                    .as_array()
+                    .expect("a trace")
+                    .iter()
+                    .map(|s| {
+                        (s["tla"].as_object().expect("TLA+ values").iter())
+                            .map(|(k, x)| (k.clone(), canon_tla(x.as_str().expect("text"))))
+                            .collect()
+                    })
+                    .collect();
+                assert_eq!(ours, tlc_first_trace(log), "{name}");
+            }
+        }
+    }
+}
+
+/// An `\E` over a constant set of more than 64 members in a model with an arena is one loop
+/// over the seeded set, at which TLC splits Next: each step is named for the action it took, in
+/// a trace and in `--coverage`, as TLC names it (results/tlc/regress/const_loop_names*-w1.log).
+/// The body that forks into A and B unrolls, as one slot is one action; the one that calls C
+/// alone stays a loop named C
+#[test]
+fn a_constant_domain_loop_names_each_step_for_its_action() {
+    let log = |name: &str| {
+        std::fs::read_to_string(repo().join("results/tlc/regress").join(name)).expect("TLC log")
+    };
+    // TLC prints `<B(2) line ..>` for a step of B at 2, which a warpspec trace names B
+    let tlc_steps: Vec<String> = log("const_loop_names_trace-w1.log")
+        .lines()
+        .filter_map(|l| l.strip_prefix("State ")?.split_once(": <").map(|(_, a)| a))
+        .map(|a| {
+            let a = a.split(" line ").next().unwrap_or(a).trim_end_matches('>');
+            a.split('(').next().unwrap_or(a).to_string()
+        })
+        .collect();
+    let tlc_rows: Vec<String> = log("const_loop_names-w1.log")
+        .lines()
+        .filter(|l| l.starts_with('<') && l.contains(" line ") && l.matches(':').count() == 2)
+        .map(String::from)
+        .collect();
+    assert_eq!(tlc_steps, ["Initial predicate", "B", "A", "C"]);
+    for backend in ["jit", "rustc"] {
+        let (spec, cfg, result, _) = regress_verdict("ConstLoopNamesTrace");
+        let out = run(&[
+            "check",
+            &spec,
+            &cfg,
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_tlc_verdict(backend, &out, &v, &result, None);
+        let steps: Vec<&str> = (v["trace"].as_array().expect("a trace").iter())
+            .map(|s| s["action"].as_str().expect("an action"))
+            .collect();
+        assert_eq!(steps, tlc_steps, "{backend}: {v}");
+
+        let (spec, cfg, result, want) = regress_verdict("ConstLoopNames");
+        let out = run(&[
+            "check",
+            &spec,
+            &cfg,
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--coverage",
+        ]);
+        let text = stdout(&out);
+        let rows: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('<') && l.contains(" line ") && l.matches(':').count() == 2)
+            .map(String::from)
+            .collect();
+        assert_eq!(rows, tlc_rows, "{backend}: {text}");
+        assert_eq!(result, "success");
+        let (d, g, _) = want.expect("counts");
+        assert!(
+            text.contains(&format!("{g} states generated, {d} distinct states found")),
+            "{backend}: {text}"
+        );
+    }
+}
+
+/// The first trace a TLC log under results/tlc/regress prints, each state's values in the
+/// form `canon_tla` gives them
+fn tlc_first_trace(log: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+    use std::collections::BTreeMap;
+    let path = repo().join("results/tlc/regress").join(log);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let mut states: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut last: Option<String> = None;
+    let mut open = false;
+    for line in text.lines() {
+        if line.starts_with("State ") && line.contains(": <") {
+            states.push(BTreeMap::new());
+            open = true;
+        } else if line.trim().is_empty() {
+            open = false;
+        } else if !open {
+            // past the first trace, at the next message
+            if !states.is_empty()
+                && (line.starts_with("Error:") || line.contains("states generated"))
+            {
+                break;
+            }
+        } else if let Some((var, val)) = line.strip_prefix("/\\ ").and_then(|l| l.split_once(" = "))
+        {
+            let s = states.last_mut().expect("a state");
+            s.insert(var.to_string(), val.to_string());
+            last = Some(var.to_string());
+        } else if let Some(var) = &last {
+            // a value TLC wrapped onto the next line
+            let s = states.last_mut().expect("a state");
+            let v = s.get_mut(var).expect("the wrapped variable");
+            v.push(' ');
+            v.push_str(line.trim());
+        }
+    }
+    states
+        .into_iter()
+        .map(|s| s.into_iter().map(|(k, v)| (k, canon_tla(&v))).collect())
+        .collect()
+}
+
+/// A TLA+ value as TLC or warpspec prints it, in one form whatever order either prints a
+/// set's members or a record's fields in: no spaces, members and fields sorted
+fn canon_tla(text: &str) -> String {
+    let s: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut toks: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        let n = if let Some(t) = ["<<", ">>", "|->"].iter().find(|t| rest.starts_with(**t)) {
+            t.len()
+        } else if rest.starts_with(['{', '}', '[', ']', ',']) {
+            1
+        } else if let Some(r) = rest.strip_prefix('"') {
+            r.find('"').map_or(rest.len(), |j| j + 2)
+        } else {
+            rest.find(['{', '}', '[', ']', ',', '<', '>', '|'])
+                .unwrap_or(rest.len())
+                .max(1)
+        };
+        toks.push(&rest[..n]);
+        i += n;
+    }
+    fn value(t: &[&str], i: &mut usize) -> String {
+        let open = t[*i];
+        let (close, sorted) = match open {
+            "{" => ("}", true),
+            "[" => ("]", true),
+            "<<" => (">>", false),
+            _ => {
+                *i += 1;
+                return open.to_string();
+            }
+        };
+        *i += 1;
+        let mut parts = Vec::new();
+        while t[*i] != close {
+            // a record's field is `name |-> value`
+            let mut part = String::new();
+            if open == "[" {
+                part = format!("{}|->", t[*i]);
+                *i += 2;
+            }
+            part.push_str(&value(t, i));
+            parts.push(part);
+            if t[*i] == "," {
+                *i += 1;
+            }
+        }
+        *i += 1;
+        if sorted {
+            parts.sort();
+        }
+        format!("{open}{}{close}", parts.join(","))
+    }
+    let mut i = 0;
+    value(&toks, &mut i)
+}
+
 /// A counterexample through sparse sets of records with set fields prints the same states
 /// whichever backend decodes them
 #[test]

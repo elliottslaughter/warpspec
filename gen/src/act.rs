@@ -314,6 +314,8 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         let mut only = false;
+        // whether TLC splits Next at this \E, over a constant domain
+        let mut split = false;
         let value = if let Some(ranges) = ranges {
             if br.family.len() + ranges.len() > FAMILY_LEVELS {
                 return Ok(None);
@@ -377,9 +379,12 @@ impl<'a> Gen<'a> {
                 let Some((b1, x)) = self.member_level(br, b0, u, ws, it, site)? else {
                     return Ok(None);
                 };
-                let (b1, e2) = self.family_branch(br, b1, env, name, x);
+                let (b1, e2) = self.family_branch(br, b1, env, name, x, false);
                 return Ok(Some((b1, e2, false)));
             }
+            // TLC splits Next at an \E over a constant domain, so each action the body calls
+            // keeps its own name there, as it does unrolled
+            split = matches!(set, V::C(_));
             // a set of interned values, or SUBSET of one, which the arena lists: the level
             // walks its members in TLC's order
             let listed = match &set {
@@ -500,7 +505,7 @@ impl<'a> Gen<'a> {
                 V::Set(u, vec![(value, may)])
             }
         };
-        let (b0, e2) = self.family_branch(br, b0, env, name, value);
+        let (b0, e2) = self.family_branch(br, b0, env, name, value, split);
         Ok(Some((b0, e2, only)))
     }
 
@@ -513,11 +518,12 @@ impl<'a> Gen<'a> {
         env: &Env<'a>,
         name: &str,
         value: V,
+        split: bool,
     ) -> (Cx, Env<'a>) {
         b0.used_prime = br.used_prime;
         b0.label.push(format!("{name}=*"));
         // TLC splits Next at an \E only over a constant domain
-        b0.act.fixed = true;
+        b0.act.fixed |= !split;
         (b0, bind(env, name, Bind::Val(value)))
     }
     /// The branch `b0` of `\E x \in S` over the runtime bitset S (universe `u`, words `ws`) with
@@ -938,9 +944,9 @@ impl<'a> Gen<'a> {
     }
 
     /// Finishes `rest` after a step that introduced new family levels past `outer_len`: if
-    /// `rest` splits any new level across multiple branches, collapses or fails a branch holding
-    /// one, or hits `branch_cap`, bans those levels' sites for `rerun_first` and retries so
-    /// TLC's per-member order holds across the whole conjunction
+    /// `rest` collapses or fails a branch holding one, or hits `branch_cap`, bans those levels'
+    /// sites for `rerun_first` and retries with them unrolled. A level `rest` forks into several
+    /// branches stays, as one slot walks them together in TLC's per-member order
     fn finish_family_conj(
         &self,
         saved: Cx,
@@ -962,25 +968,13 @@ impl<'a> Gen<'a> {
             let mut out = Vec::new();
             let mut failed_err: Option<String> = None;
             for m in mid {
-                let added: Vec<(usize, usize)> = m.family[outer_len..]
-                    .iter()
-                    .map(|l| (l.id, l.site))
-                    .collect();
+                let added: Vec<usize> = m.family[outer_len..].iter().map(|l| l.site).collect();
                 let prev_cap = self.over_cap.get();
                 match run_rest(m) {
                     Ok(ts) => {
-                        if !added.is_empty() {
-                            let bad_branch = ts.iter().any(|b| b.collapsed || b.failed.is_some());
-                            for &(id, site) in &added {
-                                let split = ts
-                                    .iter()
-                                    .filter(|b| b.family.iter().any(|l| l.id == id))
-                                    .count()
-                                    > 1;
-                                if (split || bad_branch)
-                                    && !banned.contains(&site)
-                                    && !new_bans.contains(&site)
-                                {
+                        if ts.iter().any(|b| b.collapsed || b.failed.is_some()) {
+                            for &site in &added {
+                                if !banned.contains(&site) && !new_bans.contains(&site) {
                                     new_bans.push(site);
                                 }
                             }
@@ -996,7 +990,7 @@ impl<'a> Gen<'a> {
                     Err(err) => {
                         if !added.is_empty() && self.over_cap.get() {
                             self.over_cap.set(prev_cap);
-                            for &(_, site) in &added {
+                            for &site in &added {
                                 if !banned.contains(&site) && !new_bans.contains(&site) {
                                     new_bans.push(site);
                                 }
@@ -1224,22 +1218,14 @@ impl<'a> Gen<'a> {
             Err(m) if m.starts_with(EVAL_ERROR) => None,
             r => r?,
         };
-        let (outer, witness) = (br.family.len(), br.witness);
         if let Some((b, e2, listed)) = fam {
             let snap = self.snap_enum();
-            let new: Vec<usize> = b.family[outer..].iter().map(|l| l.id).collect();
-            // each branch is a slot that walks the domain on its own, all its members before
-            // the next branch's, where TLC tries every branch at a member before the next
-            // member; a witness search's loop tries them as TLC does
-            let one_slot = |out: &[Cx]| {
-                witness
-                    || new.iter().all(|&id| {
-                        out.iter()
-                            .filter(|b| b.family.iter().any(|l| l.id == id))
-                            .count()
-                            <= 1
-                    })
-            };
+            let witness = b.witness;
+            // the branches the body forks into walk the level together, as one slot that tries
+            // them in turn at each member (`group_slots`), and a witness search's loop tries
+            // them so too, as TLC tries every branch at a member before the next member. A
+            // slot is one action, so branches TLC names as several, over a constant domain it
+            // splits Next at, unroll
             let out = match then(&e2, b) {
                 Err(m) if listed => return Err(m),
                 r => r,
@@ -1248,7 +1234,7 @@ impl<'a> Gen<'a> {
                 if !out
                     .iter()
                     .any(|b| b.collapsed || (b.failed.is_some() && !listed))
-                    && one_slot(&out)
+                    && (witness || out.iter().all(|b| b.act.name == out[0].act.name))
                 {
                     return Ok(out);
                 }
@@ -1257,14 +1243,6 @@ impl<'a> Gen<'a> {
                         "an action's \\E over a set of interned values forks inside as many \
                          times as a function or RECURSIVE operator applied to the member \
                          decides, which one loop over the members does not count"
-                            .into(),
-                    );
-                }
-                if listed {
-                    return Err(
-                        "an action's \\E over a set of interned values forks inside: each fork's \
-                         loop would walk every member before the next fork's, where TLC tries \
-                         every fork at a member before the next member, and the set cannot unroll"
                             .into(),
                     );
                 }

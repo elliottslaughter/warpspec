@@ -6,6 +6,7 @@
 
 - Models with sparse sets generate and search faster: a family slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
 - Storing a union of a wider member type into a sparse set, as `msgs' = msgs \cup {[to |-> t]}` is when `t` is typed wider than the variable's field, rekeys the union's operands into the variable's type instead of decoding and re-encoding every slot of the union.
+- An action-level `\E` over a domain known only at run time whose body forks into several branches, such as IF arms that each assign, is one slot that tries every branch at a value before the next value, as TLC does, instead of a slot per value. Each branch is staged once, so Realm's barrier models with their message sets sparse generate about a fifth of the code (MCGateJump 3.6 MB where it made 22 MB), under the 16 MB limit.
 - An action-level `\E m \in msgs` over a sparse set of more than four slots, whose body does not fork, is one family slot walking the members at run time instead of a slot per member, so its body is staged once.
 - A union of a sparse set with a state variable's bitset over a wide universe, as in `msgs' = msgs \cup New`, is a bitset over that universe instead of a sparse set listing every member, which cut Realm's MCNotify from 1.26 GB of Rust.
 - Generating a model that compares sparse-set members with a wide enum or bitset no longer scans that universe for its class of value at each comparison, which cut Realm's MCLate from over an hour and a half to about two minutes.
@@ -54,6 +55,7 @@
 
 ### Fixes
 
+- Steps of an action-level `\E` over a constant set of more than 64 members, in a model whose values need the arena, are named for the action they take in traces, `--coverage`, `--dump-dot` and `warpspec conform`, as TLC names them, instead of `Next`.
 - GPU `--compact` and `--spill` checks under `SYMMETRY` no longer report a false invariant violation (thanks to Pablo Opazo).
 - A CUDA check whose fingerprint table fills stops promptly instead of spinning, and Metal still reports a deadlock on a level whose table filled (thanks to Pablo Opazo).
 - An action that forks one successor `2^30` times or more no longer drops the transition and misses its invariant violation.

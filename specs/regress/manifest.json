@@ -6811,6 +6811,74 @@
           "stateDepth": 3
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseForkIf.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkIf.cfg",
+          "result": "success",
+          "distinctStates": 32,
+          "totalStates": 81,
+          "stateDepth": 6
+        },
+        {
+          "path": "specs/regress/SparseForkIfTrace.cfg",
+          "result": "safety failure: NotBoth"
+        },
+        {
+          "path": "specs/regress/SparseForkIfView.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 16,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseForkNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkNested.cfg",
+          "result": "success",
+          "distinctStates": 128,
+          "totalStates": 369,
+          "stateDepth": 7
+        },
+        {
+          "path": "specs/regress/SparseForkNestedTrace.cfg",
+          "result": "safety failure: NotAC"
+        },
+        {
+          "path": "specs/regress/SparseForkNestedTouch.cfg",
+          "result": "safety failure: NotTC"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseForkErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ConstLoopNames.tla",
+      "models": [
+        {
+          "path": "specs/regress/ConstLoopNames.cfg",
+          "result": "success",
+          "distinctStates": 1936,
+          "totalStates": 53241,
+          "stateDepth": 5
+        },
+        {
+          "path": "specs/regress/ConstLoopNamesTrace.cfg",
+          "result": "safety failure: Apart"
+        }
+      ]
     }
   ]
 }
