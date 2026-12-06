@@ -1250,7 +1250,11 @@ struct Binding {
 /// untyped `let`s (`vars`), the second builds the IR with them
 struct FnCx<'m> {
     m: &'m ModuleCx,
-    scopes: Vec<Vec<(String, Binding)>>,
+    /// The names each open scope binds, innermost last
+    scopes: Vec<Vec<String>>,
+    /// Each name's bindings in the open scopes, latest last, the one a use resolves to as Rust
+    /// resolves a shadowed name, so a lookup costs the same however many bindings precede it
+    bound: HashMap<String, Vec<Binding>>,
     used: HashMap<String, u32>,
     /// Every local's name and type so far; the types of untyped ones are fixed at the end
     locals: Vec<(String, T)>,
@@ -1272,6 +1276,7 @@ impl<'m> FnCx<'m> {
             let mut cx = FnCx {
                 m,
                 scopes: vec![Vec::new()],
+                bound: HashMap::new(),
                 used: HashMap::new(),
                 locals: Vec::new(),
                 labels: 0,
@@ -1329,22 +1334,33 @@ impl<'m> FnCx<'m> {
     }
 
     fn lookup(&self, n: &str) -> Option<&Binding> {
-        self.scopes
-            .iter()
-            .rev()
-            .flat_map(|s| s.iter().rev())
-            .find(|(k, _)| k == n)
-            .map(|(_, b)| b)
+        self.bound.get(n).and_then(|bs| bs.last())
+    }
+
+    fn open_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    /// Drops the bindings of the innermost scope
+    fn close_scope(&mut self) {
+        for n in self.scopes.pop().unwrap_or_default() {
+            if let Some(bs) = self.bound.get_mut(&n) {
+                bs.pop();
+            }
+        }
+    }
+
+    /// Binds `n` in the innermost scope
+    fn push_binding(&mut self, n: &str, b: Binding) {
+        self.scopes.last_mut().unwrap().push(n.to_string());
+        self.bound.entry(n.to_string()).or_default().push(b);
     }
 
     /// A new local for a binding of `n`: Rust shadows freely, C forbids redeclaring in one
     /// scope and C++ resolves `T& t = t` to the new `t`, so every binding gets its own name
     fn bind(&mut self, n: &str, ty: T) -> Local {
         let local = self.fresh(n, ty.clone());
-        self.scopes
-            .last_mut()
-            .unwrap()
-            .push((n.to_string(), Binding { local, ty }));
+        self.push_binding(n, Binding { local, ty });
         local
     }
 
@@ -1366,13 +1382,13 @@ impl<'m> FnCx<'m> {
 
     /// Binds `n` to a parameter that has no local of its own (Params, the sink)
     fn bind_marker(&mut self, n: &str, ty: T) {
-        self.scopes.last_mut().unwrap().push((
-            n.to_string(),
+        self.push_binding(
+            n,
             Binding {
                 local: Local(u32::MAX),
                 ty,
             },
-        ));
+        );
     }
 
     fn label(&mut self) -> Label {
@@ -1482,7 +1498,7 @@ impl<'m> FnCx<'m> {
 
     /// Lowers `b` as a function's or expression block's body whose value has type `ret`
     fn block_tail(&mut self, b: &SynBlock, ret: &T) -> R<Block> {
-        self.scopes.push(Vec::new());
+        self.open_scope();
         let n = b.stmts.len();
         let mut out = Block::default();
         for (i, s) in b.stmts.iter().enumerate() {
@@ -1493,7 +1509,7 @@ impl<'m> FnCx<'m> {
                 s => self.stmt(s, ret, &mut out)?,
             }
         }
-        self.scopes.pop();
+        self.close_scope();
         Ok(out)
     }
 
@@ -1594,9 +1610,9 @@ impl<'m> FnCx<'m> {
             let reachable = !has_default && (default || !cases.is_empty());
             has_default |= default;
             let mut body = Block::default();
-            self.scopes.push(Vec::new());
+            self.open_scope();
             let r = self.tail(&arm.body, ret, &mut body);
-            self.scopes.pop();
+            self.close_scope();
             r?;
             if reachable {
                 arms.push(Arm {
@@ -1921,13 +1937,13 @@ impl<'m> FnCx<'m> {
     }
 
     fn block_unit(&mut self, b: &SynBlock, fn_ret: &T) -> R<Block> {
-        self.scopes.push(Vec::new());
+        self.open_scope();
         let mut out = Block::default();
         let r = b
             .stmts
             .iter()
             .try_for_each(|s| self.stmt(s, fn_ret, &mut out));
-        self.scopes.pop();
+        self.close_scope();
         r.map(|_| out)
     }
 
@@ -1987,10 +2003,10 @@ impl<'m> FnCx<'m> {
             name,
             ret: ret.clone(),
         });
-        self.scopes.push(Vec::new());
+        self.open_scope();
         let mut b = Block::default();
         let r = body(self, &mut b);
-        self.scopes.pop();
+        self.close_scope();
         self.frames.pop();
         r?;
         Ok((
