@@ -3,7 +3,10 @@
 //!
 //! Only a model whose PROPERTIES need the liveness pass has them, and only that pass calls
 //! them, so they are compiled apart from [`crate::CompiledModel`], as the generated Rust
-//! model's `live` module keeps them apart from its search
+//! model's `live` module keeps them apart from its search. The atoms come in parts, the other
+//! functions of the module, which `live_state` and `live_step` call in order: each part is
+//! compiled as a function of its own, in parallel with the others, rather than inlined, since
+//! a model's atoms can be tens of MB of code
 
 use warpspec_lir::ir::{Int, Liveness, Module, Pass, Ty};
 use warpspec_lir::opt;
@@ -127,6 +130,14 @@ impl LiveModel {
         if fault.is_some() {
             exports.push("live_step_fault");
         }
+        // the atoms' parts, compiled with an export's signature, which Jit refuses for any
+        // other
+        let apart: Vec<&str> = live
+            .funcs
+            .iter()
+            .map(|f| f.name.as_str())
+            .filter(|n| !exports.contains(n))
+            .collect();
 
         // the atoms are ordinary functions of a module without a liveness pass of its own
         let mut with = m.clone();
@@ -137,7 +148,7 @@ impl LiveModel {
             runtime: None,
             arena: hosts.arena.clone(),
         };
-        let jit = Jit::new(&opt::optimize(&with), &exports, &hosts)?;
+        let jit = Jit::with_apart(&opt::optimize(&with), &exports, &apart, &hosts)?;
         // SAFETY: the signatures checked above are the ones Jit::new compiled these functions
         // with: a reference is a pointer, a bool an i8, a u32 an i32
         let (state, step) = unsafe {

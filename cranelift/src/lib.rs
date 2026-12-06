@@ -39,16 +39,19 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use cranelift_codegen::Context;
+use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::{AbiParam, Function, Signature, UserFuncName, types};
-use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_names};
+use cranelift_module::{
+    DataDescription, FuncId, Linkage, Module as _, ModuleReloc, default_libcall_names,
+};
 use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
@@ -775,6 +778,20 @@ impl Jit {
     /// whose by-value parameters are scalars, references are pointers and the sink is a
     /// [`Sink`] pointer last
     pub(crate) fn new(m: &Module, exports: &[&str], hosts: &Hosts) -> Result<Self, Error> {
+        Self::with_apart(m, exports, &[], hosts)
+    }
+
+    /// [`Jit::new`], with the functions `apart` compiled as functions of their own, local to
+    /// the code and called as exports are, where every other call is inlined, so a large
+    /// function's parts compile in parallel. The functions are translated one by one on this
+    /// thread and compiled on up to [`COMPILE_THREADS`] others as they come, each to the code
+    /// it would compile to alone
+    pub(crate) fn with_apart(
+        m: &Module,
+        exports: &[&str],
+        apart: &[&str],
+        hosts: &Hosts,
+    ) -> Result<Self, Error> {
         if m.intern.is_some() && hosts.arena.is_none() {
             return Err(Error::new(
                 "module",
@@ -786,43 +803,99 @@ impl Jit {
         // owned by a Code from the start, so a failure part way frees what was mapped
         let mut code = Code(
             Some(JITModule::new(JITBuilder::with_isa(
-                isa,
+                isa.clone(),
                 default_libcall_names(),
             ))),
             hosts.arena.clone(),
         );
         let module = code.0.as_mut().expect("a module just made");
         let data = define_consts(module, m)?;
-        let cx = lower::ModuleCx::new(m, data, hosts).map_err(|(item, e)| Error::new(item, e))?;
 
-        let mut ctx = module.make_context();
-        let mut fctx = FunctionBuilderContext::new();
-        let mut ids = Vec::new();
-        for &name in exports {
+        // every function is declared before any is translated, so a call can name one apart
+        let mut fns = Vec::new();
+        let linked = exports
+            .iter()
+            .map(|n| (*n, Linkage::Export))
+            .chain(apart.iter().map(|n| (*n, Linkage::Local)));
+        for (name, linkage) in linked {
             let f = m
                 .func(name)
                 .ok_or_else(|| Error::new(name, "the model has no such function"))?;
             let sig = signature(f, call_conv).map_err(|e| Error::new(name, e))?;
             let id = module
-                .declare_function(name, Linkage::Export, &sig)
+                .declare_function(name, linkage, &sig)
                 .map_err(|e| Error::new(name, e.to_string()))?;
-            ctx.func = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
-            {
-                let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-                lower::translate(&cx, module, b, f).map_err(|e| Error::new(name, e))?;
+            fns.push((name, f, sig, id));
+        }
+        let apart_ids = fns[exports.len()..]
+            .iter()
+            .map(|(n, _, _, id)| (n.to_string(), *id))
+            .collect();
+        let cx = lower::ModuleCx::new(m, data, hosts, apart_ids)
+            .map_err(|(item, e)| Error::new(item, e))?;
+
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, COMPILE_THREADS)
+            .min(fns.len());
+        let (todo, jobs) = mpsc::channel::<(usize, Function)>();
+        let jobs = Mutex::new(jobs);
+        let (done, results) = mpsc::channel::<(usize, Result<Compiled, String>)>();
+        let ids: Vec<FuncId> = fns.iter().map(|f| f.3).collect();
+        std::thread::scope(|scope| -> Result<(), Error> {
+            // dropped on every return, so the compiling threads finish what they have and stop
+            let todo = todo;
+            for _ in 0..threads {
+                let (jobs, done, isa, ids) = (&jobs, done.clone(), &isa, &ids);
+                std::thread::Builder::new()
+                    .name("cranelift-compile".into())
+                    .stack_size(COMPILE_STACK)
+                    .spawn_scoped(scope, move || {
+                        let mut ctx = Context::new();
+                        loop {
+                            let job = jobs.lock().expect("no compiling thread panics").recv();
+                            let Ok((k, func)) = job else { break };
+                            ctx.func = func;
+                            let r = compile(&mut ctx, &**isa, ids[k]);
+                            ctx.clear();
+                            if done.send((k, r)).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .map_err(|e| Error::new("module", format!("start a compiling thread: {e}")))?;
             }
+            let mut fctx = FunctionBuilderContext::new();
+            for (k, (name, f, sig, id)) in fns.iter().enumerate() {
+                let mut func =
+                    Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig.clone());
+                {
+                    let b = FunctionBuilder::new(&mut func, &mut fctx);
+                    lower::translate(&cx, module, b, f).map_err(|e| Error::new(*name, e))?;
+                }
+                if todo.send((k, func)).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        drop(done);
+        let mut compiled: Vec<Option<Compiled>> = (0..fns.len()).map(|_| None).collect();
+        for (k, r) in results {
+            compiled[k] = Some(r.map_err(|e| Error::new(fns[k].0, e))?);
+        }
+        for ((name, _, _, id), c) in fns.iter().zip(compiled) {
+            let c = c.ok_or_else(|| Error::new(*name, "a compiling thread stopped"))?;
             module
-                .define_function(id, &mut ctx)
-                .map_err(|e| Error::new(name, codegen_error(&e, &ctx)))?;
-            module.clear_context(&mut ctx);
-            ids.push((name, id));
+                .define_function_bytes(*id, c.align, &c.bytes, &c.relocs)
+                .map_err(|e| Error::new(*name, e.to_string()))?;
         }
         module
             .finalize_definitions()
             .map_err(|e| Error::new("module", e.to_string()))?;
-        let ptrs = ids
-            .into_iter()
-            .map(|(n, id)| (n.to_string(), module.get_finalized_function(id)))
+        let ptrs = fns[..exports.len()]
+            .iter()
+            .map(|(n, _, _, id)| (n.to_string(), module.get_finalized_function(*id)))
             .collect();
         Ok(Jit { code, ptrs })
     }
@@ -832,13 +905,48 @@ impl Jit {
     }
 }
 
-fn codegen_error(e: &cranelift_module::ModuleError, ctx: &Context) -> String {
+/// Threads at most that compile a module's functions
+const COMPILE_THREADS: usize = 16;
+
+/// The stack of a compiling thread, the size of the one the CLI translates on
+/// (cli/src/zero_rustc/jit.rs): only what Cranelift touches of it is mapped
+const COMPILE_STACK: usize = 256 << 20;
+
+/// A function compiled to machine code, to be defined in the module at `align`
+struct Compiled {
+    bytes: Vec<u8>,
+    align: u64,
+    relocs: Vec<ModuleReloc>,
+}
+
+/// Compiles `ctx`'s function, declared as `id`, as `JITModule::define_function` would before
+/// defining it
+fn compile(ctx: &mut Context, isa: &dyn TargetIsa, id: FuncId) -> Result<Compiled, String> {
+    let mut ctrl = ControlPlane::default();
+    let res = ctx
+        .compile(isa, &mut ctrl)
+        .map_err(|e| codegen_error(&e.inner, e.func))?;
+    let align = u64::from(res.buffer.min_alignment);
+    let bytes = res.code_buffer().to_vec();
+    let compiled = ctx.compiled_code().expect("a function just compiled");
+    let relocs = compiled
+        .buffer
+        .relocs()
+        .iter()
+        .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, id))
+        .collect();
+    Ok(Compiled {
+        bytes,
+        align,
+        relocs,
+    })
+}
+
+fn codegen_error(e: &cranelift_codegen::CodegenError, func: &Function) -> String {
     match e {
-        cranelift_module::ModuleError::Compilation(cranelift_codegen::CodegenError::Verifier(
-            errs,
-        )) => format!(
+        cranelift_codegen::CodegenError::Verifier(errs) => format!(
             "Cranelift rejected the IR: {}",
-            cranelift_codegen::print_errors::pretty_verifier_error(&ctx.func, None, errs.clone())
+            cranelift_codegen::print_errors::pretty_verifier_error(func, None, errs.clone())
         ),
         e => format!("Cranelift: {e}"),
     }

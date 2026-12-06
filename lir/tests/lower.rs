@@ -350,3 +350,39 @@ fn every_safety_model_round_trips_through_the_wire_format() {
     let e = warpspec_lir::wire::from_str(&text, &model("ewd998_n4")).unwrap_err();
     assert_eq!(e, "the lowered model is of other generated Rust");
 }
+
+/// The liveness atoms' parts (`live_state_<p>`, `live_step_<p>`) lower beside `live_state` and
+/// `live_step`, which call them, so each GPU dialect emits them with the atoms; a part named as
+/// a model function is refused rather than called in its place
+#[test]
+fn liveness_parts_lower_with_the_atoms() {
+    let src = model("live_weak");
+    let m = lower(&src).expect("lowers");
+    let warpspec_lir::ir::Liveness::Lowered(l) = &m.live else {
+        panic!("the atoms lower: {:?}", m.live);
+    };
+    let mut names: Vec<&str> = l.funcs.iter().map(|f| f.name.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "live_state",
+            "live_state_0",
+            "live_step",
+            "live_step_0",
+            "live_step_fault"
+        ]
+    );
+    assert!(!m.funcs.iter().any(|f| f.name.starts_with("live_")));
+    for d in [Dialect::Msl, Dialect::Cuda] {
+        let code = emit(&m, d).expect("emits");
+        assert!(code.contains("live_state_0("), "{d:?}");
+    }
+
+    let clash = format!("{src}\nfn live_state_0(s: &State) -> u32 {{\n    0\n}}\n");
+    let m = lower(&clash).expect("the safety search still lowers");
+    let warpspec_lir::ir::Liveness::Unsupported(why) = &m.live else {
+        panic!("a part named as a model function: {:?}", m.live);
+    };
+    assert!(why.contains("live_state_0 shares the name"), "{why}");
+}
