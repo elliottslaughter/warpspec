@@ -5954,6 +5954,8 @@ fn interned_specs_check_on_cranelift_without_a_rust_toolchain() {
         "InternEnabledMerge",
         "InternEnabledMergeSF",
         "InternEnabledBad",
+        "InternEnabledUnassigned",
+        "InternEnabledUnassignedPlain",
     ];
     for name in models {
         let (spec, cfg, result, want) = regress_verdict(name);
@@ -9051,6 +9053,39 @@ fn cpu_backends_agree_on_liveness() {
             &[],
             "ok",
             0,
+        ),
+        // ENABLED <<A>>_v of an A that leaves a variable of v unassigned is TLC's error
+        (
+            r,
+            "EnabledUnassigned",
+            "EnabledUnassignedPlain",
+            &[],
+            "error",
+            76,
+        ),
+        (
+            r,
+            "EnabledUnassigned",
+            "EnabledUnassignedDom",
+            &[],
+            "error",
+            76,
+        ),
+        (
+            r,
+            "EnabledUnassigned",
+            "EnabledUnassignedLoop",
+            &[],
+            "error",
+            76,
+        ),
+        (
+            r,
+            "EnabledUnassigned",
+            "EnabledUnassignedCase",
+            &[],
+            "error",
+            76,
         ),
         (t, "MiniLock", "MiniLock", &[], "ok", 0),
         (t, "MiniLock", "MiniLockWeak", &[], "violation", 13),

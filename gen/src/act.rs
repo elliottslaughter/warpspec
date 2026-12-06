@@ -177,6 +177,28 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether branch `b` of the action an `ENABLED <<A>>_v` searches changes v, compared once
+    /// the branch has assigned, as TLC compares it (Tool.java enabled, OPCODE_aa), or None
+    /// where comparing it is TLC's error, which then ends the branch: it fails wherever its
+    /// guards hold and no earlier branch witnessed A (`witness_checks`). A variable of v the
+    /// branch leaves unassigned is TLC's "does not specify the primed value of the variable";
+    /// a branch whose own error comes first, such as a CASE with no arm true, fails where its
+    /// guards hold all the same. Any other failure stays fatal
+    pub(crate) fn subscript_moved(&self, b: &mut Cx, env: &Env<'a>, unch: &'a Ast) -> R<Option<V>> {
+        let mark = (b.checks.len(), b.err_at.len());
+        match self.ev(b, env, unch) {
+            Ok(same) => self.not(b, same).map(Some),
+            Err(m) => {
+                let m = match m.ends_with(crate::stage::UNASSIGNED) {
+                    true => format!("{EVAL_ERROR}{m}"),
+                    false => m,
+                };
+                self.fail_branch(b, mark, m)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Ends branch `br` at error `m`, raised by staging that began when the branch had the
     /// checks and errors `mark` counts, as `ev_branch` does; any other error stays fatal
     fn fail_branch(&self, br: &mut Cx, mark: (usize, usize), m: String) -> R<()> {
