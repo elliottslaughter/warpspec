@@ -97,6 +97,16 @@ struct Args {
     /// check (`warpspec conform`) can match any state Init allows
     #[arg(long)]
     all_init: bool,
+    /// The most generated Rust, in MB: past it the widest set variable is held as interned
+    /// handles and the model is generated again, and a model still past it is refused. 0
+    /// sets no limit. The limit keeps rustc's build time down; the default CPU backend's JIT
+    /// compiles the model without rustc
+    #[arg(long, value_name = "MB", default_value_t = DEFAULT_MAX_CODE_MB)]
+    max_code_mb: u64,
+    /// The most temporaries staging may make before it stops, as staging unrolls runtime set
+    /// operations per element. 0 sets no limit
+    #[arg(long, value_name = "N", default_value_t = stage::DEFAULT_MAX_TEMPS)]
+    max_temps: usize,
     /// Also lower the model to MSL for the Metal backend: writes this .metal file and its
     /// metadata beside it as .json, unless the lowering refuses the model, which
     /// --gpu-eligibility then says why
@@ -199,6 +209,27 @@ const INIT_EVAL_ERROR: &str = "Evaluating the initial states failed";
 
 /// The `--int-bits` an integer with an unbounded side gets when the flag is not given
 pub(crate) const DEFAULT_INT_BITS: u32 = 5;
+
+/// The `--max-code-mb` when the flag is not given: past this size rustc takes many minutes
+/// or more, and the usual cause is a set operation over a runtime set that the generator
+/// unrolls instead of lowering to a loop
+const DEFAULT_MAX_CODE_MB: u64 = 16;
+
+impl Args {
+    /// The most bytes of generated Rust (`--max-code-mb`), or None when there is no limit
+    fn code_limit(&self) -> Option<usize> {
+        let mb = usize::try_from(self.max_code_mb).ok()?;
+        (mb > 0).then(|| mb.checked_mul(1 << 20)).flatten()
+    }
+
+    /// The most temporaries staging makes (`--max-temps`), `usize::MAX` for no limit
+    pub(crate) fn temps_limit(&self) -> usize {
+        match self.max_temps {
+            0 => usize::MAX,
+            n => n,
+        }
+    }
+}
 
 /// Modules TLC builds in and the TLAPS proof modules, which are never lowered here; a local
 /// copy of one is accepted only where `shadow::Loaded` finds nothing the generator would ignore
@@ -2582,7 +2613,9 @@ struct CfgValues<'c> {
     tables: Vec<(String, CV)>,
 }
 
-/// The stager over `modules`, with the cfg's constants and substitutions
+/// The stager over `modules`, with the cfg's constants and substitutions, which stops
+/// past `max_temps` temporaries
+#[allow(clippy::too_many_arguments)]
 fn new_gen<'a>(
     modules: &'a [Module],
     uses: &mut Uses,
@@ -2591,6 +2624,7 @@ fn new_gen<'a>(
     cdot: bool,
     order: stage::TlcOrder,
     builtins: const_eval::Builtins,
+    max_temps: usize,
 ) -> Gen<'a> {
     let CfgValues {
         scoped: scoped_values,
@@ -2689,6 +2723,7 @@ fn new_gen<'a>(
         sparse: Default::default(),
         startup: Vec::new(),
         tlc_ints: false,
+        max_temps,
     }
 }
 
@@ -2739,6 +2774,7 @@ fn compile_staged(
         cdot,
         order.clone(),
         const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
+        args.temps_limit(),
     );
     g.tlc_ints = args.tlc_ints;
     if args.member_loops {
@@ -4450,9 +4486,16 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
     Ok(out)
 }
 
-/// The size past which rustc takes many minutes or more; the usual cause is a set operation
-/// over a runtime set that the prototype unrolls instead of lowering to a loop
-const MAX_BYTES: usize = 16 << 20;
+/// What generated code of `bytes` over the `--max-code-mb` limit of `limit` bytes says: its
+/// size, the limit and the limit that lets it through
+fn over_limit(bytes: usize, limit: usize) -> String {
+    format!(
+        "generated code is {} MB, over the {} MB limit (--max-code-mb {} lets it through)",
+        bytes >> 20,
+        limit >> 20,
+        bytes.div_ceil(1 << 20)
+    )
+}
 
 /// Generates the model and its code with leaves of many records and untyped model values,
 /// such as a variable that starts at `NULL` and later holds records, typed as variant
@@ -4468,10 +4511,20 @@ fn generate_nullable(args: &Args) -> Result<(Model, Report, String)> {
     ty::NULLABLE_RECORDS.set(ty::Nullable::Enum);
     let out = generate_interned(args);
     ty::NULLABLE_RECORDS.set(ty::Nullable::Variant);
-    let (model, mut report, src) = out?;
+    let (model, mut report, src) = match out {
+        Ok(out) => out,
+        // with variant records the model generated, over the code limit, so raising the limit
+        // is what lets it through, whatever stopped the enums
+        Err(e) => {
+            return Err(match first {
+                Err(over) if over.downcast_ref::<OverLimit>().is_some() => over,
+                _ => e,
+            });
+        }
+    };
     if let Err(e) = first {
         report.notes.push(format!(
-            "variables of NULL or many records are enums, as typed as variant records the model failed to generate: {e}"
+            "variables of NULL or many records are enums, as typed as variant records the model failed to generate: {e:#}"
         ));
     }
     Ok((model, report, src))
@@ -4480,11 +4533,50 @@ fn generate_nullable(args: &Args) -> Result<(Model, Report, String)> {
 /// Generates the model and its code, holding a variable as interned handles (`Ty::Dyn`)
 /// where no packed type holds its values: a set over a universe too wide for a bitset, a set
 /// Next stores values with no small listing into, or sets whose unrolled code passes
-/// `MAX_BYTES`. Each such variable is found by one failed or flagged generation and typed
-/// again, so a model with none generates exactly as before
+/// `--max-code-mb`. Each such variable is found by one failed or flagged generation and typed
+/// again, so a model with none generates exactly as before. A model that generated over the
+/// limit and then fails to generate with its sets interned says so, with the limit that lets
+/// the first generation through, since that error alone would not say the model generates
 fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
+    let mut oversize = None;
+    intern_until_generated(args, &mut oversize).map_err(|e| match oversize {
+        Some(Oversize { bytes, limit, vars }) => e.wrap_err(OverLimit(format!(
+            "{}, and the model does not generate with {} held as interned handles instead",
+            over_limit(bytes, limit),
+            vars.join(", ")
+        ))),
+        None => e,
+    })
+}
+
+/// What `generate_interned` puts around the failure of a model that generated over the code
+/// limit and then failed with its sets interned
+#[derive(Debug)]
+struct OverLimit(String);
+
+impl std::fmt::Display for OverLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The first generation whose code passed `--max-code-mb`: its size, the limit, and the
+/// variables interned to bring it under
+struct Oversize {
+    bytes: usize,
+    limit: usize,
+    vars: Vec<String>,
+}
+
+/// `generate_interned`'s rounds, recording in `oversize` the first generation over the code
+/// limit
+fn intern_until_generated(
+    args: &Args,
+    oversize: &mut Option<Oversize>,
+) -> Result<(Model, Report, String)> {
     /// The most variables typed as interned handles one after another
     const MAX_DYN: usize = 64;
+    let limit = args.code_limit();
     let mut args = args.clone();
     const_eval::begin_generation();
     // the failure that made the sparse variables interned, reported if the model still fails
@@ -4516,15 +4608,23 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
                     out.1.notes.push(loops_note(why));
                 }
                 let src = emit::file(&out.0, &out.1);
-                if src.len() <= MAX_BYTES {
+                let Some(limit) = limit.filter(|&l| src.len() > l) else {
                     return Ok((out.0, out.1, src));
-                }
+                };
+                let first = oversize.get_or_insert_with(|| Oversize {
+                    bytes: src.len(),
+                    limit,
+                    vars: Vec::new(),
+                });
                 // unrolling an action's `\E` over a set's members folds each one, which is
                 // smaller than a loop for most models, but not where each member's branch is
                 // large; a packed loop is tried before any variable is interned
                 if !args.member_loops && out.0.unrolled_members {
                     args.member_loops = true;
-                    loops_why = Some(format!("is over the {} MB limit", MAX_BYTES >> 20));
+                    loops_why = Some(format!(
+                        "is over the {} MB limit (--max-code-mb)",
+                        limit >> 20
+                    ));
                     continue;
                 }
                 // the code unrolls a set operation per element of a wide set: held as a
@@ -4538,11 +4638,12 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
                     .max_by_key(|(_, l)| l.set_bits());
                 if let Some((v, l)) = widest {
                     let why = format!(
-                        "its sets range over {} values, and the generated code unrolled per value is {} MB, over the {} MB limit",
+                        "its sets range over {} values, and the generated code unrolled per value is {} MB, over the {} MB limit (--max-code-mb)",
                         l.set_bits(),
                         src.len() >> 20,
-                        MAX_BYTES >> 20
+                        limit >> 20
                     );
+                    first.vars.push(v.clone());
                     args.dyn_vars.insert(v.clone(), why);
                     continue;
                 }
@@ -4552,11 +4653,12 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
                 }
                 for v in sparse {
                     let why = format!(
-                        "its sets range over more than {} values, and the generated code unrolled per slot of the sparse set that packs them is {} MB, over the {} MB limit",
+                        "its sets range over more than {} values, and the generated code unrolled per slot of the sparse set that packs them is {} MB, over the {} MB limit (--max-code-mb)",
                         ty::MAX_SET_BITS,
                         src.len() >> 20,
-                        MAX_BYTES >> 20
+                        limit >> 20
                     );
+                    first.vars.push(v.clone());
                     args.dyn_vars.insert(v, why);
                 }
                 continue;
@@ -4571,7 +4673,7 @@ fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
                 // staging an action's `\E` per member can pass the limit where a loop stays
                 // within it
                 args.member_loops = true;
-                loops_why = Some(format!("passes {} temporaries", stage::MAX_TEMPS));
+                loops_why = Some(format!("passes {} temporaries", args.temps_limit()));
             } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
                 && !args.dyn_vars.contains_key(&v)
             {
@@ -4883,6 +4985,7 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
         cdot,
         order.clone(),
         const_eval::Builtins::new(builtins_config(args, &cfg, &scoped_values)?, order),
+        args.temps_limit(),
     );
     let name = cfg
         .alias
@@ -5235,8 +5338,9 @@ fn run(args: &Args) -> Result<()> {
             }
         }
         report_effects(io.as_ref());
-        // a refusal of an operator TLC evaluates for each state says where the spec calls it
-        let msg = format!("{e}");
+        // a refusal of an operator TLC evaluates for each state says where the spec calls it;
+        // the refusal may be the cause of a failure reported over it, such as `OverLimit`
+        let msg = format!("{e:#}");
         if let Some(at) =
             const_eval::refused_call(&msg).and_then(|op| locate::call_site(&args.spec, &op))
         {
@@ -5255,7 +5359,7 @@ fn run(args: &Args) -> Result<()> {
     // TLC prints and writes these before its search, once, so only the final round of
     // `generate` does
     perform_effects(args, &report.io)?;
-    if src.len() > MAX_BYTES {
+    if let Some(limit) = args.code_limit().filter(|&l| src.len() > l) {
         // the liveness atoms restage the actions, so a model may fit without them
         let hint = if model.live.on() {
             " (--skip-liveness checks safety only)"
@@ -5263,9 +5367,8 @@ fn run(args: &Args) -> Result<()> {
             ""
         };
         bail!(
-            "generated code is {} MB, over the {} MB limit: runtime set operations unroll per element{hint}",
-            src.len() >> 20,
-            MAX_BYTES >> 20
+            "{}: runtime set operations unroll per element{hint}",
+            over_limit(src.len(), limit)
         );
     }
     std::fs::write(&args.out, &src)?;

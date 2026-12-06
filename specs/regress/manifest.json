@@ -6799,6 +6799,18 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/CodeLimit.tla",
+      "models": [
+        {
+          "path": "specs/regress/CodeLimit.cfg",
+          "result": "success",
+          "distinctStates": 801,
+          "totalStates": 1201,
+          "stateDepth": 3
+        }
+      ]
     }
   ]
 }
