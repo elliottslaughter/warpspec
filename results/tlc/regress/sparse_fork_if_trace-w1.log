@@ -1,0 +1,41 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 113 and seed 1311852314071241144 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 731020] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/SparseForkIf.tla
+Parsing file /tmp/tlc-3322378695582895788/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-3322378695582895788/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-3322378695582895788/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module SparseForkIf
+Linting of module SparseForkIf
+Starting... (2026-12-05 20:11:43)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 20:11:43.
+Error: Invariant NotBoth is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = { [w |-> 1, up |-> FALSE],
+  [w |-> 2, up |-> TRUE],
+  [w |-> 4, up |-> FALSE],
+  [w |-> 8, up |-> TRUE],
+  [w |-> 16, up |-> TRUE] }
+/\ downs = 0
+/\ ups = 0
+
+State 2: <Next line 20, col 9 to line 20, col 31 of module SparseForkIf>
+/\ msgs = { [w |-> 2, up |-> TRUE],
+  [w |-> 4, up |-> FALSE],
+  [w |-> 8, up |-> TRUE],
+  [w |-> 16, up |-> TRUE] }
+/\ downs = 1
+/\ ups = 0
+
+State 3: <Next line 20, col 9 to line 20, col 31 of module SparseForkIf>
+/\ msgs = {[w |-> 4, up |-> FALSE], [w |-> 8, up |-> TRUE], [w |-> 16, up |-> TRUE]}
+/\ downs = 1
+/\ ups = 2
+
+7 states generated, 7 distinct states found, 4 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-05 20:11:43)

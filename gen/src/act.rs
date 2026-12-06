@@ -924,9 +924,9 @@ impl<'a> Gen<'a> {
     }
 
     /// Finishes `rest` after a step that introduced new family levels past `outer_len`: if
-    /// `rest` splits any new level across multiple branches, collapses or fails a branch holding
-    /// one, or hits `branch_cap`, bans those levels' sites for `rerun_first` and retries so
-    /// TLC's per-member order holds across the whole conjunction
+    /// `rest` collapses or fails a branch holding one, or hits `branch_cap`, bans those levels'
+    /// sites for `rerun_first` and retries with them unrolled. A level `rest` forks into several
+    /// branches stays, as one slot walks them together in TLC's per-member order
     fn finish_family_conj(
         &self,
         saved: Cx,
@@ -948,25 +948,13 @@ impl<'a> Gen<'a> {
             let mut out = Vec::new();
             let mut failed_err: Option<String> = None;
             for m in mid {
-                let added: Vec<(usize, usize)> = m.family[outer_len..]
-                    .iter()
-                    .map(|l| (l.id, l.site))
-                    .collect();
+                let added: Vec<usize> = m.family[outer_len..].iter().map(|l| l.site).collect();
                 let prev_cap = self.over_cap.get();
                 match run_rest(m) {
                     Ok(ts) => {
-                        if !added.is_empty() {
-                            let bad_branch = ts.iter().any(|b| b.collapsed || b.failed.is_some());
-                            for &(id, site) in &added {
-                                let split = ts
-                                    .iter()
-                                    .filter(|b| b.family.iter().any(|l| l.id == id))
-                                    .count()
-                                    > 1;
-                                if (split || bad_branch)
-                                    && !banned.contains(&site)
-                                    && !new_bans.contains(&site)
-                                {
+                        if ts.iter().any(|b| b.collapsed || b.failed.is_some()) {
+                            for &site in &added {
+                                if !banned.contains(&site) && !new_bans.contains(&site) {
                                     new_bans.push(site);
                                 }
                             }
@@ -982,7 +970,7 @@ impl<'a> Gen<'a> {
                     Err(err) => {
                         if !added.is_empty() && self.over_cap.get() {
                             self.over_cap.set(prev_cap);
-                            for &(_, site) in &added {
+                            for &site in &added {
                                 if !banned.contains(&site) && !new_bans.contains(&site) {
                                     new_bans.push(site);
                                 }
@@ -1155,25 +1143,13 @@ impl<'a> Gen<'a> {
             Err(m) if m.starts_with(EVAL_ERROR) => None,
             r => r?,
         };
-        let (outer, witness) = (br.family.len(), br.witness);
         if let Some((b, e2)) = fam {
             let snap = self.snap_enum();
-            let new: Vec<usize> = b.family[outer..].iter().map(|l| l.id).collect();
-            // each branch is a slot that walks the domain on its own, all its members before
-            // the next branch's, where TLC tries every branch at a member before the next
-            // member; a witness search's loop tries them as TLC does
-            let one_slot = |out: &[Cx]| {
-                witness
-                    || new.iter().all(|&id| {
-                        out.iter()
-                            .filter(|b| b.family.iter().any(|l| l.id == id))
-                            .count()
-                            <= 1
-                    })
-            };
+            // the branches the body forks into walk the level together, as one slot that tries
+            // them in turn at each member (`group_slots`), and a witness search's loop tries
+            // them so too, as TLC tries every branch at a member before the next member
             if let Ok(out) = self.enumerate(body, &e2, b)
                 && !out.iter().any(|b| b.collapsed || b.failed.is_some())
-                && one_slot(&out)
             {
                 return Ok(out);
             }

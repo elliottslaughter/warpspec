@@ -1,0 +1,51 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 54 and seed 5465293379420535296 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 731500] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/SparseForkNested.tla
+Parsing file /tmp/tlc-8994554900165573511/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-8994554900165573511/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-8994554900165573511/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module SparseForkNested
+Linting of module SparseForkNested
+Starting... (2026-12-05 20:11:48)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 20:11:48.
+Error: Invariant NotTC is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = { [w |-> 1, k |-> 2],
+  [w |-> 2, k |-> 0],
+  [w |-> 4, k |-> 1],
+  [w |-> 8, k |-> 2],
+  [w |-> 16, k |-> 0] }
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ t = 0
+
+State 2: <Next line 26, col 9 to line 26, col 43 of module SparseForkNested>
+/\ msgs = { [w |-> 1, k |-> 2],
+  [w |-> 2, k |-> 0],
+  [w |-> 4, k |-> 1],
+  [w |-> 8, k |-> 2],
+  [w |-> 16, k |-> 0] }
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ t = 4
+
+State 3: <Next line 26, col 9 to line 26, col 43 of module SparseForkNested>
+/\ msgs = { [w |-> 1, k |-> 2],
+  [w |-> 2, k |-> 0],
+  [w |-> 4, k |-> 1],
+  [w |-> 16, k |-> 0] }
+/\ a = 0
+/\ b = 0
+/\ c = 8
+/\ t = 4
+
+33 states generated, 28 distinct states found, 22 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-05 20:11:48)
