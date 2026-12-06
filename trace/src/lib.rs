@@ -51,4 +51,10 @@ pub use value::Val;
 /// - 6: `INV_ONE_CODE`, which tells whether a level's lowest invariant code is the first
 ///   failure TLC meets, and `GENERATED_SITE` for an error a successor's `CONSTRAINT`,
 ///   `ACTION_CONSTRAINT` or fingerprint raises, which TLC counts as generated
-pub const GENERATOR_CONTRACT: u32 = 6;
+/// - 7: fault codes flagged with the CONSTRAINT or action-constraint stage that raised them
+///   (`FAULT_PRUNING`), the trace module's `pruned_var` and the cursor `overflows` reports,
+///   `_POSSIBLE` predicates and their witness log, the flags `--postcondition`,
+///   `--parse-module`, `--eval-postcondition`, `--picked-seed`, `--fp`, `--simulate-num`,
+///   `--simulate-depth`, `--workers` and `--no-deadlock`, and `--seed` given only when the
+///   command line gave one
+pub const GENERATOR_CONTRACT: u32 = 7;

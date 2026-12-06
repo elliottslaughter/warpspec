@@ -14,14 +14,16 @@ use serde_json::{Value, json};
 
 use crate::generator::{After, AfterCheck, EvalFailure};
 use crate::outcome::{
-    EvalError, Failure, IntError, OverflowAt, OverflowSite, PrunedCause, Raised, Stop, StopKind,
-    Verdict,
+    CheckStage, EvalError, Failure, IntError, OverflowAt, OverflowSite, PrunedCause, Raised, Stop,
+    StopKind, Verdict,
 };
-use crate::report::{Draft, describe};
+use crate::report::{Draft, Mode, describe};
 
 /// Where the check failed, for the generator's request
 enum Site {
     Next { action: Option<String> },
+    Constraint { action: Option<String> },
+    ActionConstraint { action: Option<String> },
     Invariant { name: String, pruned: bool },
 }
 
@@ -121,13 +123,29 @@ pub fn apply(
     let site = match &*verdict {
         Verdict::Error(
             EvalError::EncodingOverflow(OverflowSite::Next { action, .. })
-            | EvalError::Composed { action }
-            | EvalError::Next {
-                action,
-                raised: Raised::Error,
-            },
+            | EvalError::Composed { action },
         ) if tlc_ints => Site::Next {
             action: action.clone(),
+        },
+        Verdict::Error(EvalError::Next {
+            action,
+            raised: Raised::Error,
+            stage,
+        }) if tlc_ints => match stage {
+            // a simulation's trace ends at the source state, as TLC's simulator's does, so the
+            // replay runs from it through Next and the constraints
+            _ if draft.mode == Mode::Simulate => Site::Next {
+                action: action.clone(),
+            },
+            CheckStage::Next => Site::Next {
+                action: action.clone(),
+            },
+            CheckStage::Constraint => Site::Constraint {
+                action: action.clone(),
+            },
+            CheckStage::ActionConstraint => Site::ActionConstraint {
+                action: action.clone(),
+            },
         },
         Verdict::Error(
             EvalError::Invariant(n) | EvalError::InitInvariant(n) | EvalError::SimInitInvariant(n),
@@ -156,6 +174,24 @@ pub fn apply(
     };
     let request = match &site {
         Site::Next { .. } => json!({ "state": tla, "level": level, "site": "next" }),
+        Site::Constraint { .. } => json!({ "state": tla, "level": level, "site": "constraint" }),
+        Site::ActionConstraint { .. } => {
+            // the step's source state, the trace's state before its last
+            let from = draft
+                .trace
+                .as_ref()
+                .and_then(Value::as_array)
+                .and_then(|steps| steps.len().checked_sub(2).and_then(|i| steps.get(i)));
+            let Some(from) = from else {
+                return Ok(());
+            };
+            json!({
+                "from": from["tla"],
+                "state": tla,
+                "level": level - 1,
+                "site": "action_constraint",
+            })
+        }
         Site::Invariant { name, .. } => {
             json!({ "state": tla, "level": level, "site": "invariant", "invariant": name })
         }
@@ -175,7 +211,9 @@ pub fn apply(
     };
     if tlc_ints && let Some(error) = found["error"].as_str().and_then(IntError::parse) {
         let at = match site {
-            Site::Next { action } => OverflowAt::Next { action },
+            Site::Next { action }
+            | Site::Constraint { action }
+            | Site::ActionConstraint { action } => OverflowAt::Next { action },
             Site::Invariant { name, pruned } => OverflowAt::Invariant {
                 name,
                 initial,

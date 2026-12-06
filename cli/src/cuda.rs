@@ -778,7 +778,9 @@ fn search(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw.or(ran.stopped);
-    report.stopped_bfs = parsed.stopped_bfs.or(ran.stopped_bfs);
+    report.stopped_bfs = parsed
+        .stopped_bfs
+        .or(ran.stopped_bfs.map(crate::outcome::StopTotals::Exact));
     report.init_generated = parsed.init_generated;
     let violation = matches!(
         parsed.verdict,
@@ -907,7 +909,7 @@ fn simulate(
     let o = SimOptions {
         traces: plan.traces,
         depth: plan.depth,
-        seed: plan.seed,
+        seed: plan.seed.bits(),
         deadlock: gpu_sim::deadlock(opts, &model.meta),
         chunk: CHUNK,
     };
