@@ -1,13 +1,13 @@
 TLC2 Version 2026.12.04.215226 (rev: faafd17)
-Running breadth-first search Model-Checking with fp 89 and seed 1749343930756401958 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1634756] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 124 and seed -8049885527275245997 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1090437] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file <repo>/specs/regress/CodeLimit.tla
-Parsing file /tmp/tlc-14271376824057098934/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-14271376824057098934/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-14271376824057098934/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-14271376824057098934/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /tmp/tlc-14271376824057098934/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-14271376824057098934/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-14271376824057098934/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-6540349479028408543/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-6540349479028408543/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-6540349479028408543/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-6540349479028408543/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-6540349479028408543/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-6540349479028408543/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-6540349479028408543/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
@@ -19,14 +19,14 @@ Semantic processing of module CodeLimit
 Linting of module TLCExt
 Linting of module _TLCTrace
 Linting of module CodeLimit
-Starting... (2026-12-04 13:57:44)
+Starting... (2026-12-06 01:04:40)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-04 13:57:45.
+Finished computing initial states: 1 distinct state generated at 2026-12-06 01:04:41.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 1.7E-14
-1201 states generated, 801 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 1.3E-14
+1002 states generated, 602 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 31 and the 95th percentile is 1).
-Finished in 00s at (2026-12-04 13:57:45)
+The average outdegree of the complete state graph is 0 (minimum is 0, the maximum 31 and the 95th percentile is 1).
+Finished in 00s at (2026-12-06 01:04:41)

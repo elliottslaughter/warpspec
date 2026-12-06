@@ -6680,8 +6680,8 @@
         {
           "path": "specs/regress/CodeLimit.cfg",
           "result": "success",
-          "distinctStates": 801,
-          "totalStates": 1201,
+          "distinctStates": 602,
+          "totalStates": 1002,
           "stateDepth": 3
         }
       ]
