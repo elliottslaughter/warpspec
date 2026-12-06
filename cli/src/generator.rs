@@ -50,6 +50,9 @@ pub struct GenFlags {
     /// successor the CONSTRAINT prunes keeps the element TLC reads on it
     pub seq_cap_room: bool,
     pub skip_liveness: bool,
+    /// Walk Next's conjuncts as actions once every variable is assigned
+    /// (`--no-assigned-shortcut`), as TLC does under -nowarning
+    pub no_assigned_shortcut: bool,
     /// Which of the states Init emits the model keeps
     pub init: InitStates,
 }
@@ -247,6 +250,10 @@ pub struct Generated {
     /// older than them
     #[serde(default)]
     pub sites: Vec<crate::widen::Site>,
+    /// The SPECIFICATION has no `[][Next]_v` (the `no-next-action` line), so any error the
+    /// search raises computing a successor is TLC's TLC_STATES_AND_NO_NEXT_ACTION
+    #[serde(default)]
+    pub no_next_action: bool,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
@@ -634,6 +641,9 @@ fn run(
             cmd.arg("--emitted-init");
         }
     }
+    if flags.no_assigned_shortcut {
+        cmd.arg("--no-assigned-shortcut");
+    }
     let record = match effects {
         EffectMode::Perform => None,
         EffectMode::Record(r) => {
@@ -749,6 +759,7 @@ fn run(
         .map(crate::widen::Site::parse)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| Stop::new(StopKind::Generation, e))?;
+    let no_next_action = text.lines().any(|l| l == "no-next-action");
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
@@ -760,6 +771,7 @@ fn run(
         actions,
         under_symmetry,
         sites,
+        no_next_action,
         seconds,
         io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
     })
@@ -1046,8 +1058,13 @@ pub fn input_key(
     part(&read(cfg)?);
     part(
         format!(
-            "{:?} {:?} {} {} {:?}",
-            flags.ints, flags.seq_words, flags.seq_cap_room, flags.skip_liveness, flags.init
+            "{:?} {:?} {} {} {:?} {}",
+            flags.ints,
+            flags.seq_words,
+            flags.seq_cap_room,
+            flags.skip_liveness,
+            flags.init,
+            flags.no_assigned_shortcut
         )
         .as_bytes(),
     );
