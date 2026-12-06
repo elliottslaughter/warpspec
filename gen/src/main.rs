@@ -37,6 +37,7 @@ use color_eyre::eyre::{Result, bail, eyre};
 use cv::{CV, EVAL_ERROR};
 use shadow::Loaded;
 use stage::{Cx, Env, Gen, V};
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1408,7 +1409,13 @@ fn startup_value(g: &Gen, body: &Ast) -> Startup {
         _ if cx.checks.iter().any(|(c, k)| c == "false" && k.raises()) => {
             Startup::Error(String::new())
         }
-        Ok(V::C(c)) if cx.checks.is_empty() => Startup::Value(c),
+        Ok(v)
+            if cx.checks.is_empty()
+                && let Some(c) = g.const_cv(&v) =>
+        {
+            g.promote_unconditional_fn_norms(&cx);
+            Startup::Value(c)
+        }
         _ => Startup::Unknown,
     }
 }
@@ -1488,7 +1495,10 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
     // and write comes first; one it cannot compute is computed at its use instead
     g.builtins.set_startup(true);
     for n in &g.startup {
-        let _ = g.ev(&mut Cx::default(), &None, &Ast::Ident(n.clone()));
+        let mut cx = Cx::default();
+        if g.ev(&mut cx, &None, &Ast::Ident(n.clone())).is_ok() {
+            g.promote_unconditional_fn_norms(&cx);
+        }
     }
     g.builtins.set_startup(false);
     for m in modules {
@@ -1511,7 +1521,10 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module]) -> Result<()> {
             let why = match v {
                 // a check raised while staging is an error TLC would report if it were reached
                 Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
-                Ok(V::C(CV::Bool(true))) => continue,
+                Ok(V::C(CV::Bool(true))) => {
+                    g.promote_unconditional_fn_norms(&cx);
+                    continue;
+                }
                 // TLC's words
                 Ok(V::C(CV::Bool(false))) => {
                     bail!("Assumption {at} is false")
@@ -1941,6 +1954,10 @@ pub struct ViewCode {
     /// bijection that never gives 0, as for a one-word state
     pub one_word: bool,
     pub lay: ty::Lay,
+    /// Global cached functions unconditionally normalized whenever this VIEW is fingerprinted
+    pub(crate) fn_always: Vec<stage::CacheId>,
+    /// Global cached functions conditionally normalized by this VIEW
+    pub(crate) fn_cond: Vec<stage::CacheId>,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -2054,12 +2071,13 @@ impl<'a> Gen<'a> {
                 self.sym_gens(env, r, out)
             }
             Ast::Apply(p, args) if p == "Permutations" && args.len() == 1 => {
-                match self.ev(&mut Cx::default(), env, &args[0])? {
-                    V::C(s) => {
+                let v = self.ev(&mut Cx::default(), env, &args[0])?;
+                match self.const_cv(&v) {
+                    Some(s) => {
                         out.extend(sym::generators(&s.elems()?)?);
                         Ok(())
                     }
-                    v => Err(format!("Permutations of a non-constant set {v:?}")),
+                    None => Err(format!("Permutations of a non-constant set {v:?}")),
                 }
             }
             Ast::Ident(n)
@@ -2071,15 +2089,18 @@ impl<'a> Gen<'a> {
             {
                 self.sym_gens(env, &self.defs[n.as_str()].body, out)
             }
-            _ => match self.ev(&mut Cx::default(), env, a)? {
-                V::C(s) => {
-                    for f in s.elems()? {
-                        out.push(sym::from_fun(&f)?);
+            _ => {
+                let v = self.ev(&mut Cx::default(), env, a)?;
+                match self.const_cv(&v) {
+                    Some(s) => {
+                        for f in s.elems()? {
+                            out.push(sym::from_fun(&f)?);
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    None => Err(format!("not a constant set of permutations: {v:?}")),
                 }
-                v => Err(format!("not a constant set of permutations: {v:?}")),
-            },
+            }
         }
     }
 
@@ -2093,7 +2114,7 @@ impl<'a> Gen<'a> {
                 let (v, mut p) = self.state_path(env, f)?;
                 let mut cx = Cx::default();
                 match self.ev(&mut cx, env, &args[0]) {
-                    Ok(V::C(k)) => {
+                    Ok(val) if let Some(k) = self.const_cv(&val) => {
                         p.push(Step::Key(k));
                         Some((v, p))
                     }
@@ -2703,6 +2724,16 @@ fn new_gen<'a>(
         actions: Default::default(),
         dead_actions: Default::default(),
         quiet_sets: Default::default(),
+        var_doms: Default::default(),
+        var_set_reps: Default::default(),
+        var_nested_reps: Default::default(),
+        memo_lazy: Default::default(),
+        memo_origins: Default::default(),
+        global_fn_norms: Default::default(),
+        global_fn_lazy_used: Default::default(),
+        const_fn_startup: Default::default(),
+        view_norms: None,
+        quiet_mem: Default::default(),
         cont: Default::default(),
         cdot,
         bits: Default::default(),
@@ -2718,16 +2749,23 @@ fn new_gen<'a>(
 }
 
 /// Each variable's constant values over the initial states Init's branches `brs` stand for
-fn init_values(brs: &[Cx]) -> HashMap<&str, Vec<&CV>> {
-    let mut m: HashMap<&str, Vec<&CV>> = HashMap::new();
+fn init_values<'b>(g: &Gen, brs: &'b [Cx]) -> HashMap<&'b str, Vec<Cow<'b, CV>>> {
+    let mut m: HashMap<&str, Vec<Cow<CV>>> = HashMap::new();
     for b in brs {
         for (n, x) in &b.assigns {
-            if let V::C(c) = x {
+            // a constant held as a record, function or tuple of constants is copied out
+            let c = match x {
+                V::C(c) => Some(Cow::Borrowed(c)),
+                x => g.const_cv(x).map(Cow::Owned),
+            };
+            if let Some(c) = c {
                 m.entry(n).or_default().push(c);
             }
         }
-        if let Some((v, ms)) = &b.init_members {
-            m.entry(v).or_default().extend(ms.iter());
+        if let Some(im) = &b.init_members {
+            m.entry(&im.var)
+                .or_default()
+                .extend(im.members.iter().map(Cow::Borrowed));
         }
     }
     m
@@ -2957,7 +2995,9 @@ fn compile_staged(
         ));
     }
 
-    // types from `v \in S` conjuncts of the invariants, then bounds
+    // types from `v \in S` conjuncts of the invariants, then bounds; snapshot function
+    // normalization state across type inference so speculative evaluations never leak
+    let pre_infer_fn_snap = g.snap_fn_norms();
     let mut inv_conj = Vec::new();
     for n in &cfg.invariants {
         let d = g.cfg_def(n).ok_or_else(|| undefined("INVARIANT", n))?;
@@ -3046,9 +3086,11 @@ fn compile_staged(
                         return Err(init_eval_error(why));
                     }
                     init_vals = Some(
-                        init_values(&brs)
+                        init_values(&g, &brs)
                             .into_iter()
-                            .map(|(n, vs)| (n.to_string(), vs.into_iter().cloned().collect()))
+                            .map(|(n, vs)| {
+                                (n.to_string(), vs.into_iter().map(Cow::into_owned).collect())
+                            })
                             .collect(),
                     );
                 }
@@ -3148,23 +3190,25 @@ fn compile_staged(
             )
             .unwrap_or_default(),
     };
-    let init_cvs: HashMap<&str, Vec<&CV>> = match &init_vals {
+    let init_cvs: HashMap<&str, Vec<Cow<CV>>> = match &init_vals {
         Some(m) => m
             .iter()
-            .map(|(n, vs)| (n.as_str(), vs.iter().collect()))
+            .map(|(n, vs)| (n.as_str(), vs.iter().map(Cow::Borrowed).collect()))
             .collect(),
-        None => init_values(&early_brs),
+        None => init_values(&g, &early_brs),
     };
     // while the invariant bounds are still claimed, so an initial state past one is encoded
     // and reported as the violation TLC reports, whatever the CONSTRAINT
     for (n, t) in &mut types {
         if let Some(vals) = init_cvs.get(n.as_str()) {
-            t.fit_init(int_bits, n, vals, &mut notes);
+            let vals: Vec<&CV> = vals.iter().map(|c| c.as_ref()).collect();
+            t.fit_init(int_bits, n, &vals, &mut notes);
         }
     }
     // Init is enumerated again below, once the layout is known
     drop(init_cvs);
     drop(early_brs);
+    g.restore_fn_norms(pre_infer_fn_snap);
     // a CONSTRAINT conjunct checked at run time prunes a successor before its invariants
     // are checked, where TLC checks them first; a successor widened past an invariant bound
     // could then be pruned and its violation missed, so the bounds stay as written (or as
@@ -3223,7 +3267,10 @@ fn compile_staged(
             Some((n.as_str(), body, kept))
         }
     };
-    let view = match view_def {
+    if let Some((_, body, _)) = view_def {
+        g.view_norms = Some(g.compute_view_norms(body));
+    }
+    let mut view = match view_def {
         None => None,
         Some((n, body, kept)) => {
             let (code, line) =
@@ -3285,6 +3332,9 @@ fn compile_staged(
             },
         )
         .map_err(|m| init_failed("", m))?;
+    // a VIEW staged before Init stored its sets read them as listed
+    let mut reps_moved = g.settle_var_set_reps(g.branch_set_reps(&init_brs));
+    g.promote_init_fn_norms(&init_brs);
     // what Init printed and set, each once though branches share it, then what the CONSTRAINT
     // and invariants evaluated on its states did, which the model replays as a run starts
     let mut start: Vec<(u32, rt::Start)> = Vec::new();
@@ -3371,10 +3421,12 @@ fn compile_staged(
         }
         for assigns in b.init_states() {
             let mut words = vec![0u64; lay.words];
+            // TLC evaluates an initial state's CONSTRAINT before it fingerprints the state
             let mut cx = Cx {
                 init: true,
                 when: rt::When::InitState,
                 assigns: assigns.clone().into_owned(),
+                pre_fingerprint: true,
                 ..Default::default()
             };
             let at = emitted.min(u32::MAX as u64) as u32;
@@ -3403,7 +3455,7 @@ fn compile_staged(
             }
             start.extend(cx.effects.take_start().into_iter().map(|x| (at, x)));
             for (n, _) in &lay.vars {
-                if !matches!(assigns.get(n), Some(V::C(_))) {
+                if !assigns.get(n).is_some_and(|v| g.const_cv(v).is_some()) {
                     bail!("Init leaves {n} unassigned or not constant")
                 }
             }
@@ -3416,10 +3468,12 @@ fn compile_staged(
                 // whether the check fails on the state: Some(true) where evaluating it raises
                 // TLC's error, which a value that is no Boolean is too
                 let mut fails = |what: &str, env: &Env, p: &Ast| -> Result<Option<bool>> {
+                    // TLC does not fingerprint an initial state the CONSTRAINT prunes
                     let mut cx = Cx {
                         init: true,
                         when: rt::When::InitState,
                         assigns: assigns.clone().into_owned(),
+                        pre_fingerprint: true,
                         ..Default::default()
                     };
                     let reads = g.rt.reads();
@@ -3473,8 +3527,8 @@ fn compile_staged(
                     let vals: Vec<CV> = lay
                         .vars
                         .iter()
-                        .map(|(n, _)| match assigns.get(n) {
-                            Some(V::C(c)) => c.clone(),
+                        .map(|(n, _)| match assigns.get(n).and_then(|v| g.const_cv(v)) {
+                            Some(c) => c,
                             _ => unreachable!("checked constant above"),
                         })
                         .collect();
@@ -3503,7 +3557,7 @@ fn compile_staged(
                 let reads = g.rt.reads();
                 let ev = match g.ev(&mut cx, &None, body) {
                     _ if vc.ok == "false" => Err(cv::eval_error("it fails on every state".into())),
-                    Ok(V::C(_)) if !cx.checks.is_empty() => {
+                    Ok(v) if !cx.checks.is_empty() && g.const_cv(&v).is_some() => {
                         Err(cv::eval_error(format!("a check fails: {}", cx.checks[0].0)))
                     }
                     r => r,
@@ -3512,10 +3566,31 @@ fn compile_staged(
                     init_view_reads = true;
                 }
                 match ev {
-                    Ok(V::C(v)) => {
+                    Ok(v) if let Some(v) = g.const_cv(&v) => {
                         let mut vw = vec![0u64; vc.words];
                         g.pack_const(&vc.lay, &v, &mut vw)
                             .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
+                        // fingerprinting the initial state's view normalizes any cached function
+                        // returned in its value before invariants or later states run
+                        let mut always = Vec::new();
+                        let mut cond = Vec::new();
+                        for (id, c) in cx.fn_origins.flatten() {
+                            if c {
+                                cond.push(id);
+                            } else {
+                                always.push(id);
+                            }
+                        }
+                        if let Some(norms) = cx.fn_norms.as_deref() {
+                            for (id, rec) in norms {
+                                if rec.sure.iter().any(|p| p.is_empty()) {
+                                    always.push(id.clone());
+                                } else {
+                                    cond.push(id.clone());
+                                }
+                            }
+                        }
+                        g.promote_view_fn_norms(&always, &cond, true).map_err(e)?;
                         // TLC checks nothing more of a state whose view it has seen; its
                         // emission is counted and its effects keep their place
                         if !init_views.insert(vw) && !view_copies {
@@ -3536,10 +3611,10 @@ fn compile_staged(
                 }
             }
             for (n, l) in &lay.vars {
-                let Some(V::C(v)) = assigns.get(n) else {
+                let Some(v) = assigns.get(n).and_then(|v| g.const_cv(v)) else {
                     unreachable!()
                 };
-                g.pack_const(l, v, &mut words).map_err(e)?;
+                g.pack_const(l, &v, &mut words).map_err(e)?;
             }
             if stream == InitStream::Emitted || one_branch || seen.insert(words.clone()) {
                 if !init_pruned.is_empty() {
@@ -3554,6 +3629,10 @@ fn compile_staged(
     let mut init_brs = init_brs;
     if let Some(i) = cut {
         init_brs.truncate(i);
+    }
+    if let Some(vc) = &view {
+        g.promote_view_fn_norms(&vc.fn_always, &vc.fn_cond, !init.is_empty())
+            .map_err(e)?;
     }
 
     // Init is evaluated whole before the checks of its states, where TLC evaluates the
@@ -3603,10 +3682,43 @@ fn compile_staged(
     if let (None, Some(n)) = (&cfg.spec, &cfg.next) {
         cx.act.enter(n);
     }
-    g.actions.borrow_mut().clear();
-    g.dead_actions.borrow_mut().clear();
-    g.note_action(&cx);
-    let brs = g.enumerate(next_ast, &None, cx).map_err(e)?;
+    // how each variable's set is held comes from the values the staged Init and Next store
+    // in it: Next is staged again, from the same runtime state, while a read it staged
+    // assumed another representation than its own writes then gave
+    let rt_snap = g.rt.snap();
+    let fn_snap = g.snap_fn_norms();
+    let mut brs;
+    let mut restaged = 0;
+    loop {
+        g.actions.borrow_mut().clear();
+        g.dead_actions.borrow_mut().clear();
+        g.note_action(&cx);
+        brs = g.enumerate(next_ast, &None, cx.clone()).map_err(e)?;
+        if !g.settle_var_set_reps(g.branch_set_reps(&brs)) {
+            break;
+        }
+        reps_moved = true;
+        restaged += 1;
+        // each restage moves some variable, or some place inside one, up a lattice of
+        // height three
+        if restaged > 3 * g.set_rep_places() {
+            bail!("the representations of the sets the state variables store did not settle");
+        }
+        g.rt.restore(&rt_snap);
+        g.restore_fn_norms(fn_snap.clone());
+    }
+    // the VIEW is staged again once its reads assume how the variables' sets are held
+    if reps_moved && let Some((n, body, kept)) = view_def {
+        let (code, _) = view_code(
+            &g,
+            n,
+            body,
+            kept,
+            (int_bits, args.seq_words),
+            &mut Vec::new(),
+        )?;
+        view = Some(code);
+    }
     // no family loop level may span multiple slots, as each slot walks its loop in full before
     // the next slot runs
     {
@@ -4156,10 +4268,7 @@ fn compile_staged(
         let consts = |a: &BTreeMap<String, V>| -> Option<BTreeMap<String, CV>> {
             g.vars
                 .iter()
-                .map(|v| match a.get(v)? {
-                    V::C(c) => Some((v.clone(), c.clone())),
-                    _ => None,
-                })
+                .map(|v| g.const_cv(a.get(v)?).map(|c| (v.clone(), c)))
                 .collect()
         };
         if let Some(s) = init_brs
@@ -5859,7 +5968,10 @@ fn typed_by_key<'a>(g: &Gen<'a>, inv_conj: &[(&'a Ast, Env<'a>)], v: &str, t: &m
             continue;
         }
         let mut cx = Cx::default();
-        let (Ok(V::C(k)), Ok(V::C(s))) = (g.ev(&mut cx, env, k), g.ev(&mut cx, env, r)) else {
+        let (Ok(kv_v), Ok(sv_v)) = (g.ev(&mut cx, env, k), g.ev(&mut cx, env, r)) else {
+            continue;
+        };
+        let (Some(k), Some(s)) = (g.const_cv(&kv_v), g.const_cv(&sv_v)) else {
             continue;
         };
         let s = match *op {
@@ -6072,7 +6184,11 @@ fn check_substitutes(g: &Gen, subs: &[(String, String)], constants: &HashSet<&st
             continue;
         }
         let before = g.state_reads.get();
-        let failed = g.ev(&mut Cx::default(), &None, &d.body).is_err();
+        let mut cx = Cx::default();
+        let failed = g.ev(&mut cx, &None, &d.body).is_err();
+        if !failed {
+            g.promote_unconditional_fn_norms(&cx);
+        }
         if g.subst_cycle.get() {
             bail!(
                 "the cfg substitutes {y} for {x}, and {y} refers back to {x} through the cfg's substitutions, on which TLC overflows its stack"
@@ -6140,6 +6256,8 @@ fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode
             words: 1,
             one_word: true,
             lay,
+            fn_always: Vec::new(),
+            fn_cond: Vec::new(),
         },
         line,
     ))
@@ -6159,16 +6277,27 @@ fn view_code<'a>(
     (int_bits, seq_words): (u32, Option<u32>),
     notes: &mut Vec<String>,
 ) -> Result<(ViewCode, String)> {
+    // keep global normalization state untouched while staging VIEW before Init runs; the
+    // bindings VIEW normalizes are promoted once Init actually fingerprints a state
+    let fn_snap = g.snap_fn_norms();
     let mut cx = Cx::on("s");
-    let v = match g.ev(&mut cx, &None, body) {
+    let ev = g.ev(&mut cx, &None, body);
+    g.restore_fn_norms(fn_snap);
+    let v = match ev {
         // TLC evaluates a constant-level view once, at startup, and rejects it when that
         // succeeds; one whose evaluation or normalization fails, such as {<<1>>, <<TRUE>>},
         // stays an expression, failing per state, and `ENABLED` lifts a view above that level
-        Ok(V::C(c)) if Gen::unnormalizable(&c) => {
+        Ok(v)
+            if let Some(c) = g.const_cv(&v)
+                && Gen::unnormalizable(&c) =>
+        {
             return failing_view(n, "TLC cannot normalize its value", notes);
         }
-        Ok(V::C(_))
-            if !kept && cx.checks.is_empty() && !above_constant(g, body, &mut HashSet::new()) =>
+        Ok(v)
+            if !kept
+                && cx.checks.is_empty()
+                && g.const_cv(&v).is_some()
+                && !above_constant(g, body, &mut HashSet::new()) =>
         {
             bail!(
                 "VIEW {n} is a constant, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
@@ -6207,6 +6336,26 @@ fn view_code<'a>(
     let mut writes = Vec::new();
     g.write_lay(&mut cx, &lay, &v, &mut writes)
         .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    // cached functions returned in the VIEW value or normalized while evaluating it are
+    // normalized whenever TLC fingerprints a state under this VIEW
+    let mut fn_always = Vec::new();
+    let mut fn_cond = Vec::new();
+    for (id, c) in cx.fn_origins.flatten() {
+        if c {
+            fn_cond.push(id);
+        } else {
+            fn_always.push(id);
+        }
+    }
+    if let Some(norms) = cx.fn_norms.as_deref() {
+        for (id, rec) in norms {
+            if rec.sure.iter().any(|p| p.is_empty()) {
+                fn_always.push(id.clone());
+            } else {
+                fn_cond.push(id.clone());
+            }
+        }
+    }
     // any check failing is an error TLC raises evaluating the view, or a value its encoding
     // cannot hold; either stops the run
     let ok: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
@@ -6223,6 +6372,8 @@ fn view_code<'a>(
             words,
             one_word,
             lay,
+            fn_always,
+            fn_cond,
         },
         line,
     ))
@@ -6234,18 +6385,19 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
     let is_v = |l: &Ast| matches!(l, Ast::Ident(x) if x == v);
     let mut cx = Cx::default();
     match a {
-        Ast::Bin("\\in", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
-            Ok(V::C(s)) => Some(s),
-            _ => None,
-        },
-        Ast::Bin("\\subseteq", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
-            Ok(V::C(s)) => Some(CV::Sym(Box::new(cv::Sym::Subset(s)))),
-            _ => None,
-        },
-        Ast::Bin("=", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
-            Ok(V::C(x)) => Some(CV::set(vec![x])),
-            _ => None,
-        },
+        Ast::Bin("\\in", l, r) if is_v(l) => {
+            g.ev(&mut cx, env, r).ok().and_then(|v| g.const_cv(&v))
+        }
+        Ast::Bin("\\subseteq", l, r) if is_v(l) => g
+            .ev(&mut cx, env, r)
+            .ok()
+            .and_then(|v| g.const_cv(&v))
+            .map(|s| CV::Sym(Box::new(cv::Sym::Subset(s)))),
+        Ast::Bin("=", l, r) if is_v(l) => g
+            .ev(&mut cx, env, r)
+            .ok()
+            .and_then(|v| g.const_cv(&v))
+            .map(|x| CV::set(vec![x])),
         Ast::Or(xs) => {
             let mut out = Vec::new();
             for x in xs {
