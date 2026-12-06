@@ -4538,6 +4538,54 @@
       ]
     },
     {
+      "path": "specs/regress/SparseNatField.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNatField.cfg",
+          "result": "success",
+          "distinctStates": 590,
+          "totalStates": 2270,
+          "stateDepth": 15
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseNatFieldOverflow.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNatFieldOverflow.cfg",
+          "result": "success",
+          "distinctStates": 861,
+          "totalStates": 1661,
+          "stateDepth": 61
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NatSubsetKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/NatSubsetKey.cfg",
+          "result": "success",
+          "distinctStates": 1764,
+          "totalStates": 144649,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NatSubsetVariant.tla",
+      "models": [
+        {
+          "path": "specs/regress/NatSubsetVariant.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
       "path": "specs/regress/KeySubset.tla",
       "models": [
         {
