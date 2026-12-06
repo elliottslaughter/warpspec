@@ -21,7 +21,11 @@ Take(m) == f[m.sv] >= 0 /\ msgs' = msgs \ {m}
 
 FairSpec == Init /\ [][Inc]_vars /\ WF_vars(\E m \in msgs : B(m))
 DropSpec == Init /\ [][Drop]_vars
+IncSpec == Init /\ [][Inc]_vars
 
 Reach == <>(x = 2)
+\* [A]_v evaluates A first on every edge: on the stuttering step at x = 2 the first member's
+\* x' = x + 1 is FALSE, and its f[m.sv + 2], f[3], is TLC's error
+Settles == <>[][\E m \in msgs : x' = x + 1 \/ f[m.sv + 2] >= 0]_vars
 Taken == [][\E m \in msgs : Take(m)]_vars
 ====
