@@ -182,9 +182,10 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 
 #[test]
 fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
-    // budgets under the compact set KeyValueStore ends with (26 MB): the frontier waits on disk
-    // first, levels expand from it, and then the set's keys become runs and the search spills
-    for ram in ["16M", "24M"] {
+    // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
+    // disk first, levels expand from it, and then the set's keys become runs and the search
+    // spills
+    for ram in ["12M", "16M"] {
         let dir = spill_dir(&format!("kvs-compact-{ram}"));
         let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
         assert!(r.ok, "{ram}: {}", r.stderr);
