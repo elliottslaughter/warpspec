@@ -1636,7 +1636,7 @@ pub(crate) static DEFLATE: packed::Codec = packed::Codec {
 /// sixteenth of the budget below that
 const SPOOL_MIN: u64 = 64 << 20;
 /// Slots past which an auto-sized table no longer doubles: its keys move into the sharded
-/// compact set (`shards`), at 6 to 7 bytes a key where the table takes 16 to 32 a key, and it
+/// compact set (`shards`), at 4 to 5 bytes a key where the table takes 16 to 32 a key, and it
 /// stays this size, holding the states found since its keys last moved
 pub const AUTO_COMPACT_SLOTS: u64 = 1 << 27;
 
