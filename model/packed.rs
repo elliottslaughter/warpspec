@@ -1,7 +1,8 @@
 //! A search frontier, packed. A level's states are kept in blocks of up to `BLOCK` states,
 //! each encoded on its own: every state is XORed with the state before it in the block (the
-//! first with zero), and the result is stored as a mask of its nonzero words, then for each
-//! nonzero word a mask of its nonzero bytes and those bytes. States a worker emits one after
+//! first with zero), and the result is stored as a mask of its nonzero words, a bit a word in
+//! as few bytes as the state's words need (`mask_bytes`), then for each nonzero word a mask
+//! of its nonzero bytes and those bytes. States a worker emits one after
 //! another are mostly successors of one state, so they differ in a few bytes, and the padding
 //! words a dynamic model's state carries are always zero. A block is the unit work is handed
 //! out in, and it is freed once it has been expanded, so a level takes memory only for the
@@ -37,6 +38,13 @@ pub(crate) trait Spool: Send + Sync {
 
 /// States a block holds at most
 pub(crate) const BLOCK: usize = 1024;
+
+/// Bytes of the mask of nonzero words for words `lo..` of a state of `w` words, at most 64 of
+/// them: a byte for every 8 words, so a state of 24 words spends 3 bytes on it, not 8
+#[inline(always)]
+fn mask_bytes(w: usize, lo: usize) -> usize {
+    (w - lo).min(64).div_ceil(8)
+}
 
 /// A compressor for sealed blocks, the includer's: `pack` takes a block's bytes, and
 /// `unpack` gives back the `len` bytes they packed or fails the search
@@ -136,8 +144,11 @@ fn decode(d: &[u8], n: u32, w: usize, buf: &mut [u64], mut f: impl FnMut(&[u64])
     let mut at = 0usize;
     for _ in 0..n {
         for g in 0..w.div_ceil(64) {
-            let mut hdr = u64::from_le_bytes(d[at..at + 8].try_into().unwrap());
-            at += 8;
+            let hb = mask_bytes(w, g * 64);
+            let mut le = [0u8; 8];
+            le[..hb].copy_from_slice(&d[at..at + hb]);
+            let mut hdr = u64::from_le_bytes(le);
+            at += hb;
             while hdr != 0 {
                 let i = g * 64 + hdr.trailing_zeros() as usize;
                 hdr &= hdr - 1;
@@ -205,10 +216,11 @@ impl Packer {
         debug_assert_eq!(s.len(), self.w);
         let out = &mut self.scratch;
         for g in 0..self.w.div_ceil(64) {
-            let h = out.len();
-            out.extend_from_slice(&[0u8; 8]);
-            let mut hdr = 0u64;
             let lo = g * 64;
+            let hb = mask_bytes(self.w, lo);
+            let h = out.len();
+            out.extend_from_slice(&[0u8; 8][..hb]);
+            let mut hdr = 0u64;
             for i in lo..(lo + 64).min(self.w) {
                 let x = s[i] ^ self.prev[i];
                 if x == 0 {
@@ -227,7 +239,7 @@ impl Packer {
                 }
                 out[m_at] = m;
             }
-            out[h..h + 8].copy_from_slice(&hdr.to_le_bytes());
+            out[h..h + hb].copy_from_slice(&hdr.to_le_bytes()[..hb]);
         }
         self.prev.copy_from_slice(s);
         self.n += 1;
@@ -515,6 +527,24 @@ mod tests {
         let mut got = Vec::new();
         each_in(&p.into_bytes(), w, &mut buf, |s| got.push(s.to_vec()));
         assert_eq!(got, states);
+    }
+
+    #[test]
+    fn the_mask_of_nonzero_words_takes_a_byte_for_every_8_words() {
+        // each state after the first differs from the one before in one byte of one word: the
+        // mask, that word's byte mask, and the byte
+        for (w, mask) in [(1usize, 1usize), (8, 1), (9, 2), (24, 3), (64, 8), (65, 9), (130, 17)] {
+            let mut p = Packer::new(w);
+            let mut s = vec![0u64; w];
+            p.push(&s);
+            let first = p.held();
+            assert_eq!(first, mask as u64, "w {w}");
+            for i in 0..100 {
+                s[i % w] ^= 1 << (8 * (i % 8));
+                p.push(&s);
+            }
+            assert_eq!(p.held() - first, 100 * (mask as u64 + 2), "w {w}");
+        }
     }
 
     #[test]
