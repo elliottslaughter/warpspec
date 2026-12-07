@@ -1198,6 +1198,25 @@ impl FpTable {
         first.into_values().collect()
     }
 
+    /// Whether the table holds `fp`, looking no further than `probes` slots
+    #[inline(always)]
+    fn holds_within<P: Spec>(&self, fp: u64, probes: u32) -> bool {
+        let cap = self.0.len() as u64;
+        let mut i = P::slot_of(fp, cap);
+        for _ in 0..probes {
+            match self.0[i as usize].load(Ordering::Relaxed) {
+                0 => return false,
+                k if k == fp => return true,
+                _ => {}
+            }
+            i += 1;
+            if i == cap {
+                i = 0;
+            }
+        }
+        false
+    }
+
     /// `insert_at`, reporting the table full after `probes` probes
     fn insert_within<P: Spec>(&self, fp: u64, probes: u32) -> (u32, usize) {
         let cap = self.0.len() as u64;
@@ -1738,8 +1757,11 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             return;
         }
         let fp = P::fingerprint(s);
-        // the compact set takes no inserts while states expand, and shares no key with the table
+        // the compact set takes no inserts while states expand, and shares no key with the
+        // table. A state seen since the set's last pass is in the table, which is cheaper to
+        // look in, so the set is looked in only for a key the table lacks
         if let Some(h) = self.hot
+            && !self.table.holds_within::<P>(fp, self.probes)
             && h.has(fp)
         {
             return;
