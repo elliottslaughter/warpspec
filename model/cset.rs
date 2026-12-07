@@ -48,16 +48,30 @@ pub struct Geo {
     pub rbits: u32,
     pub wbits: u32,
     pub per: u32,
+    /// Bits of a key the set tells apart: 64, or fewer for one shard of a set split by the
+    /// keys' top `64 - kbits` bits, whose every key shares them
+    pub kbits: u32,
 }
 
 impl Geo {
     /// The geometry for `nb` buckets, MIN_NB <= nb <= 2^32
     pub const fn new(nb: u64) -> Self {
+        Self::sub(nb, 64)
+    }
+
+    /// The geometry for `nb` buckets holding keys that agree in their top `64 - kbits` bits,
+    /// 33 <= kbits <= 64: the set reads and stores only the low `kbits`, so a shard of a set
+    /// split by its keys' top bits stores none of those bits. Its keys' first buckets come from
+    /// the 32 bits below them. A shard's remainder is always the `kbits - k` bits exactness
+    /// needs, so the entries narrow as the set grows: 13 a bucket once the shards together
+    /// pass 2^30 buckets, 14 at 2^32
+    pub const fn sub(nb: u64, kbits: u32) -> Self {
         let k = 63 - nb.leading_zeros();
-        // a wide table stores 36 bits even where fewer would do, so its layout is fixed
-        let rbits = if nb >= WIDE_NB { WIDE_BITS - 4 } else { 64 - k };
+        // a whole-key table stores 36 bits from WIDE_NB buckets even where fewer would do, so
+        // its layout is fixed there, as the kernels expect
+        let rbits = if kbits == 64 && nb >= WIDE_NB { WIDE_BITS - 4 } else { kbits - k };
         let wbits = rbits + 4;
-        Self { nb, rbits, wbits, per: ENTRY_BITS / wbits }
+        Self { nb, rbits, wbits, per: ENTRY_BITS / wbits, kbits }
     }
 
     /// Whether this is the fixed 40-bit, 12-entry layout
@@ -73,7 +87,7 @@ impl Geo {
     /// The key's first bucket
     #[inline(always)]
     pub fn home(&self, fp: u64) -> u64 {
-        ((fp >> 32) * self.nb) >> 32
+        (((fp << (64 - self.kbits)) >> 32) * self.nb) >> 32
     }
 
     #[inline(always)]
@@ -100,9 +114,10 @@ impl Geo {
     }
 
     /// The key stored as entry `e` in bucket `j`, the inverse of `add`. The bucket and the
-    /// entry's placement bits give the key's first bucket `h1`, which confines its top 32 bits
-    /// to the values whose multiply-shift lands on `h1`: a run of keys at most 2^(64-k) long
-    /// starting at `lo`, of which the remainder's `rbits >= 64 - k` low bits pick one
+    /// entry's placement bits give the key's first bucket `h1`, which confines the top 32 of
+    /// its `kbits` bits to the values whose multiply-shift lands on `h1`: a run of keys at
+    /// most 2^(kbits-k) long starting at `lo`, of which the remainder's `rbits >= kbits - k`
+    /// low bits pick one. A shard's key comes back as its low `kbits` bits
     pub fn key(&self, j: u64, e: u64) -> u64 {
         let (rem, c, d) = (e >> 4, (e >> 3) & 1, e & MAX_D);
         let h = self.back(j, d);
@@ -110,8 +125,8 @@ impl Geo {
         // the least top half t with (t * nb) >> 32 == h1; h1 < nb <= 2^32 keeps h1 << 32 in
         // range and t < 2^32
         let t = (h1 << 32).div_ceil(self.nb);
-        let lo = t << 32;
-        lo.wrapping_add(rem.wrapping_sub(lo) & mask(self.rbits))
+        let lo = t << (self.kbits - 32);
+        lo.wrapping_add(rem.wrapping_sub(lo) & mask(self.rbits)) & mask(self.kbits)
     }
 
     /// Calls `f` with every key bucket `j`, whose words are `w`, holds
@@ -318,6 +333,31 @@ mod tests {
                     for d in 0..=MAX_D {
                         let j = g.step(if c == 0 { h1 } else { h2 }, d);
                         assert_eq!(g.key(j, Geo::entry(rem, c, d)), fp, "nb {nb} fp {fp:#x} c {c} d {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn key_inverts_every_placement_of_a_shard() {
+        // a shard of a set split by its keys' top bits stores and gives back only the low
+        // kbits bits, narrow and wide, exact at every bucket count
+        for kbits in [64 - 11, 64 - 4, 36, 33] {
+            for nb in [MIN_NB, 17, 1000, 1 << 16, (1 << 17) + 5, 1 << 20, 1 << 28] {
+                let g = Geo::sub(nb, kbits);
+                assert_eq!(g.rbits, kbits - (63 - nb.leading_zeros()), "kbits {kbits} nb {nb}");
+                for fp in keys(5_000, nb ^ kbits as u64).into_iter().chain([0, u64::MAX, 1 << 32, (1 << 32) - 1]) {
+                    let low = fp & mask(kbits);
+                    let rem = g.rem(fp);
+                    let h1 = g.home(fp);
+                    assert_eq!(h1, g.home(low));
+                    let h2 = g.alt(h1, rem);
+                    for c in 0..2 {
+                        for d in 0..=MAX_D {
+                            let j = g.step(if c == 0 { h1 } else { h2 }, d);
+                            assert_eq!(g.key(j, Geo::entry(rem, c, d)), low, "kbits {kbits} nb {nb} fp {fp:#x} c {c} d {d}");
+                        }
                     }
                 }
             }

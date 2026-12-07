@@ -12,6 +12,7 @@ use super::{Config, Counts, Engine, Expanded, Faults, Handed, MIN_PIECE, Misses,
 use crate::checkpoint::{CheckpointArgs, Mode, Session};
 use crate::cset;
 use crate::generated::{Auto, CSet, FpTable, GenSink, LevelSink, Spec, par_over, peak_rss, summary};
+use crate::shards::Shards;
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE};
 
 /// Probes after which a level-table insert overflows the span; linear probing at half load
@@ -283,7 +284,7 @@ const HOT_START_LOAD: f64 = 0.4;
 /// leaves beside the hot tier, the level table and the level loop's working memory, at least a
 /// quarter of it, before they go to files. `start` is when the
 /// search began, and `extra` its summary's extra fields so far
-pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value) -> Result<Value> {
+pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: Handed<P>, a: &Auto, start: Instant, extra: Value) -> Result<Value> {
     // the level loop sizes its batches of misses and its flush pieces from a quarter of the
     // budget, as before the store's share of it was more
     let sizing = a.ram / 4;
@@ -324,6 +325,17 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, mut 
 
     drop(table);
     let runs_s = t_runs.elapsed().as_secs_f64();
+    on_runs::<P>(inline, threads, store, r, a, start, extra, runs_s)
+}
+
+/// The rest of `resume` once every visited key is in `store`'s runs: the level loop under a
+/// fresh hot tier of a quarter of the budget, the runs and frontier chunks taking what it
+/// leaves beside the level loop
+#[allow(clippy::too_many_arguments)]
+fn on_runs<P: Spec>(inline: bool, threads: usize, mut store: Store, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value, runs_s: f64) -> Result<Value> {
+    let sizing = a.ram / 4;
+    let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
+    let chunk = slots / 8;
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
     store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, P::W, sizing)).max(sizing));
     let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: chunk as usize, grow: true, hot_max: 0, hot_grows: 0, _p: PhantomData };
@@ -331,6 +343,59 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, mut 
     let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
     extra["auto"]["table_to_runs_s"] = json!(runs_s);
     Ok(finish::<P>(&eng, slots, tot, spill, start, extra))
+}
+
+/// `resume` for a search whose table's keys moved into the sharded compact set as the table
+/// reached `Auto::compact_slots`, and which then reached the budget: the table's keys and the
+/// set's become sorted runs, the set's a shard at a time in ascending order, each shard given
+/// back as its keys move, so the runs may take the memory the set gave back before they go
+/// to files under `a.dir`. The search then carries on as `resume` does once the table's keys
+/// are runs
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTable, hot: Shards, r: Handed<P>, a: &Auto, start: Instant, extra: Value) -> Result<Value> {
+    let sizing = a.ram / 4;
+    let front = r.frontier_bytes();
+    let mut left = table.0.len() as u64 * 8 + hot.bytes();
+    let mut store = Store::new(&Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(left + front).max(sizing) }, threads)?;
+    let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
+    let t_runs = Instant::now();
+    // the table's keys, which the set lacks, each at most once, so the pieces need no dedup
+    for slots in table.0.chunks(piece) {
+        let mut keys: Vec<u64> = par_over(&[slots], threads, Vec::new, |v, s| {
+            let k = s.load(Ordering::Relaxed);
+            if k != 0 {
+                v.push(k);
+            }
+        })
+        .concat();
+        par_sort(&mut keys, |&k| k, threads);
+        store.add_run(keys)?;
+    }
+    left -= table.0.len() as u64 * 8;
+    drop(table);
+
+    // each shard's keys lie below the next one's, so shards sorted one by one and laid end to
+    // end make a sorted run
+    let mut run: Vec<u64> = Vec::new();
+    hot.drain(|mut keys, freed| {
+        par_sort(&mut keys, |&k| k, threads);
+        if run.is_empty() {
+            run = Vec::with_capacity(piece.max(keys.len()) + keys.len());
+        }
+        run.extend_from_slice(&keys);
+        drop(keys);
+        left -= freed;
+        if run.len() >= piece {
+            store.set_budget(a.ram.saturating_sub(left + front).max(sizing));
+            store.add_run(std::mem::take(&mut run))?;
+        }
+        Ok(())
+    })?;
+    if !run.is_empty() {
+        store.add_run(run)?;
+    }
+    let runs_s = t_runs.elapsed().as_secs_f64();
+    on_runs::<P>(inline, threads, store, r, a, start, extra, runs_s)
 }
 
 /// `resume` with a hot tier that takes the table's `keys` keys and may grow to `room` buckets
