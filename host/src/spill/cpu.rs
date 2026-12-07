@@ -356,7 +356,13 @@ pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTab
     let sizing = a.ram / 4;
     let front = r.frontier_bytes();
     let mut left = table.0.len() as u64 * 8 + hot.bytes();
-    let mut store = Store::new(&Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(left + front).max(sizing) }, threads)?;
+    // the runs held in memory may take what the set and the table give back, but no more than
+    // the level loop leaves them once it starts (`on_runs`): a run stays in memory once there
+    let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
+    let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
+    let after = a.ram.saturating_sub(working(slots, nb, slots / 8, P::W, sizing));
+    let room = |left: u64| a.ram.saturating_sub(left + front).min(after).max(sizing);
+    let mut store = Store::new(&Config { dir: a.dir.clone(), ram: room(left) }, threads)?;
     let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
     let t_runs = Instant::now();
     // the table's keys, which the set lacks, each at most once, so the pieces need no dedup
@@ -386,7 +392,7 @@ pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTab
         drop(keys);
         left -= freed;
         if run.len() >= piece {
-            store.set_budget(a.ram.saturating_sub(left + front).max(sizing));
+            store.set_budget(room(left));
             store.add_run(std::mem::take(&mut run))?;
         }
         Ok(())

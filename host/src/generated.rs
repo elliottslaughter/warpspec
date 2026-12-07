@@ -2313,10 +2313,18 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 // keys move into the compact set instead
                 // a table held below `compact_slots` by --auto-max-slots alone fills and spills as
                 // before, as the tests of the spill tier's handover ask
-                let compact = a.compact_slots != 0 && (hot.is_some() || cap * 2 > a.compact_slots || cap * 2 <= a.max_slots);
+                let mut compact = a.compact_slots != 0 && (hot.is_some() || cap * 2 > a.compact_slots || cap * 2 <= a.max_slots);
                 let can_grow = hot.is_none() && 3 * cap * 8 + frontier <= a.ram && cap * 2 <= a.max_slots && (a.compact_slots == 0 || cap * 2 <= a.compact_slots);
+                // a table that would move to the compact set does so only if the set its keys
+                // would make fits beside it; under a budget of a few megabytes it fills and
+                // spills as before
+                if compact && hot.is_none() && !can_grow && cap * 8 + Shards::new_bytes_for(cap / 2, threads) + frontier > a.ram {
+                    compact = false;
+                }
                 let fill = (cap as f64 * if can_grow || compact { GROW_LOAD } else { FULL_LOAD }) as u64;
                 let mut over = cap * 8 + hot_bytes + frontier >= a.ram;
+                // the compact set the table's keys would move into has no room in the budget
+                let mut no_room = false;
                 let need = in_table >= fill || !part.pending.is_empty();
                 if need && !can_grow && compact && !over {
                     let t = Instant::now();
@@ -2352,11 +2360,14 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         hot = Some(h);
                     }
                     over = true;
+                    no_room = true;
                 }
                 if over || (need && !can_grow) {
                     let budget = human_bytes(a.ram);
                     let why = if hot.is_some() {
                         format!("the compact set, the fingerprint table and the frontier reached the {budget} memory budget")
+                    } else if no_room {
+                        format!("the fingerprint table, the compact set its keys would move into and the frontier would pass the {budget} memory budget")
                     } else if over {
                         format!("the fingerprint table and frontier reached the {budget} memory budget")
                     } else if cap * 2 > MAX_AUTO_SLOTS {

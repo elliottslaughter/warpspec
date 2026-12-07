@@ -29,6 +29,11 @@ pub(crate) const MAX_LOAD: f64 = 0.9;
 const TARGET_LOAD: f64 = 0.8;
 /// Least a shard grows by, so that one key over its load does not grow it by one bucket
 const MIN_GROWTH: f64 = 1.125;
+/// Fewest buckets a shard has: one page, since each shard is a mapping of its own and a smaller
+/// one would still take a page
+const SHARD_MIN_NB: u64 = 4096 / (cset::WORDS as u64 * 8);
+/// Most buckets a shard may have, the most `cset::Geo` takes
+const SHARD_MAX_NB: u64 = 1 << 32;
 
 /// Zeroed words in an anonymous mapping of their own, unmapped when dropped
 struct Words {
@@ -134,25 +139,28 @@ impl Shard {
             if ok {
                 return Ok(Shard { keys: self.keys + more.len() as u64, ..new });
             }
+            if nb >= SHARD_MAX_NB {
+                bail!("checker error: a compact set shard of {nb} buckets has no room for its {} keys", self.keys + more.len() as u64);
+            }
             nb = grow_nb(nb, nb as f64 * MIN_GROWTH);
         }
     }
 }
 
-/// The bucket count for `need` entries at `TARGET_LOAD`, at least `MIN_NB` and `floor`
+/// The bucket count for `need` entries at `TARGET_LOAD`, at least `SHARD_MIN_NB` and `floor`
 fn nb_for(need: f64, floor: u64) -> u64 {
-    let mut nb = cset::MIN_NB;
+    let mut nb = SHARD_MIN_NB;
     // the entries a bucket holds depend on the count, so settle it in a few rounds
     for _ in 0..4 {
         let per = cset::Geo::sub(nb, KBITS).per as f64;
-        nb = ((need / (per * TARGET_LOAD)).ceil() as u64).max(cset::MIN_NB);
+        nb = ((need / (per * TARGET_LOAD)).ceil() as u64).clamp(SHARD_MIN_NB, SHARD_MAX_NB);
     }
-    nb.max(floor).min(1 << 32)
+    nb.max(floor).min(SHARD_MAX_NB)
 }
 
 /// A bucket count past `nb`, at least `want`
 fn grow_nb(nb: u64, want: f64) -> u64 {
-    (want.ceil() as u64).max(nb + 1).min(1 << 32)
+    (want.ceil() as u64).max(nb + 1).min(SHARD_MAX_NB)
 }
 
 /// The compact visited set, sharded
@@ -172,7 +180,7 @@ fn shard_of(fp: u64) -> usize {
 
 impl Shards {
     pub(crate) fn new() -> Result<Self> {
-        let sets = (0..SHARDS).map(|_| Shard::new(cset::MIN_NB)).collect::<Result<_>>()?;
+        let sets = (0..SHARDS).map(|_| Shard::new(SHARD_MIN_NB)).collect::<Result<_>>()?;
         Ok(Self { sets, grows: 0, passes: 0, pass_s: 0.0 })
     }
 
@@ -230,6 +238,16 @@ impl Shards {
         olds.sort_unstable_by(|a, b| b.cmp(a));
         let held: u64 = olds.iter().take(threads.max(1)).sum();
         (after, after + held)
+    }
+
+    /// The most bytes a new set would take while it takes `keys` keys spread evenly over its
+    /// shards, `threads` shards growing at a time, without making it
+    pub(crate) fn new_bytes_for(keys: u64, threads: usize) -> u64 {
+        let empty = SHARD_MIN_NB * cset::WORDS as u64 * 8;
+        let n = keys.div_ceil(SHARDS as u64);
+        let cap = SHARD_MIN_NB * cset::Geo::sub(SHARD_MIN_NB, KBITS).per as u64;
+        let shard = if n as f64 > cap as f64 * MAX_LOAD { nb_for(n as f64, SHARD_MIN_NB) * cset::WORDS as u64 * 8 } else { empty };
+        SHARDS as u64 * shard + threads.max(1) as u64 * empty
     }
 
     /// The keys `table` holds per shard
@@ -388,7 +406,7 @@ mod tests {
             at += n;
             assert_eq!(set.len(), all.len() as u64);
             for s in &set.sets {
-                assert!(s.keys as f64 <= s.cap() as f64 * MAX_LOAD + 1.0 || s.g.nb == cset::MIN_NB, "{} keys in {} entries", s.keys, s.cap());
+                assert!(s.keys as f64 <= s.cap() as f64 * MAX_LOAD + 1.0 || s.g.nb == SHARD_MIN_NB, "{} keys in {} entries", s.keys, s.cap());
             }
         }
 
