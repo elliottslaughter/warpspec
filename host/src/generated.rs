@@ -2243,7 +2243,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
-                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows, "passes": h.passes, "pass_s": h.pass_s});
+                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "warm_keys": h.warm_len()});
             }
             if let Some(sp) = spool {
                 x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});

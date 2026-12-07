@@ -1,14 +1,18 @@
 //! The plain CPU search's compact visited set once its table outgrows `Auto::compact_slots`:
-//! the fingerprints, split into shards by their top bits, each shard a sorted set in
-//! Elias-Fano code (`ef`) of the bits below them.
+//! the fingerprints, split into shards by their top bits, in two tiers.
 //!
-//! A shard of `n` keys takes about `log2(2^53 / n) + 2.3` bits a key, 4 to 5 bytes at the
+//! The cold tier holds most keys: each shard a sorted set in Elias-Fano code (`ef`) of the bits
+//! below the top ones, about `log2(2^53 / n) + 2.3` bits a key for `n` keys, 4 to 5 bytes at the
 //! sizes a search reaches, within a bit of the least an exact set of 64-bit fingerprints can
-//! take; the compact set of model/cset.rs, which takes inserts in place, takes 6 to 7. A shard
-//! is only ever read, so the search's table of recent states takes the inserts, and a pass
-//! (`take`) merges its keys into every shard they fall in, building each anew and unmapping
-//! the old one, a few shards at a time. A pass reads and writes the whole set, a few seconds a
-//! billion keys over all threads.
+//! take. Such a shard is only ever read, and adding keys means building it anew. The warm tier
+//! (`warm`), the compact set of model/cset.rs in the same shards at 6 to 7 bytes a key, takes
+//! keys in place. So a pass (`take`) moves the table's keys into the warm tier, at a cost of about
+//! its own keys, until the warm keys would reach a quarter of the cold ones; then the pass folds
+//! them, with the table's, into the cold tier, each shard built anew and the old one and its
+//! warm shard given back, a shard a thread at a time. A fold reads and writes the whole set, so
+//! the folds of a search grow its set by a quarter each, and together read and write it a few
+//! times; were every pass a fold, the passes of a search of 11 billion keys would rewrite it
+//! hundreds of times. The set takes 4.2 to 4.8 bytes a key, as the warm tier fills.
 //!
 //! Lookups and passes run in separate phases, and a pass adds only keys the set lacks: the
 //! search looks a key up here only once its table lacks it, and adds it to the table only if
@@ -16,26 +20,31 @@
 
 use crate::ef::{self, Ef};
 use crate::generated::{FpTable, par_over};
+use crate::warm::{self, Warm};
 use color_eyre::eyre::{Result, bail};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Top bits of a fingerprint that pick its shard
 pub(crate) const SHARD_BITS: u32 = 11;
-const SHARDS: usize = 1 << SHARD_BITS;
+pub(crate) const SHARDS: usize = 1 << SHARD_BITS;
 /// Bits a shard tells its keys apart by
 const KBITS: u32 = 64 - SHARD_BITS;
-/// Most of the table's keys a pass gathers at once, 256 MiB of them, for the shards it merges
-/// them into next
+/// Most keys a fold gathers at once, 256 MiB of them, for the shards it merges them into next
 const ROUND_KEYS: u64 = 1 << 25;
+/// A pass folds once the warm keys would reach the cold ones over this
+const FOLD: u64 = 4;
 
 /// The compact visited set, sharded
 pub(crate) struct Shards {
-    sets: Vec<Ef>,
-    /// Shards built anew, passes that added keys, and the seconds they took
-    pub(crate) grows: u64,
+    cold: Vec<Ef>,
+    warm: Warm,
+    /// Cold shards built anew, passes that added keys, the seconds they took, and the passes
+    /// that folded
+    rebuilt: u64,
     pub(crate) passes: u64,
     pub(crate) pass_s: f64,
+    pub(crate) folds: u64,
 }
 
 /// The shard of `fp`
@@ -52,62 +61,110 @@ fn low(fp: u64) -> u64 {
 
 impl Shards {
     pub(crate) fn new() -> Result<Self> {
-        Ok(Self { sets: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), grows: 0, passes: 0, pass_s: 0.0 })
+        Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0 })
     }
 
     /// Whether the set holds `fp`; no pass may run concurrently
     #[inline(always)]
     pub(crate) fn has(&self, fp: u64) -> bool {
-        self.sets[shard_of(fp)].has(low(fp))
+        self.cold[shard_of(fp)].has(low(fp)) || self.warm.has(fp)
     }
 
     /// Keys held
     pub(crate) fn len(&self) -> u64 {
-        self.sets.iter().map(Ef::len).sum()
+        self.cold_len() + self.warm.len()
+    }
+
+    fn cold_len(&self) -> u64 {
+        self.cold.iter().map(Ef::len).sum()
+    }
+
+    /// Keys in the warm tier
+    pub(crate) fn warm_len(&self) -> u64 {
+        self.warm.len()
     }
 
     /// Bytes the shards take
     pub(crate) fn bytes(&self) -> u64 {
-        self.sets.iter().map(Ef::bytes).sum()
+        self.cold.iter().map(Ef::bytes).sum::<u64>() + self.warm.bytes()
+    }
+
+    /// Shards built anew or grown, in either tier
+    pub(crate) fn grows(&self) -> u64 {
+        self.rebuilt + self.warm.grows
     }
 
     /// Calls `f` with every key, in ascending order, one shard's keys at a time, and the bytes
-    /// the shard took; each shard is given back to the system once listed
-    pub(crate) fn drain(self, mut f: impl FnMut(Vec<u64>, u64) -> Result<()>) -> Result<()> {
-        for (i, s) in self.sets.into_iter().enumerate() {
+    /// the shard took in both tiers; each shard is given back to the system once listed
+    pub(crate) fn drain(mut self, mut f: impl FnMut(Vec<u64>, u64) -> Result<()>) -> Result<()> {
+        let cold = std::mem::take(&mut self.cold);
+        for (i, s) in cold.into_iter().enumerate() {
             let top = (i as u64) << KBITS;
-            let mut keys = Vec::with_capacity(s.len() as usize);
-            s.each(|k| keys.push(top | k));
-            let bytes = s.bytes();
+            let w = self.warm.shard_len(i) as usize;
+            let bytes = s.bytes() + self.warm.shard_bytes(i) - Warm::empty_bytes();
+            let mut keys = vec![0u64; s.len() as usize + w];
+            let (c, rest) = keys.split_at_mut(s.len() as usize);
+            let mut n = 0;
+            s.each(|k| {
+                c[n] = k;
+                n += 1;
+            });
             drop(s);
+            self.warm.shards_mut()[i].take_into(rest)?;
+            if w > 0 {
+                keys.sort_unstable();
+            }
+            for k in &mut keys {
+                *k |= top;
+            }
             f(keys, bytes)?;
         }
         Ok(())
     }
 
-    /// The table's keys a pass gathers before merging them, `ROUND_KEYS` at most unless one
-    /// shard takes more
-    fn gathered(counts: &[u64]) -> u64 {
-        let total: u64 = counts.iter().sum();
-        total.min(ROUND_KEYS.max(counts.iter().copied().max().unwrap_or(0)))
+    /// Whether a pass of `n` more keys folds
+    fn folds_with(&self, n: u64) -> bool {
+        self.warm.len() + n >= self.cold_len() / FOLD
+    }
+
+    /// Per shard, the keys a fold of a pass taking `counts[i]` from the table merges into it
+    fn fold_counts(&self, counts: &[u64]) -> Vec<u64> {
+        counts.iter().enumerate().map(|(i, &c)| c + self.warm.shard_len(i)).collect()
+    }
+
+    /// The keys a fold gathers before merging them, `ROUND_KEYS` at most unless one shard
+    /// takes more
+    fn gathered(adds: &[u64]) -> u64 {
+        let total: u64 = adds.iter().sum();
+        total.min(ROUND_KEYS.max(adds.iter().copied().max().unwrap_or(0)))
     }
 
     /// The bytes the set takes once it takes `counts[i]` more keys in each shard, and the most
-    /// it takes while doing so, `threads` shards built at a time beside their old copies, and
-    /// the keys gathered for them
+    /// it takes while doing so: in the warm tier, its shards growing a few at a time; folded,
+    /// `threads` cold shards built at a time beside their old copies and warm shards, and the
+    /// keys gathered for them
     pub(crate) fn bytes_taking(&self, counts: &[u64], threads: usize) -> (u64, u64) {
-        let after: u64 = self.sets.iter().zip(counts).map(|(s, &c)| Ef::bytes_for(s.len() + c, KBITS)).sum();
-        let mut olds: Vec<u64> = self.sets.iter().zip(counts).filter(|(_, c)| **c > 0).map(|(s, _)| s.bytes()).collect();
-        olds.sort_unstable_by(|a, b| b.cmp(a));
-        let held: u64 = olds.iter().take(threads.max(1)).sum();
-        (after, after + held + Self::gathered(counts) * 8)
+        let cold: u64 = self.cold.iter().map(Ef::bytes).sum();
+        if !self.folds_with(counts.iter().sum()) {
+            let (after, peak) = self.warm.bytes_taking(counts, threads);
+            return (cold + after, cold + peak);
+        }
+        let adds = self.fold_counts(counts);
+        let news: Vec<u64> = self.cold.iter().zip(&adds).map(|(s, &c)| Ef::bytes_for(s.len() + c, KBITS)).collect();
+        let after = news.iter().sum::<u64>() + SHARDS as u64 * Warm::empty_bytes();
+        let mut most = news.clone();
+        most.sort_unstable_by(|a, b| b.cmp(a));
+        let building: u64 = most.iter().take(threads.max(1)).sum();
+        // each shard built takes no more than its old copy and warm shard gave back
+        (after, (cold + self.warm.bytes()).max(after) + building + Self::gathered(&adds) * 8)
     }
 
     /// The most bytes a new set would take while it takes `keys` keys spread evenly over its
-    /// shards, without making it
-    pub(crate) fn new_bytes_for(keys: u64, _threads: usize) -> u64 {
+    /// shards, without making it: its first pass folds them all into the cold tier
+    pub(crate) fn new_bytes_for(keys: u64, threads: usize) -> u64 {
         let n = keys.div_ceil(SHARDS as u64);
-        SHARDS as u64 * Ef::bytes_for(n, KBITS) + keys.min(ROUND_KEYS.max(n)) * 8
+        let one = Ef::bytes_for(n, KBITS);
+        SHARDS as u64 * (one + Warm::empty_bytes()) + threads.max(1) as u64 * one + keys.min(ROUND_KEYS.max(n)) * 8
     }
 
     /// The keys `table` holds per shard
@@ -128,10 +185,24 @@ impl Shards {
     }
 
     /// Adds every key `table` holds, none of which the set holds; `counts` is `Shards::counts`
-    /// of the table. The keys of a round of shards are gathered from the table, sorted per
-    /// shard and merged into each, `threads` shards at a time. The table is left as it was
+    /// of the table. The table is left as it was
     pub(crate) fn take(&mut self, table: &FpTable, counts: &[u64], threads: usize) -> Result<()> {
         let t = std::time::Instant::now();
+        if self.folds_with(counts.iter().sum()) {
+            self.fold(table, counts, threads)?;
+            self.folds += 1;
+        } else {
+            self.warm.take(table, counts, threads)?;
+        }
+        self.passes += 1;
+        self.pass_s += t.elapsed().as_secs_f64();
+        Ok(())
+    }
+
+    /// `take`, folding the warm tier and the table's keys into the cold tier: the keys of a
+    /// round of shards are gathered from the table and the warm shards, sorted per shard and
+    /// merged into each, `threads` shards at a time
+    fn fold(&mut self, table: &FpTable, counts: &[u64], threads: usize) -> Result<()> {
         let slots = &table.0[..];
         // the table in parts, each counted and gathered by one thread, so that each part writes
         // each shard's keys to slots of its own, and no two threads share a cursor
@@ -156,13 +227,14 @@ impl Shards {
         }
 
         // rounds of shards from `a` whose keys fit in ROUND_KEYS, at least one a round
+        let adds = self.fold_counts(counts);
         let mut rounds = Vec::new();
         let mut a = 0;
         while a < SHARDS {
             let mut b = a;
             let mut n = 0;
-            while b < SHARDS && (b == a || n + counts[b] <= ROUND_KEYS) {
-                n += counts[b];
+            while b < SHARDS && (b == a || n + adds[b] <= ROUND_KEYS) {
+                n += adds[b];
                 b += 1;
             }
             if n > 0 {
@@ -178,19 +250,18 @@ impl Shards {
             let buf = unsafe { std::slice::from_raw_parts_mut(map.as_mut_ptr().cast::<u64>(), most) };
             for (a, b, n) in rounds {
                 let keys = &mut buf[..n as usize];
-                Self::gather(&per, part, a, b, counts, keys, threads);
-                self.merge_round(a, b, counts, keys, threads)?;
+                Self::gather(&per, part, a, b, &adds, keys, threads);
+                self.merge_round(a, b, counts, &adds, keys, threads)?;
             }
         }
-        self.passes += 1;
-        self.pass_s += t.elapsed().as_secs_f64();
         Ok(())
     }
 
     /// Writes the low bits of the keys of shards `a..b` the parts of the table hold to `keys`,
-    /// shard by shard; `per[p][i]` are the keys of shard `i` part `p` holds
-    fn gather<'t>(per: &[Vec<u64>], part: impl Fn(usize) -> &'t [AtomicU64] + Sync, a: usize, b: usize, counts: &[u64], keys: &mut [u64], threads: usize) {
-        // where part `p` writes its keys of shard `i`: after the earlier shards' keys, and the
+    /// shard by shard, each shard's `adds[i]` slots starting with them; `per[p][i]` are the keys
+    /// of shard `i` part `p` holds
+    fn gather<'t>(per: &[Vec<u64>], part: impl Fn(usize) -> &'t [AtomicU64] + Sync, a: usize, b: usize, adds: &[u64], keys: &mut [u64], threads: usize) {
+        // where part `p` writes its keys of shard `i`: after the earlier shards' slots, and the
         // earlier parts' keys of shard `i`
         let mut at: Vec<Vec<u64>> = vec![vec![0; b - a]; per.len()];
         let mut base = 0;
@@ -200,7 +271,7 @@ impl Shards {
                 row[i - a] = o;
                 o += per[p][i];
             }
-            base += counts[i];
+            base += adds[i];
         }
         struct Out(*mut u64);
         // SAFETY: each part writes only the slots `at` gives it, which no other part writes
@@ -221,17 +292,19 @@ impl Shards {
         });
     }
 
-    /// Merges into each of shards `a..b` its keys in `keys`, laid end to end in shard order,
-    /// `threads` shards at a time
-    fn merge_round(&mut self, a: usize, b: usize, counts: &[u64], keys: &mut [u64], threads: usize) -> Result<()> {
-        // each shard with keys to take, with its own slice of them
-        let mut work: Vec<(&mut Ef, &mut [u64])> = Vec::new();
+    /// Merges into each of cold shards `a..b` its `adds[i]` keys, laid end to end in shard order
+    /// in `keys`: the table's `counts[i]`, gathered already, then its warm shard's, which are
+    /// written there as the warm shard is emptied. `threads` shards at a time
+    fn merge_round(&mut self, a: usize, b: usize, counts: &[u64], adds: &[u64], keys: &mut [u64], threads: usize) -> Result<()> {
+        // each shard with keys to take, with its warm shard and its own slice of the keys
+        let mut work: Vec<(&mut Ef, &mut warm::Shard, &mut [u64], usize)> = Vec::new();
         let mut rest = keys;
-        for (s, &c) in self.sets[a..b].iter_mut().zip(&counts[a..b]) {
-            let (mine, more) = rest.split_at_mut(c as usize);
+        let warm = &mut self.warm.shards_mut()[a..b];
+        for ((s, w), i) in self.cold[a..b].iter_mut().zip(warm).zip(a..b) {
+            let (mine, more) = rest.split_at_mut(adds[i] as usize);
             rest = more;
-            if c > 0 {
-                work.push((s, mine));
+            if adds[i] > 0 {
+                work.push((s, w, mine, counts[i] as usize));
             }
         }
         let jobs = work.len();
@@ -240,10 +313,13 @@ impl Shards {
         let done = AtomicUsize::new(0);
         let run = || {
             loop {
-                let Some((s, add)) = work.lock().unwrap().pop() else { break };
-                add.sort_unstable();
+                let Some((s, w, add, from_table)) = work.lock().unwrap().pop() else { break };
+                let built = w.take_into(&mut add[from_table..]).and_then(|()| {
+                    add.sort_unstable();
+                    ef::EfBuild::new(s.len() + add.len() as u64, KBITS)
+                });
                 // the old shard is unmapped as the new one replaces it
-                match ef::EfBuild::new(s.len() + add.len() as u64, KBITS) {
+                match built {
                     Ok(b) => *s = ef::merge_into(b, s, add),
                     Err(e) => {
                         failed.lock().unwrap().get_or_insert(e);
@@ -266,7 +342,7 @@ impl Shards {
         if let Some(e) = failed.into_inner().unwrap() {
             return Err(e);
         }
-        self.grows += done.into_inner() as u64;
+        self.rebuilt += done.into_inner() as u64;
         Ok(())
     }
 }
@@ -335,23 +411,33 @@ mod tests {
     }
 
     #[test]
-    fn passes_of_keys_grow_the_shards_and_lose_nothing() {
+    fn passes_go_warm_then_fold_cold_and_lose_nothing() {
         let mut set = Shards::new().unwrap();
         let mut all = Vec::new();
-        // passes of growing size, as a search's table hands its keys over
+        // a big first pass, then small ones the warm tier takes until it would reach a quarter
+        // of the cold keys, a big one that folds, and small ones left warm
+        let passes = [200_000u64, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 100_000, 5_000, 5_000, 5_000];
+        // (folds, warm keys) after each pass
+        let want = [(1, 0), (1, 10_000), (1, 20_000), (1, 30_000), (1, 40_000), (2, 0), (2, 10_000), (2, 20_000), (2, 30_000), (3, 0), (3, 5_000), (3, 10_000), (3, 15_000)];
         let mut at = 1;
-        for pass in 0..6u64 {
-            let n = 20_000 << pass;
+        for (&n, &(folds, warm)) in passes.iter().zip(&want) {
             let t = table(at..at + n, mix);
             let counts = Shards::counts(&t, 8);
             assert_eq!(counts.iter().sum::<u64>(), n);
+            let fold = set.folds_with(n);
             let (after, peak) = set.bytes_taking(&counts, 8);
             set.take(&t, &counts, 8).unwrap();
-            assert_eq!(set.bytes(), after);
-            assert!(peak >= after);
+            if fold {
+                assert_eq!(set.bytes(), after);
+            }
+            assert!(peak >= set.bytes());
             all.extend((at..at + n).map(mix));
             at += n;
             assert_eq!(set.len(), all.len() as u64);
+            assert_eq!((set.folds, set.warm_len()), (folds, warm), "after the pass of {n}");
+            for &k in all.iter().step_by(97) {
+                assert!(set.has(k), "lost {k:#x}");
+            }
         }
 
         for &k in &all {
@@ -359,9 +445,8 @@ mod tests {
         }
         let absent = (at..at + 100_000).map(mix).filter(|k| set.has(*k)).count();
         assert_eq!(absent, 0);
-        // 1.26 million keys, about 620 a shard, so each shard is about the page it rounds to
-        assert!(set.bytes() <= (set.len() * 6).max(SHARDS as u64 * 4096), "{} bytes", set.bytes());
 
+        // the cold and the warm keys of each shard come back together, in ascending order
         let mut listed = Vec::new();
         let mut last = 0u64;
         set.drain(|keys, _| {
@@ -378,9 +463,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_past_one_round_gathers_its_keys_in_several() {
-        // a pass of more than ROUND_KEYS keys would take a big table, so gather and merge the
-        // rounds a pass splits into by hand: the shards' halves, then check the seam between them
+    fn a_fold_past_one_round_gathers_its_keys_in_several() {
+        // a fold of more than ROUND_KEYS keys would take a big table, so gather and merge the
+        // rounds a fold splits into by hand: the shards' halves, then check the seam between them
         let mut set = Shards::new().unwrap();
         let t = table(1..200_001, mix);
         let counts = Shards::counts(&t, 4);
@@ -390,7 +475,7 @@ mod tests {
         for (a, b) in [(0, h), (h, SHARDS)] {
             let mut keys = vec![0u64; counts[a..b].iter().sum::<u64>() as usize];
             Shards::gather(&per, |_| slots, a, b, &counts, &mut keys, 4);
-            set.merge_round(a, b, &counts, &mut keys, 4).unwrap();
+            set.merge_round(a, b, &counts, &counts, &mut keys, 4).unwrap();
         }
         assert_eq!(set.len(), 200_000);
         assert!((1..200_001).all(|i| set.has(mix(i))));
@@ -436,8 +521,10 @@ mod tests {
             .sum();
             let look_s = s.elapsed().as_secs_f64();
             println!(
-                "pass {pass}: {} keys, {:.2} bytes a key, take {take_s:.2} s, {:.0} M lookups a second over {threads} threads ({hits} hits)",
+                "pass {pass}: {} keys ({} warm, {} folds), {:.2} bytes a key, take {take_s:.2} s, {:.0} M lookups a second over {threads} threads ({hits} hits)",
                 set.len(),
+                set.warm_len(),
+                set.folds,
                 set.bytes() as f64 / set.len() as f64,
                 n as f64 / look_s / 1e6
             );
