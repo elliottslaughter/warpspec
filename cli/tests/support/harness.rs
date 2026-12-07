@@ -80,7 +80,8 @@ pub fn warpspec(args: &[&str]) -> Command {
         .windows(2)
         .any(|w| w[0] == "--cpu-backend" && w[1] == AUTO_COLD);
     let mut args: Vec<&str> = args.iter().map(|a| cpu_backend(a)).collect();
-    if cold && !args.contains(&"--no-cache") {
+    // a build-only run fills the cache and never runs tier 0, so it stays cached
+    if cold && !args.contains(&"--no-cache") && !args.contains(&"--build-only") {
         args.push("--no-cache");
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));

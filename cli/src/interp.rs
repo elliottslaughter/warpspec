@@ -15,11 +15,11 @@
 //! compiled pipeline, whose reporting of it is TLC's, and which must then report an error
 //! TLC exits with the same code for; a check nothing else can run reports it from the
 //! interpreter. A standard-module exception computing a successor, such as `\div` by 0 (TLC's
-//! exit 255), is one no compiled runner tells from another error (exit 75), and an invariant
-//! that fails to evaluate on a successor is one whose exit TLC's replay of the step decides
-//! (75 or 76), which no compiled runner runs: a cold check reports the interpreter's verdict
-//! for them, and a compiled check that ends in either asks the interpreter, within the cold
-//! check's default state limit, which error TLC raises
+//! exit 255), and an invariant that fails to evaluate on a successor, whose exit TLC's replay
+//! of the step decides (75 or 76), which no compiled runner runs, are reported from the
+//! interpreter on a cold check, and a compiled check that ends in either asks the
+//! interpreter, within the cold check's default state limit, which error TLC raises; the
+//! compiled runners tell a standard module's error apart too, so the two agree on its exit
 
 use std::time::{Duration, Instant};
 
@@ -616,7 +616,7 @@ pub(crate) fn agree(report: &mut Draft, after: &mut Option<AfterCheck>, v: Verdi
         (Verdict::Error(EvalError::EncodingOverflow(_)), _) | (Verdict::Error(_), Met::Maybe) => {
             true
         }
-        (Verdict::Error(_), Met::Raised { exit, totals }) if v.exit_code() == *exit => {
+        (Verdict::Error(_), Met::Raised { exit, totals }) if v.exit_code(report.mode) == *exit => {
             // tier 0 stopped where TLC stops, so its totals are TLC's closing ones, where the
             // compiled search's are a snapshot from before the failing level
             if let Some(t) = *totals {
@@ -634,7 +634,7 @@ pub(crate) fn agree(report: &mut Draft, after: &mut Option<AfterCheck>, v: Verdi
         Met::Maybe => String::new(),
     };
     let found = match &v {
-        Verdict::Error(_) => format!("an error TLC exits {} for", v.exit_code()),
+        Verdict::Error(_) => format!("an error TLC exits {} for", v.exit_code(report.mode)),
         v => format!("`{}`", v.label()),
     };
     let message = format!(
@@ -798,7 +798,7 @@ fn run(
     };
     // TLC's exit for an error is the compiled pipeline's to report on a cold check, which
     // has it, except for a standard-module exception computing a successor (TLC's exit 255),
-    // which no compiled runner tells from another error, an error a CONSTRAINT or
+    // which the interpreter reports where it stops, an error a CONSTRAINT or
     // ACTION_CONSTRAINT raises on a successor, which no compiled runner traces up to that
     // successor as TLC does, and an invariant's error on a successor, so the interpreter
     // reports them
@@ -840,7 +840,7 @@ fn run(
             Outcome::Declined,
             "it met an evaluation error, which the compiled pipeline reports".to_string(),
         )?;
-        let exit = verdict(r.verdict.clone(), &r.stats, opts.generator.ints).exit_code();
+        let exit = verdict(r.verdict.clone(), &r.stats, opts.generator.ints).exit_code(report.mode);
         let totals = stopped(&r.verdict, &r.stats);
         if let Some(t) = report.tier0.as_mut() {
             t.handed = Some(Handed {

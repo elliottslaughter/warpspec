@@ -52,6 +52,12 @@ impl When {
     }
 }
 
+/// Set in the number of an effect the CONSTRAINT made on an initial state, beside the state's
+/// place in Init's order: TLC's breadth-first search does Init's own effects and these in Init's
+/// order, while its `-dfid` computes all of Init, doing Init's own, before it checks any state.
+/// The host's `rt::CHECK_EFFECT`
+pub const CHECK_EFFECT: u64 = 1 << 32;
+
 /// An effect evaluated while generating, which the model replays when a run starts
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
@@ -364,9 +370,10 @@ pub fn names(ops: &[RtOp]) -> String {
 /// What a model that runs TLC's runtime operators needs from the checker
 #[derive(Clone, Debug, Default)]
 pub struct RtModel {
-    /// What Init and the CONSTRAINT on its states printed and set, in order, each with how
-    /// many initial states Init generated before it, whose checks TLC runs first
-    pub start: Vec<(u32, Start)>,
+    /// What Init and the CONSTRAINT on its states printed and set, in order, each numbered by
+    /// how many initial states Init generated before it, whose checks TLC runs first, with
+    /// [`CHECK_EFFECT`] set for the CONSTRAINT's
+    pub start: Vec<(u64, Start)>,
     /// The search must run on one worker, as registers written as it runs are shared
     pub one_worker: bool,
     /// The model prints with Print or PrintT as it searches, so one worker checks in TLC's
@@ -571,6 +578,7 @@ impl<'a> Gen<'a> {
         if !cx.when.runs() {
             return match self.rt.regs.borrow().get(&i) {
                 Some(&v) => Ok(V::C(CV::Int(v))),
+                // TLC's TLCGet override re-raises its EvalException as a runtime exception
                 None => Err(eval_error(format!("TLCGet({i}) was undefined."))),
             };
         }
@@ -579,7 +587,9 @@ impl<'a> Gen<'a> {
         // slots of one state share reads once, as TLC evaluates a shared prefix once
         let fx = self.fx_id(cx);
         let has = self.fresh(cx, "bool", format!("rt::reg_has({fx}, {i}i64)"));
-        self.check(cx, has, Kind::Error);
+        // TLCGet's `@Evaluation` override re-raises TLCGetSet's EvalException through
+        // `Assert.fail`, a runtime exception, which TLC's search exits 75 on
+        self.check(cx, has, Kind::Error(crate::stage::Raise::Core));
         Ok(V::I(self.fresh(
             cx,
             "i64",
@@ -594,11 +604,12 @@ impl<'a> Gen<'a> {
         if i < 0 {
             // emit as a check when running so an earlier Assert/Error from evaluating `x`
             // fires first instead of being discarded by an early Err
+            // TLCSet's override raises TLCGetSet's EvalException as is, a module's error
             if cx.when.runs() {
-                self.check(cx, "false".into(), Kind::Error);
+                self.check(cx, "false".into(), Kind::Error(crate::stage::Raise::Module));
                 return Ok(V::C(CV::Bool(true)));
             }
-            return Err(eval_error(format!(
+            return Err(crate::cv::module_error(format!(
                 "The first argument of TLCSet should be a nonnegative integer, but instead it is:\n{i}"
             )));
         }

@@ -428,7 +428,7 @@ pub fn replay_witnesses(
 ) -> Result<bool, Stop> {
     let mut req = request(possible_log, draft, verdict);
     if let Some(r) = &check.assumed_io {
-        req["assumed_io"] = serde_json::from_str(r).unwrap_or(Value::Null);
+        req["assumed_io"] = r.clone();
     }
     req["witness_only"] = match scope {
         WitnessScope::InitialStates => "initial_states",
@@ -486,7 +486,7 @@ pub fn apply_finalizers(
 ) -> Result<(), Stop> {
     let mut req = request(possible_log, draft, verdict);
     if let Some(r) = &check.assumed_io {
-        req["assumed_io"] = serde_json::from_str(r).unwrap_or(Value::Null);
+        req["assumed_io"] = r.clone();
     }
     req["dumps"] = dumps
         .iter()

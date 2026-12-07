@@ -451,6 +451,19 @@ pub fn load(spec: &Path, cfg_path: &Path, opts: &Options) -> L<Program> {
             file.name
         )));
     }
+    // TLC binds the Java of Bags and the CommunityModules by module and operator name, whatever
+    // a local copy defines, and the generator refuses a copy that changes such an operator or
+    // what it imports (`gen/src/bundled.rs`), which the interpreter does not tell apart, so it
+    // leaves any copy that is not the built-in text to the compiled pipeline
+    if let Some(file) = checked.sources().iter().find(|f| {
+        !STANDARD.contains(&&*f.name)
+            && bundled::source(&f.name).is_some_and(|b| !b.lines().eq(f.text.lines()))
+    }) {
+        return Err(unsupported(format!(
+            "the local copy of the module {}, which differs from the built-in one whose operators TLC computes in Java",
+            file.name
+        )));
+    }
     // a selector `I!Def!lab` is defined in the module that defines Def, so each module defines
     // the selections every loaded module writes
     let mut selections = lower::Selections::default();
@@ -1242,6 +1255,19 @@ impl<'a> Loader<'a> {
         let effects = op_effects(ops);
         let makes_strings = op_makes_strings(ops);
         let shows = |id: OpId| effects[id as usize] || makes_strings[id as usize];
+        // TLC computes every step at startup, used or not, so one that reaches what the
+        // interpreter does not evaluate, such as `W == CSVWrite(..)`, may write, read or raise
+        // there what the interpreter cannot follow
+        let unevaluated = op_unevaluated(ops);
+        let refuse_unevaluated = |id: OpId| -> L<()> {
+            if let Some(why) = &unevaluated[id as usize] {
+                return Err(unsupported(format!(
+                    "the definition {}, which TLC computes at startup, reaches {why}",
+                    ops[id as usize].name
+                )));
+            }
+            Ok(())
+        };
         let mut startup = Startup {
             steps: Vec::new(),
             keeps_at: vec![u32::MAX; ops.len()],
@@ -1276,6 +1302,7 @@ impl<'a> Loader<'a> {
                         c.by, c.constant, m.name
                     )));
                 }
+                refuse_unevaluated(c.of)?;
                 let keep = &mut startup.keeps_at[c.of as usize];
                 *keep = (*keep).min(at);
                 startup.steps.push(StartupStep {
@@ -1305,6 +1332,11 @@ impl<'a> Loader<'a> {
                     None => Some(id as OpId),
                 };
                 if let Some(e) = effective.filter(|&e| ops[e as usize].kept) {
+                    // the built-in modules' definitions are TLC's, whose Java the generator
+                    // shares the interpreter's refusal of where a spec reaches it
+                    if bundled::source(&m.name).is_none() {
+                        refuse_unevaluated(e)?;
+                    }
                     let keep = &mut startup.keeps_at[e as usize];
                     *keep = (*keep).min(at);
                     if shows(e) {
@@ -2360,6 +2392,41 @@ fn has_effects(e: &Expr) -> bool {
 /// evaluated at startup as one that prints directly
 fn op_effects(ops: &[OpDef]) -> Vec<bool> {
     ops_reaching(ops, |bi| matches!(bi, Bi::Print | Bi::PrintT | Bi::TlcSet))
+}
+
+/// Why each operator reaches a part the interpreter does not evaluate (`Expr::Unsupported`),
+/// directly or through an operator it calls or passes on, or none where it reaches none
+fn op_unevaluated(ops: &[OpDef]) -> Vec<Option<Rc<str>>> {
+    fn reaches(e: &Expr, hit: &[Option<Rc<str>>]) -> Option<Rc<str>> {
+        match e {
+            Expr::Unsupported(why) => Some(why.clone()),
+            Expr::Call(id, _) | Expr::OpRef(id) if hit[*id as usize].is_some() => {
+                hit[*id as usize].clone()
+            }
+            _ => {
+                let mut why = None;
+                e.each_child(&mut |c| {
+                    if why.is_none() {
+                        why = reaches(c, hit);
+                    }
+                });
+                why
+            }
+        }
+    }
+    let mut hit: Vec<Option<Rc<str>>> = vec![None; ops.len()];
+    loop {
+        let mut changed = false;
+        for (i, op) in ops.iter().enumerate() {
+            if hit[i].is_none() {
+                hit[i] = reaches(&op.body, &hit);
+                changed |= hit[i].is_some();
+            }
+        }
+        if !changed {
+            return hit;
+        }
+    }
 }
 
 /// Which operators reach `TLCGet` or `TLCSet`, whose value TLC computes at each use even at

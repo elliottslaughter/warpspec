@@ -956,15 +956,14 @@ fn every_tier_gives_tlcs_verdict_or_refuses_on_the_r9_repros() {
         ),
         // a CONSTRAINT error, whose exit code TLC takes from the kind of error (255 for
         // `\div` by 0), and a non-Boolean one, both of which TLC traces into the successor.
-        // The JIT traces the error too but, as for an error in Next, cannot tell a standard
-        // module's from another without `--tlc-ints` and exits 75, and stops on the
-        // non-Boolean one
+        // The JIT traces the error too and tells a standard module's apart (TLC 2026.11.28
+        // exits 255), and stops on the non-Boolean one
         (
             "ConstraintError",
             &[],
             Error(255, &["0", "1"]),
             Error(255, &["0", "1"]),
-            Error(75, &["0", "1"]),
+            Error(255, &["0", "1"]),
         ),
         (
             "ConstraintFlag",
@@ -1603,8 +1602,9 @@ fn tier0_successor_fault_exit_codes_and_incomplete_counts_match_tlc() {
 #[test]
 fn a_module_exception_in_next_keeps_tlcs_exit_code_on_every_auto_path() {
     // DivNext's `x \div 0` is TLC's standard-module exception: exit 255, the trace x = 0, and
-    // 1 generated, 1 distinct, 0 queued, depth 1. The compiled runners raise it as exit 75,
-    // so a cold check keeps the interpreter's verdict, and a promoted or warm one asks it
+    // 1 generated, 1 distinct, 0 queued, depth 1. A cold check keeps the interpreter's
+    // verdict, and the compiled runners, which tell a standard module's error apart, give the
+    // same on a promoted or warm one
     let spec = "interp/tests/specs/DivNext.tla";
     let check = |extra: &[&str], env: &[(&str, &str)], dir: &std::path::Path| {
         let mut args = vec!["check", spec, "--cpu", "--json"];
@@ -1625,7 +1625,12 @@ fn a_module_exception_in_next_keeps_tlcs_exit_code_on_every_auto_path() {
     let tlcs = |at: &str, code: Option<i32>, v: &Value, tier0: &str| {
         assert_eq!(code, Some(255), "{at}: {v}");
         assert_eq!(outcome(v), tier0, "{at}: {v}");
-        let b = &v["stopped_bfs"];
+        // the compiled runner's totals where it ran, else tier 0's
+        let b = if v["runner"].is_object() {
+            &v["runner"]["stopped_bfs"]
+        } else {
+            &v["stopped_bfs"]
+        };
         let n = |k: &str| b[k].as_u64();
         assert_eq!(
             (n("generated"), n("distinct"), n("queue"), n("depth")),
@@ -1647,13 +1652,13 @@ fn a_module_exception_in_next_keeps_tlcs_exit_code_on_every_auto_path() {
         tlcs(&format!("cold {backend}"), code, &v, "checked");
     }
     let (code, v) = check(&["--no-cache"], &[("WARPSPEC_TIER0_MAX_STATES", "0")], &dir);
-    tlcs("promoted", code, &v, "fallback");
+    tlcs("promoted", code, &v, "promoted");
     // the JIT caches the model, so the default backend then runs it warm
     let (code, v) = check(&["--cpu-backend", "jit"], &[], &dir);
-    assert_eq!(code, Some(75), "jit: {v}");
+    tlcs("jit", code, &v, "none");
     let (code, v) = check(&[], &[], &dir);
     assert_eq!(v["cache"]["hit"], true, "warm: {v}");
-    tlcs("warm", code, &v, "fallback");
+    tlcs("warm", code, &v, "none");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

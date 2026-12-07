@@ -10,7 +10,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{AUTO_COLD, cache_dir, generator, json, run, stdout};
+use crate::harness::{cache_dir, generator, json, run, stdout};
 use crate::support::{BACKENDS, arg, write_spec};
 
 /// A spec, its cfg's checks, and TLC 2.19's answer with one worker (`-Dtlc2.tool.impl.Tool.
@@ -640,6 +640,7 @@ fn a_register_writing_step_recounts_the_branch_it_took() {
             r"TLCSet(0, 1) /\ (x' = 1)",
             "UNCHANGED <<x, y>>",
             "incomplete_successor",
+            75,
             (2, 1, 0, 1),
         ),
         (
@@ -647,11 +648,12 @@ fn a_register_writing_step_recounts_the_branch_it_took() {
             r"TLCSet(0, 1) /\ (x' = 1 \div y /\ y' = y)",
             "x' = 0",
             "next_evaluation",
+            255,
             (1, 1, 0, 1),
         ),
     ];
     for b in BACKENDS {
-        for (name, then, other, kind, totals) in cases {
+        for (name, then, other, kind, exit, totals) in cases {
             let tla = format!(
                 "---- MODULE {name} ----\nEXTENDS Integers, TLC\nVARIABLES x, y\n\
                  Init == x = 0 /\\ y = 0 /\\ TLCSet(0, 0)\n\
@@ -671,12 +673,8 @@ fn a_register_writing_step_recounts_the_branch_it_took() {
             ]);
             let v = json(&out);
             let at = format!("{name} {b}: {v}");
-            // TLC exits 255 on StopAfterWrite8's division by zero, as tier 0 does; the
-            // compiled runners report it as their general error (75), a known gap
-            let exit = match (b, name) {
-                (AUTO_COLD, "StopAfterWrite8") => 255,
-                _ => 75,
-            };
+            // TLC 2.19 exits 255 on StopAfterWrite8's division by zero, which the Integers
+            // module raises
             assert_eq!(out.status.code(), Some(exit), "{at}");
             assert_eq!(v["error"]["kind"], kind, "{at}");
             assert_eq!(stopped(&v), totals, "{at}");

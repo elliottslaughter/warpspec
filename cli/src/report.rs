@@ -315,26 +315,9 @@ impl Draft {
 }
 
 impl Report {
-    /// TLC's exit code for this report, accounting for search mode (DFID and simulation exit
-    /// 255 on Next/constraint assertions and constraint errors, and simulation exits 151 on a
-    /// constant cfg POSTCONDITION)
+    /// TLC's exit code for this report, which depends on how it searched; simulation exits 151
+    /// on a constant cfg POSTCONDITION
     pub fn exit_code(&self) -> u8 {
-        if matches!(self.draft.mode, Mode::Dfid | Mode::Simulate)
-            && matches!(
-                self.verdict,
-                Verdict::Error(
-                    EvalError::Next {
-                        raised: Raised::Assert,
-                        ..
-                    } | EvalError::Next {
-                        stage: CheckStage::Constraint | CheckStage::ActionConstraint,
-                        ..
-                    }
-                )
-            )
-        {
-            return 255;
-        }
         if self.draft.mode == Mode::Simulate
             && self
                 .draft
@@ -345,7 +328,7 @@ impl Report {
         {
             return 151;
         }
-        self.verdict.exit_code()
+        self.verdict.exit_code(self.draft.mode)
     }
 
     pub fn to_json(&self) -> Value {

@@ -190,6 +190,13 @@ impl<'p> Machine<'p> {
                 if b == 0 {
                     return Err(Fault::module("The second argument of \\div is 0."));
                 }
+                // TLC's Integers.Divide raises its own overflow on the one quotient past 32
+                // bits, whatever the integers' width
+                if a == i64::from(i32::MIN) && b == -1 {
+                    return Err(Fault::module(
+                        "Overflow when computing -2147483648 \\div -1",
+                    ));
+                }
                 int(floor_div(a, b), "\\div")
             }
             Bi::Mod => {
