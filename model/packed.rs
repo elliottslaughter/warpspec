@@ -25,8 +25,10 @@ use std::sync::{Arc, Mutex};
 pub(crate) trait Spool: Send + Sync {
     /// Appends `data`, returning where it starts
     fn put(&self, data: &[u8]) -> std::io::Result<u64>;
-    /// The `len` bytes at `at`, read once: the spool may then give back their space
+    /// The `len` bytes at `at`
     fn get(&self, at: u64, len: usize) -> std::io::Result<Vec<u8>>;
+    /// Gives back the space of the `len` bytes at `at`, which are not read again
+    fn release(&self, at: u64, len: usize);
 }
 
 /// States a block holds at most
@@ -70,13 +72,16 @@ impl Block {
             None => self,
             Some((sp, at, len)) => {
                 let data = sp.get(at, len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
+                // the block now holds its bytes, so the spool's copy is not read again
+                sp.release(at, len as usize);
                 Block { n: self.n, data: data.into(), spooled: None }
             }
         }
     }
 
     /// Calls `f` with each state's words in order; `buf` holds one state of `w` words. A
-    /// spooled block is read into memory for the call, and its spool space may be given back
+    /// spooled block is read into memory for the call and stays spooled, its space held until
+    /// the block is loaded or the spool closes
     #[inline]
     pub fn each(&self, w: usize, buf: &mut [u64], f: impl FnMut(&[u64])) {
         if let Some((sp, at, len)) = &self.spooled {
@@ -340,7 +345,7 @@ mod tests {
         roundtrip(5, &[vec![u64::MAX; 5]]);
     }
 
-    /// A spool in memory that checks each extent is read back once
+    /// A spool in memory that checks no extent is read once released, or released twice
     #[derive(Default)]
     struct MemSpool(Mutex<(Vec<u8>, Vec<(u64, usize)>)>);
 
@@ -353,10 +358,15 @@ mod tests {
         }
 
         fn get(&self, at: u64, len: usize) -> std::io::Result<Vec<u8>> {
-            let mut g = self.0.lock().unwrap();
-            assert!(!g.1.contains(&(at, len)), "extent read twice");
-            g.1.push((at, len));
+            let g = self.0.lock().unwrap();
+            assert!(!g.1.contains(&(at, len)), "extent read after its release");
             Ok(g.0[at as usize..at as usize + len].to_vec())
+        }
+
+        fn release(&self, at: u64, len: usize) {
+            let mut g = self.0.lock().unwrap();
+            assert!(!g.1.contains(&(at, len)), "extent released twice");
+            g.1.push((at, len));
         }
     }
 
@@ -374,8 +384,15 @@ mod tests {
         assert_eq!(lv.spooled_from(0), before - first);
         // spooling twice writes nothing more
         assert_eq!(lv.spool_from(1, &sp).unwrap(), 0);
-        let mut got = Vec::new();
         let mut buf = vec![0u64; w];
+        // a spooled block read in place is still there to read again
+        let mut twice = Vec::new();
+        for _ in 0..2 {
+            lv.blocks[1].lock().unwrap().each(w, &mut buf, |s| twice.push(s.to_vec()));
+        }
+        assert_eq!(twice[..BLOCK], twice[BLOCK..]);
+        assert_eq!(twice[..BLOCK], states[BLOCK..2 * BLOCK]);
+        let mut got = Vec::new();
         for k in 0..lv.blocks.len() {
             lv.take(k).each(w, &mut buf, |s| got.push(s.to_vec()));
         }

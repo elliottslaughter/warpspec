@@ -2281,13 +2281,17 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
         }
         let mut from = 0;
+        // whether the level's end has checked the states waiting for room as they are now, so a
+        // pass that only writes the frontier to disk does not check them again
+        let mut ended = false;
         loop {
             // a finished level reports its errors before the table grows or spills, counting the
             // states still waiting for room that are new: under a VIEW or SYMMETRY a waiting state
             // may share its fingerprint with a visited state, or an earlier waiting one, and break
             // an invariant that state holds, and TLC checks only the state it keeps; the next
             // level grows the table first if it needs to
-            if from == nblocks {
+            if from == nblocks && !ended {
+                ended = true;
                 for s in table.lacks::<P>(&part.pending, threads).into_iter().filter(|s| hot.as_ref().is_none_or(|h| !h.has(P::fingerprint(s)))) {
                     let code = P::invariants_hold(s);
                     if code != 0 {
@@ -2295,10 +2299,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         part.inv = first_failure(part.inv, code);
                     }
                 }
-
-                if part.pending.is_empty() || part.err != 0 {
-                    break;
-                }
+            }
+            if from == nblocks && (part.pending.is_empty() || part.err != 0) {
+                break;
             }
 
             let (mut trip, mut trip_bytes) = (u64::MAX, u64::MAX);
@@ -2361,6 +2364,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                             sink.admit(&s);
                         }
                         part.take(sink);
+                        ended = false;
                         continue;
                     }
                     // a set that never took a key stays out of it: the table spills as before
@@ -2446,6 +2450,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         sink.admit(&s);
                     }
                     part.take(sink);
+                    ended = false;
                     continue;
                 }
 

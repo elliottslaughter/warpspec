@@ -82,7 +82,7 @@ impl FileSpool {
     }
 
     /// Gives back the disk space of `len` bytes at `at`, read and not needed again
-    fn release(&self, at: u64, len: usize) {
+    fn punch(&self, at: u64, len: usize) {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;
@@ -112,9 +112,12 @@ impl Spool for FileSpool {
     fn get(&self, at: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
         self.read_at(&mut buf, at)?;
-        self.release(at, len);
-        self.held.fetch_sub(len as u64, Ordering::Relaxed);
         Ok(buf)
+    }
+
+    fn release(&self, at: u64, len: usize) {
+        self.punch(at, len);
+        self.held.fetch_sub(len as u64, Ordering::Relaxed);
     }
 }
 
@@ -146,6 +149,7 @@ mod tests {
                 sc.spawn(move || {
                     for i in (t..blocks.len()).step_by(4) {
                         assert_eq!(&sp.get(at[i], blocks[i].len()).unwrap(), &blocks[i]);
+                        sp.release(at[i], blocks[i].len());
                     }
                 });
             }
