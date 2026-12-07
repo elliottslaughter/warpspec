@@ -18,6 +18,10 @@
 //! A block may also be spooled (`Block::spool`): its bytes written to a `Spool` the includer
 //! provides, a file, so that a level too big for memory can wait on disk. It is read back as it
 //! is taken to be expanded, and the spool may then give the disk space back.
+//!
+//! A packer may also compress each block as it seals it, with a `Codec` the includer provides
+//! (deflate, for the plain search once it moves to the compact set): a block keeps the codec
+//! and its unpacked length, and is unpacked wherever its states are read.
 
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +38,13 @@ pub(crate) trait Spool: Send + Sync {
 /// States a block holds at most
 pub(crate) const BLOCK: usize = 1024;
 
+/// A compressor for sealed blocks, the includer's: `pack` takes a block's bytes, and
+/// `unpack` gives back the `len` bytes they packed or fails the search
+pub(crate) struct Codec {
+    pub pack: fn(&[u8]) -> Vec<u8>,
+    pub unpack: fn(&[u8], usize) -> Vec<u8>,
+}
+
 /// Up to `BLOCK` states of `w` words each, packed
 #[derive(Default)]
 pub(crate) struct Block {
@@ -41,6 +52,8 @@ pub(crate) struct Block {
     pub data: Box<[u8]>,
     /// Where the bytes are once spooled, `data` then empty
     spooled: Option<(Arc<dyn Spool>, u64, u32)>,
+    /// The codec that packed the bytes, and their length unpacked
+    z: Option<(&'static Codec, u32)>,
 }
 
 impl Block {
@@ -62,7 +75,7 @@ impl Block {
             return Ok(self);
         }
         let at = sp.put(&self.data)?;
-        Ok(Block { n: self.n, data: Box::default(), spooled: Some((Arc::clone(sp), at, self.data.len() as u32)) })
+        Ok(Block { n: self.n, data: Box::default(), spooled: Some((Arc::clone(sp), at, self.data.len() as u32)), z: self.z })
     }
 
     /// The block with its bytes in memory, read back from its spool if they are there. A
@@ -74,7 +87,7 @@ impl Block {
                 let data = sp.get(at, len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
                 // the block now holds its bytes, so the spool's copy is not read again
                 sp.release(at, len as usize);
-                Block { n: self.n, data: data.into(), spooled: None }
+                Block { n: self.n, data: data.into(), spooled: None, z: self.z }
             }
         }
     }
@@ -84,13 +97,33 @@ impl Block {
     /// the block is loaded or the spool closes
     #[inline]
     pub fn each(&self, w: usize, buf: &mut [u64], f: impl FnMut(&[u64])) {
-        if let Some((sp, at, len)) = &self.spooled {
-            let data = sp.get(*at, *len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
-            decode(&data, self.n, w, buf, f);
-            return;
+        let read;
+        let stored: &[u8] = match &self.spooled {
+            Some((sp, at, len)) => {
+                read = sp.get(*at, *len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
+                &read
+            }
+            None => &self.data,
+        };
+        let raw;
+        let bytes: &[u8] = match self.z {
+            Some((c, len)) => {
+                raw = (c.unpack)(stored, len as usize);
+                &raw
+            }
+            None => stored,
+        };
+        let at = decode(bytes, self.n, w, buf, f);
+        debug_assert_eq!(at, bytes.len());
+    }
+
+    /// The block's bytes as `decode` reads them, unpacked
+    fn raw(&self) -> std::borrow::Cow<'_, [u8]> {
+        debug_assert!(self.spooled.is_none());
+        match self.z {
+            Some((c, len)) => std::borrow::Cow::Owned((c.unpack)(&self.data, len as usize)),
+            None => std::borrow::Cow::Borrowed(&self.data),
         }
-        let at = decode(&self.data, self.n, w, buf, f);
-        debug_assert_eq!(at, self.data.len());
     }
 }
 
@@ -153,11 +186,18 @@ pub(crate) struct Packer {
     pub blocks: Vec<Block>,
     /// Bytes of the finished blocks
     pub bytes: u64,
+    /// The codec each block is packed with as it is sealed, if any
+    codec: Option<&'static Codec>,
 }
 
 impl Packer {
     pub fn new(w: usize) -> Self {
-        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0 }
+        Self::with(w, None)
+    }
+
+    /// A packer that compresses each block it seals with `codec`, where that makes it smaller
+    pub fn with(w: usize, codec: Option<&'static Codec>) -> Self {
+        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec }
     }
 
     #[inline]
@@ -206,9 +246,12 @@ impl Packer {
         if self.n == 0 {
             return;
         }
-        let data: Box<[u8]> = self.scratch.as_slice().into();
+        let (data, z): (Box<[u8]>, _) = match self.codec.map(|c| (c, (c.pack)(&self.scratch))) {
+            Some((c, packed)) if packed.len() < self.scratch.len() => (packed.into(), Some((c, self.scratch.len() as u32))),
+            _ => (self.scratch.as_slice().into(), None),
+        };
         self.bytes += data.len() as u64;
-        self.blocks.push(Block { n: self.n, data, spooled: None });
+        self.blocks.push(Block { n: self.n, data, spooled: None, z });
         self.scratch.clear();
         self.prev.fill(0);
         self.n = 0;
@@ -229,14 +272,16 @@ impl Packer {
     }
 
     /// Every state packed, as one buffer of blocks that `each_in` reads: each block's header
-    /// (`HEADER`) and then its bytes. Each block is freed once copied in
+    /// (`HEADER`) and then its bytes, unpacked if a codec packed them. Each block is freed once
+    /// copied in
     pub fn into_bytes(mut self) -> Vec<u8> {
         self.seal();
         let mut out = Vec::with_capacity(self.bytes as usize + HEADER * self.blocks.len());
         for b in self.blocks {
+            let raw = b.raw();
             out.extend_from_slice(&b.n.to_le_bytes());
-            out.extend_from_slice(&(b.data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&b.data);
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&raw);
         }
         out
     }
@@ -406,6 +451,69 @@ mod tests {
         for k in 0..lv.blocks.len() {
             lv.take(k).each(w, &mut buf, |s| got.push(s.to_vec()));
         }
+        assert_eq!(got, states);
+    }
+
+    /// A run-length codec, so a test sees that every read unpacks: each run of up to 255 equal
+    /// bytes becomes its length and the byte
+    static RLE: Codec = Codec {
+        pack: |b| {
+            let mut v = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                let mut j = i + 1;
+                while j < b.len() && b[j] == b[i] && j - i < 255 {
+                    j += 1;
+                }
+                v.push((j - i) as u8);
+                v.push(b[i]);
+                i = j;
+            }
+            v
+        },
+        unpack: |z, len| {
+            let v: Vec<u8> = z.chunks(2).flat_map(|r| std::iter::repeat_n(r[1], r[0] as usize)).collect();
+            assert_eq!(v.len(), len);
+            v
+        },
+    };
+
+    #[test]
+    fn blocks_a_codec_packs_come_back_bit_for_bit_spooled_or_not() {
+        let w = 8;
+        // states that repeat five times each, so most states pack to a zero mask byte and the
+        // codec has runs to take
+        let states: Vec<Vec<u64>> = (0..(3 * BLOCK + 9) as u64).map(|i| (0..w as u64).map(|j| (i / 5) ^ (j << 33)).collect()).collect();
+        let mut p = Packer::with(w, Some(&RLE));
+        let mut plain = Packer::new(w);
+        for s in &states {
+            p.push(s);
+            plain.push(s);
+        }
+        let mut buf = vec![0u64; w];
+        // the packer so far, its buffer of blocks and its level
+        let mut got = Vec::new();
+        p.each(&mut buf, |s| got.push(s.to_vec()));
+        assert_eq!(got, states);
+        let (blocks, bytes) = p.finish();
+        let (_, plain_bytes) = plain.finish();
+        assert!(bytes < plain_bytes, "{bytes} {plain_bytes}");
+        assert!(blocks.iter().all(|b| b.z.is_some()));
+        let mut lv = Level::new(blocks);
+        let sp: Arc<dyn Spool> = Arc::new(MemSpool::default());
+        lv.spool_from(2, &sp).unwrap();
+        let mut got = Vec::new();
+        for k in 0..lv.blocks.len() {
+            lv.take(k).each(w, &mut buf, |s| got.push(s.to_vec()));
+        }
+        assert_eq!(got, states);
+
+        let mut p = Packer::with(w, Some(&RLE));
+        for s in &states {
+            p.push(s);
+        }
+        let mut got = Vec::new();
+        each_in(&p.into_bytes(), w, &mut buf, |s| got.push(s.to_vec()));
         assert_eq!(got, states);
     }
 

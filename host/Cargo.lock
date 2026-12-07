@@ -407,6 +407,7 @@ dependencies = [
  "libc",
  "libloading",
  "memmap2",
+ "miniz_oxide",
  "serde_json",
  "warpspec-intern",
  "windows-sys",
