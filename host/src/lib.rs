@@ -41,6 +41,7 @@ mod memory;
 pub mod progress;
 pub mod rt;
 mod shards;
+mod warm;
 mod simulate;
 #[cfg(feature = "dynamic")]
 pub mod model_abi;
