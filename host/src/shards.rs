@@ -16,7 +16,7 @@
 
 use crate::ef::{self, Ef};
 use crate::generated::{FpTable, par_over};
-use color_eyre::eyre::Result;
+use color_eyre::eyre::{Result, bail};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -132,9 +132,33 @@ impl Shards {
     /// shard and merged into each, `threads` shards at a time. The table is left as it was
     pub(crate) fn take(&mut self, table: &FpTable, counts: &[u64], threads: usize) -> Result<()> {
         let t = std::time::Instant::now();
+        let slots = &table.0[..];
+        // the table in parts, each counted and gathered by one thread, so that each part writes
+        // each shard's keys to slots of its own, and no two threads share a cursor
+        let parts = (threads.max(1) * 4).min(slots.len().div_ceil(1 << 12)).max(1);
+        let len = slots.len().div_ceil(parts);
+        let part = |p: usize| &slots[(p * len).min(slots.len())..((p + 1) * len).min(slots.len())];
+        let per: Vec<Vec<u64>> = par_map(parts, threads, |p| {
+            let mut c = vec![0u64; SHARDS];
+            for x in part(p) {
+                let k = x.load(Ordering::Relaxed);
+                if k != 0 {
+                    c[shard_of(k)] += 1;
+                }
+            }
+            c
+        });
+        for (i, &c) in counts.iter().enumerate() {
+            let held: u64 = per.iter().map(|p| p[i]).sum();
+            if held != c {
+                bail!("checker error: the table holds {held} keys of shard {i}, not the {c} counted before the pass");
+            }
+        }
+
+        // rounds of shards from `a` whose keys fit in ROUND_KEYS, at least one a round
+        let mut rounds = Vec::new();
         let mut a = 0;
         while a < SHARDS {
-            // the next round: shards from `a` whose keys fit in ROUND_KEYS, at least one
             let mut b = a;
             let mut n = 0;
             while b < SHARDS && (b == a || n + counts[b] <= ROUND_KEYS) {
@@ -142,42 +166,67 @@ impl Shards {
                 b += 1;
             }
             if n > 0 {
-                self.take_round(table, counts, a, b, n, threads)?;
+                rounds.push((a, b, n));
             }
             a = b;
+        }
+        let most = rounds.iter().map(|r| r.2).max().unwrap_or(0) as usize;
+        if most > 0 {
+            // one buffer for every round, faulted in at once
+            let mut map = memmap2::MmapOptions::new().len(most * 8).populate().map_anon()?;
+            // SAFETY: the mapping is page-aligned and `most` words long, and lives to the end
+            let buf = unsafe { std::slice::from_raw_parts_mut(map.as_mut_ptr().cast::<u64>(), most) };
+            for (a, b, n) in rounds {
+                let keys = &mut buf[..n as usize];
+                Self::gather(&per, part, a, b, counts, keys, threads);
+                self.merge_round(a, b, counts, keys, threads)?;
+            }
         }
         self.passes += 1;
         self.pass_s += t.elapsed().as_secs_f64();
         Ok(())
     }
 
-    /// `take` for shards `a..b`, which the table holds `n` keys of
-    fn take_round(&mut self, table: &FpTable, counts: &[u64], a: usize, b: usize, n: u64, threads: usize) -> Result<()> {
-        let mut at = Vec::with_capacity(b - a + 1);
-        let mut o = 0u64;
-        for &c in &counts[a..b] {
-            at.push(o);
-            o += c;
+    /// Writes the low bits of the keys of shards `a..b` the parts of the table hold to `keys`,
+    /// shard by shard; `per[p][i]` are the keys of shard `i` part `p` holds
+    fn gather<'t>(per: &[Vec<u64>], part: impl Fn(usize) -> &'t [AtomicU64] + Sync, a: usize, b: usize, counts: &[u64], keys: &mut [u64], threads: usize) {
+        // where part `p` writes its keys of shard `i`: after the earlier shards' keys, and the
+        // earlier parts' keys of shard `i`
+        let mut at: Vec<Vec<u64>> = vec![vec![0; b - a]; per.len()];
+        let mut base = 0;
+        for i in a..b {
+            let mut o = base;
+            for (p, row) in at.iter_mut().enumerate() {
+                row[i - a] = o;
+                o += per[p][i];
+            }
+            base += counts[i];
         }
-        at.push(o);
-        let next: Vec<AtomicU64> = at[..b - a].iter().map(|&o| AtomicU64::new(o)).collect();
-        let keys: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
-        par_over(&[&table.0[..]], threads, || (), |_, s| {
-            let k = s.load(Ordering::Relaxed);
-            let i = shard_of(k);
-            if k != 0 && (a..b).contains(&i) {
-                let j = next[i - a].fetch_add(1, Ordering::Relaxed);
-                keys[j as usize].store(low(k), Ordering::Relaxed);
+        struct Out(*mut u64);
+        // SAFETY: each part writes only the slots `at` gives it, which no other part writes
+        unsafe impl Sync for Out {}
+        let out = Out(keys.as_mut_ptr());
+        let out = &out;
+        par_map(per.len(), threads, |p| {
+            let mut o = at[p].clone();
+            for x in part(p) {
+                let k = x.load(Ordering::Relaxed);
+                let i = shard_of(k);
+                if k != 0 && (a..b).contains(&i) {
+                    // SAFETY: o[i - a] stays within part p's slots of shard i, inside `keys`
+                    unsafe { *out.0.add(o[i - a] as usize) = low(k) };
+                    o[i - a] += 1;
+                }
             }
         });
-        for (i, c) in next.iter().enumerate() {
-            assert_eq!(c.load(Ordering::Relaxed), at[i + 1], "checker error: the table's keys of shard {} changed during a pass", a + i);
-        }
-        let mut keys: Vec<u64> = keys.into_iter().map(AtomicU64::into_inner).collect();
+    }
 
+    /// Merges into each of shards `a..b` its keys in `keys`, laid end to end in shard order,
+    /// `threads` shards at a time
+    fn merge_round(&mut self, a: usize, b: usize, counts: &[u64], keys: &mut [u64], threads: usize) -> Result<()> {
         // each shard with keys to take, with its own slice of them
         let mut work: Vec<(&mut Ef, &mut [u64])> = Vec::new();
-        let mut rest = &mut keys[..];
+        let mut rest = keys;
         for (s, &c) in self.sets[a..b].iter_mut().zip(&counts[a..b]) {
             let (mine, more) = rest.split_at_mut(c as usize);
             rest = more;
@@ -194,8 +243,8 @@ impl Shards {
                 let Some((s, add)) = work.lock().unwrap().pop() else { break };
                 add.sort_unstable();
                 // the old shard is unmapped as the new one replaces it
-                match ef::merged(s, add, KBITS) {
-                    Ok(new) => *s = new,
+                match ef::EfBuild::new(s.len() + add.len() as u64, KBITS) {
+                    Ok(b) => *s = ef::merge_into(b, s, add),
                     Err(e) => {
                         failed.lock().unwrap().get_or_insert(e);
                         break;
@@ -220,6 +269,33 @@ impl Shards {
         self.grows += done.into_inner() as u64;
         Ok(())
     }
+}
+
+/// `f(i)` for i in 0..n, `threads` at a time, in order
+fn par_map<R: Send>(n: usize, threads: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let out: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let run = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let r = f(i);
+            *out[i].lock().unwrap() = Some(r);
+        }
+    };
+    let workers = threads.min(n).max(1);
+    if workers == 1 {
+        run();
+    } else {
+        std::thread::scope(|sc| {
+            for _ in 0..workers {
+                sc.spawn(&run);
+            }
+        });
+    }
+    out.into_iter().map(|m| m.into_inner().unwrap().expect("every index ran")).collect()
 }
 
 #[cfg(test)]
@@ -303,14 +379,19 @@ mod tests {
 
     #[test]
     fn a_pass_past_one_round_gathers_its_keys_in_several() {
-        // a pass of more than ROUND_KEYS keys would take a big table, so take the rounds a pass
-        // splits into by hand: the shards' halves, then check the seam between them
+        // a pass of more than ROUND_KEYS keys would take a big table, so gather and merge the
+        // rounds a pass splits into by hand: the shards' halves, then check the seam between them
         let mut set = Shards::new().unwrap();
         let t = table(1..200_001, mix);
         let counts = Shards::counts(&t, 4);
+        let slots = &t.0[..];
+        let per = vec![counts.clone()];
         let h = SHARDS / 2;
-        set.take_round(&t, &counts, 0, h, counts[..h].iter().sum(), 4).unwrap();
-        set.take_round(&t, &counts, h, SHARDS, counts[h..].iter().sum(), 4).unwrap();
+        for (a, b) in [(0, h), (h, SHARDS)] {
+            let mut keys = vec![0u64; counts[a..b].iter().sum::<u64>() as usize];
+            Shards::gather(&per, |_| slots, a, b, &counts, &mut keys, 4);
+            set.merge_round(a, b, &counts, &mut keys, 4).unwrap();
+        }
         assert_eq!(set.len(), 200_000);
         assert!((1..200_001).all(|i| set.has(mix(i))));
         assert!(!(200_001..250_000).any(|i| set.has(mix(i))));

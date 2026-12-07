@@ -37,6 +37,25 @@ fn get64(w: &[u64], p: u64) -> u64 {
     if s == 0 { lo } else { lo | (w[i + 1] << (64 - s)) }
 }
 
+/// Asks for the cache lines holding bits `p` to `p + 127` of `w`, without waiting for them
+#[inline(always)]
+fn prefetch(w: &[u64], p: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let i = ((p >> 6) as usize).min(w.len() - 1);
+        let at = w[i..].as_ptr();
+        // SAFETY: a prefetch reads nothing and faults on no address; `at` is in `w`, and the
+        // line after it is asked for only by address
+        unsafe {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            _mm_prefetch::<_MM_HINT_T0>(at.cast());
+            _mm_prefetch::<_MM_HINT_T0>(at.wrapping_add(8).cast());
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (w, p);
+}
+
 /// Where the `k`th set bit of `x` is, counting from 0; `x` has more than `k`
 #[inline(always)]
 fn select1(mut x: u64, mut k: u32) -> u32 {
@@ -132,6 +151,10 @@ impl Ef {
         let mut p = j * G + i;
         // pass the zeros that end the block's buckets before the key's
         let mut need = t & (G - 1);
+        // the block's keys' low bits follow on from `i`'s, so start reading where the key's
+        // bucket most likely has them while the high part is scanned, rather than after
+        let est = i + (need * (Self::blk(w, j + 1) - i)) / G;
+        prefetch(&w[lo..], est * l as u64);
         while need > 0 {
             let x = !get64(hw, p);
             let z = x.count_ones() as u64;
@@ -203,7 +226,9 @@ impl EfBuild {
             bail!("checker error: a compact set shard of {n} keys, past its most, {MAX_KEYS}");
         }
         let lay = Lay::of(n, u);
-        let map = if n == 0 { None } else { Some(memmap2::MmapMut::map_anon(lay.words * 8)?) };
+        // the build writes every page, so they are faulted in at once rather than one at a time:
+        // with a fault a page, a pass on 40 threads ran no faster than on 10
+        let map = if n == 0 { None } else { Some(memmap2::MmapOptions::new().len(lay.words * 8).populate().map_anon()?) };
         Ok(Self {
             ef: Ef { map, n, lay },
             i: 0,
@@ -277,8 +302,13 @@ impl EfBuild {
 }
 
 /// The set of `old`'s keys and `add`'s, sorted, distinct and none in `old`
+#[cfg(test)]
 pub(crate) fn merged(old: &Ef, add: &[u64], u: u32) -> Result<Ef> {
-    let mut b = EfBuild::new(old.len() + add.len() as u64, u)?;
+    Ok(merge_into(EfBuild::new(old.len() + add.len() as u64, u)?, old, add))
+}
+
+/// `merged` into `b`, made for `old.len() + add.len()` keys
+pub(crate) fn merge_into(mut b: EfBuild, old: &Ef, add: &[u64]) -> Ef {
     let mut it = add.iter().copied().peekable();
     old.each(|k| {
         while let Some(a) = it.next_if(|&a| a < k) {
@@ -289,7 +319,7 @@ pub(crate) fn merged(old: &Ef, add: &[u64], u: u32) -> Result<Ef> {
     for a in it {
         b.push(a);
     }
-    Ok(b.finish())
+    b.finish()
 }
 
 #[cfg(test)]
