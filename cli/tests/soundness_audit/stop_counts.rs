@@ -10,7 +10,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{cache_dir, generator, json, run, stdout};
+use crate::harness::{AUTO_COLD, cache_dir, generator, json, run, stdout};
 use crate::support::{BACKENDS, arg, write_spec};
 
 /// A spec, its cfg's checks, and TLC 2.19's answer with one worker (`-Dtlc2.tool.impl.Tool.
@@ -117,7 +117,7 @@ fn trace(v: &Value) -> Vec<Value> {
 
 /// TLC's totals, where `check --json` reports where the search stopped
 fn stopped(v: &Value) -> (u64, u64, u64, u64) {
-    let s = &v["runner"]["stopped_bfs"];
+    let s = crate::support::stop_totals(v);
     let n = |k: &str| {
         s[k].as_u64()
             .unwrap_or_else(|| panic!("stopped_bfs.{k}: {v}"))
@@ -175,7 +175,7 @@ fn tlc(dir: &Path, name: &str, backend: &str) -> std::process::Output {
         .args(["tlc", "-workers", "1", name])
         .env("WARPSPEC_GEN", generator())
         .env("WARPSPEC_CACHE_DIR", cache_dir())
-        .env("WARPSPEC_CPU_BACKEND", backend)
+        .env("WARPSPEC_CPU_BACKEND", crate::harness::cpu_backend(backend))
         .env("WARPSPEC_NO_GPU", "1")
         .current_dir(dir)
         .output()
@@ -188,7 +188,7 @@ fn tlc_tool(dir: &Path, name: &str, backend: &str) -> std::process::Output {
         .args(["tlc", "-tool", "-workers", "1", name])
         .env("WARPSPEC_GEN", generator())
         .env("WARPSPEC_CACHE_DIR", cache_dir())
-        .env("WARPSPEC_CPU_BACKEND", backend)
+        .env("WARPSPEC_CPU_BACKEND", crate::harness::cpu_backend(backend))
         .env("WARPSPEC_NO_GPU", "1")
         .current_dir(dir)
         .output()
@@ -466,8 +466,8 @@ P == []<> F
             assert_eq!(out.status.code(), Some(255), "{at}");
             assert_eq!(v["result"], "error", "{at}");
             assert_eq!(stopped(&v), (3, 1, 0, 1), "{at}");
-            assert_eq!(v["runner"]["stopped_bfs"]["init"], 1, "{at}");
-            assert_eq!(v["runner"]["stopped_bfs"]["init_generated"], 1, "{at}");
+            assert_eq!(crate::support::stop_totals(&v)["init"], 1, "{at}");
+            assert_eq!(crate::support::stop_totals(&v)["init_generated"], 1, "{at}");
         }
 
         let out = tlc_tool(dir.path(), "AtomInitProgress", b);
@@ -671,9 +671,13 @@ fn a_register_writing_step_recounts_the_branch_it_took() {
             ]);
             let v = json(&out);
             let at = format!("{name} {b}: {v}");
-            // TLC exits 255 on StopAfterWrite8's division by zero, a known gap: warpspec
-            // reports it as its general error (75)
-            assert_eq!(out.status.code(), Some(75), "{at}");
+            // TLC exits 255 on StopAfterWrite8's division by zero, as tier 0 does; the
+            // compiled runners report it as their general error (75), a known gap
+            let exit = match (b, name) {
+                (AUTO_COLD, "StopAfterWrite8") => 255,
+                _ => 75,
+            };
+            assert_eq!(out.status.code(), Some(exit), "{at}");
             assert_eq!(v["error"]["kind"], kind, "{at}");
             assert_eq!(stopped(&v), totals, "{at}");
             assert_eq!(v["trace"][0]["vars"], json!({"x": 0, "y": 0}), "{at}");

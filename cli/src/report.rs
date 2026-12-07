@@ -135,7 +135,9 @@ impl Rebuild {
                 "tlc2.tool.EvalException",
                 "The first argument of Assert evaluated to FALSE rebuilding the trace's last step.",
             ),
-            crate::outcome::TraceRebuild::Raised(crate::outcome::Raised::Error) => (
+            crate::outcome::TraceRebuild::Raised(
+                crate::outcome::Raised::Error | crate::outcome::Raised::Module,
+            ) => (
                 "tlc2.tool.EvalException",
                 "Evaluating the action of the trace's last step failed rebuilding that step.",
             ),
@@ -205,7 +207,8 @@ pub struct Draft {
     pub continue_search: bool,
     /// What a `--dfid` search counted before a failure stopped it, which TLC reports
     pub stopped_dfid: Option<Stats>,
-    /// Where a breadth-first search was when a failure stopped it, which TLC reports
+    /// TLC's totals where a failure stopped a breadth-first search: tier 0's at the failure,
+    /// a compiled search's, or why warpspec cannot give them
     pub stopped_bfs: Option<crate::outcome::StopTotals>,
     /// Generated initial states reported by the runner's summary, when present
     pub init_generated: Option<u64>,
@@ -213,6 +216,8 @@ pub struct Draft {
     pub diagnostics: Diagnostics,
     /// The cfg's ALIAS, which the traces are printed through
     pub alias: Option<AliasReport>,
+    /// What the tier-0 interpreter did, when the check ran it
+    pub tier0: Option<crate::interp::Tier0>,
     /// The counterexample files `--dump-trace-json` and `--dump-trace-tla` wrote
     pub trace_dumps: Vec<crate::trace_dump::Written>,
     /// What the cfg's POSTCONDITIONs came to, when TLC evaluates them after this check
@@ -275,6 +280,7 @@ impl Draft {
             init_generated: None,
             diagnostics: Diagnostics::default(),
             alias: None,
+            tier0: None,
             trace_dumps: Vec::new(),
             postcondition: None,
             possible_stop: None,
@@ -285,6 +291,26 @@ impl Draft {
             effects: false,
             auto_widen: None,
         }
+    }
+
+    /// Drops the counterexample trace fields that belong to a verdict the check no longer reports
+    pub fn clear_trace(&mut self) {
+        self.trace = None;
+        self.lasso_trace = None;
+        self.trace_text = None;
+    }
+
+    /// Drops the public verdict-derived outputs (traces, the rebuild and VIEW errors, stop
+    /// totals, alias and postcondition reports, trace dumps) while keeping any raw compiled output in `runner` and `runner_log` as diagnostics
+    pub fn clear_verdict_outputs(&mut self) {
+        self.clear_trace();
+        self.trace_bare_end = false;
+        self.rebuild = None;
+        self.view_error = None;
+        self.stopped_bfs = None;
+        self.alias = None;
+        self.postcondition = None;
+        self.trace_dumps.clear();
     }
 }
 
@@ -357,6 +383,7 @@ impl Report {
                 let (kind, invariant) = match e {
                     EvalError::Assumption(_) => ("assumption", None),
                     EvalError::Invariant(n)
+                    | EvalError::InvariantReplayed(n)
                     | EvalError::InitInvariant(n)
                     | EvalError::SimInitInvariant(n)
                     | EvalError::PrunedInvariant { name: n, .. } => ("evaluation", Some(n.clone())),
@@ -371,7 +398,7 @@ impl Report {
                         ..
                     } => ("assert", None),
                     EvalError::Next {
-                        raised: Raised::Error,
+                        raised: Raised::Error | Raised::Module,
                         ..
                     } => ("next_evaluation", None),
                     EvalError::Composed { .. } => ("composed_evaluation", None),
@@ -381,10 +408,10 @@ impl Report {
                         ..
                     } => ("action_property_assert", None),
                     EvalError::ActionProperty {
-                        raised: Raised::Error,
+                        raised: Raised::Error | Raised::Module,
                         ..
                     } => ("action_property_evaluation", None),
-                    EvalError::Init(_) => ("init_evaluation", None),
+                    EvalError::Init(_) | EvalError::InitIncomplete(_) => ("init_evaluation", None),
                     EvalError::InitPossible { .. } => ("possible_evaluation", None),
                     EvalError::InitView => ("view_evaluation", None),
                     EvalError::NoNextAction => ("no_next_action", None),
@@ -493,6 +520,8 @@ impl Report {
             "threads": self.draft.threads,
             "device": self.draft.device,
             "stats": stats,
+            "stopped_bfs": self.draft.stopped_bfs.as_ref().and_then(crate::outcome::StopTotals::tier0),
+            "compiled_bfs": self.draft.stopped_bfs.as_ref().and_then(crate::outcome::StopTotals::compiled),
             "simulation": self.draft.simulation.as_ref().map(Simulation::to_json),
             "violation": violation,
             "trace": self.draft.trace,
@@ -517,6 +546,9 @@ impl Report {
         });
         if let Some(a) = &self.draft.alias {
             out["alias"] = a.to_json();
+        }
+        if let Some(t) = &self.draft.tier0 {
+            out["tier0"] = crate::interp::json(t);
         }
         if let Some(p) = &self.draft.postcondition {
             out["postcondition"] = p.to_json();
@@ -676,7 +708,11 @@ impl Report {
                     Some(t) => println!("{t}"),
                     None => println!("{}", describe(&self.verdict)),
                 }
-                let cause = self.overflow_cause();
+                // the cause a compiled run left describes only its own overflow, not the
+                // verdict tier 0 reached after it
+                let cause = self
+                    .overflow_cause()
+                    .filter(|_| matches!(e, EvalError::EncodingOverflow(_)));
                 if let Some(c) = cause.filter(|c| **c != crate::widen::Cause::Unknown) {
                     println!("The successor stopped the run because {}.", c.describe());
                 }
@@ -896,13 +932,13 @@ fn found_line(f: &Found) -> String {
                 (Raised::Assert, CheckStage::ActionConstraint) => format!(
                     "The first argument of Assert evaluated to FALSE evaluating the ACTION_CONSTRAINT on a successor{with} in"
                 ),
-                (Raised::Error, CheckStage::Next) => {
+                (Raised::Error | Raised::Module, CheckStage::Next) => {
                     format!("Evaluating a successor{with} failed in")
                 }
-                (Raised::Error, CheckStage::Constraint) => {
+                (Raised::Error | Raised::Module, CheckStage::Constraint) => {
                     format!("Evaluating the CONSTRAINT on a successor{with} failed in")
                 }
-                (Raised::Error, CheckStage::ActionConstraint) => {
+                (Raised::Error | Raised::Module, CheckStage::ActionConstraint) => {
                     format!("Evaluating the ACTION_CONSTRAINT on a successor{with} failed in")
                 }
             }
@@ -1146,7 +1182,7 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Deadlock => "Error: Deadlock reached.".to_string(),
         Verdict::PostconditionFailed { message, .. } => format!("Error: {message}"),
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
-        Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
+        Verdict::Error(EvalError::Invariant(n) | EvalError::InvariantReplayed(n)) => format!("Error: Evaluating invariant {n} failed."),
         Verdict::Error(EvalError::InitInvariant(n) | EvalError::SimInitInvariant(n)) => format!("Error: Evaluating invariant {n} failed on an initial state."),
         Verdict::Error(EvalError::PrunedInvariant { name: n, .. }) => format!("Error: Evaluating invariant {n} failed on a successor CONSTRAINT or ACTION_CONSTRAINT prunes."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
@@ -1181,13 +1217,13 @@ pub fn describe(v: &Verdict) -> String {
                 (Raised::Assert, CheckStage::ActionConstraint) => format!(
                     "Error: The first argument of Assert evaluated to FALSE evaluating the ACTION_CONSTRAINT on a successor{with}."
                 ),
-                (Raised::Error, CheckStage::Next) => {
+                (Raised::Error | Raised::Module, CheckStage::Next) => {
                     format!("Error: Evaluating Next failed computing a successor{with}.")
                 }
-                (Raised::Error, CheckStage::Constraint) => {
+                (Raised::Error | Raised::Module, CheckStage::Constraint) => {
                     format!("Error: Evaluating the CONSTRAINT failed on a successor{with}.")
                 }
-                (Raised::Error, CheckStage::ActionConstraint) => format!(
+                (Raised::Error | Raised::Module, CheckStage::ActionConstraint) => format!(
                     "Error: Evaluating the ACTION_CONSTRAINT failed on a successor{with}."
                 ),
             }
@@ -1199,18 +1235,19 @@ pub fn describe(v: &Verdict) -> String {
         },
         Verdict::Error(EvalError::ActionProperty { property, raised }) => match raised {
             Raised::Assert => format!("Error: Evaluating action property {property} failed: the first argument of Assert evaluated to FALSE."),
-            Raised::Error => format!("Error: Evaluating action property {property} failed."),
+            Raised::Error | Raised::Module => format!("Error: Evaluating action property {property} failed."),
         },
         Verdict::Error(EvalError::InvariantLevel(n)) => format!("Error: The invariant {n} is not a state predicate (one with no primes or temporal operators)."),
         Verdict::Error(EvalError::Tautology) => "Error: Temporal formula is a tautology (its negation is unsatisfiable).".to_string(),
         Verdict::Error(EvalError::Temporal { property, failure }) => format!("Error: Evaluating a constant part of the temporal property {property} failed as TLC builds its tableau: {}", failure.message()),
         Verdict::Error(EvalError::Init(m)) => format!("Error: {m}."),
+        Verdict::Error(EvalError::InitIncomplete(m)) => format!("Error: {m}"),
         Verdict::Error(EvalError::InitPossible { predicate, message }) => {
             format!("Error: Evaluating _POSSIBLE {predicate} on an initial state failed: {message}.")
         }
         Verdict::Error(EvalError::LivenessAtom { atom, raised }) => match raised {
             Some(Raised::Assert) => format!("Error: Evaluating the liveness check {atom} failed: the first argument of Assert evaluated to FALSE."),
-            Some(Raised::Error) | None => format!("Error: Evaluating the liveness check {atom} failed."),
+            Some(Raised::Error | Raised::Module) | None => format!("Error: Evaluating the liveness check {atom} failed."),
         },
         Verdict::Error(EvalError::NoNextAction) => "Error: No next state actions defined to generate successor states from.".to_string(),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a), .. })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
@@ -1252,7 +1289,10 @@ pub fn eval_hint(
         }
         (EvalError::EncodingOverflow(_), _) => Some(overflow_hint(notes)),
         (
-            EvalError::Invariant(_) | EvalError::InitInvariant(_) | EvalError::SimInitInvariant(_),
+            EvalError::Invariant(_)
+            | EvalError::InvariantReplayed(_)
+            | EvalError::InitInvariant(_)
+            | EvalError::SimInitInvariant(_),
             _,
         ) => Some(
             "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain".to_string(),
@@ -1262,7 +1302,7 @@ pub fn eval_hint(
         ),
         (
             EvalError::LivenessAtom {
-                raised: Some(Raised::Error),
+                raised: Some(Raised::Error | Raised::Module),
                 ..
             },
             _,
@@ -1281,7 +1321,7 @@ pub fn eval_hint(
         (EvalError::InitTemporal { .. }, _) => Some(
             "TLC raises this error too as it adds the initial state to its liveness graph, such as a division by zero or a function applied outside its domain".to_string(),
         ),
-        (EvalError::Init(_), _) => Some(
+        (EvalError::Init(_) | EvalError::InitIncomplete(_), _) => Some(
             "TLC stops computing the initial states with this error too; fix the expression Init evaluates".to_string(),
         ),
         (EvalError::InitPossible { .. }, _) => Some(
@@ -1292,12 +1332,12 @@ pub fn eval_hint(
         ),
         (
             EvalError::Next {
-                raised: Raised::Error,
+                raised: Raised::Error | Raised::Module,
                 ..
             }
             | EvalError::Composed { .. }
             | EvalError::ActionProperty {
-                raised: Raised::Error,
+                raised: Raised::Error | Raised::Module,
                 ..
             },
             _,

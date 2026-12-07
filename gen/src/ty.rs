@@ -333,6 +333,12 @@ impl Ty {
                     lo_e: Edge::Encoding,
                     hi_e: Edge::Encoding,
                 },
+                Sym::Interval(lo, hi) => Ty::Int {
+                    lo: Some(*lo),
+                    hi: Some(*hi),
+                    lo_e: Edge::Encoding,
+                    hi_e: Edge::Encoding,
+                },
                 Sym::Str => return Err("STRING has no finite encoding".into()),
                 Sym::Seq(e) => Ty::Seq {
                     elem: Box::new(Ty::of_set(e)?),
@@ -375,6 +381,7 @@ impl Ty {
                 // a union of record sets, such as message kinds, holds records of each kind
                 // any other union keeps the error that sends the caller back to inferring
                 // the type from Init, as `{NULL} \cup Int` does
+                Sym::Unlisted(x) => return Ty::of_set(x),
                 Sym::Cup(ss) => {
                     let joined = ss.iter().try_fold(None::<Ty>, |acc, x| {
                         let t = Ty::of_set(x).ok()?;

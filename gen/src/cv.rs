@@ -59,9 +59,21 @@ pub enum Sym {
     Perms(CV),
     /// TLC's `Any`, which every value is a member of and which is never enumerated
     Any,
+    /// A set TLC keeps lazy (`SetCapValue`, `SetDiffValue`, `UnionValue`) whose members,
+    /// listed here, pass `-maxSetSize`: TLC tests membership in it without listing it, and
+    /// fails to list it anywhere it normalizes it, which the generator refuses rather than
+    /// tell apart from the walks TLC makes without listing it
+    Unlisted(CV),
+    /// A large constant integer interval `lo..hi` (`hi >= lo`, length past `max_set_size`),
+    /// kept symbolic so `Cardinality`, `IsFiniteSet` and `\in` work without listing it while
+    /// keeping `CV::Set` strictly disjoint in size
+    Interval(i64, i64),
 }
 
 pub type R<T> = Result<T, String>;
+
+/// TLC's default `-maxSetSize` bound (`TLCGlobals.setBound`) on constructed enumerated sets
+pub const DEFAULT_MAX_SET_SIZE: u64 = 1_000_000;
 
 /// How TLC holds a set, which the value alone does not show: a listed set may be a
 /// `SetEnumValue`, an `IntervalValue`, or a set TLC keeps lazily and the generator lists,
@@ -85,6 +97,8 @@ impl SetRep {
     pub fn of(c: &CV) -> SetRep {
         match c {
             CV::Sym(s) if matches!(**s, Sym::Perms(_)) => SetRep::Enum,
+            // an interval past -maxSetSize the generator describes rather than lists
+            CV::Sym(s) if matches!(**s, Sym::Interval(..)) => SetRep::Interval,
             CV::Sym(_) => SetRep::Lazy,
             _ => SetRep::Enum,
         }
@@ -117,6 +131,29 @@ pub const MAX_SUBSET_BASE: usize = 20;
 /// The most elements a set may have for its SUBSET to be held listed rather than as `SUBSET b`:
 /// each powerset then has one form, so equal sets compare, dedup and test membership as equal
 pub const LISTED_SUBSET_BASE: usize = 12;
+
+/// The most members of a constant interval the generator walks one by one, for
+/// `\subseteq` or a quantifier, past which it is refused
+const MAX_INTERVAL_WALK: u128 = 1 << 22;
+
+/// Whether each member of the nonempty interval `lo..hi` is in `s`, told from `s`'s
+/// description where every member's membership test answers without an error, as TLC's
+/// `member` answers on each: `None` where the members must be tested one by one. A union
+/// tests its first operand first, so it is told only from that operand
+fn interval_within(lo: i64, hi: i64, s: &CV) -> Option<bool> {
+    let CV::Sym(sym) = s else {
+        return None;
+    };
+    match &**sym {
+        Sym::Interval(a, b) => Some(*a <= lo && hi <= *b),
+        Sym::Nat => Some(lo >= 0),
+        Sym::Int | Sym::Any => Some(true),
+        Sym::Cup(parts) => parts
+            .first()
+            .and_then(|p| interval_within(lo, hi, p).filter(|w| *w)),
+        _ => None,
+    }
+}
 
 /// The most members a described finite set may have for a SUBSET of it to list it as its base
 const MAX_LISTED_BASE: u128 = 1 << 16;
@@ -433,7 +470,7 @@ impl CV {
         match self {
             CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => Ok(()),
             CV::Tup(xs) => each(&mut xs.iter()),
-            CV::Set(_) => self.tlc_size(tlc_ints, ord).map(|_| ()),
+            CV::Set(_) => self.state_size(tlc_ints, ord).map(|_| ()),
             CV::Rec(fs) => each(&mut fs.iter().map(|(_, x)| x)),
             CV::Fun(kv) => {
                 each(&mut kv.iter().flat_map(|(k, v)| [k, v]))?;
@@ -443,13 +480,13 @@ impl CV {
                 }
                 Ok(())
             }
-            CV::Sym(_) => self.tlc_size(tlc_ints, ord).map(|_| ()),
+            CV::Sym(_) => self.state_size(tlc_ints, ord).map(|_| ()),
         }
     }
 
     /// The number of elements TLC computes for the set, past its integers an error with
     /// `tlc_ints`; its members are checked as `fingerprintable` checks them
-    fn tlc_size(&self, tlc_ints: bool, ord: &TlcOrder) -> Result<u128, Unfingerprintable> {
+    fn state_size(&self, tlc_ints: bool, ord: &TlcOrder) -> Result<u128, Unfingerprintable> {
         let too_large = || Unfingerprintable::TooLarge(self.clone());
         let fits = |n: Option<u128>| match n {
             Some(n) if !tlc_ints || n <= i32::MAX as u128 => Ok(n),
@@ -457,7 +494,7 @@ impl CV {
         };
         // an empty factor empties the product, whatever the others hold
         let product = |xs: &mut dyn Iterator<Item = &CV>| -> Result<u128, Unfingerprintable> {
-            let sizes: Vec<_> = xs.map(|x| x.tlc_size(tlc_ints, ord)).collect();
+            let sizes: Vec<_> = xs.map(|x| x.state_size(tlc_ints, ord)).collect();
             if sizes.iter().any(|n| matches!(n, Ok(0))) {
                 return Ok(0);
             }
@@ -487,18 +524,18 @@ impl CV {
                 | Sym::Cup(_)
                 | Sym::Diff(..) => Err(Unfingerprintable::Infinite(self.clone())),
                 // TLC's SubsetValue overflows past 30 elements, as 2^31 is past its integers
-                Sym::Subset(b) => match b.tlc_size(tlc_ints, ord)? {
+                Sym::Subset(b) => match b.state_size(tlc_ints, ord)? {
                     n if n < 31 => Ok(1 << n),
                     n if !tlc_ints && n < 127 => Ok(1 << n),
                     _ => Err(too_large()),
                 },
                 Sym::FuncSet(d, c) => {
                     // `[{} -> S]` is `{<<>>}`, and `[D -> {}]` empty, whatever the other side
-                    let d = d.tlc_size(tlc_ints, ord);
+                    let d = d.state_size(tlc_ints, ord);
                     if matches!(d, Ok(0)) {
                         return Ok(1);
                     }
-                    let c = c.tlc_size(tlc_ints, ord);
+                    let c = c.state_size(tlc_ints, ord);
                     if matches!(c, Ok(0)) {
                         return Ok(0);
                     }
@@ -512,11 +549,18 @@ impl CV {
                     }
                     Ok(n)
                 }
+                // TLC sizes an interval as it normalizes it, which stops past 2^31 - 1 members
+                Sym::Interval(..) => match self.count() {
+                    Some(n) if n <= i32::MAX as u128 => Ok(n),
+                    _ => Err(too_large()),
+                },
+                // TLC lists a lazy set to normalize it, which fails past -maxSetSize
+                Sym::Unlisted(_) => Err(too_large()),
                 Sym::RecSet(fs) => product(&mut fs.iter().map(|(_, s)| s)),
                 Sym::Product(xs) => product(&mut xs.iter()),
                 Sym::Perms(b) => {
                     let mut n: u128 = 1;
-                    for k in 1..=b.tlc_size(tlc_ints, ord)? {
+                    for k in 1..=b.state_size(tlc_ints, ord)? {
                         n = fits(n.checked_mul(k))?;
                     }
                     Ok(n)
@@ -807,6 +851,25 @@ impl CV {
         }
     }
 
+    /// Whether a constant set is known to have at least one member without listing it
+    pub fn is_nonempty(&self) -> bool {
+        match self {
+            CV::Set(xs) => !xs.is_empty(),
+            CV::Sym(s) => match &**s {
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) | Sym::Seq(_) | Sym::Any => true,
+                Sym::Interval(lo, hi) => lo <= hi,
+                Sym::Product(ss) => ss.iter().all(CV::is_nonempty),
+                Sym::RecSet(fs) => fs.iter().all(|(_, s)| s.is_nonempty()),
+                Sym::FuncSet(d, c) => d.count() == Some(0) || c.is_nonempty(),
+                Sym::Cup(ss) => ss.iter().any(CV::is_nonempty),
+                Sym::Unlisted(x) => x.is_nonempty(),
+                Sym::Perms(_) => true,
+                Sym::Diff(..) => false,
+            },
+            _ => false,
+        }
+    }
+
     /// How many members a finite set has, counted from its description without listing it;
     /// none for an infinite set or a count past `u128`
     pub fn count(&self) -> Option<u128> {
@@ -816,10 +879,25 @@ impl CV {
         match self {
             CV::Set(xs) => Some(xs.len() as u128),
             CV::Sym(s) => match &**s {
-                // the one function on an empty domain, whatever the codomain
-                Sym::FuncSet(d, c) => match d.count()? {
-                    0 => Some(1),
-                    n => c.count()?.checked_pow(u32::try_from(n).ok()?),
+                Sym::Interval(lo, hi) => Some(if hi < lo {
+                    0
+                } else {
+                    (*hi as i128 - *lo as i128 + 1) as u128
+                }),
+                // the one function on an empty domain, whatever the codomain; a singleton
+                // codomain also has cardinality 1 regardless of domain size
+                Sym::FuncSet(d, c) => match d.count() {
+                    Some(0) => Some(1),
+                    Some(n) => match c.count()? {
+                        0 => Some(0),
+                        1 => Some(1),
+                        m => m.checked_pow(u32::try_from(n).ok()?),
+                    },
+                    None => match c.count()? {
+                        0 if d.is_nonempty() => Some(0),
+                        1 => Some(1),
+                        _ => None,
+                    },
                 },
                 Sym::RecSet(fs) => product(fs.iter().map(|(_, s)| s)),
                 Sym::Product(ss) => product(ss.iter()),
@@ -828,6 +906,232 @@ impl CV {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// How many members TLC's `size()` counts in this constant set, raising the errors it
+    /// raises: an interval of more than 2^31 - 1 members, a count past TLC's 32-bit integers,
+    /// a set TLC cannot list (`Nat`, `Seq(S)`, `Nat \cup {0}`) and a value that is not a
+    /// set. This is what TLC observes, which differs from the mathematical size
+    /// [`CV::count`] gives: TLC asks the size or emptiness of each part of a set of
+    /// functions, records or tuples in its own order, so `Cardinality([0..2147483647 -> {0}])`
+    /// fails on the domain's size although it is 1. A set the generator cannot count as TLC
+    /// does is refused
+    pub fn tlc_size(&self) -> R<u64> {
+        self.tlc_size_in(None)
+    }
+
+    /// [`CV::tlc_size`] with TLC's field-name interning order for record sets
+    pub fn tlc_size_in(&self, ord: Option<&TlcOrder>) -> R<u64> {
+        const MAX: u64 = i32::MAX as u64;
+        let over = || {
+            eval_error(format!(
+                "Overflow when computing the number of elements in {self}: TLC's integers are 32-bit"
+            ))
+        };
+        let sym = match self {
+            CV::Set(xs) => return Ok(xs.len() as u64),
+            CV::Sym(sym) => sym,
+            _ => {
+                return Err(eval_error(format!(
+                    "Attempted to compute the number of elements of {self}, which is not a set"
+                )));
+            }
+        };
+        match &**sym {
+            Sym::Interval(lo, hi) => {
+                let n = self.count().expect("an interval has a count");
+                if n > MAX as u128 {
+                    return Err(eval_error(format!(
+                        "Size of interval value exceeds the maximum representable size (32bits): {lo}..{hi}."
+                    )));
+                }
+                Ok(n as u64)
+            }
+            Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Any | Sym::Diff(..) => {
+                Err(eval_error(format!(
+                    "Attempted to compute the number of elements in {self}, which TLC cannot list"
+                )))
+            }
+            // TLC sizes a lazy set by listing it, which fails past -maxSetSize
+            Sym::Unlisted(_) => Err(format!(
+                "the number of elements in {self}, which TLC lists past -maxSetSize to count"
+            )),
+            // the generator keeps a union described when a side is infinite, which TLC
+            // cannot list, or too large for it to list
+            Sym::Cup(xs) => {
+                for x in xs {
+                    if !x.finite_in(ord)? {
+                        return Err(eval_error(format!(
+                            "Attempted to compute the number of elements in {self}, which TLC cannot list"
+                        )));
+                    }
+                }
+                Err(format!("the number of elements in the large union {self}"))
+            }
+            // TLC lists Permutations(S) when it builds it
+            Sym::Perms(_) => match self.count() {
+                Some(n) if n <= MAX as u128 => Ok(n as u64),
+                _ => Err(format!("the number of elements in {self}")),
+            },
+            Sym::Subset(b) => match b.tlc_size_in(ord)? {
+                n if n >= 31 => Err(over()),
+                n => Ok(1 << n),
+            },
+            Sym::FuncSet(d, c) => {
+                if d.tlc_is_empty_in(ord)? {
+                    return Ok(1);
+                }
+                if c.tlc_is_empty_in(ord)? {
+                    return Ok(0);
+                }
+                let cn = c.tlc_size_in(ord)?;
+                if cn == 1 {
+                    return Ok(1);
+                }
+                let dn = d.tlc_size_in(ord)?;
+                // cn is at least 2 here, so this stops within 32 rounds
+                let mut n = 1u64;
+                for _ in 0..dn {
+                    n *= cn;
+                    if n > MAX {
+                        return Err(over());
+                    }
+                }
+                Ok(n)
+            }
+            Sym::RecSet(fs) => {
+                let names: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
+                if let Some(ix) = ord.and_then(|o| o.fields(&names)) {
+                    let ordered: Vec<&CV> = ix.into_iter().map(|i| &fs[i].1).collect();
+                    tlc_product_size(ordered.into_iter(), &over, ord)
+                } else {
+                    // without field order, evaluate emptiness across all fields and refuse if
+                    // an empty field could mask an error on another field
+                    let mut any_empty = false;
+                    let mut first_err = None;
+                    for (_, s) in fs {
+                        match s.tlc_is_empty_in(ord) {
+                            Ok(true) => any_empty = true,
+                            Ok(false) => {}
+                            Err(e) => {
+                                first_err.get_or_insert(e);
+                            }
+                        }
+                    }
+                    if let Some(e) = first_err {
+                        return Err(if any_empty {
+                            format!(
+                                "the number of elements in {self}, whose field order decides whether an empty field masks an error"
+                            )
+                        } else {
+                            e
+                        });
+                    }
+                    if any_empty {
+                        return Ok(0);
+                    }
+                    tlc_product_size(fs.iter().map(|(_, s)| s), &over, ord)
+                }
+            }
+            Sym::Product(ss) => tlc_product_size(ss.iter(), &over, ord),
+        }
+    }
+
+    /// Whether this value is or holds a described interval of more than 2^31 - 1 members,
+    /// which stops TLC wherever it sizes, lists or orders it
+    pub fn holds_unsized_interval(&self) -> bool {
+        match self {
+            CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => false,
+            CV::Tup(xs) | CV::Set(xs) => xs.iter().any(CV::holds_unsized_interval),
+            CV::Rec(fs) => fs.iter().any(|(_, v)| v.holds_unsized_interval()),
+            CV::Fun(g) => g
+                .iter()
+                .any(|(k, v)| k.holds_unsized_interval() || v.holds_unsized_interval()),
+            CV::Sym(s) => match &**s {
+                Sym::Interval(..) => self.tlc_size().is_err(),
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Any => false,
+                Sym::Seq(x) | Sym::Subset(x) | Sym::Perms(x) => x.holds_unsized_interval(),
+                Sym::FuncSet(a, b) | Sym::Diff(a, b) => {
+                    a.holds_unsized_interval() || b.holds_unsized_interval()
+                }
+                Sym::RecSet(fs) => fs.iter().any(|(_, v)| v.holds_unsized_interval()),
+                Sym::Product(xs) | Sym::Cup(xs) => xs.iter().any(CV::holds_unsized_interval),
+                Sym::Unlisted(x) => x.holds_unsized_interval(),
+            },
+        }
+    }
+
+    /// Whether this constant set is empty as TLC's `isEmpty()` tells it, raising the errors it
+    /// raises: it asks an interval its size, which fails past 2^31 - 1 members, and fails on a
+    /// value that is not a set, on `Seq(S)` and on `Any`. A union or difference, which TLC
+    /// answers by listing as it built it, is refused
+    pub fn tlc_is_empty(&self) -> R<bool> {
+        self.tlc_is_empty_in(None)
+    }
+
+    /// [`CV::tlc_is_empty`] with TLC's field-name interning order for record sets
+    pub fn tlc_is_empty_in(&self, ord: Option<&TlcOrder>) -> R<bool> {
+        let sym = match self {
+            CV::Set(xs) => return Ok(xs.is_empty()),
+            CV::Sym(sym) => sym,
+            _ => {
+                return Err(eval_error(format!(
+                    "Attempted to check whether {self} is empty, which is not a set"
+                )));
+            }
+        };
+        match &**sym {
+            Sym::Interval(..) => Ok(self.tlc_size_in(ord)? == 0),
+            Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) | Sym::Perms(_) => Ok(false),
+            Sym::Seq(_) | Sym::Any => Err(eval_error(format!(
+                "Attempted to check whether {self} is empty, which TLC does not answer"
+            ))),
+            Sym::FuncSet(d, c) => Ok(!d.tlc_is_empty_in(ord)? && c.tlc_is_empty_in(ord)?),
+            Sym::RecSet(fs) => {
+                let names: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
+                if let Some(ix) = ord.and_then(|o| o.fields(&names)) {
+                    for i in ix {
+                        if fs[i].1.tlc_is_empty_in(ord)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                } else {
+                    let mut any_empty = false;
+                    let mut first_err = None;
+                    for (_, s) in fs {
+                        match s.tlc_is_empty_in(ord) {
+                            Ok(true) => any_empty = true,
+                            Ok(false) => {}
+                            Err(e) => {
+                                first_err.get_or_insert(e);
+                            }
+                        }
+                    }
+                    if let Some(e) = first_err {
+                        return Err(if any_empty {
+                            format!(
+                                "whether {self} is empty, whose field order decides whether an empty field masks an error"
+                            )
+                        } else {
+                            e
+                        });
+                    }
+                    Ok(any_empty)
+                }
+            }
+            Sym::Product(ss) => {
+                for s in ss {
+                    if s.tlc_is_empty_in(ord)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Sym::Cup(_) | Sym::Diff(..) | Sym::Unlisted(_) => Err(format!(
+                "whether {self} is empty, which TLC answers by listing it as it built it"
+            )),
         }
     }
 
@@ -903,22 +1207,52 @@ impl CV {
         (b.len() < usize::BITS as usize && xs.len() == 1 << b.len()).then_some(b)
     }
 
-    /// TLC's `SetCupValue` of two constant sets, which tests `first` and then `second`:
-    /// kept described when either is infinite, so membership follows that order, and
-    /// listed when both are finite. The caller (`Gen::cup_cv`) decides which operand TLC
-    /// tests first and whether TLC merges them into one listed set instead
-    pub fn cup(first: CV, second: CV) -> R<CV> {
-        if let (Ok(x), Ok(y)) = (first.elems(), second.elems()) {
+    /// The union of two constant sets, kept described when either is infinite, in TLC's
+    /// `SetCupValue` order (the first `Reducible` operand — `Set` or `Interval` — comes first,
+    /// then the other; otherwise `a` then `b`)
+    pub fn cup(a: CV, b: CV) -> R<CV> {
+        if let (Ok(x), Ok(y)) = (a.elems(), b.elems()) {
             return Ok(CV::set(x.into_iter().chain(y).collect()));
         }
+        CV::cup_described(a, b)
+    }
+
+    /// `a \cup b` kept described, as TLC keeps a `SetCupValue` it builds lazily, which only
+    /// membership tests: its operands, a Reducible one first as TLC puts it, unions taken
+    /// apart and empty listed operands left out
+    pub fn cup_described(a: CV, b: CV) -> R<CV> {
+        let reducible = |v: &CV| {
+            matches!(v, CV::Set(_)) || matches!(v, CV::Sym(s) if matches!(**s, Sym::Interval(..)))
+        };
+        let ordered = if !reducible(&a) && reducible(&b) {
+            [b, a]
+        } else {
+            [a, b]
+        };
         let mut parts = Vec::new();
-        for s in [first, second] {
+        for s in ordered {
             match s {
                 CV::Sym(sym) => match *sym {
-                    Sym::Cup(xs) => parts.extend(xs),
-                    sym => parts.push(CV::Sym(Box::new(sym))),
+                    Sym::Cup(xs) => {
+                        for x in xs {
+                            if !parts.contains(&x) {
+                                parts.push(x);
+                            }
+                        }
+                    }
+                    sym => {
+                        let v = CV::Sym(Box::new(sym));
+                        if !parts.contains(&v) {
+                            parts.push(v);
+                        }
+                    }
                 },
-                CV::Set(_) => parts.push(s),
+                CV::Set(ref xs) if xs.is_empty() => {}
+                CV::Set(_) => {
+                    if !parts.contains(&s) {
+                        parts.push(s);
+                    }
+                }
                 _ => return Err(format!("union of a non-set {s}")),
             }
         }
@@ -1089,8 +1423,18 @@ impl CV {
                 Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) | Sym::Diff(..) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
+                Sym::Unlisted(_) => Err(format!(
+                    "listing {self}, which TLC keeps lazy and fails to list past -maxSetSize"
+                )),
                 // TLC stops on any use of Any that lists it, such as its emptiness
                 Sym::Any => Err(eval_error("Shouldn't enumerate the value ANY".into())),
+                // TLC walks an interval without a `ValueVec`, so listing one is no error of
+                // TLC's: an operation that walks it, as `\subseteq` does, handles it itself,
+                // and the generator refuses one that would list it
+                Sym::Interval(lo, hi) => Err(format!(
+                    "listing the interval {lo}..{hi}, past -maxSetSize, which the generator keeps \
+                     described"
+                )),
             },
             _ => Err(format!("expected a set, got {self}")),
         }
@@ -1150,7 +1494,11 @@ impl CV {
                 | Sym::Subset(_)
                 | Sym::Perms(_)
                 | Sym::Cup(_)
-                | Sym::Diff(..) => TlcEnumerableClass::Enumerable,
+                | Sym::Diff(..)
+                // `IntervalValue`, and the lazy `SetCapValue`, `SetDiffValue` and `UnionValue`
+                // an unlisted set stands for, are each an `EnumerableValue`
+                | Sym::Interval(..)
+                | Sym::Unlisted(_) => TlcEnumerableClass::Enumerable,
             },
             CV::Int(_)
             | CV::Bool(_)
@@ -1160,6 +1508,74 @@ impl CV {
             | CV::Rec(_)
             | CV::Fun(_) => TlcEnumerableClass::NonEnumerable,
         }
+    }
+
+    /// The members of a constant set in TLC's order as a quantifier, `{e : x \in S}` or
+    /// `x \in S` in Init walks them: an interval past `-maxSetSize`, which TLC enumerates
+    /// with no `ValueVec`, is walked up to [`MAX_INTERVAL_WALK`] members and refused past it,
+    /// so a `ValueVec` the walk fills raises TLC's error where TLC does
+    pub fn walk(&self) -> R<Vec<CV>> {
+        let CV::Sym(sym) = self else {
+            return self.elems();
+        };
+        let Sym::Interval(lo, hi) = **sym else {
+            return self.elems();
+        };
+        let n = self.count().unwrap_or(u128::MAX);
+        if n > MAX_INTERVAL_WALK {
+            return Err(format!(
+                "walking the interval {lo}..{hi} of {n} members, past the {MAX_INTERVAL_WALK} \
+                 the generator walks"
+            ));
+        }
+        Ok((lo..=hi).map(CV::Int).collect())
+    }
+
+    /// `self \subseteq s` for a constant set `self`, as TLC's `isSubsetEq` decides it: each
+    /// member in order tested for membership in `s`. An interval is walked without listing
+    /// it, and a walk past [`MAX_INTERVAL_WALK`] members is refused
+    pub fn subseteq(&self, s: &CV) -> R<bool> {
+        self.subseteq_in(s, None)
+    }
+
+    /// [`CV::subseteq`] with TLC's field-name interning order for record sets
+    pub fn subseteq_in(&self, s: &CV, ord: Option<&TlcOrder>) -> R<bool> {
+        let unknown = TlcOrder::default();
+        let ord = ord.unwrap_or(&unknown);
+        let CV::Sym(sym) = self else {
+            for x in self.elems()? {
+                if !x.member(s, ord)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        };
+        let Sym::Interval(lo, hi) = **sym else {
+            for x in self.elems()? {
+                if !x.member(s, ord)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        };
+        if hi < lo {
+            return Ok(true);
+        }
+        if let Some(within) = interval_within(lo, hi, s) {
+            return Ok(within);
+        }
+        let n = (hi as i128 - lo as i128 + 1) as u128;
+        if n > MAX_INTERVAL_WALK {
+            return Err(format!(
+                "{self} \\subseteq {s}, which tests each of its {n} members"
+            ));
+        }
+        for i in lo..=hi {
+            if !CV::Int(i).member(s, ord)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether this is TLC's `Any`
@@ -1268,50 +1684,124 @@ impl CV {
                 ),
                 Sym::Product(xs) => all(xs, " \\X "),
                 Sym::Cup(xs) => all(xs, " \\cup "),
+                Sym::Unlisted(x) => x.brief(),
                 Sym::Diff(a, b) => format!("{} \\ {}", a.brief(), b.brief()),
                 Sym::Perms(b) => format!("Permutations({})", b.brief()),
+                Sym::Interval(lo, hi) => format!("{lo}..{hi}"),
             },
             _ => self.to_string(),
         }
     }
 
+    /// Whether this constant set is structurally empty without listing its members
+    pub fn is_empty_set(&self) -> bool {
+        match self {
+            CV::Set(xs) => xs.is_empty(),
+            CV::Sym(s) => match &**s {
+                Sym::Interval(lo, hi) => hi < lo,
+                Sym::Product(ss) => ss.iter().any(CV::is_empty_set),
+                Sym::RecSet(fs) => fs.iter().any(|(_, x)| x.is_empty_set()),
+                Sym::FuncSet(d, c) => d.is_nonempty() && c.is_empty_set(),
+                Sym::Cup(ss) => ss.iter().all(CV::is_empty_set),
+                Sym::Unlisted(x) => x.is_empty_set(),
+                Sym::Nat
+                | Sym::Int
+                | Sym::Str
+                | Sym::Subset(_)
+                | Sym::Seq(_)
+                | Sym::Perms(_)
+                | Sym::Diff(..)
+                | Sym::Any => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Whether a constant set is finite, as TLC's IsFiniteSet
     pub fn finite(&self) -> R<bool> {
+        self.finite_in(None)
+    }
+
+    /// [`CV::finite`] with TLC's field-name interning order for record sets
+    pub fn finite_in(&self, ord: Option<&TlcOrder>) -> R<bool> {
         Ok(match self {
             CV::Set(_) => true,
             CV::Sym(sym) => match &**sym {
                 Sym::Nat | Sym::Int | Sym::Str | Sym::Any => false,
+                Sym::Interval(..) | Sym::Unlisted(_) => true,
                 // only <<>> is a sequence over the empty set
-                Sym::Seq(e) => e.elems().is_ok_and(|x| x.is_empty()),
+                Sym::Seq(e) => e.finite_in(ord)? && e.is_empty_set(),
                 Sym::FuncSet(d, c) => {
-                    let empty = |x: &CV| x.elems().is_ok_and(|x| x.is_empty());
-                    empty(d) || empty(c) || (d.finite()? && c.finite()?)
-                }
-                Sym::Subset(b) => b.finite()?,
-                Sym::RecSet(fs) => {
-                    let mut all = true;
-                    for (_, x) in fs {
-                        if x.elems().is_ok_and(|x| x.is_empty()) {
-                            return Ok(true);
-                        }
-                        all &= x.finite()?;
+                    let fd = d.finite_in(ord)?;
+                    if fd && d.count() == Some(0) {
+                        return Ok(true);
                     }
-                    all
+                    let fc = c.finite_in(ord)?;
+                    if fc && c.count().is_some_and(|n| n <= 1) {
+                        return Ok(true);
+                    }
+                    fd && fc
+                }
+                Sym::Subset(b) => b.finite_in(ord)?,
+                Sym::RecSet(fs) => {
+                    let names: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
+                    if let Some(ix) = ord.and_then(|o| o.fields(&names)) {
+                        let mut all = true;
+                        for i in ix {
+                            let x = &fs[i].1;
+                            let f = x.finite_in(ord)?;
+                            if f && x.is_empty_set() {
+                                return Ok(true);
+                            }
+                            all &= f;
+                        }
+                        all
+                    } else {
+                        // without TLC's field order, an empty field can mask a later error;
+                        // refuse only when both occur
+                        let mut all = true;
+                        let mut any_empty = false;
+                        let mut first_err = None;
+                        for (_, x) in fs {
+                            match x.finite_in(ord) {
+                                Ok(f) => {
+                                    if f && x.is_empty_set() {
+                                        any_empty = true;
+                                    }
+                                    all &= f;
+                                }
+                                Err(e) => {
+                                    first_err.get_or_insert(e);
+                                }
+                            }
+                        }
+                        if let Some(e) = first_err {
+                            return Err(if any_empty {
+                                format!(
+                                    "IsFiniteSet of {self}, whose field order decides whether an empty field masks an error"
+                                )
+                            } else {
+                                e
+                            });
+                        }
+                        any_empty || all
+                    }
                 }
                 Sym::Product(xs) => {
                     let mut all = true;
                     for x in xs {
-                        if x.elems().is_ok_and(|x| x.is_empty()) {
+                        let f = x.finite_in(ord)?;
+                        if f && x.is_empty_set() {
                             return Ok(true);
                         }
-                        all &= x.finite()?;
+                        all &= f;
                     }
                     all
                 }
                 Sym::Cup(xs) => {
                     let mut all = true;
                     for x in xs {
-                        all &= x.finite()?;
+                        all &= x.finite_in(ord)?;
                     }
                     all
                 }
@@ -1340,6 +1830,16 @@ impl CV {
     }
 
     fn member_as(&self, s: &CV, ord: &TlcOrder) -> R<bool> {
+        // TLC compares the value with the members it searches, and an interval of more than
+        // 2^31 - 1 members stops it when sized, which the search here does not model
+        if matches!(s, CV::Set(xs) if !xs.is_empty())
+            && (self.holds_unsized_interval()
+                || matches!(s, CV::Set(xs) if xs.iter().any(CV::holds_unsized_interval)))
+        {
+            return Err(format!(
+                "membership of {self} in {s}, which compares an interval TLC cannot size"
+            ));
+        }
         match s {
             CV::Set(xs) => {
                 // TLC searches a set the spec writes by asking each member whether it equals
@@ -1383,6 +1883,16 @@ impl CV {
             }
             CV::Sym(sym) => match &**sym {
                 Sym::Any => Ok(true),
+                // TLC tests membership in a lazy set without listing it
+                Sym::Unlisted(x) => self.member(x, ord),
+                Sym::Interval(lo, hi) => match self {
+                    CV::Int(i) => Ok(*lo <= *i && *i <= *hi),
+                    CV::Model(m) if model_type(m).is_none() => Ok(false),
+                    _ if hi < lo => Ok(false),
+                    _ => Err(eval_error(format!(
+                        "{self} compared with the members of {s}"
+                    ))),
+                },
                 // TLC compares a model value with anything, and stops on any other value of
                 // the wrong kind
                 Sym::Nat | Sym::Int | Sym::Str => match (&**sym, self) {
@@ -1444,6 +1954,10 @@ impl CV {
                     let owned;
                     let xs: &[CV] = match self {
                         CV::Set(xs) => xs,
+                        // an interval past -maxSetSize is walked in its order, never listed
+                        CV::Sym(i) if matches!(**i, Sym::Interval(..)) => {
+                            return self.subseteq_in(b, Some(ord));
+                        }
                         // a described set, such as SUBSET (1..13), by its members, refused when it
                         // has too many to list
                         CV::Sym(_) => {
@@ -1574,7 +2088,7 @@ impl CV {
                     _ => self.outside_product(),
                 },
             },
-            _ => Err(format!("membership in a non-set {s}")),
+            _ => Err(eval_error(format!("membership in a non-set {s}"))),
         }
     }
 }
@@ -1940,8 +2454,36 @@ impl PartialOrd for CV {
     }
 }
 
+/// `a = b` as TLC's `IntervalValue.equals` begins it when `a` is a described interval: it
+/// takes `a`'s size first, which stops TLC on an interval of more than 2^31 - 1 members
+/// whatever `b` is, and answers another interval by its bounds, so `(0..5) = (0..2^31-1)` is
+/// FALSE while the reverse stops TLC. None where `a` is no described interval or `b` is no
+/// interval, which TLC compares as the set it lists
+pub fn interval_tlc_eq(a: &CV, b: &CV) -> R<Option<bool>> {
+    let CV::Sym(x) = a else { return Ok(None) };
+    let Sym::Interval(lo, hi) = **x else {
+        return Ok(None);
+    };
+    // a described interval is never empty, so TLC never sizes `b`
+    a.tlc_size()?;
+    Ok(match b {
+        CV::Sym(y) if let Sym::Interval(c, d) = **y => Some((lo, hi) == (c, d)),
+        _ => None,
+    })
+}
+
 /// Set equality where either side may be symbolic but finite
 pub fn set_eq(a: &CV, b: &CV) -> R<bool> {
+    if let Some(e) = interval_tlc_eq(a, b)? {
+        return Ok(e);
+    }
+    // TLC sizes or lists an interval it compares, which stops it past 2^31 - 1 members even
+    // where the two are the same value
+    if a.holds_unsized_interval() || b.holds_unsized_interval() {
+        return Err(format!(
+            "comparing {a} with {b}, which holds an interval TLC cannot size"
+        ));
+    }
     // TLC's Any compares with nothing, itself included; Any against another value fails
     // below, as the generator cannot list Any
     if let (CV::Sym(x), CV::Sym(y)) = (a, b)
@@ -2181,6 +2723,28 @@ impl PartialEq for Univ {
     fn eq(&self, o: &Self) -> bool {
         self.list == o.list
     }
+}
+
+/// TLC's `size()` of a set of records or tuples with parts `parts`: 0 when one is empty, asked
+/// of each in order until one is, and otherwise their product, failing past 32 bits
+fn tlc_product_size<'a>(
+    parts: impl Iterator<Item = &'a CV> + Clone,
+    over: &dyn Fn() -> String,
+    ord: Option<&TlcOrder>,
+) -> R<u64> {
+    for s in parts.clone() {
+        if s.tlc_is_empty_in(ord)? {
+            return Ok(0);
+        }
+    }
+    let mut n = 1u64;
+    for s in parts {
+        n *= s.tlc_size_in(ord)?;
+        if n > i32::MAX as u64 {
+            return Err(over());
+        }
+    }
+    Ok(n)
 }
 
 #[cfg(test)]

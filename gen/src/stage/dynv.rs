@@ -785,7 +785,9 @@ impl Gen<'_> {
     fn tests_lazily(&self, c: &CV) -> R<bool> {
         match c {
             // listing a described set only to learn it is listable can exhaust memory
-            CV::Sym(s) if !matches!(&**s, Sym::Diff(..) | Sym::Perms(_)) => Ok(true),
+            CV::Sym(s) if !matches!(&**s, Sym::Diff(..) | Sym::Perms(_) | Sym::Interval(..)) => {
+                Ok(true)
+            }
             _ => Ok(c.elems().is_err() || !c.finite()?),
         }
     }
@@ -862,7 +864,7 @@ impl Gen<'_> {
                     }
                     acc
                 }
-                Sym::Diff(..) | Sym::Perms(_) => {
+                Sym::Diff(..) | Sym::Perms(_) | Sym::Interval(..) | Sym::Unlisted(_) => {
                     return Err(format!(
                         "membership of an interned value in {c}, which the generator does not test lazily"
                     ));
@@ -1068,9 +1070,14 @@ impl Gen<'_> {
                 self.check(cx, format!("{t}.{}", k + 2), *kind);
             }
         }
+        // a product of instances that each yield at most one branch yields at most one
+        let hi = match fold {
+            Fold::Prod(_) if self.irange(&r).is_some_and(|(lo, hi)| lo >= 0 && hi <= 1) => 1,
+            _ => i64::MAX,
+        };
         Ok(match ty {
             "bool" => V::B(self.t(cx, "bool", format!("{t}.0"))),
-            "i64" => self.ti(cx, format!("{t}.0"), Some((0, i64::MAX))),
+            "i64" => self.ti(cx, format!("{t}.0"), Some((0, hi))),
             _ => V::H(self.t(cx, "u32", format!("{t}.0"))),
         })
     }

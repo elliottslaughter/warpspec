@@ -57,4 +57,9 @@ pub use value::Val;
 ///   `--parse-module`, `--eval-postcondition`, `--picked-seed`, `--fp`, `--simulate-num`,
 ///   `--simulate-depth`, `--workers` and `--no-deadlock`, and `--seed` given only when the
 ///   command line gave one
-pub const GENERATOR_CONTRACT: u32 = 7;
+/// - 8: the flag `--max-set-size`, and the refusals and startup outcomes the generator shares
+///   with tier 0 (a `TLCEval` or `ToString` of a set past TLC's `-maxSetSize` whose listing
+///   depends on how TLC built it, `x' \subseteq S` before `x'` is assigned, a SPECIFICATION
+///   `LET` whose body is a numeral or string), which a generator of contract 7 neither reads
+///   nor makes
+pub const GENERATOR_CONTRACT: u32 = 8;

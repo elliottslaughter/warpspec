@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::harness::{counts, json, warpspec};
+use crate::harness::{AUTO_COLD, counts, json, warpspec};
 use crate::support::{BACKENDS, arg, check_all_modes, write_spec};
 
 /// The cfg lists `zb, ya, xc`, an order neither their text nor the spec's `{xc, zb, ya}`
@@ -289,8 +289,8 @@ Inv == x = \"[alpha |-> 1, zeta |-> 2]\"
 
 /// TLC interns a string its startup makes as it makes it, after the names it read and in
 /// the order it computes the constant definitions (module order), whatever order Init uses
-/// them in: `"zz"` before `"aa"` in a set's trace, a function's fields and a sparse set's
-/// members. TLC 2026.11.28
+/// them in, or if it uses none: `"zz"` before `"aa"` in a set's trace, a function's fields
+/// and a sparse set's members. TLC 2026.11.28
 const MADE_HEAD: &str = "EXTENDS Naturals, FiniteSets, Sequences, TLC
 ZZ == \"z\" \\o \"z\"
 AA == \"a\" \\o \"a\"
@@ -318,6 +318,15 @@ fn strings_the_startup_makes_take_tlcs_order() {
         (
             "MadeUseOrder",
             "y = AA /\\ x = {AA, ZZ}",
+            "x = {}",
+            "x",
+            "{\"zz\", \"aa\"}",
+        ),
+        // TLC computes ZZ and AA at startup though Init never uses them, so the strings Init
+        // makes take the ranks they took there
+        (
+            "MadeUnused",
+            "x = {\"a\" \\o \"a\", \"z\" \\o \"z\"}",
             "x = {}",
             "x",
             "{\"zz\", \"aa\"}",
@@ -364,7 +373,7 @@ PhaseZero == phase = 0
         );
         let s = "{<<\"zz\", 0>>, <<\"aa\", 0>>}";
         assert_eq!(trace_of(v, "s"), [s, s], "{at}: {v}");
-        let stopped = &v["runner"]["stopped_bfs"];
+        let stopped = crate::support::stop_totals(v);
         let at_stop = ["generated", "distinct", "depth"].map(|k| stopped[k].as_u64());
         assert_eq!(at_stop, [Some(2), Some(2), Some(2)], "{at}: {v}");
     });
@@ -759,4 +768,281 @@ Inv == x = \"<g zeta='2' alpha='1'></g>\"
         assert_eq!(code, Some(0), "{name} {at}: {v}");
         assert_eq!(counts(v), (1, 2, 1), "{name} {at}: {v}");
     });
+}
+
+/// The cfg's overrides of the specs below, each with whether TLC's startup keeps Init's
+/// CHOOSE on `"aa"`: TLC computes the definition the cfg substitutes for a constant
+/// (`C <- AA`) before the module's own definitions, computes a definition's replacement in
+/// its place (`ZZ <- AA`), and computes nothing for one the cfg gives a value (`ZZ = 0`), so
+/// `"aa"` is interned first and the CHOOSE over strings takes it
+/// (`SpecProcessor.processConstantDefns`)
+const CFG_STARTUP: [(&str, &str, &str, &str); 6] = [
+    (
+        "SubRank",
+        "CONSTANT C\nZZ == \"z\" \\o \"z\"\nAA == \"a\" \\o \"a\"\n",
+        "CONSTANT C <- AA\n",
+        "{AA, ZZ}",
+    ),
+    // `A` reaches `"aa"` through `B`, which the substitution computes before `ZZ`
+    (
+        "SubChain",
+        "CONSTANT C\nZZ == \"z\" \\o \"z\"\nB == \"a\" \\o \"a\"\nA == B\nAA == A\n",
+        "CONSTANT C <- A\n",
+        "{AA, ZZ}",
+    ),
+    (
+        "DefMade",
+        "ZZ == \"z\" \\o \"z\"\nAA == \"a\" \\o \"a\"\nYY == \"z\" \\o \"z\"\n",
+        "CONSTANT ZZ <- AA\n",
+        "{AA, YY}",
+    ),
+    (
+        "DefMadeVal",
+        "ZZ == \"z\" \\o \"z\"\nAA == \"a\" \\o \"a\"\nYY == \"z\" \\o \"z\"\n",
+        "CONSTANT ZZ = 0\n",
+        "{AA, YY}",
+    ),
+    // Init makes `"zz"` itself, which the compiled pipeline does not rank
+    (
+        "DefReplace",
+        "ZZ == \"z\" \\o \"z\"\nAA == \"a\" \\o \"a\"\n",
+        "CONSTANT ZZ <- AA\n",
+        "{AA, \"z\" \\o \"z\"}",
+    ),
+    (
+        "DefValue",
+        "ZZ == \"z\" \\o \"z\"\nAA == \"a\" \\o \"a\"\n",
+        "CONSTANT ZZ = 0\n",
+        "{AA, \"z\" \\o \"z\"}",
+    ),
+];
+
+/// Each of `CFG_STARTUP` holds TLC 2026.11.28's answer (`-workers 1`): `Inv == x # AA` is
+/// violated by the initial state `x = "aa"`, and `Inv == x = AA` holds (2 generated, 1
+/// distinct, depth 1). Startup made the definition the cfg overrides first, or the
+/// substitution last, and interned `"zz"` first. The compiled pipeline refuses a set holding
+/// a string Init makes, whose rank it does not know
+#[test]
+fn cfg_overrides_take_their_place_in_startup_order() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let cfg =
+        |over: &str| format!("{over}INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
+    for (name, defs, over, set) in CFG_STARTUP {
+        let runtime = set.contains("\\o");
+        for (miss, inv) in [(true, "x # AA"), (false, "x = AA")] {
+            let name = format!("{name}{}", if miss { "Miss" } else { "" });
+            let tla = format!(
+                "---- MODULE {name} ----\nEXTENDS Sequences, TLC\n{defs}VARIABLE x\nInit == x = CHOOSE s \\in {set} : TRUE\nNext == UNCHANGED x\nInv == {inv}\n====\n"
+            );
+            check_all_modes(dir.path(), &name, &tla, &cfg(over), |at, code, v| {
+                if runtime && !at.contains(AUTO_COLD) {
+                    assert_eq!(code, Some(1), "{at}: {v}");
+                    let why = v["error"]["message"].as_str().unwrap_or_default();
+                    assert!(
+                        why.contains("depends on when TLC interned them"),
+                        "{at}: {v}"
+                    );
+                } else if miss {
+                    assert_eq!(code, Some(12), "{at}: {v}");
+                    assert_eq!(v["violation"]["property"], "Inv", "{at}: {v}");
+                    assert_eq!(trace_of(v, "x"), ["\"aa\""], "{at}: {v}");
+                } else {
+                    assert_eq!(code, Some(0), "{at}: {v}");
+                    assert_eq!(counts(v), (1, 2, 1), "{at}: {v}");
+                }
+            });
+        }
+    }
+}
+
+/// What startup prints follows TLC's walk too: the substitution `C <- BB` prints before the
+/// module's definitions and keeps BB's value, so BB does not print again; `ZZ <- AA` prints
+/// AA in ZZ's place; and a chained substitution `C <- A` with `A == BB` computes BB without
+/// keeping it, so BB prints again in its own place. TLC 2026.11.28 prints `B A`, `A B` and
+/// `B B D`
+#[test]
+fn startup_prints_follow_tlcs_walk() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (name, defs, over, printed) in [
+        (
+            "SubPrint",
+            "CONSTANT C\nAA == PrintT(\"A\")\nBB == PrintT(\"B\")\n",
+            "CONSTANT C <- BB\n",
+            &["\"B\"", "\"A\""][..],
+        ),
+        (
+            "DefPrint",
+            "ZZ == PrintT(\"Z\")\nBB == PrintT(\"B\")\nAA == PrintT(\"A\")\n",
+            "CONSTANT ZZ <- AA\n",
+            &["\"A\"", "\"B\""][..],
+        ),
+        (
+            "ChainPrint",
+            "CONSTANT C\nBB == PrintT(\"B\")\nA == BB\nDD == PrintT(\"D\")\n",
+            "CONSTANT C <- A\n",
+            &["\"B\"", "\"B\"", "\"D\""][..],
+        ),
+    ] {
+        let tla = format!(
+            "---- MODULE {name} ----\nEXTENDS TLC\n{defs}VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n====\n"
+        );
+        let cfg = format!("{over}INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n");
+        check_all_modes(dir.path(), name, &tla, &cfg, |at, code, v| {
+            assert_eq!(code, Some(0), "{at}: {v}");
+            assert_eq!(prints(v), printed, "{at}: {v}");
+            assert_eq!(counts(v), (1, 2, 1), "{at}: {v}");
+        });
+    }
+}
+
+/// TLC computes a module's substitutions in the order of SANY's table of names, neither the
+/// spec's nor the cfg's (`CONSTANTS Zeta, Alpha, Mid, Q1, Bx` print `Zeta Alpha Bx Q1 Mid`),
+/// so two that make strings are refused rather than ranked in a guessed order. TLC interns
+/// `"aa"` first here and finds `x = "aa"` violating Inv
+#[test]
+fn two_substitutions_making_strings_are_refused() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let tla = "---- MODULE TwoSubs ----
+EXTENDS Sequences, TLC
+CONSTANTS C, D
+ZZ == \"z\" \\o \"z\"
+AA == \"a\" \\o \"a\"
+VARIABLE x
+Init == x = CHOOSE s \\in {AA, ZZ} : TRUE
+Next == UNCHANGED x
+Inv == x # AA
+====
+";
+    let cfg =
+        "CONSTANTS C <- AA\nD <- ZZ\nINIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    check_all_modes(dir.path(), "TwoSubs", tla, cfg, |at, code, v| {
+        assert_eq!(code, Some(1), "{at}: {v}");
+        let why = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(why.contains("SANY's table of names"), "{at}: {v}");
+    });
+}
+
+/// TLC computes a substitution for a constant at its startup step whatever its level, so
+/// `AA == IF TRUE THEN "a" \o "a" ELSE x`, whose untaken branch reads a variable, interns
+/// `"aa"` before ZZ's `"zz"`, and the CHOOSE takes `"aa"`. TLC 2026.11.28 finds
+/// `x = "aa"` violating Inv; skipping the substitution as above constant level interned
+/// `"zz"` first and passed
+#[test]
+fn a_guarded_substitution_takes_its_startup_place() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let tla = "---- MODULE GuardedRank ----
+EXTENDS Sequences, TLC
+CONSTANT C
+VARIABLE x
+ZZ == \"z\" \\o \"z\"
+AA == IF TRUE THEN \"a\" \\o \"a\" ELSE x
+BB == \"a\" \\o \"a\"
+Init == x = CHOOSE s \\in {C, ZZ} : TRUE
+Next == UNCHANGED x
+Inv == x # BB
+====
+";
+    let cfg = "CONSTANT C <- AA\nINIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    check_all_modes(dir.path(), "GuardedRank", tla, cfg, |at, code, v| {
+        assert_eq!(code, Some(12), "{at}: {v}");
+        assert_eq!(v["violation"]["property"], "Inv", "{at}: {v}");
+        assert_eq!(trace_of(v, "x"), ["\"aa\""], "{at}: {v}");
+    });
+}
+
+/// TLC points a definition the cfg replaces (`F <- G`) at G's definition and keeps the value
+/// it computes at startup on G alone, so each use of F computes G's body again, whatever
+/// F's own level: TLC 2026.11.28 prints `G H G` for one use and `G H G G G` for three, and
+/// evaluates `INVARIANT F` on each of two states (`G H G G`). Tier 0 computes G at each use;
+/// the compiled pipeline, which keeps one value for both, refuses
+#[test]
+fn a_replaced_definition_computes_its_replacement_at_each_use() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let head = "EXTENDS TLC\nVARIABLE x\n";
+    let prints_of = "H == PrintT(\"H\")\nG == PrintT(\"G\")\n";
+    for (name, defs, cfg, printed, (distinct, generated)) in [
+        (
+            "StateUsePrint",
+            "F == x\nInit == x = 0 /\\ F\nNext == UNCHANGED x\n",
+            "",
+            &["G", "H", "G"][..],
+            (1, 2),
+        ),
+        (
+            "ConstUsePrint",
+            "F == 0\nInit == x = 0 /\\ F /\\ F\nNext == UNCHANGED x /\\ F\n",
+            "",
+            &["G", "H", "G", "G", "G"][..],
+            (1, 2),
+        ),
+        (
+            "InvUsePrint",
+            "F == TRUE\nInit == x \\in {0, 1}\nNext == UNCHANGED x\n",
+            "INVARIANT F\n",
+            &["G", "H", "G", "G"][..],
+            (2, 4),
+        ),
+    ] {
+        let (f, rest) = defs.split_once('\n').expect("F's line");
+        let tla = format!("---- MODULE {name} ----\n{head}{f}\n{prints_of}{rest}====\n");
+        let cfg = format!("CONSTANT F <- G\nINIT Init\nNEXT Next\n{cfg}CHECK_DEADLOCK FALSE\n");
+        check_all_modes(dir.path(), name, &tla, &cfg, |at, code, v| {
+            if at.contains(AUTO_COLD) {
+                assert_eq!(code, Some(0), "{at}: {v}");
+                let want: Vec<String> = printed.iter().map(|p| format!("\"{p}\"")).collect();
+                assert_eq!(prints(v), want, "{at}: {v}");
+                assert_eq!(counts(v), (distinct, generated, 1), "{at}: {v}");
+            } else {
+                assert_eq!(code, Some(1), "{at}: {v}");
+                let why = v["error"]["message"].as_str().unwrap_or_default();
+                assert!(
+                    why.contains("TLC computes G anew at each use of F"),
+                    "{at}: {v}"
+                );
+            }
+        });
+    }
+}
+
+/// The file reads TLC makes anew at each use, as Json!JsonDeserialize is reached through the
+/// cfg: `StateUse` replaces F by a read (`F <- G`), and `OverrideRead` substitutes `C <- A`
+/// where `A == H(file)` and the cfg replaces `H <- Read`, a read. TLC 2026.11.28 reads the
+/// file again as Init uses F or C, after Write's `<<2>>`, and finds `x = 2` violating Inv;
+/// every backend, which keeps the first read's `<<1>>`, refuses before it writes anything
+#[test]
+fn cfg_replacements_that_read_files_are_refused_where_used() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let data = dir.path().join("data.json");
+    let file = arg(&data).to_string();
+    let reset = || std::fs::write(&data, "[1]").expect("write data.json");
+    for (name, defs, over) in [
+        (
+            "StateUse",
+            format!(
+                "F == x\nWrite == JsonSerialize(\"{file}\", <<2>>)\nG == JsonDeserialize(\"{file}\")\nInit == x = F[1]\n"
+            ),
+            "CONSTANT F <- G\n",
+        ),
+        (
+            "OverrideRead",
+            format!(
+                "CONSTANT C\nH(p) == <<0>>\nRead(p) == JsonDeserialize(p)\nA == H(\"{file}\")\nWrite == JsonSerialize(\"{file}\", <<2>>)\nInit == x = C[1]\n"
+            ),
+            "CONSTANTS C <- A\nH <- Read\n",
+        ),
+    ] {
+        let tla = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals, Json\nVARIABLE x\n{defs}Next == UNCHANGED x\nInv == x # 2\n====\n"
+        );
+        let cfg = format!("{over}INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n");
+        reset();
+        check_all_modes(dir.path(), name, &tla, &cfg, |at, code, v| {
+            assert_eq!(code, Some(1), "{at}: {v}");
+            let why = v["error"]["message"].as_str().unwrap_or_default();
+            assert!(why.contains("anew at each use"), "{at}: {v}");
+            let left = std::fs::read_to_string(&data).expect("read data.json");
+            assert_eq!(left, "[1]", "{at}: the refusal wrote the file");
+            reset();
+        });
+    }
 }
