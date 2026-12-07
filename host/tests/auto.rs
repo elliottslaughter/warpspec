@@ -2,8 +2,9 @@
 //! a small model keeps the first table, a bigger one doubles it many times from a tiny start,
 //! and a run whose table outgrows a tiny `--auto-ram` moves to the compact set and the spill
 //! tier partway through the search. Past `--auto-compact-slots` the table's keys move into the
-//! sharded compact set instead of doubling it. Counts, verdicts and traces must match TLC's and
-//! the fixed-table search's, and the spill directory must be empty once the run ends
+//! sharded compact set instead of doubling it, and under a budget that set makes the frontier
+//! wait on disk before it spills. Counts, verdicts and traces must match TLC's and the
+//! fixed-table search's, and the spill directory must be empty once the run ends
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -177,6 +178,29 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 
     let r = gen_cpu("lm_c6", &["--auto-compact-slots", "1000"]);
     assert!(!r.ok && r.stderr.contains("--auto-compact-slots takes 0 or a power of two"), "{}", r.stderr);
+}
+
+#[test]
+fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
+    // budgets under the compact set KeyValueStore ends with (26 MB): the frontier waits on disk
+    // first, levels expand from it, and then the set's keys become runs and the search spills
+    for ram in ["16M", "24M"] {
+        let dir = spill_dir(&format!("kvs-compact-{ram}"));
+        let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+        assert!(r.ok, "{ram}: {}", r.stderr);
+        assert_eq!(counts(&r.json), KVS, "{ram}");
+        let x = &r.json["extra"];
+        assert_eq!(x["auto"]["spilled"].as_bool(), Some(true), "{ram}: {x}");
+        let at = x["auto"]["spill_states"].as_u64().unwrap();
+        assert!(at < KVS.0 && at > KVS.0 / 4, "{ram}: {x}");
+        assert!(x["auto"]["compact_set"]["keys"].as_u64().unwrap() > 0, "{ram}: {x}");
+        assert!(x["auto"]["frontier_spool"]["bytes_written"].as_u64().unwrap() > 0, "{ram}: {x}");
+        assert!(r.stderr.contains("the frontier is waiting on disk in "), "{ram}: {}", r.stderr);
+        assert!(r.stderr.contains("the compact set, the fingerprint table and the frontier reached the"), "{ram}: {}", r.stderr);
+        assert!(x["spill"]["found_in_runs"].as_u64().unwrap() > 0, "{ram}: {}", x["spill"]);
+        // the spool file is unlinked from the start, and the spill tier's files go as it ends
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{ram}: files left in {}", dir.display());
+    }
 }
 
 #[test]

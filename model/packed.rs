@@ -14,8 +14,20 @@
 //! (model/spill.rs) its frontier chunks, each one buffer of blocks (`Packer::into_bytes`) in
 //! host memory or in a file. The file is shared by path, as model/cset.rs is, and uses nothing
 //! outside std.
+//!
+//! A block may also be spooled (`Block::spool`): its bytes written to a `Spool` the includer
+//! provides, a file, so that a level too big for memory can wait on disk. It is read back as it
+//! is taken to be expanded, and the spool may then give the disk space back.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// Where blocks wait once the frontier leaves memory, a file the includer provides
+pub(crate) trait Spool: Send + Sync {
+    /// Appends `data`, returning where it starts
+    fn put(&self, data: &[u8]) -> std::io::Result<u64>;
+    /// The `len` bytes at `at`, read once: the spool may then give back their space
+    fn get(&self, at: u64, len: usize) -> std::io::Result<Vec<u8>>;
+}
 
 /// States a block holds at most
 pub(crate) const BLOCK: usize = 1024;
@@ -25,16 +37,53 @@ pub(crate) const BLOCK: usize = 1024;
 pub(crate) struct Block {
     pub n: u32,
     pub data: Box<[u8]>,
+    /// Where the bytes are once spooled, `data` then empty
+    spooled: Option<(Arc<dyn Spool>, u64, u32)>,
 }
 
 impl Block {
+    /// Bytes the block holds in memory, none once spooled
     pub fn bytes(&self) -> u64 {
         self.data.len() as u64
     }
 
-    /// Calls `f` with each state's words in order; `buf` holds one state of `w` words
+    /// Bytes the block holds in its spool
+    #[cfg(test)]
+    pub fn spooled_bytes(&self) -> u64 {
+        self.spooled.as_ref().map_or(0, |s| s.2 as u64)
+    }
+
+    /// The block with its bytes written to `sp` and freed from memory; one already spooled
+    /// stays where it is
+    pub fn spool(self, sp: &Arc<dyn Spool>) -> std::io::Result<Block> {
+        if self.spooled.is_some() || self.data.is_empty() {
+            return Ok(self);
+        }
+        let at = sp.put(&self.data)?;
+        Ok(Block { n: self.n, data: Box::default(), spooled: Some((Arc::clone(sp), at, self.data.len() as u32)) })
+    }
+
+    /// The block with its bytes in memory, read back from its spool if they are there. A
+    /// spool that cannot be read fails the search, since its states would be lost
+    pub fn loaded(self) -> Block {
+        match self.spooled {
+            None => self,
+            Some((sp, at, len)) => {
+                let data = sp.get(at, len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
+                Block { n: self.n, data: data.into(), spooled: None }
+            }
+        }
+    }
+
+    /// Calls `f` with each state's words in order; `buf` holds one state of `w` words. A
+    /// spooled block is read into memory for the call, and its spool space may be given back
     #[inline]
     pub fn each(&self, w: usize, buf: &mut [u64], f: impl FnMut(&[u64])) {
+        if let Some((sp, at, len)) = &self.spooled {
+            let data = sp.get(*at, *len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
+            decode(&data, self.n, w, buf, f);
+            return;
+        }
         let at = decode(&self.data, self.n, w, buf, f);
         debug_assert_eq!(at, self.data.len());
     }
@@ -154,7 +203,7 @@ impl Packer {
         }
         let data: Box<[u8]> = self.scratch.as_slice().into();
         self.bytes += data.len() as u64;
-        self.blocks.push(Block { n: self.n, data });
+        self.blocks.push(Block { n: self.n, data, spooled: None });
         self.scratch.clear();
         self.prev.fill(0);
         self.n = 0;
@@ -210,9 +259,26 @@ impl Level {
         Self::new(p.finish().0)
     }
 
-    /// Block `k`, leaving an empty block in its place
+    /// Block `k` in memory, leaving an empty block in its place
     pub fn take(&self, k: usize) -> Block {
-        std::mem::take(&mut *self.blocks[k].lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *self.blocks[k].lock().unwrap_or_else(|e| e.into_inner())).loaded()
+    }
+
+    /// Writes the blocks from `from` on to `sp`, freeing their memory; the bytes written
+    pub fn spool_from(&mut self, from: usize, sp: &Arc<dyn Spool>) -> std::io::Result<u64> {
+        let mut n = 0;
+        for m in self.blocks.iter_mut().skip(from) {
+            let b = m.get_mut().unwrap_or_else(|e| e.into_inner());
+            n += b.bytes();
+            *b = std::mem::take(b).spool(sp)?;
+        }
+        Ok(n)
+    }
+
+    /// Bytes of the blocks from `from` on that wait in a spool
+    #[cfg(test)]
+    pub fn spooled_from(&self, from: usize) -> u64 {
+        self.blocks[from.min(self.blocks.len())..].iter().map(|b| b.lock().unwrap_or_else(|e| e.into_inner()).spooled_bytes()).sum()
     }
 
     /// Bytes of the blocks from `from` on, the ones not yet expanded
@@ -272,6 +338,48 @@ mod tests {
         }
         roundtrip(5, &[]);
         roundtrip(5, &[vec![u64::MAX; 5]]);
+    }
+
+    /// A spool in memory that checks each extent is read back once
+    #[derive(Default)]
+    struct MemSpool(Mutex<(Vec<u8>, Vec<(u64, usize)>)>);
+
+    impl Spool for MemSpool {
+        fn put(&self, data: &[u8]) -> std::io::Result<u64> {
+            let mut g = self.0.lock().unwrap();
+            let at = g.0.len() as u64;
+            g.0.extend_from_slice(data);
+            Ok(at)
+        }
+
+        fn get(&self, at: u64, len: usize) -> std::io::Result<Vec<u8>> {
+            let mut g = self.0.lock().unwrap();
+            assert!(!g.1.contains(&(at, len)), "extent read twice");
+            g.1.push((at, len));
+            Ok(g.0[at as usize..at as usize + len].to_vec())
+        }
+    }
+
+    #[test]
+    fn spooled_blocks_come_back_bit_for_bit_and_free_their_memory() {
+        let w = 24;
+        let states: Vec<Vec<u64>> = (0..(3 * BLOCK + 5) as u64).map(|i| (0..w as u64).map(|j| (i / 3) ^ (j << 40) ^ (i * j)).collect()).collect();
+        let mut lv = Level::of(w, states.iter());
+        let before = lv.bytes_from(0);
+        let sp: Arc<dyn Spool> = Arc::new(MemSpool::default());
+        // the first block stays, the rest go to the spool
+        let first = lv.blocks[0].lock().unwrap().bytes();
+        assert_eq!(lv.spool_from(1, &sp).unwrap(), before - first);
+        assert_eq!(lv.bytes_from(0), first);
+        assert_eq!(lv.spooled_from(0), before - first);
+        // spooling twice writes nothing more
+        assert_eq!(lv.spool_from(1, &sp).unwrap(), 0);
+        let mut got = Vec::new();
+        let mut buf = vec![0u64; w];
+        for k in 0..lv.blocks.len() {
+            lv.take(k).each(w, &mut buf, |s| got.push(s.to_vec()));
+        }
+        assert_eq!(got, states);
     }
 
     #[test]

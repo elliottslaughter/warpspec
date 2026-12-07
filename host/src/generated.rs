@@ -1602,6 +1602,9 @@ const FULL_LOAD: f64 = 0.85;
 const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
+/// Least frontier in memory worth writing to disk to make room for the compact set, and a
+/// sixteenth of the budget below that
+const SPOOL_MIN: u64 = 64 << 20;
 /// Slots past which an auto-sized table no longer doubles: its keys move into the sharded
 /// compact set (`shards`), at 6 to 7 bytes a key where the table takes 16 to 32 a key, and it
 /// stays this size, holding the states found since its keys last moved
@@ -2194,18 +2197,23 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let st_bytes = std::mem::size_of::<P::St>() as u64;
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
-    let extra = |table: &FpTable, hot: Option<&Shards>, grows: u32, grow_s: f64, peak_front: u64| {
+    let extra = |table: &FpTable, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64| {
         let mut x = json!({"threads": threads, "slots": table.0.len(), "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
                 x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows, "passes": h.passes, "pass_s": h.pass_s});
             }
+            if let Some(sp) = spool {
+                x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
+            }
         }
         x
     };
     // the sharded compact set the table's keys move into once it reaches `compact_slots`
     let mut hot: Option<Shards> = None;
+    // the file the frontier waits in once the compact set needs its memory
+    let mut spool: Option<std::sync::Arc<crate::spool::FileSpool>> = None;
     // the compact set's bytes when the search last reported them
     let mut told_hot = 0u64;
 
@@ -2362,6 +2370,34 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     over = true;
                     no_room = true;
                 }
+                // in the compact set's room, the frontier waits on disk: the next level's blocks
+                // so far and this level's not yet expanded, before the search spills its keys
+                let in_memory = part.next_bytes + cur.bytes_from(from);
+                if over && hot.is_some() && in_memory >= (a.ram / 16).clamp(4 << 10, SPOOL_MIN) {
+                    let sp = match &spool {
+                        Some(sp) => sp.clone(),
+                        None => {
+                            let sp = std::sync::Arc::new(crate::spool::FileSpool::create(&a.dir)?);
+                            eprintln!("the frontier is waiting on disk in {} from depth {} with {held} states, for the compact set's memory", a.dir.display(), tot.depth);
+                            spool = Some(sp.clone());
+                            sp
+                        }
+                    };
+                    let dyn_sp: std::sync::Arc<dyn packed::Spool> = sp;
+                    let wrote = (|| -> std::io::Result<u64> {
+                        let mut n = 0;
+                        for b in &mut part.next {
+                            n += b.bytes();
+                            *b = std::mem::take(b).spool(&dyn_sp)?;
+                        }
+                        Ok(n + cur.spool_from(from, &dyn_sp)?)
+                    })();
+                    if let Err(e) = wrote {
+                        bail!("writing the frontier to {} failed at depth {} with {held} states: {e}", a.dir.display(), tot.depth);
+                    }
+                    part.next_bytes = 0;
+                    continue;
+                }
                 if over || (need && !can_grow) {
                     let budget = human_bytes(a.ram);
                     let why = if hot.is_some() {
@@ -2387,7 +2423,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     eprintln!("{why} at depth {} with {held} states; moving to the compact set and spilling to {}", tot.depth, a.dir.display());
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
                     let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, acc, deadlock, held: 0 };
-                    let mut x = extra(&table, hot.as_ref(), grows, grow_s, peak_front);
+                    let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front);
                     x["auto"]["spilled"] = json!(true);
                     x["auto"]["spill_depth"] = json!(r.tot.depth);
                     x["auto"]["spill_states"] = json!(held);
@@ -2454,7 +2490,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     }
 
     let secs = start.elapsed().as_secs_f64();
-    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), grows, grow_s, peak_front));
+    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front));
     Ok(checkpoint::reported(ck, out, paused))
 }
 
