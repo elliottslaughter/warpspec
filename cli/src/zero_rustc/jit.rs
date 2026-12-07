@@ -387,6 +387,14 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
+    // the compile's temporaries are dropped, but glibc keeps the heap it grew to: for a large
+    // model, tens of GB the search would hold to its end (15 GB of a 50 GB compile peak for 242
+    // MB of generated Rust), so give the free part back before the search starts
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free memory to the system
+    unsafe {
+        libc::malloc_trim(0);
+    }
     // SAFETY: the table, its names and the code it points at are leaked, so they live as long
     // as the process, and the callbacks below keep the ABI's contract
     unsafe { model_abi::install(vt, None, code) }
