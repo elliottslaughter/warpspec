@@ -466,25 +466,40 @@ mod tests {
         assert_eq!(got, states);
     }
 
-    /// A run-length codec, so a test sees that every read unpacks: each run of up to 255 equal
-    /// bytes becomes its length and the byte
+    /// A zero-run codec, so a test sees that every read unpacks: a run of up to 255 zero bytes
+    /// becomes a zero and its length, and any other byte stays itself
     static RLE: Codec = Codec {
         pack: |b| {
             let mut v = Vec::new();
             let mut i = 0;
             while i < b.len() {
+                if b[i] != 0 {
+                    v.push(b[i]);
+                    i += 1;
+                    continue;
+                }
                 let mut j = i + 1;
-                while j < b.len() && b[j] == b[i] && j - i < 255 {
+                while j < b.len() && b[j] == 0 && j - i < 255 {
                     j += 1;
                 }
+                v.push(0);
                 v.push((j - i) as u8);
-                v.push(b[i]);
                 i = j;
             }
             v
         },
         unpack: |z, len| {
-            let v: Vec<u8> = z.chunks(2).flat_map(|r| std::iter::repeat_n(r[1], r[0] as usize)).collect();
+            let mut v = Vec::with_capacity(len);
+            let mut i = 0;
+            while i < z.len() {
+                if z[i] != 0 {
+                    v.push(z[i]);
+                    i += 1;
+                } else {
+                    v.extend(std::iter::repeat_n(0, z[i + 1] as usize));
+                    i += 2;
+                }
+            }
             assert_eq!(v.len(), len);
             v
         },
@@ -493,8 +508,8 @@ mod tests {
     #[test]
     fn blocks_a_codec_packs_come_back_bit_for_bit_spooled_or_not() {
         let w = 8;
-        // states that repeat five times each, so most states pack to a zero mask byte and the
-        // codec has runs to take
+        // states that repeat five times each, so most states pack to a zero mask, the codec's
+        // runs, whatever the mask's width
         let states: Vec<Vec<u64>> = (0..(3 * BLOCK + 9) as u64).map(|i| (0..w as u64).map(|j| (i / 5) ^ (j << 33)).collect()).collect();
         let mut p = Packer::with(w, Some(&RLE));
         let mut plain = Packer::new(w);
