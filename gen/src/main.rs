@@ -2865,6 +2865,9 @@ fn compile_staged(
         order,
         tables,
     } = front(args)?;
+    // sparse sets key their members in TLC's order, through a table only where no SYMMETRY
+    // moves the bits of a member's code
+    stage::set_tlc_keys(order.clone(), cfg.symmetry.is_none());
     let named = checked_names(&cfg);
     let mut g = new_gen(
         &modules,
@@ -5075,6 +5078,7 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
         tables,
         ..
     } = front(args)?;
+    stage::set_tlc_keys(order.clone(), cfg.symmetry.is_none());
     let g = new_gen(
         &modules,
         &mut uses,
@@ -8636,8 +8640,10 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
                         assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
                     }
                 }
-                // a sparse set whose strings TLC interns out of text order reorders via a reversible
-                // TLC-order key and lowers to both GPU dialects
+                // a sparse set whose strings TLC interns out of text order keys them by their TLC
+                // rank through a table, so its slots are in TLC's order and `x' \in s` sorts
+                // nothing; the trace decodes a key through the table, and the model lowers to
+                // both GPU dialects
                 let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseMemberOrderNoView.rs");
                 let args = Args::parse_from([
                     "tla-gpu-gen",
@@ -8647,14 +8653,13 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
                 ]);
                 let (model, report) = generate(&args).expect("SparseMemberOrderNoView");
                 let src = crate::emit::file(&model, &report);
-                assert!(src.contains("fn sp_build_"), "no sparse helper");
+                assert!(!src.contains("fn sp_build_"), "a sort of TLC-keyed slots");
+                let desc = crate::layout::describe(&model).expect("SparseMemberOrderNoView");
+                let desc = serde_json::to_string(&desc).expect("the layout as JSON");
+                assert!(desc.contains("\"rank\":["), "no rank table in the sparse key: {desc}");
                 for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
-                    let low = warpspec_lir::lower_model(&src, "SparseMemberOrderNoView", d)
+                    warpspec_lir::lower_model(&src, "SparseMemberOrderNoView", d)
                         .unwrap_or_else(|e| panic!("SparseMemberOrderNoView {d:?}: {}", e.reason));
-                    assert!(
-                        low.code.contains("sp_build_"),
-                        "SparseMemberOrderNoView {d:?}"
-                    );
                 }
                 // a sparse set whose element type holds nested sets cannot be keyed in TLC order and
                 // is refused cleanly when enumerated in successor order

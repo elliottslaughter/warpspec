@@ -4,6 +4,7 @@
 
 ### Backends and performance
 
+- A sparse set's slots hold its members in TLC's order wherever the generation knows TLC's order of their strings, model values and field names, so `\E`, `CHOOSE` and an action's loop over the members take them as they lie instead of sorting the slots at each step. Realm's MCAncestor searches in 28 s where it took 97 s.
 - Models with sparse sets generate and search faster: a family slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
 - Storing a union of a wider member type into a sparse set, as `msgs' = msgs \cup {[to |-> t]}` is when `t` is typed wider than the variable's field, rekeys the union's operands into the variable's type instead of decoding and re-encoding every slot of the union.
 - An action-level `\E` over a domain known only at run time whose body forks into several branches, such as IF arms that each assign, is one slot that tries every branch at a value before the next value, as TLC does, instead of a slot per value. Each branch is staged once, so Realm's barrier models with their message sets sparse generate about a fifth of the code (MCGateJump 3.6 MB where it made 22 MB), under the 16 MB limit.

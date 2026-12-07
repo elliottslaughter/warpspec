@@ -4,7 +4,9 @@
 //! and one slot per member it may hold. Each slot holds a member's order key (its packed
 //! code with the leaves reordered so comparing keys compares values as TLC does), sorted
 //! ascending in the first `count` slots, the rest zero, so equal sets stage and pack the
-//! same and ranging over the slots follows value order. Operations that rebuild a set go
+//! same and ranging over the slots follows value order. Where the generation knows TLC's
+//! order of the members' strings, model values and field names (`TlcOrder`), the key
+//! follows it (`tlc_keys`), and the slots are then in TLC's order too. Operations that rebuild a set go
 //! through the generated `sp_build_K_L` and `sp_keep_K` helpers (`emit::sparse_helpers`),
 //! one per slot count rather than over const generics, which MSL lacks. They inline with no
 //! calls on the GPU and index their slots only below the count; `sp_build` appends a key past
@@ -84,10 +86,205 @@ fn key_perm(t: &Ty) -> R<Vec<(KeySeg, u32)>> {
     t.key_perm()
 }
 
+/// How the generation running on this thread keys sparse sets' members (`set_tlc_keys`)
+struct TlcKeys {
+    order: Rc<TlcOrder>,
+    /// Whether a key may map a leaf through a table (`KeySeg::Perm`): not under SYMMETRY,
+    /// whose images move a member's code bits to the key bits that hold them
+    tables: bool,
+    /// Each type's key, decided once, so a string TLC interns later in the generation
+    /// changes no key made before it
+    memo: HashMap<String, Option<Vec<KeySeg>>>,
+}
+
+thread_local! {
+    static TLC_KEYS: RefCell<Option<TlcKeys>> = const { RefCell::new(None) };
+}
+
+/// Keys the members of sparse sets in TLC's order `order` for the generation that runs on
+/// this thread from now on (`tlc_keys`); `tables` where a key may remap a leaf through a
+/// table, as it may not under SYMMETRY
+pub(crate) fn set_tlc_keys(order: TlcOrder, tables: bool) {
+    TLC_KEYS.with(|k| {
+        *k.borrow_mut() = Some(TlcKeys {
+            order: Rc::new(order),
+            tables,
+            memo: HashMap::new(),
+        })
+    });
+}
+
+/// The order key of members of type `t` in TLC's order of the values, for `Ty::key_segments`:
+/// None where no generation set an order (`set_tlc_keys`), TLC's order of the type's values
+/// is unknown, stops on incomparable values or cannot be keyed, or it needs a table where
+/// none may be used
+pub(crate) fn tlc_keys(t: &Ty) -> Option<Vec<KeySeg>> {
+    enum Found {
+        Known(Option<Vec<KeySeg>>),
+        New(Rc<TlcOrder>, bool),
+    }
+    let name = format!("{t:?}");
+    let found = TLC_KEYS.with(|k| {
+        let k = k.borrow();
+        let k = k.as_ref()?;
+        Some(match k.memo.get(&name) {
+            Some(segs) => Found::Known(segs.clone()),
+            None => Found::New(k.order.clone(), k.tables),
+        })
+    })?;
+    let (order, tables) = match found {
+        Found::Known(segs) => return segs,
+        Found::New(order, tables) => (order, tables),
+    };
+    // outside the borrow, as the walk asks a field's width, and so a sparse field's key
+    let segs = tlc_segments(&order, t).and_then(|segs| {
+        segs.into_iter()
+            .map(|s| match s {
+                TlcKeySeg::Bits { off, w } => Some(KeySeg::Bits { off, w }),
+                TlcKeySeg::Set { off, n } => Some(KeySeg::Set { off, n }),
+                TlcKeySeg::Perm { off, w, fwd, inv } => tables.then(|| KeySeg::Perm {
+                    off,
+                    w,
+                    fwd: fwd.iter().map(|&x| x as u32).collect(),
+                    inv: inv.iter().map(|&x| x as u32).collect(),
+                }),
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    TLC_KEYS.with(|k| match k.borrow_mut().as_mut() {
+        Some(k) => k.memo.entry(name).or_insert(segs).clone(),
+        None => segs,
+    })
+}
+
 /// Whether every leaf's key is its code bits in place, so key and code are one
 fn key_is_code(perm: &[(KeySeg, u32)]) -> bool {
     perm.iter()
         .all(|(s, d)| matches!(s, KeySeg::Bits { off, .. } if off == d))
+}
+
+/// Leaves of `t` ordered most-significant first in TLC's value order `ord`, or None where
+/// TLC's order is unknown, can stop on incomparable values, or is not keyed
+fn tlc_segments(ord: &TlcOrder, t: &Ty) -> Option<Vec<TlcKeySeg>> {
+    fn walk(ord: &TlcOrder, t: &Ty, base: u32, out: &mut Vec<TlcKeySeg>) -> Option<()> {
+        match t {
+            Ty::Int { .. } | Ty::Bool => {
+                let w = t.width().ok()?;
+                if w > 0 {
+                    out.push(TlcKeySeg::Bits { off: base, w });
+                }
+            }
+            Ty::Enum(u) => {
+                if sort_stops(&u.list, ord) {
+                    return None;
+                }
+                let refs: Vec<&CV> = u.list.iter().collect();
+                let order = ord.members(&refs)?;
+                let w = t.width().ok()?;
+                if w > 0 {
+                    if order.iter().enumerate().all(|(i, &j)| i == j) {
+                        out.push(TlcKeySeg::Bits { off: base, w });
+                    } else if u.len() <= MAX_TLC_PERM_ENUM {
+                        let mut fwd = vec![0usize; u.len()];
+                        for (rank, &code) in order.iter().enumerate() {
+                            fwd[code] = rank;
+                        }
+                        out.push(TlcKeySeg::Perm {
+                            off: base,
+                            w,
+                            fwd,
+                            inv: order,
+                        });
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            Ty::Set(u) => {
+                if sort_stops(&u.list, ord) {
+                    return None;
+                }
+                let refs: Vec<&CV> = u.list.iter().collect();
+                let order = ord.members(&refs)?;
+                if !order.iter().enumerate().all(|(i, &j)| i == j) {
+                    return None;
+                }
+                if u.len() > 0 {
+                    out.push(TlcKeySeg::Set {
+                        off: base,
+                        n: u.len() as u32,
+                    });
+                }
+            }
+            Ty::Rec(_) | Ty::Fun(_) | Ty::Var { .. } => {
+                let mut off = base;
+                let kids: Vec<(CV, &Ty)> = match t {
+                    Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
+                    Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
+                    Ty::Var { shapes, fields } => {
+                        let w = crate::ty::clog2(shapes.len() as u128);
+                        if w > 0 {
+                            let order = var_shape_order(shapes, ord)?;
+                            if order.iter().enumerate().all(|(i, &j)| i == j) {
+                                out.push(TlcKeySeg::Bits { off, w });
+                            } else if shapes.len() <= MAX_TLC_PERM_ENUM {
+                                let mut fwd = vec![0usize; shapes.len()];
+                                for (rank, &code) in order.iter().enumerate() {
+                                    fwd[code] = rank;
+                                }
+                                out.push(TlcKeySeg::Perm {
+                                    off,
+                                    w,
+                                    fwd,
+                                    inv: order,
+                                });
+                            } else {
+                                return None;
+                            }
+                        }
+                        off += w;
+                        fields
+                            .iter()
+                            .map(|(n, t)| (CV::Str(n.clone()), t))
+                            .collect()
+                    }
+                    _ => unreachable!(),
+                };
+                let mut placed = Vec::new();
+                for (k, ft) in kids {
+                    placed.push((k, ft, off));
+                    off += ft.width().ok()?;
+                }
+                let keys: Vec<CV> = placed.iter().map(|(k, _, _)| k.clone()).collect();
+                if sort_stops(&keys, ord) {
+                    return None;
+                }
+                let key_refs: Vec<&CV> = keys.iter().collect();
+                let order = ord.members(&key_refs)?;
+                for i in order {
+                    let (_, ft, off) = placed[i];
+                    walk(ord, ft, off, out)?;
+                }
+            }
+            Ty::Sparse { .. } | Ty::Seq { .. } | Ty::Map { .. } | Ty::Dyn => return None,
+        }
+        Some(())
+    }
+    if t.width().ok()? > 64 {
+        return None;
+    }
+    let mut out = Vec::new();
+    walk(ord, t, 0, &mut out)?;
+    let kw: u32 = out.iter().map(TlcKeySeg::width).sum();
+    if kw > 64 {
+        return None;
+    }
+    Some(out)
+}
+
+/// A key's table as `pick_perm` reads it
+fn table(t: &[u32]) -> Vec<usize> {
+    t.iter().map(|&x| x as usize).collect()
 }
 
 /// The `n` low bits of `b` in reverse order
@@ -108,16 +305,21 @@ impl Gen<'_> {
         }
         let parts: Vec<String> = perm
             .iter()
-            .map(|(s, d)| match *s {
+            .map(|(s, d)| match s {
                 KeySeg::Bits { off, w } => {
-                    format!("((({code} >> {off}) & {:#x}u64) << {d})", mask(w))
+                    format!("((({code} >> {off}) & {:#x}u64) << {d})", mask(*w))
                 }
                 KeySeg::Set { off, n } => {
+                    let n = *n;
                     let (m, b) = (mask(n), format!("(({code} >> {off}) & {:#x}u64)", mask(n)));
                     format!(
                         "((((({b}).count_ones() as u64) << {n}) | (!(({b}).reverse_bits() >> {}) & {m:#x}u64)) << {d})",
                         64 - n
                     )
+                }
+                KeySeg::Perm { off, w, fwd, .. } => {
+                    let v = format!("(({code} >> {off}) & {:#x}u64)", mask(*w));
+                    format!("({} << {d})", pick_perm(&v, &table(fwd), 0))
                 }
             })
             .collect();
@@ -135,15 +337,19 @@ impl Gen<'_> {
         }
         let parts: Vec<String> = perm
             .iter()
-            .map(|(s, d)| match *s {
+            .map(|(s, d)| match s {
                 KeySeg::Bits { off, w } => {
-                    format!("((({key} >> {d}) & {:#x}u64) << {off})", mask(w))
+                    format!("((({key} >> {d}) & {:#x}u64) << {off})", mask(*w))
                 }
                 KeySeg::Set { off, n } => format!(
                     "(((!({key} >> {d}) & {:#x}u64).reverse_bits() >> {}) << {off})",
-                    mask(n),
+                    mask(*n),
                     64 - n
                 ),
+                KeySeg::Perm { off, w, inv, .. } => {
+                    let v = format!("(({key} >> {d}) & {:#x}u64)", mask(*w));
+                    format!("({} << {off})", pick_perm(&v, &table(inv), 0))
+                }
             })
             .collect();
         Ok(format!("({})", parts.join(" | ")))
@@ -152,11 +358,16 @@ impl Gen<'_> {
     /// The order key of a constant packed code
     pub(crate) fn key_bits(t: &Ty, code: u64) -> R<u64> {
         Ok(key_perm(t)?.iter().fold(0, |k, (s, d)| {
-            k | match *s {
-                KeySeg::Bits { off, w } => ((code >> off) & mask(w)) << d,
+            k | match s {
+                KeySeg::Bits { off, w } => ((code >> off) & mask(*w)) << d,
                 KeySeg::Set { off, n } => {
+                    let (off, n) = (*off, *n);
                     let b = (code >> off) & mask(n);
                     (((b.count_ones() as u64) << n) | (!rev_bits(b, n) & mask(n))) << d
+                }
+                KeySeg::Perm { off, w, fwd, .. } => {
+                    let i = ((code >> off) & mask(*w)) as usize;
+                    (fwd.get(i).copied().unwrap_or(0) as u64) << d
                 }
             }
         }))
@@ -165,9 +376,13 @@ impl Gen<'_> {
     /// The packed code of a constant order key, `key_bits` undone
     pub(crate) fn code_bits(t: &Ty, key: u64) -> R<u64> {
         Ok(key_perm(t)?.iter().fold(0, |c, (s, d)| {
-            c | match *s {
-                KeySeg::Bits { off, w } => ((key >> d) & mask(w)) << off,
-                KeySeg::Set { off, n } => rev_bits(!(key >> d) & mask(n), n) << off,
+            c | match s {
+                KeySeg::Bits { off, w } => ((key >> d) & mask(*w)) << off,
+                KeySeg::Set { off, n } => rev_bits(!(key >> d) & mask(*n), *n) << off,
+                KeySeg::Perm { off, w, inv, .. } => {
+                    let r = ((key >> d) & mask(*w)) as usize;
+                    (inv.get(r).copied().unwrap_or(0) as u64) << off
+                }
             }
         }))
     }
@@ -210,120 +425,7 @@ impl Gen<'_> {
     /// Leaves of `t` ordered most-significant first in TLC's value order (`TlcOrder`), or
     /// None where TLC's order is unknown, can stop on incomparable values, or is not keyed
     fn tlc_key_segments(&self, t: &Ty) -> Option<Vec<TlcKeySeg>> {
-        fn walk(ord: &TlcOrder, t: &Ty, base: u32, out: &mut Vec<TlcKeySeg>) -> Option<()> {
-            match t {
-                Ty::Int { .. } | Ty::Bool => {
-                    let w = t.width().ok()?;
-                    if w > 0 {
-                        out.push(TlcKeySeg::Bits { off: base, w });
-                    }
-                }
-                Ty::Enum(u) => {
-                    if sort_stops(&u.list, ord) {
-                        return None;
-                    }
-                    let refs: Vec<&CV> = u.list.iter().collect();
-                    let order = ord.members(&refs)?;
-                    let w = t.width().ok()?;
-                    if w > 0 {
-                        if order.iter().enumerate().all(|(i, &j)| i == j) {
-                            out.push(TlcKeySeg::Bits { off: base, w });
-                        } else if u.len() <= MAX_TLC_PERM_ENUM {
-                            let mut fwd = vec![0usize; u.len()];
-                            for (rank, &code) in order.iter().enumerate() {
-                                fwd[code] = rank;
-                            }
-                            out.push(TlcKeySeg::Perm {
-                                off: base,
-                                w,
-                                fwd,
-                                inv: order,
-                            });
-                        } else {
-                            return None;
-                        }
-                    }
-                }
-                Ty::Set(u) => {
-                    if sort_stops(&u.list, ord) {
-                        return None;
-                    }
-                    let refs: Vec<&CV> = u.list.iter().collect();
-                    let order = ord.members(&refs)?;
-                    if !order.iter().enumerate().all(|(i, &j)| i == j) {
-                        return None;
-                    }
-                    if u.len() > 0 {
-                        out.push(TlcKeySeg::Set {
-                            off: base,
-                            n: u.len() as u32,
-                        });
-                    }
-                }
-                Ty::Rec(_) | Ty::Fun(_) | Ty::Var { .. } => {
-                    let mut off = base;
-                    let kids: Vec<(CV, &Ty)> = match t {
-                        Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
-                        Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
-                        Ty::Var { shapes, fields } => {
-                            let w = crate::ty::clog2(shapes.len() as u128);
-                            if w > 0 {
-                                let order = var_shape_order(shapes, ord)?;
-                                if order.iter().enumerate().all(|(i, &j)| i == j) {
-                                    out.push(TlcKeySeg::Bits { off, w });
-                                } else if shapes.len() <= MAX_TLC_PERM_ENUM {
-                                    let mut fwd = vec![0usize; shapes.len()];
-                                    for (rank, &code) in order.iter().enumerate() {
-                                        fwd[code] = rank;
-                                    }
-                                    out.push(TlcKeySeg::Perm {
-                                        off,
-                                        w,
-                                        fwd,
-                                        inv: order,
-                                    });
-                                } else {
-                                    return None;
-                                }
-                            }
-                            off += w;
-                            fields
-                                .iter()
-                                .map(|(n, t)| (CV::Str(n.clone()), t))
-                                .collect()
-                        }
-                        _ => unreachable!(),
-                    };
-                    let mut placed = Vec::new();
-                    for (k, ft) in kids {
-                        placed.push((k, ft, off));
-                        off += ft.width().ok()?;
-                    }
-                    let keys: Vec<CV> = placed.iter().map(|(k, _, _)| k.clone()).collect();
-                    if sort_stops(&keys, ord) {
-                        return None;
-                    }
-                    let key_refs: Vec<&CV> = keys.iter().collect();
-                    let order = ord.members(&key_refs)?;
-                    for i in order {
-                        let (_, ft, off) = placed[i];
-                        walk(ord, ft, off, out)?;
-                    }
-                }
-                Ty::Sparse { .. } | Ty::Seq { .. } | Ty::Map { .. } | Ty::Dyn => return None,
-            }
-            Some(())
-        }
-        if t.width().ok()? > 64 {
-            return None;
-        }
-        let mut out = Vec::new();
-        walk(&self.order, t, 0, &mut out)?;
-        let kw: u32 = out.iter().map(TlcKeySeg::width).sum();
-        if kw > 64 {
-            return None;
-        }
-        Some(out)
+        tlc_segments(&self.order, t)
     }
 
     /// Each leaf of a member's reversible TLC-order key with the bit offset it lands at
@@ -480,7 +582,7 @@ impl Gen<'_> {
                 }
             }
         }
-        if packs_in_tlc_order(t, &self.order) {
+        if tlc_keys(t).is_some() || packs_in_tlc_order(t, &self.order) {
             return self.sp_members(cx, s);
         }
         let Some(perm) = self.tlc_key_perm(t) else {
@@ -556,7 +658,7 @@ impl Gen<'_> {
         if lit(n).is_some() {
             return Ok(None);
         }
-        let (n, ks, perm) = if packs_in_tlc_order(t, &self.order) {
+        let (n, ks, perm) = if tlc_keys(t).is_some() || packs_in_tlc_order(t, &self.order) {
             (n.clone(), ks.clone(), None)
         } else {
             let Some(perm) = self.tlc_key_perm(t) else {

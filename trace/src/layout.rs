@@ -118,13 +118,17 @@ pub struct VarField {
 
 /// One part of a sparse set member's order key: the `width` bits at `key_off` of the key are
 /// the member's bits at `off`, reversed and complemented when they are a bitset, as TLC
-/// orders sets by their least differing member
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// orders sets by their least differing member, or, with a `rank` table, an index into a
+/// universe TLC orders otherwise, held as its rank: the member's bits are `rank[r]` for the
+/// key's `r`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPart {
     pub key_off: u32,
     pub off: u32,
     pub width: u32,
     pub set: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rank: Vec<u32>,
 }
 
 /// Where a variable's value sits in the state
@@ -679,6 +683,8 @@ impl Layout {
                     .reverse_bits()
                     .checked_shr(128 - p.width)
                     .unwrap_or(0)
+            } else if !p.rank.is_empty() {
+                p.rank.get(b as usize).map_or(0, |&i| i as u128)
             } else {
                 b
             };
@@ -983,6 +989,7 @@ mod tests {
                 off,
                 width: 8,
                 set: true,
+                rank: Vec::new(),
             }],
             ty: Ty::Int { lo: 0 },
         };

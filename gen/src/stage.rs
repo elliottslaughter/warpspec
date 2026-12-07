@@ -31,6 +31,7 @@ mod rtfun;
 mod sparse;
 pub mod temp;
 pub use sparse::SparseHelpers;
+pub(crate) use sparse::{set_tlc_keys, tlc_keys};
 pub use words::Word;
 pub use words::{
     Helpers as WordHelpers, emitting as emitting_word_helpers, names as word_helper_names,

@@ -1615,12 +1615,23 @@ impl Ty {
         Ok(Ty::Rec(out))
     }
 
-    /// The leaves of a packed value in its encoding, most significant first in TLC's value
-    /// order: a record's fields by name, a function's values by key, so comparing the
-    /// concatenated keys of the leaves compares the values. An integer's code counts up
-    /// from its least value, a Boolean's is FALSE then TRUE, an enum's is its index in a
-    /// universe listed in value order, and a bitset's bits follow that order too
+    /// The leaves of a packed value as a sparse set's slot keys it, most significant first, so
+    /// comparing two keys compares the values: in TLC's order of the values where the
+    /// generation keys this type so (`stage::tlc_keys`), else in the packed order
+    /// `value_key_segments` gives
     pub fn key_segments(&self) -> R<Vec<KeySeg>> {
+        match crate::stage::tlc_keys(self) {
+            Some(segs) => Ok(segs),
+            None => self.value_key_segments(),
+        }
+    }
+
+    /// The leaves of a packed value in its encoding, most significant first in value order:
+    /// a record's fields by name, a function's values by key, so comparing the concatenated
+    /// keys of the leaves compares the values. An integer's code counts up from its least
+    /// value, a Boolean's is FALSE then TRUE, an enum's is its index in a universe listed in
+    /// value order, and a bitset's bits follow that order too
+    pub fn value_key_segments(&self) -> R<Vec<KeySeg>> {
         fn walk(t: &Ty, base: u32, out: &mut Vec<KeySeg>) -> R<()> {
             match t {
                 Ty::Int { .. } | Ty::Bool | Ty::Enum(_) => {
@@ -1710,7 +1721,7 @@ impl Ty {
 }
 
 /// One leaf of a packed value as it is placed in an order key (`Ty::key_segments`)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeySeg {
     /// `w` bits at `off`, which compare as an unsigned number
     Bits { off: u32, w: u32 },
@@ -1719,13 +1730,22 @@ pub enum KeySeg {
     /// the complement of the bits reversed: of two sets of one size, the one holding the
     /// least differing member then has the lower key
     Set { off: u32, n: u32 },
+    /// `w` bits at `off` holding an index into a universe TLC orders otherwise, as strings
+    /// and model values by when it interned them: the key holds the index's rank in TLC's
+    /// order, `fwd[index]`, which `inv` maps back
+    Perm {
+        off: u32,
+        w: u32,
+        fwd: Rc<[u32]>,
+        inv: Rc<[u32]>,
+    },
 }
 
 impl KeySeg {
     /// The bits this leaf takes in the key
     pub fn width(&self) -> u32 {
         match *self {
-            KeySeg::Bits { w, .. } => w,
+            KeySeg::Bits { w, .. } | KeySeg::Perm { w, .. } => w,
             KeySeg::Set { n, .. } => clog2(n as u128 + 1) + n,
         }
     }

@@ -212,12 +212,21 @@ fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
                         off,
                         width: w,
                         set: false,
+                        rank: Vec::new(),
                     },
                     KeySeg::Set { off, n } => desc::KeyPart {
                         key_off,
                         off,
                         width: n,
                         set: true,
+                        rank: Vec::new(),
+                    },
+                    KeySeg::Perm { off, w, inv, .. } => desc::KeyPart {
+                        key_off,
+                        off,
+                        width: w,
+                        set: false,
+                        rank: inv.to_vec(),
                     },
                 })
                 .collect();

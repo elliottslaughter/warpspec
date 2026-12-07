@@ -638,6 +638,12 @@ impl Emit<'_> {
                     }
                     counts.push((d + n, seg.width() - n));
                 }
+                // a generation under SYMMETRY keys no leaf through a table (`set_tlc_keys`)
+                KeySeg::Perm { .. } => {
+                    return Err(format!(
+                        "{path}: SYMMETRY remaps a member whose order key ranks a leaf through a table"
+                    ));
+                }
             }
         }
         let key = |b: u32| -> R<u32> {
