@@ -1624,6 +1624,8 @@ pub struct Auto {
     pub ram: u64,
     /// Where the spill tier keeps its files once it does
     pub dir: std::path::PathBuf,
+    /// Bytes the spill directory's disk keeps free: the frontier waits there only while it does
+    pub disk_reserve: u64,
 }
 
 /// The auto-sized table's flags, which `--slots` and `--compact` turn off
@@ -1651,11 +1653,15 @@ pub struct AutoArgs {
     /// --auto-max-slots and the budget as before
     #[arg(long, value_name = "SLOTS", default_value_t = AUTO_COMPACT_SLOTS, hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
     pub auto_compact_slots: u64,
+    /// Bytes of disk the frontier leaves free in the spill directory when it waits on disk past
+    /// the memory budget; a frontier that would need more stops the run, saying so
+    #[arg(long, value_name = "BYTES", value_parser = crate::spill::parse_bytes, default_value = "4G", hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
+    pub auto_disk_reserve: u64,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30 }
     }
 }
 
@@ -1678,7 +1684,7 @@ impl AutoArgs {
         // frontier and the doubled table
         let fit = (ram / 8 / 4).max(16);
         let start = self.auto_start.min(self.auto_max_slots).min(1 << (63 - fit.leading_zeros()));
-        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
+        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve })
     }
 }
 
@@ -2374,10 +2380,13 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     over = true;
                     no_room = true;
                 }
-                // in the compact set's room, the frontier waits on disk: the next level's blocks
-                // so far and this level's not yet expanded, before the search spills its keys
+                // in the compact set's room, the frontier waits on disk before the search spills
+                // its keys: as much as brings the search a sixteenth under the budget, the next
+                // level's last blocks first, as they wait longest, then this level's last
                 let in_memory = part.next_bytes + cur.bytes_from(from);
-                if over && hot.is_some() && in_memory >= (a.ram / 16).clamp(4 << 10, SPOOL_MIN) {
+                let least = (a.ram / 16).clamp(4 << 10, SPOOL_MIN);
+                if over && hot.is_some() && in_memory >= least {
+                    let want = (cap * 8 + hot_bytes + frontier).saturating_sub(a.ram - a.ram / 16).clamp(least, in_memory);
                     let sp = match &spool {
                         Some(sp) => sp.clone(),
                         None => {
@@ -2387,19 +2396,37 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                             sp
                         }
                     };
+                    // a disk too full to take it stops the run here, rather than filling up
+                    if let Some(free) = crate::spool::free_bytes(&a.dir)
+                        && free < want + a.disk_reserve
+                    {
+                        bail!(
+                            "the compact set, the fingerprint table and the frontier reached the {} memory budget at depth {} with {held} states, and the frontier must put {} on disk, where {} has {} free beside the {} it keeps free; raise --auto-ram, or set --auto-spill-dir to a disk with more room",
+                            human_bytes(a.ram),
+                            tot.depth,
+                            human_bytes(want),
+                            a.dir.display(),
+                            human_bytes(free),
+                            human_bytes(a.disk_reserve)
+                        );
+                    }
                     let dyn_sp: std::sync::Arc<dyn packed::Spool> = sp;
-                    let wrote = (|| -> std::io::Result<u64> {
-                        let mut n = 0;
-                        for b in &mut part.next {
-                            n += b.bytes();
+                    let wrote = (|| -> std::io::Result<(u64, u64)> {
+                        let mut next = 0;
+                        for b in part.next.iter_mut().rev() {
+                            if next >= want {
+                                break;
+                            }
+                            next += b.bytes();
                             *b = std::mem::take(b).spool(&dyn_sp)?;
                         }
-                        Ok(n + cur.spool_from(from, &dyn_sp)?)
+                        let rest = if next < want { cur.spool_tail(from, want - next, &dyn_sp)? } else { 0 };
+                        Ok((next, rest))
                     })();
-                    if let Err(e) = wrote {
-                        bail!("writing the frontier to {} failed at depth {} with {held} states: {e}", a.dir.display(), tot.depth);
+                    match wrote {
+                        Ok((next, _)) => part.next_bytes -= next,
+                        Err(e) => bail!("writing the frontier to {} failed at depth {} with {held} states: {e}", a.dir.display(), tot.depth),
                     }
-                    part.next_bytes = 0;
                     continue;
                 }
                 if over || (need && !can_grow) {

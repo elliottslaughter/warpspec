@@ -270,9 +270,19 @@ impl Level {
     }
 
     /// Writes the blocks from `from` on to `sp`, freeing their memory; the bytes written
+    #[cfg(test)]
     pub fn spool_from(&mut self, from: usize, sp: &Arc<dyn Spool>) -> std::io::Result<u64> {
+        self.spool_tail(from, u64::MAX, sp)
+    }
+
+    /// Writes blocks to `sp`, freeing their memory, from the last back to block `from`, until
+    /// at least `want` bytes are written or none is left; the bytes written
+    pub fn spool_tail(&mut self, from: usize, want: u64, sp: &Arc<dyn Spool>) -> std::io::Result<u64> {
         let mut n = 0;
-        for m in self.blocks.iter_mut().skip(from) {
+        for m in self.blocks.iter_mut().skip(from).rev() {
+            if n >= want {
+                break;
+            }
             let b = m.get_mut().unwrap_or_else(|e| e.into_inner());
             n += b.bytes();
             *b = std::mem::take(b).spool(sp)?;

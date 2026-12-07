@@ -96,6 +96,26 @@ impl FileSpool {
     }
 }
 
+/// Bytes free to an unprivileged writer on the filesystem holding `dir`, where the system says
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path and a statvfs the call fills
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some(st.f_bavail as u64 * st.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 impl Spool for FileSpool {
     fn put(&self, data: &[u8]) -> std::io::Result<u64> {
         let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,6 +152,15 @@ impl Drop for FileSpool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_bytes_reads_the_disk() {
+        let free = free_bytes(&std::env::temp_dir());
+        if cfg!(unix) {
+            assert!(free.is_some_and(|f| f > 0), "{free:?}");
+        }
+        assert_eq!(free_bytes(Path::new("/no/such/dir/here")), None);
+    }
 
     #[test]
     fn blocks_come_back_from_any_thread_and_the_file_gives_back_their_space() {

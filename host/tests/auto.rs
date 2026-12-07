@@ -205,6 +205,16 @@ fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc
 }
 
 #[test]
+fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
+    // a reserve no disk has: the first spool finds no room, and the run stops at the budget
+    let dir = spill_dir("kvs-compact-reserve");
+    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "12M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
+}
+
+#[test]
 fn violations_past_the_spill_point_match_the_fixed_table() {
     // budgets from none at all (the search spills before Init) up to a few tables, so the
     // spill comes before, at or after the failing level
