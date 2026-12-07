@@ -31,6 +31,7 @@ mod continue_check;
 mod coverage;
 mod dfid;
 mod dump;
+mod ef;
 mod explore;
 mod fair;
 pub mod generated;
