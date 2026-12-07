@@ -2347,7 +2347,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         part.take(sink);
                         continue;
                     }
-                    hot = Some(h);
+                    // a set that never took a key stays out of it: the table spills as before
+                    if h.passes > 0 {
+                        hot = Some(h);
+                    }
                     over = true;
                 }
                 if over || (need && !can_grow) {
