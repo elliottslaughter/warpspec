@@ -712,6 +712,8 @@ Each BFS level is expanded, filtered against the set and then inserted, so inser
 
 States packed into fewer than 64 bits are mixed with a bijective 64-bit `fmix` seeded with bit 63 set (collision-free and never zero). Full 64-bit and multi-word states use a 64-bit fingerprint (mapping zero to one), so a hash collision could hide a state. The collision odds are not reported.
 
+On Linux, `gen-cpu-bfs` interleaves the memory it allocates over the machine's NUMA nodes (`host/src/numa.rs`, the `MPOL_INTERLEAVE` policy, set on the search's thread before it allocates, and inherited by the workers it starts). The fingerprint table, the compact set and the frontier are read at random by every worker on every socket, so no node suits most of a page's readers, and the kernel's automatic NUMA balancing, which samples pages by unmapping them and moves them to the node that faulted, only costs time; memory under an explicit policy is memory it leaves alone. On a two-socket node, Realm's MCDeepSwitch took 6.5 million hint faults instead of 59 million and moved 21 thousand pages instead of 3.8 million, in 3% fewer cycles. `WARPSPEC_NUMA=default` keeps the system's policy.
+
 ### Auto-sized table
 
 `gen-cpu-bfs` without `--slots` or `--compact` (and so `warpspec check --cpu` without them) sizes the open-addressed table itself, so a small model takes a few megabytes and a big one never stops with `table full`. `--slots N` keeps the fixed table of N slots, which stops the run once full, as before. A run with `--checkpoint` or `--recover` keeps the fixed table too (2^27 slots unless `--slots` sets it), since a checkpoint restores its visited set into a table of the size the run starts with; it refuses `--auto-ram` and `--auto-spill-dir`.
