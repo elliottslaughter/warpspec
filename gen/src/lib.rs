@@ -6687,20 +6687,27 @@ fn compile_staged(
             b.family.len(),
             b.effects.run().len(),
         );
-        // each error with whether it is raised inside an action composition
-        type Errs = Vec<(String, stage::Kind, bool)>;
+        // each error with whether it is raised inside an action composition and its check index
+        type Errs = Vec<(String, stage::Kind, bool, usize)>;
         let mut at: BTreeMap<(usize, usize, usize, usize), Errs> = BTreeMap::new();
-        for (i, (ok, np, nq, nf, ne, k)) in b.err_at.iter().enumerate() {
+        for (i, (ok, np, nq, nf, ne, k, check_ix)) in b.err_at.iter().enumerate() {
             if b.dead || (*np, *nq, *nf, *ne) != full {
                 let composed = b.composed_err_from.is_some_and(|c| c <= i);
                 at.entry((*np, *nq, *nf, *ne)).or_default().push((
                     ok.clone(),
                     k.stopping(),
                     composed,
+                    *check_ix,
                 ));
+            } else if *k == stage::Kind::Truncated
+                && let Some((_, ck)) = b.checks.get_mut(*check_ix)
+                && *ck == stage::Kind::Truncated
+            {
+                *ck = k.stopping();
             }
         }
-        for ((np, nq, nf, ne), oks) in at {
+        for ((np, nq, nf, ne), mut oks) in at {
+            oks.sort_by_key(|(_, _, composed, check_ix)| (*composed, *check_ix));
             let fkey: Vec<(String, String, String)> = b.family[..nf]
                 .iter()
                 .map(|l| (l.cur.clone(), l.has.clone(), l.next.clone()))
@@ -6710,7 +6717,7 @@ fn compile_staged(
                 b.post[..nq].to_vec(),
                 fkey,
                 b.effects.run()[..ne].to_vec(),
-                oks.iter().map(|(c, _, _)| c.clone()).collect::<Vec<_>>(),
+                oks.iter().map(|(c, _, _, _)| c.clone()).collect::<Vec<_>>(),
             );
             if !probes.insert(key) {
                 continue;
@@ -6720,9 +6727,9 @@ fn compile_staged(
             p.post.truncate(nq);
             p.family.truncate(nf);
             // err_at only grows, so the errors raised inside the composition come last
-            p.composed_from = oks.iter().position(|(_, _, composed)| *composed);
+            p.composed_from = oks.iter().position(|(_, _, composed, _)| *composed);
             p.composed_err_from = None;
-            p.checks = oks.into_iter().map(|(c, k, _)| (c, k)).collect();
+            p.checks = oks.into_iter().map(|(c, k, _, _)| (c, k)).collect();
             p.mult.clear();
             p.probe = true;
             // keep only the effects evaluated before this error, so later ones do not run
@@ -6826,6 +6833,7 @@ fn compile_staged(
         // a variable holding a lazy \cap or \ is packed only once the constraints keep the
         // successor; the others are packed here, so a CONSTRAINT bound on one prunes the
         // successor before fingerprinting evaluates the lazy sets, as TLC prunes first
+        let action_checks = b.checks.len();
         let lazy = !b.ghost && b.failed.is_none() && g.holds_lazy_sets(&b);
         if !b.ghost && b.failed.is_none() {
             write_vars(&mut b, &mut writes, &mut missing, &|_, v| {
@@ -6844,9 +6852,27 @@ fn compile_staged(
             writes.clear();
         } else if !missing.is_empty() {
             // TLC reports a successor that leaves a variable unspecified as an error, so the
-            // slot stops the run once its guards hold, before any CONSTRAINT could prune it
+            // slot stops the run once its guards hold, before any CONSTRAINT could prune it;
+            // keep any earlier action errors, form overflows, sequence cuts and err_at checks
+            // ahead of Incomplete so an unreachable incomplete branch cannot shadow them
             incomplete.push(format!("{label} ({})", missing.join(", ")));
-            b.checks.clear();
+            b.checks.truncate(action_checks);
+            let keep: BTreeSet<usize> = b
+                .cut
+                .iter()
+                .filter(|c| c.kind.overflows())
+                .map(|c| c.ix)
+                .chain(b.err_at.iter().map(|e| e.6))
+                .collect();
+            for (i, (c, k)) in b.checks.iter_mut().enumerate() {
+                let stops = k.raises()
+                    || *k == stage::Kind::Incomplete
+                    || k.early_overflow()
+                    || keep.contains(&i);
+                if !stops {
+                    *c = "true".into();
+                }
+            }
             b.checks.push(("false".into(), stage::Kind::Incomplete));
             writes.clear();
         } else {
@@ -7008,6 +7034,14 @@ fn compile_staged(
             b.pre = pre;
             b.post.splice(0..0, dep);
         }
+        for (_, _, _, _, _, k, check_ix) in &b.err_at {
+            if *k == stage::Kind::Truncated
+                && let Some((_, ck)) = b.checks.get_mut(*check_ix)
+                && *ck == stage::Kind::Truncated
+            {
+                *ck = k.stopping();
+            }
+        }
         let ac_from = ac_from.unwrap_or(b.checks.len());
         let fp_from = fp_from.unwrap_or(b.checks.len());
         let fp_to = fp_to.unwrap_or(fp_from);
@@ -7116,14 +7150,13 @@ fn compile_staged(
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
-        let errs = cx.err_at.len();
         let effects_from = cx.effects.run().len();
         let value = match g.ev(&mut cx, &env, body) {
             // an error TLC raises evaluating it wherever it is checked, which stops the run
-            // as TLC's does, after the invariants before it pass
+            // as TLC's does, after the invariants before it pass; keep earlier checks (such as
+            // an encoding overflow or cut-short sequence in a guard) ahead of the error so an
+            // unreachable error arm cannot shadow them
             Err(m) if m.starts_with(cv::EVAL_ERROR) => {
-                cx.checks.truncate(first);
-                cx.err_at.truncate(errs);
                 cx.checks
                     .push(("false".into(), stage::Kind::Error(stage::Raise::Core)));
                 V::C(CV::Bool(true))
@@ -7135,10 +7168,8 @@ fn compile_staged(
             V::C(CV::Bool(false)) => "false".to_string(),
             V::B(c) => c,
             // TLC expects a Boolean and stops with an evaluation error on the first state
-            // it checks, as for an error raised evaluating it
+            // it checks, as for an error raised evaluating it; keep earlier checks ahead of it
             v if !stage::may_be_bool(&v) => {
-                cx.checks.truncate(first);
-                cx.err_at.truncate(errs);
                 cx.checks
                     .push(("false".into(), stage::Kind::Error(stage::Raise::Core)));
                 "true".to_string()
@@ -7674,14 +7705,17 @@ fn stage_pruned<'a>(
             Ok(v) => bail!("invariant {n} is not a boolean: {v:?}"),
             // the successor's values are known here, so an error TLC raises evaluating this
             // invariant on them can be found while staging; the invariants before it are
-            // checked first, and TLC evaluates none after it
+            // checked first, earlier overflows/cuts in this invariant still win, and TLC
+            // evaluates none after it
             Err(m) if m.starts_with(EVAL_ERROR) => {
-                cx.checks.truncate(first);
+                cx.checks
+                    .push(("false".into(), stage::Kind::Error(stage::Raise::Core)));
+                let (errors, overflows) = invariant_checks(&cx.checks[first..]);
                 each.push(Invariant {
                     name: n.clone(),
                     holds: "true".into(),
-                    errors: vec!["(false)".into()],
-                    overflows: Vec::new(),
+                    errors,
+                    overflows,
                 });
                 break;
             }

@@ -196,9 +196,11 @@ impl<'a> Gen<'a> {
         let mut br = br;
         Ok(match v {
             V::C(CV::Bool(true)) => Some(br),
-            // errors raised and effects run before a guard that never holds are still TLC's
+            // errors, encoding overflows and effects run before a guard that never holds are
+            // still reached along the prefix before it
             V::C(CV::Bool(false))
                 if br.err_at.is_empty()
+                    && !br.checks.iter().any(|(_, k)| k.overflows())
                     && br.effects.run().is_empty()
                     && br.effects.start().is_empty() =>
             {
@@ -211,6 +213,26 @@ impl<'a> Gen<'a> {
                 None
             }
             V::C(CV::Bool(false)) => {
+                // promote any overflow checks not yet in err_at so the dead branch still stops
+                // the run wherever the prefix guards before this false guard hold
+                let pos = (
+                    br.pre.len(),
+                    br.post.len(),
+                    br.family.len(),
+                    br.effects.run().len(),
+                );
+                for (i, (code, kind)) in br.checks.iter().enumerate() {
+                    if kind.overflows()
+                        && code != "true"
+                        && !br
+                            .err_at
+                            .iter()
+                            .any(|(eo, _, _, _, _, ek, _)| eo == code && ek == kind)
+                    {
+                        br.err_at
+                            .push((code.clone(), pos.0, pos.1, pos.2, pos.3, *kind, i));
+                    }
+                }
                 br.dead = true;
                 Some(br)
             }
@@ -266,6 +288,7 @@ impl<'a> Gen<'a> {
     fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
         br.used_prime = false;
         let truncs = br.truncs;
+        let cut_from = br.cut.len();
         let (v, seen) = self.ev_watching(&mut br, env, e)?;
         match v {
             // the cap that cut the Append short also bounds its length, so a guard such as
@@ -277,7 +300,7 @@ impl<'a> Gen<'a> {
                     .into(),
             ),
             Some(v @ V::C(CV::Bool(_))) => {
-                self.raise_folded_cuts(&mut br, &seen);
+                self.raise_folded_cuts_from(&mut br, &seen, cut_from);
                 self.guard(br, v)
             }
             Some(v) => self.guard(br, v),
@@ -299,20 +322,6 @@ impl<'a> Gen<'a> {
             o.extend(seen.iter().cloned());
         }
         Ok((r?, seen))
-    }
-
-    /// Raises the cut of each value an Append cut short that a guard or IF condition, which
-    /// folded to a constant, read through the variables `seen` it read primed: the cap that cut
-    /// it, such as `Len(s') > N` past a cap of N, can decide the fold alone, so TLC may find
-    /// the other value, and the run stops where the guards before it hold
-    fn raise_folded_cuts(&self, br: &mut Cx, seen: &BTreeSet<String>) {
-        let held: Vec<V> = seen
-            .iter()
-            .filter_map(|n| br.assigns.get(n).cloned())
-            .collect();
-        self.raise_cuts(br, |stmts, t| {
-            held.iter().any(|v| crate::stage::v_reads(stmts, v, t))
-        });
     }
 
     /// Evaluates `e` in branch `br`, or ends the branch at a TLA+ evaluation error, which TLC
@@ -339,17 +348,46 @@ impl<'a> Gen<'a> {
         // an Init branch that raises ends there, as TLC finds the states before it first
         let in_init = br.when == crate::rt::When::Init;
         // a primed variable read before Next assigns it is the spec's error wherever the read
-        // is reached, as TLC finds it on the first state it expands
+        // is reached, as TLC finds it on the first state it expands; an error reached after an
+        // earlier sequence cut in the same expression may only be reached because the cut-short
+        // sequence folded differently, so keep the cut check ahead of the error
+        let has_prior_cut = br.checks[mark.0..].iter().any(|(_, k)| k.is_cut())
+            || br.err_at[mark.1..]
+                .iter()
+                .any(|(_, _, _, _, _, k, _)| k.is_cut());
         let guarded = br.witness
             || overflow
             || in_init
+            || has_prior_cut
             || crate::stage::is_unassigned_prime(&m)
             || !(br.pre.is_empty() && br.post.is_empty());
         if !(m.starts_with(EVAL_ERROR) && guarded) {
             return Err(m);
         }
-        br.checks.truncate(mark.0);
-        br.err_at.truncate(mark.1);
+        // Keep earlier stopping checks (errors, assertions, and encoding overflows) ahead of
+        // this evaluation error so an unreachable error arm reached via a cut-short or
+        // overflowing value cannot shadow the overflow; neutralize non-stopping checks without
+        // shifting check indices.
+        let pos = (
+            br.pre.len(),
+            br.post.len(),
+            br.family.len(),
+            br.effects.run().len(),
+        );
+        for i in mark.0..br.checks.len() {
+            let (code, kind) = br.checks[i].clone();
+            if kind.overflows() && code != "true" {
+                if !br
+                    .err_at
+                    .iter()
+                    .any(|(eo, _, _, _, _, ek, _)| eo == &code && ek == &kind)
+                {
+                    br.err_at.push((code, pos.0, pos.1, pos.2, pos.3, kind, i));
+                }
+            } else if !kind.raises() && !br.err_at.iter().any(|e| e.6 == i) {
+                br.checks[i].0 = "true".into();
+            }
+        }
         br.checks
             .push(("false".into(), Kind::Error(crate::cv::raise_of(&m))));
         br.failed = crate::cv::eval_message(&m).map(str::to_string);
@@ -1769,10 +1807,15 @@ impl<'a> Gen<'a> {
         for (c, x) in arms {
             let Some(mut b0) = rest.take() else { break };
             b0.used_prime = false;
-            let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
+            let cut_from = b0.cut.len();
+            let (cv, seen) = self.ev_watching(&mut b0, env, c)?;
+            let Some(cv) = cv else {
                 out.push(b0);
                 return Ok(out.into());
             };
+            if let V::C(CV::Bool(_)) = cv {
+                self.raise_folded_cuts_from(&mut b0, &seen, cut_from);
+            }
             let used = b0.used_prime;
             // a constant condition leaves one live side, which keeps the errors raised
             // so far, so the other side is dropped rather than kept as a dead branch
@@ -2214,12 +2257,13 @@ impl<'a> Gen<'a> {
         let mut b0 = br;
         b0.act.fixed = true;
         b0.used_prime = false;
+        let cut_from = b0.cut.len();
         let (cv, seen) = self.ev_watching(&mut b0, env, c)?;
         let Some(cv) = cv else {
             return Ok(vec![b0].into());
         };
         if let V::C(CV::Bool(_)) = cv {
-            self.raise_folded_cuts(&mut b0, &seen);
+            self.raise_folded_cuts_from(&mut b0, &seen, cut_from);
         }
         let other = |b1: Cx| match b {
             Some(b) => self.enumerate_cont(b, env, b1, cont),

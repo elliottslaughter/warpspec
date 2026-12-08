@@ -115,7 +115,7 @@ impl<'a> Gen<'a> {
                 guard = self.and(&mut inner, guard, V::B(c.clone()))?;
             }
             let gd = bv(&guard)?;
-            for (ok, np, nq, nf, _, k) in &b.err_at {
+            for (ok, np, nq, nf, _, k, _) in &b.err_at {
                 if ok == "true" {
                     continue;
                 }
@@ -136,7 +136,13 @@ impl<'a> Gen<'a> {
                 ));
             }
             for (ok, k) in &b.checks {
-                if k.overflows() && ok != "true" {
+                if k.overflows()
+                    && ok != "true"
+                    && !b
+                        .err_at
+                        .iter()
+                        .any(|(eo, _, _, _, _, ek, _)| eo == ok && ek == k)
+                {
                     mine.push((format!("{all} && !({ok})"), codes.of(*k)));
                 }
             }

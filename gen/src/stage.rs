@@ -750,6 +750,25 @@ impl Kind {
         matches!(self, Kind::Overflow(_) | Kind::Incomplete)
     }
 
+    /// Whether this overflow must stop the run in evaluation order (before later guards,
+    /// errors, assertions or constraints) rather than only when packing a surviving successor
+    pub fn early_overflow(self) -> bool {
+        matches!(
+            self.class(),
+            CheckClass::Overflow(Why::Form | Why::SeqCut | Why::Limit)
+        )
+    }
+
+    /// Whether this check guards a sequence cut short at its capacity (`Truncated`,
+    /// `Why::SeqCut`, or `Why::Cut`), whose truncated length can make a downstream condition
+    /// fold to an otherwise-unreachable error arm
+    pub fn is_cut(self) -> bool {
+        matches!(
+            self.class(),
+            CheckClass::Truncated | CheckClass::Overflow(Why::SeqCut | Why::Cut)
+        )
+    }
+
     pub fn class(self) -> CheckClass {
         match self {
             Kind::Constrained => CheckClass::Constrained,
@@ -1133,11 +1152,11 @@ pub struct Cx {
     /// The TLC action this branch belongs to, for counterexample traces
     pub act: Act,
     /// each Error check raised, with how many guards over the current state, over primed
-    /// variables, how many family levels, and how many runtime effects preceded it: TLC raises
-    /// it before evaluating the guards, domains and effects after it. Where no successor is
-    /// built (`builds_nothing`) a Truncated check is kept here too, with its kind, since the
-    /// guards after it may read the value it cut short
-    pub err_at: Vec<(String, usize, usize, usize, usize, Kind)>,
+    /// variables, how many family levels, and how many runtime effects preceded it, plus its
+    /// index in `checks`: TLC raises it before evaluating the guards, domains and effects after
+    /// it. Semantic/form overflows and raised sequence cuts are kept here too, with their kind,
+    /// so later guards, assertions or constraints cannot hide or precede them
+    pub err_at: Vec<(String, usize, usize, usize, usize, Kind, usize)>,
     /// the branch ends at a guard that is false wherever it is evaluated, after raising errors
     /// that hold under the guards before them, so it yields only those errors
     pub dead: bool,
@@ -3133,9 +3152,16 @@ pub enum Why {
     /// invariant, TypeOK or CONSTRAINT bounds its length
     SeqLen,
     /// A value no wider layout holds: one outside a finite universe, record shape or
-    /// function domain, or one TLC may hold in a form or meet in an order warpspec does not
-    /// know. warpspec's own limit, which TLC does not have
+    /// function domain. warpspec's own limit, which TLC does not have
     Value,
+    /// A value TLC may hold in a form or meet in an order warpspec does not know, where
+    /// staging substitutes a placeholder or cannot tell whether TLC raises an error: stops the
+    /// run right there before any later guard, Assert or CONSTRAINT
+    Form,
+    /// A sequence cut short by `Append` or `\o` past its non-CONSTRAINT capacity: stops the
+    /// run right there before any later guard, Assert, evaluation error or CONSTRAINT can read
+    /// or fold away the truncated value
+    SeqCut,
     /// A sequence past the widest one the generator packs (`MAX_SEQ_BITS`), whatever the flags
     Limit,
     /// A sequence an Append cut short at the capacity a CONSTRAINT's cap gives it, read where
@@ -3152,8 +3178,8 @@ impl Why {
         use warpspec_trace::gen_meta::SiteKind;
         match self {
             Why::Int => SiteKind::Int,
-            Why::SeqLen => SiteKind::SeqLen,
-            Why::Value => SiteKind::Value,
+            Why::SeqLen | Why::SeqCut => SiteKind::SeqLen,
+            Why::Value | Why::Form => SiteKind::Value,
             Why::Limit => SiteKind::Limit,
             Why::Cut => SiteKind::Cut,
             Why::Fingerprint => SiteKind::Fingerprint,
@@ -4863,7 +4889,7 @@ impl<'a> Gen<'a> {
         // a check that one of its own guards states holds wherever it is evaluated
         if cx.conds.is_empty() || !cx.conds.contains(&ok) {
             let guard = self.conds_guard(cx);
-            self.add_check(cx, guard, ok, kind);
+            self.add_check(cx, guard, ok, kind, false);
         }
     }
 
@@ -4931,8 +4957,15 @@ impl<'a> Gen<'a> {
     }
 
     /// Records that `ok` must hold when `guard` does, merged into the check of the same
-    /// condition when there is one (and at the same guard prefix for `Kind::Error`)
-    fn add_check(&self, cx: &mut Cx, guard: Option<String>, ok: String, kind: Kind) {
+    /// condition when there is one (and at the same guard prefix for `err_at` checks)
+    fn add_check(
+        &self,
+        cx: &mut Cx,
+        guard: Option<String>,
+        ok: String,
+        kind: Kind,
+        early_stop: bool,
+    ) {
         let render = |g: &Option<String>| match g {
             None => ok.clone(),
             Some(g) => format!("!{g} || ({ok})"),
@@ -4943,11 +4976,16 @@ impl<'a> Gen<'a> {
             cx.family.len(),
             cx.effects.run().len(),
         );
+        let needs_err_at = early_stop
+            || kind.raises()
+            || kind.early_overflow()
+            || (kind == Kind::Truncated && cx.builds_nothing());
         let key = (ok.clone(), kind.class());
         if !cx.no_merge
             && let Some((i, old, err_ix)) = cx.check_ix.get(&key).cloned()
             && i >= cx.check_floor
             && i < cx.checks.len()
+            && (!needs_err_at || err_ix.is_some())
             && err_ix.is_none_or(|ei| {
                 cx.err_at
                     .get(ei)
@@ -4968,26 +5006,26 @@ impl<'a> Gen<'a> {
             return;
         }
         let code = render(&guard);
+        let check_i = cx.checks.len();
         // where no successor is built, an Append past a CONSTRAINT cap prunes nothing, and the
         // guards after it would read the value it cut short: it stops the run wherever the
-        // guards before it hold, as an error does
-        let err_ix = if kind.raises() || (kind == Kind::Truncated && cx.builds_nothing()) {
+        // guards before it hold, as an error does; semantic form/order overflows stop there too
+        let err_ix = if needs_err_at {
             let ei = cx.err_at.len();
             cx.err_at
-                .push((code.clone(), pos.0, pos.1, pos.2, pos.3, kind));
+                .push((code.clone(), pos.0, pos.1, pos.2, pos.3, kind, check_i));
             Some(ei)
         } else {
             None
         };
         cx.checks.push((code, kind));
-        cx.check_ix
-            .insert(key, (cx.checks.len() - 1, guard, err_ix));
+        cx.check_ix.insert(key, (check_i, guard, err_ix));
     }
 
     /// Records a check whose code already carries its guards, past the memo's log
     fn push_check(&self, cx: &mut Cx, c: String, kind: Kind) {
         cx.unlogged += 1;
-        self.add_check(cx, None, c, kind);
+        self.add_check(cx, None, c, kind, kind.overflows());
     }
 
     // ---- booleans and integers ---------------------------------------------
@@ -8261,7 +8299,7 @@ impl<'a> Gen<'a> {
                 SetX::Guarded(_) => SetRep::Enum,
                 SetX::Tagged { rep, .. } => match rep {
                     TaggedSet::Interval => SetRep::Interval,
-                    TaggedSet::EnumOrInterval => SetRep::Enum,
+                    TaggedSet::EnumOrInterval => SetRep::EnumOrInterval,
                     TaggedSet::Subset
                     | TaggedSet::EmptyOrSubset
                     | TaggedSet::EnumOrSubset(_)
@@ -8771,7 +8809,53 @@ impl<'a> Gen<'a> {
                     return Ok(b);
                 }
                 if self.is_const_empty(&b) {
-                    return Ok(a);
+                    // TLC's OPCODE_cup on two reducibles only skips listing when the left
+                    // operand is empty; with a non-empty left operand and an empty right one
+                    // TLC merges into a SetEnumValue (converting an interval and enforcing
+                    // -maxSetSize), never returning an IntervalValue
+                    return match a {
+                        V::C(CV::Sym(ref s)) if let Sym::Interval(lo, hi) = **s => {
+                            let n = (hi as i128 - lo as i128 + 1) as u128;
+                            if n > self.value_vec_bound() as u128 {
+                                return Err(eval_error(format!(
+                                    "Attempted to construct a set with too many elements (>{}).",
+                                    self.builtins.max_set_size()
+                                )));
+                            }
+                            self.listed_bound(
+                                V::C(CV::Set((lo..=hi).map(CV::Int).collect())),
+                                build,
+                            )
+                        }
+                        V::X(sx)
+                            if matches!(
+                                &*sx,
+                                SetX::Tagged {
+                                    rep: TaggedSet::Interval | TaggedSet::EnumOrInterval,
+                                    ..
+                                }
+                            ) =>
+                        {
+                            let SetX::Tagged { set, .. } = *sx else {
+                                unreachable!()
+                            };
+                            if rb == SetRep::Enum {
+                                Ok(*set)
+                            } else {
+                                Ok(V::X(Box::new(SetX::Tagged {
+                                    set,
+                                    rep: TaggedSet::EnumOrInterval,
+                                })))
+                            }
+                        }
+                        other if rb != SetRep::Enum && !matches!(other, V::C(CV::Set(_))) => {
+                            Ok(V::X(Box::new(SetX::Tagged {
+                                set: Box::new(other),
+                                rep: TaggedSet::EnumOrInterval,
+                            })))
+                        }
+                        other => Ok(other),
+                    };
                 }
                 if staged && self.raising() && !self.reducible_comparable(&a, &b) {
                     if let (Some(mut a_elems), Some(b_elems)) =
@@ -9896,7 +9980,7 @@ impl<'a> Gen<'a> {
                     cx,
                     "false".into(),
                     overflow(
-                        Why::Value,
+                        Why::Form,
                         "\\in",
                         "a set whose TLC representation is not known",
                     ),
@@ -9911,7 +9995,7 @@ impl<'a> Gen<'a> {
                     cx,
                     "false".into(),
                     overflow(
-                        Why::Value,
+                        Why::Form,
                         "\\in",
                         "a set whose TLC representation is not known",
                     ),
@@ -9970,7 +10054,7 @@ impl<'a> Gen<'a> {
                         cx,
                         "false".into(),
                         overflow(
-                            Why::Value,
+                            Why::Form,
                             "\\subseteq",
                             "members TLC may test in either order",
                         ),
@@ -10639,8 +10723,13 @@ impl<'a> Gen<'a> {
         };
         let cap = Self::seq_parts(t).2 as i64;
         let raw = match i {
-            // past the capacity is past the length, which TLC reports as an error
+            // past the capacity is past the length, which TLC reports as an error — unless the
+            // sequence itself was cut short at `cap`, in which case the cut must stop the run
+            // before an unreachable out-of-range error fires
             V::C(CV::Int(k)) if *k < 1 || *k > cap => {
+                if *k > cap {
+                    self.raise_cuts_read_by(cx, c);
+                }
                 self.check(cx, "false".into(), Kind::Error(Raise::Core));
                 "0u64".to_string()
             }
@@ -10816,7 +10905,7 @@ impl<'a> Gen<'a> {
         } else if *cap_c {
             truncation()
         } else {
-            overflow(Why::SeqLen, "Append", format!("at most {cap} elements"))
+            overflow(Why::SeqCut, "Append", format!("at most {cap} elements"))
         };
         self.check(cx, ok.clone(), kind);
         let ix = cx.check_ix.get(&(ok.clone(), kind.class())).map(|e| e.0);
@@ -10855,13 +10944,76 @@ impl<'a> Gen<'a> {
     /// Moves the check of each value cut short that `reads` says the next guard reads to
     /// `err_at`, at that guard's position, as `raise_cuts_read_by` does
     pub fn raise_cuts(&self, cx: &mut Cx, reads: impl Fn(&[Stmt], &str) -> bool) {
+        self.raise_cuts_matching(cx, |_, stmts, t| reads(stmts, t));
+    }
+
+    /// Raises every sequence cut created at index `>= cut_from` (while staging a condition
+    /// that folded to a constant Boolean) or read through any primed variable in `seen`
+    pub(crate) fn raise_folded_cuts_from(
+        &self,
+        cx: &mut Cx,
+        seen: &BTreeSet<String>,
+        cut_from: usize,
+    ) {
+        let held: Vec<V> = seen
+            .iter()
+            .filter_map(|n| cx.assigns.get(n).cloned())
+            .collect();
+        self.raise_cuts_matching(cx, |idx, stmts, t| {
+            idx >= cut_from || held.iter().any(|v| v_reads(stmts, v, t))
+        });
+    }
+
+    /// Evaluates a branch condition `c` and, if it folds to a constant Boolean, raises any
+    /// sequence cut created while evaluating it or read through primed variables
+    pub(crate) fn ev_cond_raising_cuts(&self, cx: &mut Cx, env: &Env<'a>, c: &'a Ast) -> R<V> {
+        let cut_from = cx.cut.len();
+        let outer = cx.primed_seen.replace(BTreeSet::new());
+        let cv = self.ev(cx, env, c);
+        let seen = std::mem::replace(&mut cx.primed_seen, outer).unwrap_or_default();
+        if let Some(o) = &mut cx.primed_seen {
+            o.extend(seen.iter().cloned());
+        }
+        let cv = cv?;
+        if matches!(cv, V::C(CV::Bool(_))) {
+            self.raise_folded_cuts_from(cx, &seen, cut_from);
+        }
+        Ok(cv)
+    }
+
+    /// Evaluates `x` only where `c` is `want` (as `ev_reached` does) and, if `x` folds to a
+    /// constant Boolean, raises any sequence cut created while evaluating it or read through
+    /// primed variables before short-circuiting or simplification can drop the cut
+    pub(crate) fn ev_reached_raising_cuts(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        c: &V,
+        want: bool,
+        x: &'a Ast,
+    ) -> R<Option<V>> {
+        let cut_from = cx.cut.len();
+        let outer = cx.primed_seen.replace(BTreeSet::new());
+        let v = self.ev_reached(cx, env, c, want, x);
+        let seen = std::mem::replace(&mut cx.primed_seen, outer).unwrap_or_default();
+        if let Some(o) = &mut cx.primed_seen {
+            o.extend(seen.iter().cloned());
+        }
+        let v = v?;
+        if matches!(v, Some(V::C(CV::Bool(_)))) {
+            self.raise_folded_cuts_from(cx, &seen, cut_from);
+        }
+        Ok(v)
+    }
+
+    fn raise_cuts_matching(&self, cx: &mut Cx, matches: impl Fn(usize, &[Stmt], &str) -> bool) {
         let pos = (
             cx.pre.len(),
             cx.post.len(),
             cx.family.len(),
             cx.effects.run().len(),
         );
-        for c in &cx.cut {
+        for (idx, c) in cx.cut.iter().enumerate() {
             let Some((code, kind)) = cx.checks.get(c.ix).cloned() else {
                 continue;
             };
@@ -10877,13 +11029,14 @@ impl<'a> Gen<'a> {
                     .any(|e| e.0 == code && e.5.class() == kind.class()),
             };
             // a merged check keeps the first site of its class, so the classes are compared
-            if kind.class() != c.kind.class() || raised || !reads(&cx.stmts, &c.value) {
+            if kind.class() != c.kind.class() || raised || !matches(idx, &cx.stmts, &c.value) {
                 continue;
             }
             if let Some((i, g, None)) = entry {
                 cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
             }
-            cx.err_at.push((code, pos.0, pos.1, pos.2, pos.3, kind));
+            cx.err_at
+                .push((code, pos.0, pos.1, pos.2, pos.3, kind, c.ix));
         }
     }
 
@@ -13727,6 +13880,7 @@ impl<'a> Gen<'a> {
             V::C(CV::Set(xs)) if xs.is_empty() => VarSetRep::Empty,
             V::C(CV::Set(_)) | V::Set(..) | V::Elems(_) | V::Sparse(..) => VarSetRep::Enum,
             V::C(CV::Sym(s)) => match **s {
+                Sym::Interval(..) => VarSetRep::Interval,
                 Sym::Subset(_) => VarSetRep::Subset,
                 Sym::Perms(_) => VarSetRep::Enum,
                 _ => VarSetRep::ConstLazy(Box::new(v.clone())),
@@ -13784,6 +13938,7 @@ impl<'a> Gen<'a> {
         };
         let rep = match rep {
             Some(SetRep::Interval) => TaggedSet::Interval,
+            Some(SetRep::EnumOrInterval) => TaggedSet::EnumOrInterval,
             Some(SetRep::Lazy) | None => TaggedSet::Unknown,
             Some(SetRep::Enum) => return v,
         };
@@ -13805,6 +13960,7 @@ impl<'a> Gen<'a> {
         let rep = match self.member_rep(Some(var), env, s, MEMBER_REP_DEPTH) {
             Some(SetRep::Enum) => return x,
             Some(SetRep::Interval) => TaggedSet::Interval,
+            Some(SetRep::EnumOrInterval) => TaggedSet::EnumOrInterval,
             Some(SetRep::Lazy) | None => TaggedSet::Unknown,
         };
         V::X(Box::new(SetX::Tagged {
@@ -13836,6 +13992,7 @@ impl<'a> Gen<'a> {
             Some(SetRep::Enum) if empty => VarSetRep::Empty,
             Some(SetRep::Enum) => VarSetRep::Enum,
             Some(SetRep::Interval) => VarSetRep::Interval,
+            Some(SetRep::EnumOrInterval) => VarSetRep::EnumOrInterval,
             Some(SetRep::Lazy) | None => VarSetRep::Unknown,
         };
         let mut out = any_set_rep(first_empty);
@@ -13888,23 +14045,19 @@ impl<'a> Gen<'a> {
                         },
                         _ => self.set_rep(&env, x)?,
                     };
-                    match out {
-                        Some(o) if o != r => return None,
-                        _ => out = Some(r),
-                    }
+                    out = Some(match out {
+                        Some(o) => o.join(r)?,
+                        None => r,
+                    });
                 }
                 out
             }
             Ast::SetFilter(b, _) => self.member_rep(var, &env, &b.set, depth),
             Ast::Bin("\\", l, _) => self.member_rep(var, &env, l, depth),
             Ast::Bin("\\cup" | "\\cap", l, r) => {
-                match (
-                    self.member_rep(var, &env, l, depth)?,
-                    self.member_rep(var, &env, r, depth)?,
-                ) {
-                    (p, q) if p == q => Some(p),
-                    _ => None,
-                }
+                let p = self.member_rep(var, &env, l, depth)?;
+                let q = self.member_rep(var, &env, r, depth)?;
+                p.join(q)
             }
             _ => None,
         }
@@ -14363,7 +14516,7 @@ impl<'a> Gen<'a> {
         arm: &dyn Fn(&mut Cx, &'a Ast) -> R<V>,
     ) -> R<V> {
         use V::*;
-        let cv = self.ev(cx, env, c)?;
+        let cv = self.ev_cond_raising_cuts(cx, env, c)?;
         Ok(match cv {
             C(CV::Bool(true)) => arm(cx, a)?,
             C(CV::Bool(false)) => arm(cx, b)?,
@@ -14415,7 +14568,7 @@ impl<'a> Gen<'a> {
             if matches!(none_before, C(CV::Bool(false))) {
                 break;
             }
-            let Some(cv) = self.ev_reached(cx, env, &none_before, true, c)? else {
+            let Some(cv) = self.ev_reached_raising_cuts(cx, env, &none_before, true, c)? else {
                 // a condition that fails wherever it is reached ends the search there
                 failed = true;
                 none_before = C(CV::Bool(false));
@@ -14579,7 +14732,7 @@ impl<'a> Gen<'a> {
         self.check(cx, bv(&raised)?, Kind::Error(Raise::Core));
         let unordered = self.and(cx, err, decided)?;
         let unordered = self.not(cx, unordered)?;
-        let k = overflow(Why::Value, "comparison", "values it orders");
+        let k = overflow(Why::Form, "comparison", "values it orders");
         self.check(cx, bv(&unordered)?, k);
         let some = self.any(cx, outs)?;
         if forall { self.not(cx, some) } else { Ok(some) }
@@ -15395,7 +15548,7 @@ impl<'a> Gen<'a> {
                 acc
             }
             Ast::If(c, a, b) => {
-                let cv = self.ev(cx, env, c)?;
+                let cv = self.ev_cond_raising_cuts(cx, env, c)?;
                 match cv {
                     C(CV::Bool(true)) => self.mult(cx, env, a)?,
                     C(CV::Bool(false)) => self.mult(cx, env, b)?,
@@ -15441,7 +15594,7 @@ impl<'a> Gen<'a> {
             }
             // TLC walks Q as an action when P holds (Tool.java getNextStates, OPCODE_implies)
             Ast::Bin("=>", p, q) => {
-                let pv = self.ev(cx, env, p)?;
+                let pv = self.ev_cond_raising_cuts(cx, env, p)?;
                 match pv {
                     C(CV::Bool(false)) => one(),
                     C(CV::Bool(true)) => self.mult(cx, env, q)?,
@@ -18182,7 +18335,7 @@ impl<'a> Gen<'a> {
         if let Some(k) = top(key)
             && k != Top::Int
         {
-            let unsure = || overflow(Why::Value, "sequence", "integer keys");
+            let unsure = || overflow(Why::Form, "sequence", "integer keys");
             let len = self.seq_len(cx, t, c);
             let empty = self.eq(cx, &len, &V::C(CV::Int(0)))?;
             let ok_where = |cx: &mut Cx, ok: V, kind: Kind| -> R<()> {
@@ -18437,10 +18590,14 @@ impl<'a> Gen<'a> {
                 "\\o",
                 format!("at most {} bits", crate::ty::MAX_SEQ_BITS),
             )
+        } else if cap < capa + capb {
+            overflow(Why::SeqCut, "\\o", format!("at most {cap} elements"))
         } else {
             overflow(Why::SeqLen, "\\o", format!("at most {cap} elements"))
         };
-        self.check(cx, format!("{na} + {nb} <= {cap}"), k);
+        let ok = format!("{na} + {nb} <= {cap}");
+        self.check(cx, ok.clone(), k);
+        let ix = cx.check_ix.get(&(ok.clone(), k.class())).map(|e| e.0);
         // each operand's elements, in the result's carrier; the check above keeps both in it
         let body_a = self.t(cx, &w.ty(), Word::conv(wa, w, &wa.shr(&ca, la)));
         let body_b = self.t(cx, &w.ty(), Word::conv(wb, w, &wb.shr(&cb, lb)));
@@ -18450,7 +18607,18 @@ impl<'a> Gen<'a> {
         );
         let n = w.up(&format!("({na} + {nb})"));
         let code = w.and(&w.or(&w.shl(&both, lw), &n), &w.mask(lw + ew * cap as u32));
-        Ok(V::Seq(t, self.t(cx, &w.ty(), code), Repr::Tuple))
+        let v = self.t(cx, &w.ty(), code);
+        if cap < capa + capb
+            && let Some(ix) = ix
+        {
+            cx.cut.push(Cut {
+                value: v.clone(),
+                ok,
+                kind: k,
+                ix,
+            });
+        }
+        Ok(V::Seq(t, v, Repr::Tuple))
     }
 
     /// Whether `v` contains a deferred lazy set anywhere inside: a `SetX::Cap` or `SetX::Diff`
@@ -19702,7 +19870,7 @@ impl<'a> Gen<'a> {
                         cx,
                         key,
                         |t| t == Top::Model(None),
-                        overflow(Why::Value, "EXCEPT", "a key a record takes for a string"),
+                        overflow(Why::Form, "EXCEPT", "a key a record takes for a string"),
                     )?;
                 }
                 // an empty one may be the tuple <<>>, which TLC stops on for a key that is no
@@ -19713,7 +19881,7 @@ impl<'a> Gen<'a> {
                         cx,
                         key,
                         |t| t != Top::Int,
-                        overflow(Why::Value, "EXCEPT", "a key an empty function may stop on"),
+                        overflow(Why::Form, "EXCEPT", "a key an empty function may stop on"),
                     )?;
                 }
                 V::Tup(_) | V::C(CV::Tup(_)) => {
@@ -19723,7 +19891,7 @@ impl<'a> Gen<'a> {
                         key,
                         |t| t == Top::Model(None),
                         overflow(
-                            Why::Value,
+                            Why::Form,
                             "EXCEPT",
                             "a key a function built on an interval takes for an integer",
                         ),
@@ -20302,7 +20470,7 @@ impl<'a> Gen<'a> {
             // TLC stops at the first false conjunct, so a later one's checks need the
             // earlier ones to hold; one that fails wherever it is reached leaves the
             // conjunction FALSE wherever it does not fail
-            let v = self.ev_reached(cx, env, &acc, true, x)?;
+            let v = self.ev_reached_raising_cuts(cx, env, &acc, true, x)?;
             acc = self.and(cx, acc, v.unwrap_or(C(CV::Bool(false))))?;
             if matches!(acc, C(CV::Bool(false))) {
                 break;
@@ -20318,7 +20486,7 @@ impl<'a> Gen<'a> {
         let Ast::Or(xs) = e else { unreachable!() };
         let mut acc = C(CV::Bool(false));
         for x in xs {
-            let v = self.ev_reached(cx, env, &acc, false, x)?;
+            let v = self.ev_reached_raising_cuts(cx, env, &acc, false, x)?;
             acc = self.or(cx, acc, v.unwrap_or(C(CV::Bool(true))))?;
             if matches!(acc, C(CV::Bool(true))) {
                 break;
@@ -21506,7 +21674,7 @@ impl<'a> Gen<'a> {
         keep_lazy_rhs: bool,
     ) -> R<PickedVal<'a>> {
         use V::*;
-        let cv = self.ev(cx, env, c)?;
+        let cv = self.ev_cond_raising_cuts(cx, env, c)?;
         match cv {
             C(CV::Bool(true)) => self.eval_picked(cx, env, a, true, keep_lazy_rhs),
             C(CV::Bool(false)) => self.eval_picked(cx, env, b, true, keep_lazy_rhs),
@@ -22972,7 +23140,7 @@ impl<'a> Gen<'a> {
                 Ok((dom, intv))
             }
             Ast::If(c, a, b) => {
-                let cv = self.ev(cx, env, c)?;
+                let cv = self.ev_cond_raising_cuts(cx, env, c)?;
                 let cv = self.unh_bool(cx, cv);
                 match &cv {
                     V::C(CV::Bool(true)) => self.ev_set_with_intv(cx, env, a, depth + 1),
@@ -23343,7 +23511,7 @@ impl<'a> Gen<'a> {
             [b] if !b.tuple && b.names.len() == 1 => match self.set_rep(env, &b.set) {
                 Some(SetRep::Interval) => IntDomain::Interval,
                 Some(SetRep::Enum | SetRep::Lazy) => IntDomain::Listed,
-                None => IntDomain::Unknown,
+                Some(SetRep::EnumOrInterval) | None => IntDomain::Unknown,
             },
             _ => IntDomain::Listed,
         }
@@ -23555,10 +23723,7 @@ impl<'a> Gen<'a> {
                 SetRep::Lazy => SetRep::Lazy,
                 _ => SetRep::Enum,
             },
-            Ast::If(_, x, y) => match (rep(x)?, rep(y)?) {
-                (p, q) if p == q => p,
-                _ => return None,
-            },
+            Ast::If(_, x, y) => rep(x)?.join(rep(y)?)?,
             Ast::Let(defs, body) => {
                 let e2 = self.bind_let(&env, defs);
                 return self.set_rep_at(&e2, body, depth);
@@ -23567,17 +23732,17 @@ impl<'a> Gen<'a> {
                 let mut out: Option<SetRep> = None;
                 for (_, body) in arms {
                     let r = rep(body)?;
-                    match out {
-                        Some(o) if o != r => return None,
-                        _ => out = Some(r),
-                    }
+                    out = Some(match out {
+                        Some(o) => o.join(r)?,
+                        None => r,
+                    });
                 }
                 if let Some(o) = other {
                     let r = rep(o)?;
-                    match out {
-                        Some(prev) if prev != r => return None,
-                        _ => out = Some(r),
-                    }
+                    out = Some(match out {
+                        Some(prev) => prev.join(r)?,
+                        None => r,
+                    });
                 }
                 out?
             }
@@ -23648,9 +23813,9 @@ impl<'a> Gen<'a> {
                     return match self.var_set_rep(r) {
                         VarSetRep::Empty | VarSetRep::Enum => Some(SetRep::Enum),
                         VarSetRep::Interval => Some(SetRep::Interval),
+                        VarSetRep::EnumOrInterval => Some(SetRep::EnumOrInterval),
                         VarSetRep::Subset | VarSetRep::ConstLazy(_) => Some(SetRep::Lazy),
-                        VarSetRep::EnumOrInterval
-                        | VarSetRep::EmptyOrSubset
+                        VarSetRep::EmptyOrSubset
                         | VarSetRep::EnumOrSubset(_)
                         | VarSetRep::Unknown => None,
                     };
@@ -24049,7 +24214,7 @@ impl<'a> Gen<'a> {
     /// short at a CONSTRAINT cap stops the run as an overflow where the guards before it hold
     pub fn witness_checks(&self, out: &mut Cx, b: &Cx, gd: &V, open: &V) -> R<Vec<(String, Kind)>> {
         let mut oks = Vec::new();
-        for (ok, np, nq, _, _, k) in &b.err_at {
+        for (ok, np, nq, _, _, k, _) in &b.err_at {
             if ok == "true" {
                 continue;
             }
@@ -24065,7 +24230,13 @@ impl<'a> Gen<'a> {
             oks.push((format!("!({all}) || (false)"), Kind::Error(Raise::Core)));
         }
         for (ok, k) in &b.checks {
-            if matches!(k, Kind::Overflow(_)) && ok != "true" {
+            if matches!(k, Kind::Overflow(_))
+                && ok != "true"
+                && !b
+                    .err_at
+                    .iter()
+                    .any(|(eo, _, _, _, _, ek, _)| eo == ok && ek == k)
+            {
                 oks.push((format!("!({all}) || ({ok})"), *k));
             }
         }
@@ -25420,12 +25591,12 @@ impl<'a> Gen<'a> {
         }
         // short-circuit forms first: TLC evaluates `=>` lazily
         if op == "=>" {
-            let x = self.ev(cx, env, a)?;
+            let x = self.ev_cond_raising_cuts(cx, env, a)?;
             if matches!(x, C(CV::Bool(false))) {
                 return Ok(C(CV::Bool(true)));
             }
             let nx = self.not(cx, x.clone())?;
-            let y = self.ev_reached(cx, env, &x, true, b)?;
+            let y = self.ev_reached_raising_cuts(cx, env, &x, true, b)?;
             return self.or(cx, nx, y.unwrap_or(C(CV::Bool(true))));
         }
         let x = self.ev(cx, env, a)?;
