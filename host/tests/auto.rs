@@ -184,8 +184,9 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
     // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
     // disk first, levels expand from it, and then the set's keys become runs and the search
-    // spills
-    for ram in ["12M", "16M"] {
+    // spills. The sorted zstd frontier is small: past about 12M it is under the sixteenth of
+    // the budget that the search spills rather than spools below
+    for ram in ["9M", "10M"] {
         let dir = spill_dir(&format!("kvs-compact-{ram}"));
         // the frontier as it was packed, so that it goes to disk rather than packing denser
         let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
@@ -209,7 +210,7 @@ fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc
 fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
     // a reserve no disk has: the first spool finds no room, and the run stops at the budget
     let dir = spill_dir("kvs-compact-reserve");
-    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "12M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
+    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "9M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
@@ -289,7 +290,7 @@ fn at_the_budget_the_frontier_packs_denser_before_it_waits_on_disk_and_keeps_tlc
     // under a budget the compact set reaches, the frontier is packed again at a dense zstd level
     // with a dictionary learnt from its blocks, and new blocks are packed so from then on; it
     // waits on disk only for what that does not free
-    for (ram, level) in [("12M", "19"), ("16M", "9")] {
+    for (ram, level) in [("9M", "19"), ("10M", "9")] {
         let dir = spill_dir(&format!("kvs-dense-{ram}"));
         let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", level]);
         assert!(r.ok, "{ram}: {}", r.stderr);
