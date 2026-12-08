@@ -1618,25 +1618,60 @@ const DICT_BLOCKS: usize = 256;
 const DICT_SAMPLE_BYTES: usize = 12 << 20;
 const DICT_BYTES: usize = 112 << 10;
 
-/// A zstd codec for the frontier's blocks at `level`, with the dictionary `dict` if any
+/// A zstd codec for the frontier's blocks at `level`, with the dictionary `dict` if any. Each
+/// thread keeps a compressor and a decompressor for each codec, made the first time it packs or
+/// unpacks a block with it: contexts made and freed for every block took the allocator's time,
+/// and left holes among the blocks
 pub(crate) fn zstd_codec(level: i32, dict: Option<&[u8]>) -> &'static packed::Codec {
-    fn whole(r: std::io::Result<Vec<u8>>, len: usize) -> Vec<u8> {
-        match r {
-            Ok(v) if v.len() == len => v,
-            r => panic!("checker error: a frontier block did not unpack to its {len} bytes: {:?}", r.map(|v| v.len())),
-        }
+    use std::cell::RefCell;
+    use zstd::bulk::{Compressor, Decompressor};
+    thread_local! {
+        static PACK: RefCell<Vec<(usize, Compressor<'static>)>> = const { RefCell::new(Vec::new()) };
+        static UNPACK: RefCell<Vec<(usize, Decompressor<'static>)>> = const { RefCell::new(Vec::new()) };
     }
-    match dict {
-        None => packed::Codec::leak(move |b| zstd::bulk::compress(b, level).expect("checker error: zstd failed in memory"), |z, len| whole(zstd::bulk::decompress(z, len), len)),
-        Some(d) => {
-            let enc = zstd::dict::EncoderDictionary::copy(d, level);
-            let dec = zstd::dict::DecoderDictionary::copy(d);
-            packed::Codec::leak(
-                move |b| zstd::bulk::Compressor::with_prepared_dictionary(&enc).and_then(|mut c| c.compress(b)).expect("checker error: zstd failed in memory"),
-                move |z, len| whole(zstd::bulk::Decompressor::with_prepared_dictionary(&dec).and_then(|mut d| d.decompress(z, len)), len),
-            )
-        }
+    /// The thread's context for codec `id`, made with `make` if it has none
+    fn of<C>(cs: &mut Vec<(usize, C)>, id: usize, make: impl FnOnce() -> std::io::Result<C>) -> &mut C {
+        let at = match cs.iter().position(|c| c.0 == id) {
+            Some(at) => at,
+            None => {
+                cs.push((id, make().expect("checker error: zstd failed in memory")));
+                cs.len() - 1
+            }
+        };
+        &mut cs[at].1
     }
+    static CODECS: AtomicUsize = AtomicUsize::new(0);
+    let id = CODECS.fetch_add(1, Ordering::Relaxed);
+    // the codec lives as long as the process does, and so its dictionary
+    let dict: Option<(&'static zstd::dict::EncoderDictionary<'static>, &'static zstd::dict::DecoderDictionary<'static>)> =
+        dict.map(|d| (&*Box::leak(Box::new(zstd::dict::EncoderDictionary::copy(d, level))), &*Box::leak(Box::new(zstd::dict::DecoderDictionary::copy(d)))));
+    packed::Codec::leak(
+        move |b, out| {
+            PACK.with_borrow_mut(|cs| {
+                let c = of(cs, id, || match dict {
+                    Some((enc, _)) => Compressor::with_prepared_dictionary(enc),
+                    None => Compressor::new(level),
+                });
+                out.clear();
+                out.reserve(zstd::zstd_safe::compress_bound(b.len()));
+                c.compress_to_buffer(b, out).expect("checker error: zstd failed in memory");
+            })
+        },
+        move |z, len, out| {
+            UNPACK.with_borrow_mut(|ds| {
+                let d = of(ds, id, || match dict {
+                    Some((_, dec)) => Decompressor::with_prepared_dictionary(dec),
+                    None => Decompressor::new(),
+                });
+                out.clear();
+                out.reserve(len);
+                match d.decompress_to_buffer(z, out) {
+                    Ok(n) if n == len => {}
+                    r => panic!("checker error: a frontier block did not unpack to its {len} bytes: {r:?}"),
+                }
+            })
+        },
+    )
 }
 
 /// The frontier's codec once the search moves to the compact set
@@ -3021,15 +3056,28 @@ mod tests {
         let blocks: Vec<Vec<u8>> = (0..300u32).map(|k| (0..4000u32).map(|i| ((i * 7 + k) % 23) as u8 * u8::from(i % 5 != 0)).collect()).collect();
         let dict = zstd::dict::from_samples(&blocks[..200], DICT_BYTES).unwrap();
         for c in [frontier_codec(), zstd_codec(19, None), zstd_codec(9, Some(&dict))] {
+            // the buffers kept from block to block, as the packer and the threads keep them
+            let (mut z, mut back) = (Vec::new(), Vec::new());
             for b in &blocks[200..] {
-                let z = (c.pack)(b);
+                (c.pack)(b, &mut z);
                 assert!(z.len() < b.len());
-                assert_eq!(&(c.unpack)(&z, b.len()), b);
+                (c.unpack)(&z, b.len(), &mut back);
+                assert_eq!(&back, b);
             }
         }
         // the dictionary helps blocks like the ones it learnt from
-        let plain: usize = blocks[200..].iter().map(|b| (zstd_codec(9, None).pack)(b).len()).sum();
-        let with: usize = blocks[200..].iter().map(|b| (zstd_codec(9, Some(&dict)).pack)(b).len()).sum();
-        assert!(with < plain, "{with} {plain}");
+        let packed = |c: &packed::Codec, b: &[u8]| {
+            let mut z = Vec::new();
+            (c.pack)(b, &mut z);
+            z
+        };
+        let (plain, with) = (zstd_codec(9, None), zstd_codec(9, Some(&dict)));
+        let plain_bytes: usize = blocks[200..].iter().map(|b| packed(plain, b).len()).sum();
+        let with_bytes: usize = blocks[200..].iter().map(|b| packed(with, b).len()).sum();
+        assert!(with_bytes < plain_bytes, "{with_bytes} {plain_bytes}");
+        // a context kept from block to block packs each block as one made for it would
+        for b in &blocks[200..] {
+            assert_eq!(packed(frontier_codec(), b), zstd::bulk::compress(b, FRONTIER_LEVEL).unwrap());
+        }
     }
 }

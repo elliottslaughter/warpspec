@@ -23,6 +23,11 @@
 //! (zstd, for the plain search once it moves to the compact set): a block keeps the codec
 //! and its unpacked length, and is unpacked wherever its states are read. A block may be packed
 //! again with a denser codec (`repack_tail`), as the frontier nears what memory it may take.
+//! A codec writes into a buffer it is given, which the packer (or the thread, to unpack) keeps
+//! from block to block, so a block takes one allocation of exactly its packed bytes: buffers
+//! allocated for each block and freed, or shrunk to the bytes kept, leave holes between the
+//! blocks that live on, which the allocator keeps resident (on MCNotifyBig, 28 GiB of a
+//! 208 GiB run) and the memory budget cannot see.
 //!
 //! A packer may also reorder each block's states (`Packer::sorted`), for a search that keeps no
 //! order within a level: it packs the block both as its states came and sorted, and keeps the
@@ -32,6 +37,7 @@
 //! quarter), about two thirds of MCDeepSwitch's and a fifth of MCGiven2's (where sorting every
 //! block would cost a tenth more).
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 /// Where blocks wait once the frontier leaves memory, a file the includer provides
@@ -47,18 +53,25 @@ pub(crate) trait Spool: Send + Sync {
 /// States a block holds at most
 pub(crate) const BLOCK: usize = 1024;
 
-/// A compressor for sealed blocks, the includer's: `pack` takes a block's bytes, and
-/// `unpack` gives back the `len` bytes they packed or fails the search
+/// A compressor for sealed blocks, the includer's: `pack` puts a block's bytes, packed, in
+/// `out`, and `unpack` puts in `out` the `len` bytes they packed or fails the search. Each
+/// replaces what `out` held, and may grow it, which the caller keeps for the next block
 pub(crate) struct Codec {
-    pub pack: Box<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>,
-    pub unpack: Box<dyn Fn(&[u8], usize) -> Vec<u8> + Send + Sync>,
+    pub pack: Box<dyn Fn(&[u8], &mut Vec<u8>) + Send + Sync>,
+    pub unpack: Box<dyn Fn(&[u8], usize, &mut Vec<u8>) + Send + Sync>,
 }
 
 impl Codec {
     /// A codec that lives as long as the process does, as the blocks it packs refer to it
-    pub fn leak(pack: impl Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static, unpack: impl Fn(&[u8], usize) -> Vec<u8> + Send + Sync + 'static) -> &'static Codec {
+    pub fn leak(pack: impl Fn(&[u8], &mut Vec<u8>) + Send + Sync + 'static, unpack: impl Fn(&[u8], usize, &mut Vec<u8>) + Send + Sync + 'static) -> &'static Codec {
         Box::leak(Box::new(Codec { pack: Box::new(pack), unpack: Box::new(unpack) }))
     }
+}
+
+thread_local! {
+    /// The buffer a thread unpacks blocks into, and the one it packs blocks again into
+    static UNPACKED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    static REPACKED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
 }
 
 /// Up to `BLOCK` states of `w` words each, packed
@@ -121,23 +134,32 @@ impl Block {
             }
             None => &self.data,
         };
-        let raw;
-        let bytes: &[u8] = match self.z {
+        match self.z {
             Some((c, len)) => {
-                raw = (c.unpack)(stored, len as usize);
-                &raw
+                // taken out of the thread's keeping for the call, so a call within `f` takes
+                // a buffer of its own
+                let mut raw = UNPACKED.take();
+                (c.unpack)(stored, len as usize, &mut raw);
+                let at = decode(&raw, self.n, w, buf, f);
+                debug_assert_eq!(at, raw.len());
+                UNPACKED.set(raw);
             }
-            None => stored,
-        };
-        let at = decode(bytes, self.n, w, buf, f);
-        debug_assert_eq!(at, bytes.len());
+            None => {
+                let at = decode(stored, self.n, w, buf, f);
+                debug_assert_eq!(at, stored.len());
+            }
+        }
     }
 
     /// The block's bytes as `decode` reads them, unpacked
     fn raw(&self) -> std::borrow::Cow<'_, [u8]> {
         debug_assert!(self.spooled.is_none());
         match self.z {
-            Some((c, len)) => std::borrow::Cow::Owned((c.unpack)(&self.data, len as usize)),
+            Some((c, len)) => {
+                let mut raw = Vec::new();
+                (c.unpack)(&self.data, len as usize, &mut raw);
+                std::borrow::Cow::Owned(raw)
+            }
             None => std::borrow::Cow::Borrowed(&self.data),
         }
     }
@@ -154,13 +176,13 @@ impl Block {
             return self;
         }
         let raw = self.raw();
-        let packed = (codec.pack)(&raw);
-        if packed.len() < self.data.len() {
-            let len = raw.len() as u32;
-            return Block { n: self.n, data: packed.into(), spooled: None, z: Some((codec, len)) };
-        }
+        let mut packed = REPACKED.take();
+        (codec.pack)(&raw, &mut packed);
+        let len = raw.len() as u32;
         drop(raw);
-        self
+        let block = if packed.len() < self.data.len() { Block { n: self.n, data: packed.as_slice().into(), spooled: None, z: Some((codec, len)) } } else { self };
+        REPACKED.set(packed);
+        block
     }
 }
 
@@ -261,6 +283,11 @@ pub(crate) struct Packer {
     /// as they are until it is packed
     sort: bool,
     raw: Vec<u64>,
+    /// The block being sealed, packed as its states came and sorted, and the sorted order: kept
+    /// from block to block, so a sealed block allocates only the bytes it keeps
+    came: Vec<u8>,
+    sorted: Vec<u8>,
+    order: Vec<u32>,
 }
 
 impl Packer {
@@ -270,7 +297,7 @@ impl Packer {
 
     /// A packer that compresses each block it seals with `codec`, where that makes it smaller
     pub fn with(w: usize, codec: Option<&'static Codec>) -> Self {
-        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec, sort: false, raw: Vec::new() }
+        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec, sort: false, raw: Vec::new(), came: Vec::new(), sorted: Vec::new(), order: Vec::new() }
     }
 
     /// This packer, packing each block both as its states came and sorted, and keeping the
@@ -337,26 +364,33 @@ impl Packer {
         if self.n == 0 {
             return;
         }
-        let (data, z) = if self.sort {
+        let (data, z): (Box<[u8]>, _) = if self.sort {
             let w = self.w;
             let raw = std::mem::take(&mut self.raw);
             for r in raw.chunks_exact(w) {
                 self.encode(r);
             }
-            let came = self.packed();
+            let came = pack_into(self.codec, &self.scratch, &mut self.came);
             self.scratch.clear();
             self.prev.fill(0);
-            let mut rows: Vec<&[u64]> = raw.chunks_exact(w).collect();
-            rows.sort_unstable();
-            for r in rows {
-                self.encode(r);
+            let row = |k: u32| &raw[k as usize * w..][..w];
+            self.order.clear();
+            self.order.extend(0..self.n);
+            self.order.sort_unstable_by(|&a, &b| row(a).cmp(row(b)));
+            let order = std::mem::take(&mut self.order);
+            for &k in &order {
+                self.encode(row(k));
             }
-            let sorted = self.packed();
+            self.order = order;
+            let sorted = pack_into(self.codec, &self.scratch, &mut self.sorted);
             self.raw = raw;
             self.raw.clear();
-            if sorted.0.len() < came.0.len() { sorted } else { came }
+            if self.sorted.len() < self.came.len() { (self.sorted.as_slice().into(), sorted) } else { (self.came.as_slice().into(), came) }
+        } else if self.codec.is_some() {
+            let z = pack_into(self.codec, &self.scratch, &mut self.came);
+            (self.came.as_slice().into(), z)
         } else {
-            self.packed()
+            (self.scratch.as_slice().into(), None)
         };
         self.bytes += data.len() as u64;
         self.blocks.push(Block { n: self.n, data, spooled: None, z });
@@ -365,14 +399,6 @@ impl Packer {
         self.n = 0;
     }
 
-    /// The block being built as it is packed so far, compressed with the codec where that makes
-    /// it smaller, and the codec and its unpacked length if so
-    fn packed(&self) -> (Box<[u8]>, Option<(&'static Codec, u32)>) {
-        match self.codec.map(|c| (c, (c.pack)(&self.scratch))) {
-            Some((c, packed)) if packed.len() < self.scratch.len() => (packed.into(), Some((c, self.scratch.len() as u32))),
-            _ => (self.scratch.as_slice().into(), None),
-        }
-    }
 
     /// The finished blocks and their bytes, the block being built sealed first
     pub fn finish(mut self) -> (Vec<Block>, u64) {
@@ -406,6 +432,20 @@ impl Packer {
         }
         out
     }
+}
+
+/// `scratch`, a block as it is packed so far, in `out`: compressed with `codec` where that makes
+/// it smaller, and then the codec and the unpacked length, or else as it is
+fn pack_into(codec: Option<&'static Codec>, scratch: &[u8], out: &mut Vec<u8>) -> Option<(&'static Codec, u32)> {
+    if let Some(c) = codec {
+        (c.pack)(scratch, out);
+        if out.len() < scratch.len() {
+            return Some((c, scratch.len() as u32));
+        }
+    }
+    out.clear();
+    out.extend_from_slice(scratch);
+    None
 }
 
 /// A level's blocks, each taken out by the worker that expands it
@@ -583,8 +623,8 @@ mod tests {
 
     /// A zero-run codec, so a test sees that every read unpacks: a run of up to 255 zero bytes
     /// becomes a zero and its length, and any other byte stays itself
-    fn rle_pack(b: &[u8]) -> Vec<u8> {
-        let mut v = Vec::new();
+    fn rle_pack(b: &[u8], v: &mut Vec<u8>) {
+        v.clear();
         let mut i = 0;
         while i < b.len() {
             if b[i] != 0 {
@@ -600,11 +640,10 @@ mod tests {
             v.push((j - i) as u8);
             i = j;
         }
-        v
     }
 
-    fn rle_unpack(z: &[u8], len: usize) -> Vec<u8> {
-        let mut v = Vec::with_capacity(len);
+    fn rle_unpack(z: &[u8], len: usize, v: &mut Vec<u8>) {
+        v.clear();
         let mut i = 0;
         while i < z.len() {
             if z[i] != 0 {
@@ -616,7 +655,6 @@ mod tests {
             }
         }
         assert_eq!(v.len(), len);
-        v
     }
 
     /// The zero-run codec, made once
