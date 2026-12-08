@@ -12,7 +12,8 @@
 //! warm shard given back, a shard a thread at a time. A fold reads and writes the whole set, so
 //! the folds of a search grow its set by a quarter each, and together read and write it a few
 //! times; were every pass a fold, the passes of a search of 11 billion keys would rewrite it
-//! hundreds of times. The set takes 4.2 to 4.8 bytes a key, as the warm tier fills.
+//! hundreds of times. The set takes 4.2 to 4.8 bytes a key, as the warm tier fills. Below 16
+//! million keys every pass folds, as rebuilding the set costs little there.
 //!
 //! Lookups and passes run in separate phases, and a pass adds only keys the set lacks: the
 //! search looks a key up here only once its table lacks it, and adds it to the table only if
@@ -34,6 +35,10 @@ const KBITS: u32 = 64 - SHARD_BITS;
 const ROUND_KEYS: u64 = 1 << 25;
 /// A pass folds once the warm keys would reach the cold ones over this
 const FOLD: u64 = 4;
+/// Cold keys below which every pass folds: rebuilding a set of under 16 million keys takes a
+/// fraction of a second, and a warm tier would take a page in every shard, which a budget of a
+/// few megabytes has no room for
+const WARM_FROM: u64 = 1 << 24;
 
 /// The compact visited set, sharded
 pub(crate) struct Shards {
@@ -45,6 +50,8 @@ pub(crate) struct Shards {
     pub(crate) passes: u64,
     pub(crate) pass_s: f64,
     pub(crate) folds: u64,
+    /// `WARM_FROM`, but for tests
+    warm_from: u64,
 }
 
 /// The shard of `fp`
@@ -61,7 +68,7 @@ fn low(fp: u64) -> u64 {
 
 impl Shards {
     pub(crate) fn new() -> Result<Self> {
-        Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0 })
+        Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0, warm_from: WARM_FROM })
     }
 
     /// Whether the set holds `fp`; no pass may run concurrently
@@ -124,7 +131,8 @@ impl Shards {
 
     /// Whether a pass of `n` more keys folds
     fn folds_with(&self, n: u64) -> bool {
-        self.warm.len() + n >= self.cold_len() / FOLD
+        let cold = self.cold_len();
+        cold < self.warm_from || self.warm.len() + n >= cold / FOLD
     }
 
     /// Per shard, the keys a fold of a pass taking `counts[i]` from the table merges into it
@@ -413,6 +421,7 @@ mod tests {
     #[test]
     fn passes_go_warm_then_fold_cold_and_lose_nothing() {
         let mut set = Shards::new().unwrap();
+        set.warm_from = 0;
         let mut all = Vec::new();
         // a big first pass, then small ones the warm tier takes until it would reach a quarter
         // of the cold keys, a big one that folds, and small ones left warm
