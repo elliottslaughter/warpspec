@@ -627,6 +627,11 @@ mod tests {
     /// A zero-run codec, so a test sees that every read unpacks: a run of up to 255 zero bytes
     /// becomes a zero and its length, and any other byte stays itself
     fn rle_pack(b: &[u8], v: &mut Vec<u8>) {
+        rle_upto(b, v, 255);
+    }
+
+    /// The zero-run codec with runs of at most `most` zeros
+    fn rle_upto(b: &[u8], v: &mut Vec<u8>, most: usize) {
         v.clear();
         let mut i = 0;
         while i < b.len() {
@@ -636,7 +641,7 @@ mod tests {
                 continue;
             }
             let mut j = i + 1;
-            while j < b.len() && b[j] == 0 && j - i < 255 {
+            while j < b.len() && b[j] == 0 && j - i < most {
                 j += 1;
             }
             v.push(0);
@@ -664,6 +669,21 @@ mod tests {
     fn rle() -> &'static Codec {
         static C: std::sync::OnceLock<&'static Codec> = std::sync::OnceLock::new();
         C.get_or_init(|| Codec::leak(rle_pack, rle_unpack))
+    }
+
+    /// A weaker codec in another format, which `rle` packs smaller: runs of at most 3 zeros,
+    /// every byte then XORed with 0x5a, so its blocks unpack only through it
+    fn short() -> &'static Codec {
+        static C: std::sync::OnceLock<&'static Codec> = std::sync::OnceLock::new();
+        C.get_or_init(|| {
+            Codec::leak(
+                |b, v| {
+                    rle_upto(b, v, 3);
+                    v.iter_mut().for_each(|x| *x ^= 0x5a);
+                },
+                |z, len, v| rle_unpack(&z.iter().map(|x| x ^ 0x5a).collect::<Vec<u8>>(), len, v),
+            )
+        })
     }
 
     #[test]
@@ -803,5 +823,45 @@ mod tests {
             b.loaded().each(w, &mut buf, |x| got.push(x.to_vec()));
         }
         assert_eq!(got, states);
+    }
+
+    #[test]
+    fn a_block_one_codec_packed_repacks_through_another_and_keeps_every_state() {
+        // wide states that change in their first word only, every fifth state, so every block
+        // holds long runs of zero bytes, whatever the width of its masks
+        let w = 64;
+        let states: Vec<Vec<u64>> = (0..(5 * BLOCK + 17) as u64).map(|i| (0..w as u64).map(|j| if j == 0 { i / 5 } else { 0 }).collect()).collect();
+        let is = |b: &Block, c: &'static Codec| b.z.is_some_and(|(z, _)| std::ptr::eq(z, c));
+        let mut buf = vec![0u64; w];
+        let decode = |blocks: &[Block], buf: &mut [u64]| {
+            let mut got = Vec::new();
+            for b in blocks {
+                b.each(w, buf, |x| got.push(x.to_vec()));
+            }
+            got
+        };
+        for threads in [1, 3] {
+            let mut p = Packer::with(w, Some(short()));
+            for s in &states {
+                p.push(s);
+            }
+            let (mut blocks, _) = p.finish();
+            assert!(blocks.iter().all(|b| is(b, short())));
+            let sp: Arc<dyn Spool> = Arc::new(MemSpool::default());
+            blocks[0] = std::mem::take(&mut blocks[0]).spool(&sp).unwrap();
+            let before: u64 = blocks.iter().map(Block::bytes).sum();
+            let mut refs: Vec<&mut Block> = blocks.iter_mut().rev().collect();
+            let (head, tail) = repack_tail(&mut refs, 3, u64::MAX, rle(), threads);
+            assert!(head > 0 && tail > 0, "{head} {tail}");
+            assert_eq!(before - blocks.iter().map(Block::bytes).sum::<u64>(), head + tail);
+            // the spooled block stays as it was; every other one is now the denser codec's
+            assert!(blocks[1..].iter().all(|b| is(b, rle())), "threads {threads}");
+            assert_eq!(decode(&blocks, &mut buf), states, "threads {threads}");
+            // back to the weaker codec gives nothing, and leaves each block as it is
+            let mut refs: Vec<&mut Block> = blocks.iter_mut().rev().collect();
+            assert_eq!(repack_tail(&mut refs, 3, u64::MAX, short(), threads), (0, 0));
+            assert!(blocks[1..].iter().all(|b| is(b, rle())));
+            assert_eq!(decode(&blocks, &mut buf), states, "threads {threads}");
+        }
     }
 }
