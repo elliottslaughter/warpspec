@@ -276,12 +276,15 @@ struct Buckets {
     states: AtomicU64,
     /// Bytes past which an append fails, a backstop for the cap checked between levels
     hard_cap: u64,
+    /// How the workers write their chunks (`Sink::flush_bytes`, `Sink::sort_chunks`)
+    flush_bytes: usize,
+    sort_chunks: bool,
 }
 
 /// A chunk's header
 const CHUNK_HDR: usize = 12;
-/// Bytes a worker's packer for one target slice holds before it is written out
-const FLUSH_BYTES: u64 = 1 << 20;
+/// Raw bytes a worker holds for one target slice before it writes them out, by default
+const FLUSH_BYTES: usize = 2 << 20;
 
 impl Buckets {
     fn path(&self, q: i64, d: u64) -> PathBuf {
@@ -382,7 +385,11 @@ struct Sink<'a, P: Spec> {
     buckets: &'a Buckets,
     next: Packer,
     /// Per later slice, the states for it so far
-    cross: Vec<(i64, Packer, u64)>,
+    cross: Vec<(i64, Vec<u64>)>,
+    /// Raw bytes a target's states are written out at, and whether each chunk is sorted (words
+    /// last to first) and its duplicates dropped before it is packed
+    flush_bytes: usize,
+    sort_chunks: bool,
     pending: Vec<P::St>,
     parent: Option<P::St>,
     gen_all: u64,
@@ -405,12 +412,20 @@ struct Sink<'a, P: Spec> {
 impl<'a, P: Spec> Sink<'a, P> {
     #[allow(clippy::too_many_arguments)]
     fn new(table: &'a FpTable, hot: Option<&'a Shards>, psi: &'a Psi, slice: i64, out_depth: u64, buckets: &'a Buckets, front: Front, check_every: u64) -> Self {
+        let mut s = Self::new_(table, hot, psi, slice, out_depth, buckets, front, check_every);
+        s.flush_bytes = buckets.flush_bytes;
+        s.sort_chunks = buckets.sort_chunks;
+        s
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_(table: &'a FpTable, hot: Option<&'a Shards>, psi: &'a Psi, slice: i64, out_depth: u64, buckets: &'a Buckets, front: Front, check_every: u64) -> Self {
         let mut next = Packer::with(P::W, front.codec);
         if front.sort {
             next = next.sorted();
         }
         Self {
-            table, hot, probes: AUTO_PROBES, psi, slice, out_depth, buckets, next, cross: Vec::new(), pending: Vec::new(), parent: None,
+            table, hot, probes: AUTO_PROBES, psi, slice, out_depth, buckets, next, cross: Vec::new(), flush_bytes: FLUSH_BYTES, sort_chunks: false, pending: Vec::new(), parent: None,
             gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, mono: None, check_every, checks: 0, bad: None, io: None,
         }
     }
@@ -464,29 +479,51 @@ impl<'a, P: Spec> Sink<'a, P> {
         let k = match self.cross.iter().position(|c| c.0 == q) {
             Some(k) => k,
             None => {
-                self.cross.push((q, Packer::new(P::W), 0));
+                self.cross.push((q, Vec::new()));
                 self.cross.len() - 1
             }
         };
         let c = &mut self.cross[k];
-        c.1.push(s.as_ref());
-        c.2 += 1;
-        if c.1.held() >= FLUSH_BYTES {
+        c.1.extend_from_slice(s.as_ref());
+        if c.1.len() * 8 >= self.flush_bytes {
             self.flush(k);
         }
     }
 
     #[cold]
     fn flush(&mut self, k: usize) {
-        let q0 = self.cross[k].0;
-        let (q, p, n) = std::mem::replace(&mut self.cross[k], (q0, Packer::new(P::W), 0));
-        if n == 0 {
+        let raw = std::mem::take(&mut self.cross[k].1);
+        let q = self.cross[k].0;
+        if raw.is_empty() {
             return;
         }
-        let raw = p.into_bytes();
-        if let Err(e) = self.buckets.append(q, self.out_depth, n, &raw) {
+        let w = P::W;
+        let rows = raw.len() / w;
+        let row = |i: u32| &raw[i as usize * w..][..w];
+        let mut p = Packer::new(w);
+        let mut n = 0u64;
+        if self.sort_chunks {
+            let mut order: Vec<u32> = (0..rows as u32).collect();
+            order.sort_unstable_by(|&a, &b| row(a).iter().rev().cmp(row(b).iter().rev()));
+            order.dedup_by(|a, b| row(*a) == row(*b));
+            for &i in &order {
+                p.push(row(i));
+            }
+            n = order.len() as u64;
+        } else {
+            for i in 0..rows as u32 {
+                p.push(row(i));
+                n += 1;
+            }
+        }
+        let bytes = p.into_bytes();
+        if let Err(e) = self.buckets.append(q, self.out_depth, n, &bytes) {
             self.io.get_or_insert(e);
         }
+        // the buffer is kept for the target's next states
+        let mut raw = raw;
+        raw.clear();
+        self.cross[k].1 = raw;
     }
 
     fn flush_all(&mut self) {
@@ -722,7 +759,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
     if std::fs::read_dir(dir)?.next().is_some() {
         bail!("the bucket directory {} is not empty", dir.display());
     }
-    let buckets = Buckets { dir: dir.to_path_buf(), level, files: Mutex::new(BTreeMap::new()), live: AtomicU64::new(0), peak: AtomicU64::new(0), total: AtomicU64::new(0), states: AtomicU64::new(0), hard_cap: disk_cap + (disk_cap / 16).max(1 << 30) };
+    let buckets = Buckets { dir: dir.to_path_buf(), level, files: Mutex::new(BTreeMap::new()), live: AtomicU64::new(0), peak: AtomicU64::new(0), total: AtomicU64::new(0), states: AtomicU64::new(0), hard_cap: disk_cap + (disk_cap / 16).max(1 << 30), flush_bytes: env_u64("WS_SWEEP_CHUNK_BYTES", FLUSH_BYTES as u64) as usize, sort_chunks: std::env::var_os("WS_SWEEP_SORT").is_some() };
     let start = Instant::now();
     let mut tot = Totals { gen_all: m.init_generated, ..Default::default() };
     let mut best: Option<Found> = None;
@@ -1012,7 +1049,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
         "set_peak_bytes": set_peak, "slice_keys_peak": keys_peak, "frontier_peak_bytes": front_peak,
         "disk_peak_bytes": buckets.peak.load(Ordering::Relaxed), "disk_total_bytes": buckets.total.load(Ordering::Relaxed), "disk_states_written": buckets.states.load(Ordering::Relaxed),
         "cross_edges": cross_total, "seeds_read": seeds_total, "pending_states_left": pending,
-        "stopped": stopped, "error_level": best.map(|b| b.level), "zstd_level": level, "check_every": check_every,
+        "stopped": stopped, "error_level": best.map(|b| b.level), "zstd_level": level, "check_every": check_every, "chunk_bytes": buckets.flush_bytes, "sort_chunks": buckets.sort_chunks,
     });
     let extra = json!({"threads": threads, "inline": inline, "peak_rss": peak_rss(), "sweep": sweep});
     tot.widest = widest;
