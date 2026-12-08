@@ -187,10 +187,12 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
     // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
     // disk first, levels expand from it, and then the set's keys become runs and the search
-    // spills
-    for ram in ["12M", "16M"] {
+    // spills. The sorted zstd frontier is small: past about 12M it is under the sixteenth of
+    // the budget that the search spills rather than spools below
+    for ram in ["9M", "10M"] {
         let dir = spill_dir(&format!("kvs-compact-{ram}"));
-        let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+        // the frontier as it was packed, so that it goes to disk rather than packing denser
+        let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
         assert!(r.ok, "{ram}: {}", r.stderr);
         assert_eq!(counts(&r.json), KVS, "{ram}");
         let x = &r.json["extra"];
@@ -211,7 +213,7 @@ fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc
 fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
     // a reserve no disk has: the first spool finds no room, and the run stops at the budget
     let dir = spill_dir("kvs-compact-reserve");
-    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "12M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
+    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "9M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
@@ -284,4 +286,39 @@ fn zero_threads_run_one_and_keep_every_key_through_the_doublings() {
     assert_eq!(counts(&r.json), EWD);
     assert!(grows(&r.stderr) >= 10, "{}", r.stderr);
     assert_eq!(r.json["extra"]["threads"], 1, "{}", r.stdout);
+}
+
+#[test]
+fn under_a_symmetry_the_compact_search_keeps_its_frontiers_order() {
+    // which state of an orbit the search keeps follows the order a level's states are expanded
+    // in, so the frontier's blocks keep it; lm_c6 has no SYMMETRY, and sorts them
+    for (model, want, sorted) in [("german_cmp", (1107, 3281, 19), false), ("lm_c6", LM, true)] {
+        let r = gen_cpu(model, &["--auto-start", "16", "--auto-compact-slots", "256"]);
+        assert!(r.ok, "{model}: {}", r.stderr);
+        assert_eq!(counts(&r.json), want, "{model}");
+        assert!(r.json["extra"]["auto"]["compact_set"]["keys"].as_u64().unwrap() > 0, "{model}: {}", r.json);
+        assert_eq!(r.json["extra"]["auto"]["frontier_codec"]["sorted"].as_bool(), Some(sorted), "{model}: {}", r.json);
+    }
+}
+
+#[test]
+fn at_the_budget_the_frontier_packs_denser_before_it_waits_on_disk_and_keeps_tlc_counts() {
+    // under a budget the compact set reaches, the frontier is packed again at a dense zstd level
+    // with a dictionary learnt from its blocks, and new blocks are packed so from then on; it
+    // waits on disk only for what that does not free
+    for (ram, level) in [("9M", "19"), ("10M", "9")] {
+        let dir = spill_dir(&format!("kvs-dense-{ram}"));
+        let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", level]);
+        assert!(r.ok, "{ram}: {}", r.stderr);
+        assert_eq!(counts(&r.json), KVS, "{ram}");
+        let f = &r.json["extra"]["auto"]["frontier_codec"];
+        assert_eq!(f["dense_level"].as_i64(), Some(level.parse().unwrap()), "{ram}: {f}");
+        assert_eq!(f["sorted"].as_bool(), Some(true), "{ram}: {f}");
+        assert!(f["dense_saved_bytes"].as_u64().unwrap() > 0, "{ram}: {f}");
+        assert!(r.stderr.contains(&format!("the frontier packs at zstd level {level} from here")), "{ram}: {}", r.stderr);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{ram}: files left in {}", dir.display());
+    }
+
+    let r = gen_cpu("lm_c6", &["--auto-frontier-level", "23"]);
+    assert!(!r.ok && r.stderr.contains("--auto-frontier-level takes 0, or a zstd level from 1 to 22"), "{}", r.stderr);
 }
