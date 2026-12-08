@@ -31,6 +31,7 @@ mod continue_check;
 mod coverage;
 mod dfid;
 mod dump;
+mod ef;
 mod explore;
 mod fair;
 pub mod generated;
@@ -40,6 +41,7 @@ mod memory;
 pub mod progress;
 pub mod rt;
 mod shards;
+mod warm;
 mod simulate;
 mod spool;
 #[cfg(feature = "dynamic")]

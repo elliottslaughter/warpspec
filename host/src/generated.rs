@@ -1198,6 +1198,25 @@ impl FpTable {
         first.into_values().collect()
     }
 
+    /// Whether the table holds `fp`, looking no further than `probes` slots
+    #[inline(always)]
+    fn holds_within<P: Spec>(&self, fp: u64, probes: u32) -> bool {
+        let cap = self.0.len() as u64;
+        let mut i = P::slot_of(fp, cap);
+        for _ in 0..probes {
+            match self.0[i as usize].load(Ordering::Relaxed) {
+                0 => return false,
+                k if k == fp => return true,
+                _ => {}
+            }
+            i += 1;
+            if i == cap {
+                i = 0;
+            }
+        }
+        false
+    }
+
     /// `insert_at`, reporting the table full after `probes` probes
     fn insert_within<P: Spec>(&self, fp: u64, probes: u32) -> (u32, usize) {
         let cap = self.0.len() as u64;
@@ -1617,7 +1636,7 @@ pub(crate) static DEFLATE: packed::Codec = packed::Codec {
 /// sixteenth of the budget below that
 const SPOOL_MIN: u64 = 64 << 20;
 /// Slots past which an auto-sized table no longer doubles: its keys move into the sharded
-/// compact set (`shards`), at 6 to 7 bytes a key where the table takes 16 to 32 a key, and it
+/// compact set (`shards`), at 4 to 5 bytes a key where the table takes 16 to 32 a key, and it
 /// stays this size, holding the states found since its keys last moved
 pub const AUTO_COMPACT_SLOTS: u64 = 1 << 27;
 
@@ -1760,8 +1779,11 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             return;
         }
         let fp = P::fingerprint(s);
-        // the compact set takes no inserts while states expand, and shares no key with the table
+        // the compact set takes no inserts while states expand, and shares no key with the
+        // table. A state seen since the set's last pass is in the table, which is cheaper to
+        // look in, so the set is looked in only for a key the table lacks
         if let Some(h) = self.hot
+            && !self.table.holds_within::<P>(fp, self.probes)
             && h.has(fp)
         {
             return;
@@ -2221,7 +2243,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
-                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows, "passes": h.passes, "pass_s": h.pass_s});
+                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "warm_keys": h.warm_len()});
             }
             if let Some(sp) = spool {
                 x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
