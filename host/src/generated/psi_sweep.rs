@@ -818,6 +818,8 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
         let mut cur_next: Vec<Block> = Vec::new();
         let (mut s_gen, mut s_cross, mut s_seeds_in, mut s_seeds_new, mut s_widest, mut s_front, mut s_last) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, d);
         let mut s_levels = 0u64;
+        // seconds admitting seeds, expanding (the workers' passes), and growing the set
+        let (mut t_seeds, mut t_expand, mut t_room) = (0f64, 0f64, 0f64);
         loop {
             if best.is_some_and(|b| d > b.level) {
                 break;
@@ -826,6 +828,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             let mut seeds: Vec<Block> = Vec::new();
             if fi < files.len() && files[fi].0 == d {
                 let (_, bytes, states) = files[fi];
+                let t0 = Instant::now();
                 let reader = SeedReader::open(&buckets.path(q, d), bytes)?;
                 let mut got = Got::<P::St>::default();
                 loop {
@@ -883,6 +886,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                 }
                 drop(reader);
                 buckets.remove(q, d, bytes);
+                t_seeds += t0.elapsed().as_secs_f64();
                 fi += 1;
                 if let Some(b) = got.bad.take() {
                     bail!("SWEEP psi check failed: {b}");
@@ -920,7 +924,9 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             let mut got = Got::<P::St>::default();
             while from < nblocks {
                 let left: u64 = (nblocks - from) as u64 * packed::BLOCK as u64;
+                let tr = Instant::now();
                 let trip = set.room::<P>((left * 2).min(1 << 22), threads)?;
+                t_room += tr.elapsed().as_secs_f64();
                 let front = front_of::<P>(set.hot.is_some(), None);
                 let frontier = level.bytes_from(from) + got.next_bytes;
                 s_front = s_front.max(frontier);
@@ -929,6 +935,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                     let (psi, buckets) = (&psi, &buckets);
                     let idx = AtomicUsize::new(from);
                     let lv = &level;
+                    let tw = Instant::now();
                     let r = workers::<P>(threads.min(nblocks - from).max(1), trip, || Sink::new(table, hot, psi, q, d + 1, buckets, front, check_every), |sink| {
                         let k = idx.fetch_add(1, Ordering::Relaxed);
                         if k >= nblocks {
@@ -946,6 +953,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                         true
                     });
                     from = idx.load(Ordering::Relaxed).min(nblocks);
+                    t_expand += tw.elapsed().as_secs_f64();
                     r
                 };
                 let added_before = got.added;
@@ -1035,7 +1043,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             "psi": q, "distinct": set.keys, "seeds_in": s_seeds_in, "seeds_new": s_seeds_new, "depth_first": d_first, "depth_last": s_last, "levels": s_levels,
             "widest_level": s_widest, "peak_frontier_bytes": s_front, "set_peak_bytes": set.peak_bytes, "set_keys_in_compact": set.hot.as_ref().map_or(0, Shards::len),
             "table_grows": set.grows, "compact_moves": set.moves, "generated": s_gen, "cross_out": s_cross, "complete": complete,
-            "total_distinct": tot.distinct, "disk_live": buckets.live.load(Ordering::Relaxed), "rss": rss_now(), "secs": t_slice.elapsed().as_secs_f64(), "t": start.elapsed().as_secs_f64(),
+            "total_distinct": tot.distinct, "disk_live": buckets.live.load(Ordering::Relaxed), "rss": rss_now(), "secs": t_slice.elapsed().as_secs_f64(), "seeds_s": t_seeds, "expand_s": t_expand, "room_s": t_room, "t": start.elapsed().as_secs_f64(),
         });
         eprintln!("SWEEP_SLICE {rec}");
         slices.push(rec);
