@@ -37,6 +37,7 @@ pub mod generated;
 mod lamport;
 mod liveness;
 mod memory;
+mod numa;
 pub mod progress;
 pub mod rt;
 mod simulate;
