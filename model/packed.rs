@@ -31,11 +31,11 @@
 //!
 //! A packer may also reorder each block's states (`Packer::sorted`), for a search that keeps no
 //! order within a level: it packs the block both as its states came and sorted, and keeps the
-//! smaller. Sorted, consecutive states share their leading words; as they came, they are mostly
-//! successors of one state. Which packs smaller depends on the model, and on the block: on the
-//! Realm barrier models' frontiers zstd packs every block of MCNotify's smaller sorted (by a
-//! quarter), about two thirds of MCDeepSwitch's and a fifth of MCGiven2's (where sorting every
-//! block would cost a tenth more).
+//! smaller. A block is sorted by its states' last words first, so consecutive states share
+//! their trailing words; as they came, they are mostly successors of one state. Which packs
+//! smaller depends on the model, and on the block. On the Realm barrier models, sorting by the
+//! last words first rather than the first takes MCGiven2's frontier peak 3.3% lower (1.05 to 1.02
+//! GB) and leaves MCNotify's and MCDeepSwitch's within 0.2%.
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
@@ -384,7 +384,7 @@ impl Packer {
             let row = |k: u32| &raw[k as usize * w..][..w];
             self.order.clear();
             self.order.extend(0..self.n);
-            self.order.sort_unstable_by(|&a, &b| row(a).cmp(row(b)));
+            self.order.sort_unstable_by(|&a, &b| row(a).iter().rev().cmp(row(b).iter().rev()));
             let order = std::mem::take(&mut self.order);
             for &k in &order {
                 self.encode(row(k));
@@ -761,12 +761,13 @@ mod tests {
     fn a_sorting_packer_keeps_each_blocks_states_in_the_order_that_packs_smaller() {
         let w = 6;
         let mut buf = vec![0u64; w];
-        // pushed in an order sorting improves on: states that differ in their leading words
-        let scattered: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![(i * 7919) % 13, (i * 104_729) % 1000, i % 3, 0, i / 7, 42]).collect();
+        // pushed in an order sorting improves on: states that differ in their trailing words,
+        // which sorting compares first
+        let scattered: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![42, i / 7, 0, i % 3, (i * 104_729) % 1000, (i * 7919) % 13]).collect();
         // and in an order sorting spoils: four successors of each state, which differ from it
-        // in their first word only, where sorting puts each next to another state's
+        // in their last word only, where sorting puts each next to another state's
         let mix = |x: u64| x.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 7;
-        let families: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![i % 4, mix(i / 4), mix(i / 4 + 1), mix(i / 4 + 2), mix(i / 4 + 3), 7]).collect();
+        let families: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![7, mix(i / 4 + 3), mix(i / 4 + 2), mix(i / 4 + 1), mix(i / 4), i % 4]).collect();
         for (states, sorts) in [(&scattered, true), (&families, false)] {
             let mut p = Packer::with(w, None).sorted();
             let mut plain = Packer::new(w);
@@ -793,7 +794,7 @@ mod tests {
                 b.each(w, &mut buf, |x| got.push(x.to_vec()));
                 let mut want = states[k * BLOCK..((k + 1) * BLOCK).min(states.len())].to_vec();
                 if sorts {
-                    want.sort();
+                    want.sort_by(|a, b| a.iter().rev().cmp(b.iter().rev()));
                 }
                 assert_eq!(got, want, "block {k}, sorted {sorts}");
             }
