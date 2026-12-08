@@ -52,12 +52,18 @@ impl Words {
     }
 }
 
-/// One shard: a compact set of the keys whose top `SHARD_BITS` bits are its index
+/// One shard: a compact set of the keys whose top `SHARD_BITS` bits are its index, or nothing
+/// while it holds no keys, so that an empty warm tier takes no memory
 pub(crate) struct Shard {
     g: cset::Geo,
-    w: Words,
+    w: Option<Words>,
     /// Keys it holds
     keys: u64,
+}
+
+#[inline(always)]
+fn word(w: &[AtomicU64], j: u64, k: usize) -> &AtomicU64 {
+    &w[j as usize * cset::WORDS + k]
 }
 
 impl Shard {
@@ -65,26 +71,30 @@ impl Shard {
         if !(cset::MIN_NB..=1 << 32).contains(&nb) {
             bail!("checker error: a compact set shard of {nb} buckets");
         }
-        Ok(Self { g: cset::Geo::sub(nb, KBITS), w: Words::zeroed(nb as usize * cset::WORDS)?, keys: 0 })
+        Ok(Self { g: cset::Geo::sub(nb, KBITS), w: Some(Words::zeroed(nb as usize * cset::WORDS)?), keys: 0 })
     }
 
-    #[inline(always)]
-    fn word(&self, j: u64, k: usize) -> &AtomicU64 {
-        &self.w.get()[j as usize * cset::WORDS + k]
+    /// A shard of no buckets, which the first keys it takes grow
+    fn empty() -> Self {
+        Self { g: cset::Geo::sub(SHARD_MIN_NB, KBITS), w: None, keys: 0 }
     }
 
     #[inline(always)]
     fn has(&self, fp: u64) -> bool {
-        self.g.has(|j| std::array::from_fn(|k| self.word(j, k).load(Ordering::Relaxed)), fp)
+        let Some(w) = &self.w else { return false };
+        let w = w.get();
+        self.g.has(|j| std::array::from_fn(|k| word(w, j, k).load(Ordering::Relaxed)), fp)
     }
 
     /// Adds `fp`, absent and distinct from every concurrent insert; false when full
     #[inline(always)]
     fn add(&self, fp: u64) -> bool {
+        let Some(w) = &self.w else { return false };
+        let w = w.get();
         self.g.add(
-            |j| cset::count(self.word(j, 7).load(Ordering::Relaxed)),
+            |j| cset::count(word(w, j, 7).load(Ordering::Relaxed)),
             |j| {
-                let a = self.word(j, 7);
+                let a = word(w, j, 7);
                 let mut cur = a.load(Ordering::Relaxed);
                 loop {
                     let n = cset::count(cur);
@@ -99,16 +109,16 @@ impl Shard {
                 }
             },
             |j, k, bits| {
-                self.word(j, k).fetch_or(bits, Ordering::Relaxed);
+                word(w, j, k).fetch_or(bits, Ordering::Relaxed);
             },
             fp,
         )
     }
 
     /// Writes the low `KBITS` bits of its keys to `out`, exactly as long, and empties it, given
-    /// back to the system but for a page
+    /// back to the system
     pub(crate) fn take_into(&mut self, out: &mut [u64]) -> Result<()> {
-        let s = std::mem::replace(self, Shard::new(SHARD_MIN_NB)?);
+        let s = std::mem::replace(self, Shard::empty());
         assert_eq!(out.len() as u64, s.keys, "checker error: room for {} of a warm shard's {} keys", out.len(), s.keys);
         let mut n = 0;
         s.each(|k| {
@@ -120,17 +130,19 @@ impl Shard {
     }
 
     fn cap(&self) -> u64 {
-        self.g.nb * self.g.per as u64
+        if self.w.is_none() { 0 } else { self.g.nb * self.g.per as u64 }
     }
 
     fn bytes(&self) -> u64 {
-        self.g.bytes()
+        if self.w.is_none() { 0 } else { self.g.bytes() }
     }
 
     /// Calls `f` with the low `KBITS` bits of every key it holds
     fn each(&self, mut f: impl FnMut(u64)) {
+        let Some(words) = &self.w else { return };
+        let words = words.get();
         for j in 0..self.g.nb {
-            let w: [u64; cset::WORDS] = std::array::from_fn(|k| self.word(j, k).load(Ordering::Relaxed));
+            let w: [u64; cset::WORDS] = std::array::from_fn(|k| word(words, j, k).load(Ordering::Relaxed));
             if cset::count(w[7]) > 0 {
                 self.g.keys(j, &w, &mut f);
             }
@@ -192,7 +204,7 @@ fn shard_of(fp: u64) -> usize {
 
 impl Warm {
     pub(crate) fn new() -> Result<Self> {
-        let sets = (0..SHARDS).map(|_| Shard::new(SHARD_MIN_NB)).collect::<Result<_>>()?;
+        let sets = (0..SHARDS).map(|_| Shard::empty()).collect();
         Ok(Self { sets, grows: 0, passes: 0, pass_s: 0.0 })
     }
 
@@ -227,11 +239,6 @@ impl Warm {
         &mut self.sets
     }
 
-    /// Bytes an empty shard takes
-    pub(crate) fn empty_bytes() -> u64 {
-        SHARD_MIN_NB * cset::WORDS as u64 * 8
-    }
-
     /// Per shard, the bucket count it grows to before taking `counts[i]` more keys, if it must
     fn plan(&self, counts: &[u64]) -> Vec<Option<u64>> {
         self.sets
@@ -239,7 +246,9 @@ impl Warm {
             .zip(counts)
             .map(|(s, &n)| {
                 let need = s.keys + n;
-                (n > 0 && need as f64 > s.cap() as f64 * MAX_LOAD).then(|| nb_for(need as f64, grow_nb(s.g.nb, s.g.nb as f64 * MIN_GROWTH)))
+                // an empty shard grows to what its keys need; a full one by at least MIN_GROWTH
+                let floor = if s.w.is_none() { SHARD_MIN_NB } else { grow_nb(s.g.nb, s.g.nb as f64 * MIN_GROWTH) };
+                (n > 0 && need as f64 > s.cap() as f64 * MAX_LOAD).then(|| nb_for(need as f64, floor))
             })
             .collect()
     }
@@ -396,6 +405,7 @@ mod tests {
             assert_eq!(set.len(), all.len() as u64);
             for s in &set.sets {
                 assert!(s.keys as f64 <= s.cap() as f64 * MAX_LOAD + 1.0 || s.g.nb == SHARD_MIN_NB, "{} keys in {} entries", s.keys, s.cap());
+                assert!(s.w.is_some() || s.keys == 0);
             }
         }
 
@@ -415,7 +425,7 @@ mod tests {
             let mut keys = vec![0u64; set.shard_len(i) as usize];
             set.shards_mut()[i].take_into(&mut keys).unwrap();
             assert_eq!(set.shard_len(i), 0);
-            assert_eq!(set.shard_bytes(i), Warm::empty_bytes());
+            assert_eq!(set.shard_bytes(i), 0);
             listed.extend(keys.into_iter().map(|k| (i as u64) << KBITS | k));
         }
         assert_eq!(set.len(), 0);
@@ -445,7 +455,7 @@ mod tests {
                     let probes = std::cell::Cell::new(0u64);
                     let n = 20_000;
                     for k in 0..n {
-                        sh.g.has(|j| { probes.set(probes.get() + 1); std::array::from_fn(|w| sh.word(j, w).load(Ordering::Relaxed)) }, mix(1 << 40 | k) >> SHARD_BITS);
+                        sh.g.has(|j| { probes.set(probes.get() + 1); std::array::from_fn(|w| word(sh.w.as_ref().unwrap().get(), j, w).load(Ordering::Relaxed)) }, mix(1 << 40 | k) >> SHARD_BITS);
                     }
                     println!("nb {nb} load {l}: {:.2} buckets a miss", probes.get() as f64 / n as f64);
                 }

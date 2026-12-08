@@ -101,7 +101,7 @@ impl Shards {
         for (i, s) in cold.into_iter().enumerate() {
             let top = (i as u64) << KBITS;
             let w = self.warm.shard_len(i) as usize;
-            let bytes = s.bytes() + self.warm.shard_bytes(i) - Warm::empty_bytes();
+            let bytes = s.bytes() + self.warm.shard_bytes(i);
             let mut keys = vec![0u64; s.len() as usize + w];
             let (c, rest) = keys.split_at_mut(s.len() as usize);
             let mut n = 0;
@@ -151,7 +151,7 @@ impl Shards {
         }
         let adds = self.fold_counts(counts);
         let news: Vec<u64> = self.cold.iter().zip(&adds).map(|(s, &c)| Ef::bytes_for(s.len() + c, KBITS)).collect();
-        let after = news.iter().sum::<u64>() + SHARDS as u64 * Warm::empty_bytes();
+        let after = news.iter().sum::<u64>();
         let mut most = news.clone();
         most.sort_unstable_by(|a, b| b.cmp(a));
         let building: u64 = most.iter().take(threads.max(1)).sum();
@@ -164,7 +164,7 @@ impl Shards {
     pub(crate) fn new_bytes_for(keys: u64, threads: usize) -> u64 {
         let n = keys.div_ceil(SHARDS as u64);
         let one = Ef::bytes_for(n, KBITS);
-        SHARDS as u64 * (one + Warm::empty_bytes()) + threads.max(1) as u64 * one + keys.min(ROUND_KEYS.max(n)) * 8
+        (SHARDS + threads.max(1)) as u64 * one + keys.min(ROUND_KEYS.max(n)) * 8
     }
 
     /// The keys `table` holds per shard
