@@ -1890,11 +1890,14 @@ fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep:
 
             let d = sink.added - sink.told;
             sink.told = sink.added;
+            // a block deflated as it is sealed may take fewer bytes than its states held
+            // before, so `held` may fall: the difference wraps, as the shared sum does, and the
+            // sum stays the bytes every worker holds
             let held = sink.next.held();
-            let db = held - sink.told_bytes;
+            let db = held.wrapping_sub(sink.told_bytes);
             sink.told_bytes = held;
             let states_over = added.fetch_add(d, Ordering::Relaxed) + d >= trip;
-            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed) + db >= trip_bytes;
+            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).wrapping_add(db) >= trip_bytes;
             if states_over || bytes_over || !sink.pending.is_empty() {
                 stop.store(true, Ordering::Relaxed);
             }
