@@ -628,6 +628,9 @@ fn workers<'t, P: Spec>(threads: usize, trip: u64, make: impl Fn() -> Sink<'t, P
                 stop.store(true, Ordering::Relaxed);
             }
         }
+        // the worker writes out what it holds for later slices itself: written on one thread,
+        // every worker's leftovers serialized the end of every pass
+        sink.flush_all();
         sink
     };
     if threads <= 1 {
