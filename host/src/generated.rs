@@ -1611,8 +1611,10 @@ const FRONTIER_LEVEL: i32 = 3;
 /// learnt from the frontier's own blocks, 8 to 12% under `FRONTIER_LEVEL`, at 1.7 to 3.5 us a
 /// state. Level 19 takes 3 to 4% more off, at 8 to 17 us a state, and 22 no more than 19
 pub const DENSE_LEVEL: i32 = 9;
-/// Blocks a dense codec's dictionary learns from, and its bytes
+/// Blocks a dense codec's dictionary learns from, the most bytes they may take (a hundred times
+/// the dictionary's, as zstd suggests), and the dictionary's bytes
 const DICT_BLOCKS: usize = 256;
+const DICT_SAMPLE_BYTES: usize = 12 << 20;
 const DICT_BYTES: usize = 112 << 10;
 
 /// A zstd codec for the frontier's blocks at `level`, with the dictionary `dict` if any
@@ -1671,21 +1673,31 @@ fn front_of<P: Spec>(compact: bool, dense: Option<&'static packed::Codec>) -> Fr
 }
 
 /// The frontier's dense codec at `level`, with a dictionary learnt from up to `DICT_BLOCKS` of
-/// its blocks in memory, the next level's last first, and the dictionary's bytes; with none
-/// where zstd cannot learn one from them
+/// its blocks in memory, and up to `DICT_SAMPLE_BYTES` of them, the next level's last first, and
+/// the dictionary's bytes; with none where zstd cannot learn one from them. The samples, and
+/// zstd's copy of them as it learns, are not counted against the budget
 fn dense_codec(level: i32, next: &[packed::Block], cur: &packed::Level, from: usize) -> (&'static packed::Codec, usize) {
-    let mut samples = Vec::new();
+    let mut samples: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0;
+    let mut take = |s: Option<Vec<u8>>| {
+        if samples.len() >= DICT_BLOCKS || bytes >= DICT_SAMPLE_BYTES {
+            return false;
+        }
+        if let Some(s) = s {
+            bytes += s.len();
+            samples.push(s);
+        }
+        true
+    };
     for b in next.iter().rev() {
-        if samples.len() >= DICT_BLOCKS {
+        if !take(b.raw_bytes()) {
             break;
         }
-        samples.extend(b.raw_bytes());
     }
     for m in cur.blocks.iter().skip(from).rev() {
-        if samples.len() >= DICT_BLOCKS {
+        if !take(m.lock().unwrap_or_else(|e| e.into_inner()).raw_bytes()) {
             break;
         }
-        samples.extend(m.lock().unwrap_or_else(|e| e.into_inner()).raw_bytes());
     }
     match zstd::dict::from_samples(&samples, DICT_BYTES) {
         Ok(d) if !d.is_empty() => (zstd_codec(level, Some(&d)), d.len()),
@@ -1982,7 +1994,7 @@ fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep:
 
             let d = sink.added - sink.told;
             sink.told = sink.added;
-            // a block deflated as it is sealed may take fewer bytes than its states held
+            // a block a codec packs as it is sealed may take fewer bytes than its states held
             // before, so `held` may fall: the difference wraps, as the shared sum does, and the
             // sum stays the bytes every worker holds
             let held = sink.next.held();
