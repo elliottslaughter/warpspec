@@ -286,6 +286,19 @@ fn zero_threads_run_one_and_keep_every_key_through_the_doublings() {
 }
 
 #[test]
+fn under_a_symmetry_the_compact_search_keeps_its_frontiers_order() {
+    // which state of an orbit the search keeps follows the order a level's states are expanded
+    // in, so the frontier's blocks keep it; lm_c6 has no SYMMETRY, and sorts them
+    for (model, want, sorted) in [("german_cmp", (1107, 3281, 19), false), ("lm_c6", LM, true)] {
+        let r = gen_cpu(model, &["--auto-start", "16", "--auto-compact-slots", "256"]);
+        assert!(r.ok, "{model}: {}", r.stderr);
+        assert_eq!(counts(&r.json), want, "{model}");
+        assert!(r.json["extra"]["auto"]["compact_set"]["keys"].as_u64().unwrap() > 0, "{model}: {}", r.json);
+        assert_eq!(r.json["extra"]["auto"]["frontier_codec"]["sorted"].as_bool(), Some(sorted), "{model}: {}", r.json);
+    }
+}
+
+#[test]
 fn at_the_budget_the_frontier_packs_denser_before_it_waits_on_disk_and_keeps_tlc_counts() {
     // under a budget the compact set reaches, the frontier is packed again at a dense zstd level
     // with a dictionary learnt from its blocks, and new blocks are packed so from then on; it

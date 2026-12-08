@@ -1655,12 +1655,18 @@ impl Front {
 
 /// How the plain search packs a level: as it is until the search moves to the compact set, then
 /// with zstd, densely once the frontier has reached the budget, and each block's states sorted
-/// unless the model runs TLC's runtime operators, whose effects follow the search's order
+/// where the order a level's states are expanded in decides nothing. It decides the effects of
+/// TLC's runtime operators, and under a SYMMETRY or VIEW which state the search keeps for an
+/// orbit or a view: on one thread that is the state TLC keeps, the first in its order, and an
+/// invariant the orbit's other states break, or a view's, would be checked on it. Neither the
+/// counts nor a level's errors depend on it otherwise: the errors are ranked by code, and a
+/// trace is found by a search of its own
 fn front_of<P: Spec>(compact: bool, dense: Option<&'static packed::Codec>) -> Front {
     if !compact {
         return Front::PLAIN;
     }
-    Front { codec: Some(dense.unwrap_or_else(frontier_codec)), sort: P::meta().runtime.is_none() }
+    let m = P::meta();
+    Front { codec: Some(dense.unwrap_or_else(frontier_codec)), sort: m.runtime.is_none() && !m.symmetry && !m.view }
 }
 
 /// The frontier's dense codec at `level`, with a dictionary learnt from up to `DICT_BLOCKS` of
@@ -2315,7 +2321,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
             }
             if hot.is_some() {
-                x["auto"]["frontier_codec"] = json!({"zstd_level": FRONTIER_LEVEL, "sorted": P::meta().runtime.is_none(), "dense_level": a.frontier_level});
+                x["auto"]["frontier_codec"] = json!({"zstd_level": FRONTIER_LEVEL, "sorted": front_of::<P>(true, None).sort, "dense_level": a.frontier_level});
                 if let Some((dict, saved)) = dense {
                     x["auto"]["frontier_codec"]["dense_dict_bytes"] = json!(dict);
                     x["auto"]["frontier_codec"]["dense_saved_bytes"] = json!(saved);
