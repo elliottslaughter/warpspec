@@ -71,10 +71,12 @@ impl Shards {
         Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0, warm_from: WARM_FROM })
     }
 
-    /// Whether the set holds `fp`; no pass may run concurrently
+    /// Whether the set holds `fp`; no pass may run concurrently. The warm shard is looked in
+    /// first: one read against the cold shard's three dependent ones, and it holds the keys of
+    /// the last few passes, the likeliest to come round again in a breadth-first search
     #[inline(always)]
     pub(crate) fn has(&self, fp: u64) -> bool {
-        self.cold[shard_of(fp)].has(low(fp)) || self.warm.has(fp)
+        self.warm.has(fp) || self.cold[shard_of(fp)].has(low(fp))
     }
 
     /// Keys held
