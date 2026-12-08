@@ -1603,13 +1603,14 @@ const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
 /// zstd's level for the frontier's blocks once the search moves to the compact set: each block's
-/// states sorted, then packed, then this, takes the 18.6 bytes a state of a Realm barrier model's
-/// frontier to 6.5 at a fifth of a microsecond a state, less than deflate's fastest level took
-/// for 9.7 unsorted
+/// states sorted, then packed, then this, takes a Realm barrier model's frontier from 19 to 100
+/// bytes a state packed to 7 to 18, a quarter to two fifths under deflate's fastest level on the
+/// blocks unsorted, at 0.1 to 0.35 us a state, less than deflate took
 const FRONTIER_LEVEL: i32 = 3;
 /// zstd's level for the frontier once it reaches the memory budget, by default: with a dictionary
-/// learnt from the frontier's own blocks, 5.5 bytes a state, at several microseconds a state
-pub const DENSE_LEVEL: i32 = 19;
+/// learnt from the frontier's own blocks, 8 to 12% under `FRONTIER_LEVEL`, at 1.7 to 3.5 us a
+/// state. Level 19 takes 3 to 4% more off, at 8 to 17 us a state, and 22 no more than 19
+pub const DENSE_LEVEL: i32 = 9;
 /// Blocks a dense codec's dictionary learns from, and its bytes
 const DICT_BLOCKS: usize = 256;
 const DICT_BYTES: usize = 112 << 10;
