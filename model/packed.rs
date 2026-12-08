@@ -183,46 +183,49 @@ impl Block {
         if self.spooled.is_some() || self.data.is_empty() || self.z.is_some_and(|(c, _)| std::ptr::eq(c, codec)) {
             return self;
         }
-        let raw = self.raw();
-        let mut packed = REPACKED.take();
-        (codec.pack)(&raw, &mut packed);
-        let len = raw.len() as u32;
-        drop(raw);
+        // unpacked and packed again in buffers the thread keeps, so the new block is the only
+        // allocation: one freed just before it would leave a tail beside it
+        let (mut raw, mut packed) = (UNPACKED.take(), REPACKED.take());
+        let src: &[u8] = match self.z {
+            Some((c, len)) => {
+                (c.unpack)(&self.data, len as usize, &mut raw);
+                &raw
+            }
+            None => &self.data,
+        };
+        (codec.pack)(src, &mut packed);
+        let len = src.len() as u32;
         let block = if packed.len() < self.data.len() { Block { n: self.n, data: packed.as_slice().into(), spooled: None, z: Some((codec, len)) } } else { self };
+        UNPACKED.set(raw);
         REPACKED.set(packed);
         block
     }
 }
 
-/// Packs `blocks` again with `codec`, in their order, a batch at a time over `threads` threads,
-/// until the bytes they give back reach `want` or every one is packed; the bytes given back by
-/// the first `split` blocks and by the rest
+/// Packs `blocks` again with `codec`, in their order over `threads` threads, until the bytes
+/// they give back reach `want` or every one is packed; the bytes given back by the first `split`
+/// blocks and by the rest. Each thread takes the next block until then, so the threads, and the
+/// codec's contexts they keep, last the whole repack, and at most a block a thread is packed
+/// past `want`
 pub(crate) fn repack_tail(blocks: &mut [&mut Block], split: usize, want: u64, codec: &'static Codec, threads: usize) -> (u64, u64) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    let threads = threads.max(1);
-    let (head, tail) = (AtomicU64::new(0), AtomicU64::new(0));
-    let mut at = 0;
-    for batch in blocks.chunks_mut(threads * 4) {
-        if head.load(Ordering::Relaxed) + tail.load(Ordering::Relaxed) >= want {
-            break;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    let (head, tail, next) = (AtomicU64::new(0), AtomicU64::new(0), AtomicUsize::new(0));
+    let cells: Vec<Mutex<&mut Block>> = blocks.iter_mut().map(|b| Mutex::new(&mut **b)).collect();
+    std::thread::scope(|sc| {
+        for _ in 0..threads.clamp(1, cells.len().max(1)) {
+            sc.spawn(|| {
+                while head.load(Ordering::Relaxed) + tail.load(Ordering::Relaxed) < want {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(cell) = cells.get(k) else { break };
+                    let mut b = cell.lock().unwrap_or_else(|e| e.into_inner());
+                    let before = b.bytes();
+                    **b = std::mem::take(&mut **b).repacked(codec);
+                    let saved = before - b.bytes();
+                    if k < split { head.fetch_add(saved, Ordering::Relaxed) } else { tail.fetch_add(saved, Ordering::Relaxed) };
+                }
+            });
         }
-        let base = at;
-        at += batch.len();
-        let per = batch.len().div_ceil(threads);
-        std::thread::scope(|sc| {
-            for (k, part) in batch.chunks_mut(per).enumerate() {
-                let (head, tail) = (&head, &tail);
-                sc.spawn(move || {
-                    for (j, b) in part.iter_mut().enumerate() {
-                        let before = b.bytes();
-                        **b = std::mem::take(&mut **b).repacked(codec);
-                        let saved = before - b.bytes();
-                        if base + k * per + j < split { head.fetch_add(saved, Ordering::Relaxed) } else { tail.fetch_add(saved, Ordering::Relaxed) };
-                    }
-                });
-            }
-        });
-    }
+    });
     (head.into_inner(), tail.into_inner())
 }
 
@@ -812,15 +815,16 @@ mod tests {
         let sp: Arc<dyn Spool> = Arc::new(MemSpool::default());
         blocks[0] = std::mem::take(&mut blocks[0]).spool(&sp).unwrap();
         let mut refs: Vec<&mut Block> = blocks.iter_mut().rev().collect();
-        // a little wanted: the first batch only, the last blocks first
+        // a little wanted, on one thread: the first block only, the last block of the level
         let (head, tail) = repack_tail(&mut refs, 2, 1, rle(), 1);
-        assert!(head > 0 && tail > 0, "{head} {tail}");
-        assert!(blocks[5].z.is_some() && blocks[1].z.is_none());
+        assert!(head > 0 && tail == 0, "{head} {tail}");
+        assert!(blocks[5].z.is_some() && blocks[4].z.is_none());
         let mut refs: Vec<&mut Block> = blocks.iter_mut().rev().collect();
         let (h2, t2) = repack_tail(&mut refs, 2, u64::MAX, rle(), 3);
-        assert_eq!(h2, 0, "blocks packed already give nothing back");
-        assert!(t2 > 0);
+        assert!(h2 > 0 && t2 > 0, "{h2} {t2}");
         assert!(blocks[1..].iter().all(|b| b.z.is_some()) && blocks[0].z.is_none());
+        let mut refs: Vec<&mut Block> = blocks.iter_mut().rev().collect();
+        assert_eq!(repack_tail(&mut refs, 2, u64::MAX, rle(), 2), (0, 0), "blocks packed already give nothing back");
         let after: u64 = blocks.iter().map(Block::bytes).sum();
         assert!(after < before);
         let mut got = Vec::new();
