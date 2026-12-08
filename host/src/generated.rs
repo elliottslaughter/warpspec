@@ -1621,14 +1621,15 @@ const FULL_LOAD: f64 = 0.85;
 const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
-/// zstd's level for the frontier's blocks once the search moves to the compact set: each block's
-/// states sorted, then packed, then this, takes a Realm barrier model's frontier from 19 to 100
-/// bytes a state packed to 7 to 18, a quarter to two fifths under deflate's fastest level on the
-/// blocks unsorted, at 0.1 to 0.35 us a state, less than deflate took
+/// zstd's level for the frontier's blocks once the search moves to the compact set: each block
+/// packed as its states came and sorted, the smaller kept, then this, takes a Realm barrier
+/// model's frontier from 14 to 19 bytes a state packed to 3.8 to 8, a fifth to a third under
+/// deflate's fastest level on the blocks as they came, at 0.1 to 0.15 us a state an order, less
+/// than deflate took
 const FRONTIER_LEVEL: i32 = 3;
 /// zstd's level for the frontier once it reaches the memory budget, by default: with a dictionary
-/// learnt from the frontier's own blocks, 8 to 12% under `FRONTIER_LEVEL`, at 1.7 to 3.5 us a
-/// state. Level 19 takes 3 to 4% more off, at 8 to 17 us a state, and 22 no more than 19
+/// learnt from the frontier's own blocks, 11 to 20% under `FRONTIER_LEVEL`, at 1.6 to 2.3 us a
+/// state. Level 19 takes 3 to 6% more off, at 9 to 13 us a state, and 22 no more than 19
 pub const DENSE_LEVEL: i32 = 9;
 /// Blocks a dense codec's dictionary learns from, the most bytes they may take (a hundred times
 /// the dictionary's, as zstd suggests), and the dictionary's bytes
@@ -1663,8 +1664,9 @@ fn frontier_codec() -> &'static packed::Codec {
     C.get_or_init(|| zstd_codec(FRONTIER_LEVEL, None))
 }
 
-/// How a sink packs the next level: a codec, if any, and whether each block's states are sorted
-/// first, which a search that keeps no order within a level allows
+/// How a sink packs the next level: a codec, if any, and whether each block's states may be
+/// sorted, where that packs them smaller, which a search that keeps no order within a level
+/// allows
 #[derive(Clone, Copy)]
 struct Front {
     codec: Option<&'static packed::Codec>,
@@ -1677,7 +1679,8 @@ impl Front {
 
 /// How the plain search packs a level: as it is until the search moves to the compact set, then
 /// with zstd, densely once the frontier has reached the budget, and each block's states sorted
-/// where the order a level's states are expanded in decides nothing. It decides the effects of
+/// where that packs them smaller and the order a level's states are expanded in decides
+/// nothing. It decides the effects of
 /// TLC's runtime operators, and under a SYMMETRY or VIEW which state the search keeps for an
 /// orbit or a view: on one thread that is the state TLC keeps, the first in its order, and an
 /// invariant the orbit's other states break, or a view's, would be checked on it. Neither the

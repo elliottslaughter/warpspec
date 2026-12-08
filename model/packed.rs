@@ -25,9 +25,13 @@
 //! and its unpacked length, and is unpacked wherever its states are read. A block may be packed
 //! again with a denser codec (`repack_tail`), as the frontier nears what memory it may take.
 //!
-//! A packer may also sort each block's states before it packs them (`Packer::sorted`), for a
-//! search that keeps no order within a level: sorted, consecutive states share their leading
-//! words, and a block packs to about three quarters of the bytes.
+//! A packer may also reorder each block's states (`Packer::sorted`), for a search that keeps no
+//! order within a level: it packs the block both as its states came and sorted, and keeps the
+//! smaller. Sorted, consecutive states share their leading words; as they came, they are mostly
+//! successors of one state. Which packs smaller depends on the model, and on the block: on the
+//! Realm barrier models' frontiers zstd packs every block of MCNotify's smaller sorted (by a
+//! quarter), about two thirds of MCDeepSwitch's and a fifth of MCGiven2's (where sorting every
+//! block would cost a tenth more).
 
 use std::sync::{Arc, Mutex};
 
@@ -264,8 +268,8 @@ pub(crate) struct Packer {
     pub bytes: u64,
     /// The codec each block is packed with as it is sealed, if any
     codec: Option<&'static Codec>,
-    /// Whether each block's states are sorted before they are packed, and the states of the
-    /// block being built, kept as they are until then
+    /// Whether each block may be packed sorted, and the states of the block being built, kept
+    /// as they are until it is packed
     sort: bool,
     raw: Vec<u64>,
 }
@@ -280,9 +284,9 @@ impl Packer {
         Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec, sort: false, raw: Vec::new() }
     }
 
-    /// This packer, sorting each block's states before it packs them: the states come back in
-    /// another order within each block, but each block holds the states pushed while it was
-    /// being built
+    /// This packer, packing each block both as its states came and sorted, and keeping the
+    /// smaller: the states may come back in another order within each block, but each block
+    /// holds the states pushed while it was being built
     pub fn sorted(mut self) -> Self {
         self.sort = true;
         self
@@ -345,26 +349,41 @@ impl Packer {
         if self.n == 0 {
             return;
         }
-        if self.sort {
+        let (data, z) = if self.sort {
             let w = self.w;
             let raw = std::mem::take(&mut self.raw);
+            for r in raw.chunks_exact(w) {
+                self.encode(r);
+            }
+            let came = self.packed();
+            self.scratch.clear();
+            self.prev.fill(0);
             let mut rows: Vec<&[u64]> = raw.chunks_exact(w).collect();
             rows.sort_unstable();
             for r in rows {
                 self.encode(r);
             }
+            let sorted = self.packed();
             self.raw = raw;
             self.raw.clear();
-        }
-        let (data, z): (Box<[u8]>, _) = match self.codec.map(|c| (c, (c.pack)(&self.scratch))) {
-            Some((c, packed)) if packed.len() < self.scratch.len() => (packed.into(), Some((c, self.scratch.len() as u32))),
-            _ => (self.scratch.as_slice().into(), None),
+            if sorted.0.len() < came.0.len() { sorted } else { came }
+        } else {
+            self.packed()
         };
         self.bytes += data.len() as u64;
         self.blocks.push(Block { n: self.n, data, spooled: None, z });
         self.scratch.clear();
         self.prev.fill(0);
         self.n = 0;
+    }
+
+    /// The block being built as it is packed so far, compressed with the codec where that makes
+    /// it smaller, and the codec and its unpacked length if so
+    fn packed(&self) -> (Box<[u8]>, Option<(&'static Codec, u32)>) {
+        match self.codec.map(|c| (c, (c.pack)(&self.scratch))) {
+            Some((c, packed)) if packed.len() < self.scratch.len() => (packed.into(), Some((c, self.scratch.len() as u32))),
+            _ => (self.scratch.as_slice().into(), None),
+        }
     }
 
     /// The finished blocks and their bytes, the block being built sealed first
@@ -703,33 +722,45 @@ mod tests {
     }
 
     #[test]
-    fn a_sorted_packer_keeps_each_blocks_states_and_packs_them_smaller() {
+    fn a_sorting_packer_keeps_each_blocks_states_in_the_order_that_packs_smaller() {
         let w = 6;
-        // states that differ in their leading words, pushed in an order sorting improves on
-        let states: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![(i * 7919) % 13, (i * 104_729) % 1000, i % 3, 0, i / 7, 42]).collect();
-        let mut p = Packer::with(w, None).sorted();
-        let mut plain = Packer::new(w);
         let mut buf = vec![0u64; w];
-        for (k, s) in states.iter().enumerate() {
-            p.push(s);
-            plain.push(s);
-            if k == BLOCK + 10 {
-                // the block being built comes back as pushed, before it is sorted
-                let mut got = Vec::new();
-                p.each(&mut buf, |x| got.push(x.to_vec()));
-                assert_eq!(got.len(), k + 1);
-                assert_eq!(got[BLOCK..], states[BLOCK..=k]);
+        // pushed in an order sorting improves on: states that differ in their leading words
+        let scattered: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![(i * 7919) % 13, (i * 104_729) % 1000, i % 3, 0, i / 7, 42]).collect();
+        // and in an order sorting spoils: four successors of each state, which differ from it
+        // in their first word only, where sorting puts each next to another state's
+        let mix = |x: u64| x.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 7;
+        let families: Vec<Vec<u64>> = (0..(2 * BLOCK + 300) as u64).map(|i| vec![i % 4, mix(i / 4), mix(i / 4 + 1), mix(i / 4 + 2), mix(i / 4 + 3), 7]).collect();
+        for (states, sorts) in [(&scattered, true), (&families, false)] {
+            let mut p = Packer::with(w, None).sorted();
+            let mut plain = Packer::new(w);
+            for (k, s) in states.iter().enumerate() {
+                p.push(s);
+                plain.push(s);
+                if k == BLOCK + 10 {
+                    // the block being built comes back as pushed, before it is packed
+                    let mut got = Vec::new();
+                    p.each(&mut buf, |x| got.push(x.to_vec()));
+                    assert_eq!(got.len(), k + 1);
+                    assert_eq!(got[BLOCK..], states[BLOCK..=k]);
+                }
             }
-        }
-        let (blocks, bytes) = p.finish();
-        let (_, plain_bytes) = plain.finish();
-        assert!(bytes < plain_bytes, "{bytes} {plain_bytes}");
-        for (k, b) in blocks.iter().enumerate() {
-            let mut got = Vec::new();
-            b.each(w, &mut buf, |x| got.push(x.to_vec()));
-            let mut want = states[k * BLOCK..((k + 1) * BLOCK).min(states.len())].to_vec();
-            want.sort();
-            assert_eq!(got, want, "block {k}");
+            let (blocks, bytes) = p.finish();
+            let (_, plain_bytes) = plain.finish();
+            if sorts {
+                assert!(bytes < plain_bytes, "{bytes} {plain_bytes}");
+            } else {
+                assert_eq!(bytes, plain_bytes);
+            }
+            for (k, b) in blocks.iter().enumerate() {
+                let mut got = Vec::new();
+                b.each(w, &mut buf, |x| got.push(x.to_vec()));
+                let mut want = states[k * BLOCK..((k + 1) * BLOCK).min(states.len())].to_vec();
+                if sorts {
+                    want.sort();
+                }
+                assert_eq!(got, want, "block {k}, sorted {sorts}");
+            }
         }
     }
 
