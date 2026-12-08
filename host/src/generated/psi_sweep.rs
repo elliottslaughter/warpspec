@@ -33,6 +33,7 @@ use std::sync::Mutex;
 use super::*;
 
 /// One term of psi: the `mask` bits at `off` of word `word`, as a number or counted
+#[derive(Clone, Copy)]
 struct Term {
     word: usize,
     off: u32,
@@ -65,6 +66,8 @@ pub(crate) struct Psi {
     terms: Vec<Term>,
     /// The terms a domain bit guards
     guarded: Vec<Term>,
+    /// The unguarded terms by word, for `of_from`: the words that hold any, and each one's terms
+    words: Vec<(usize, Vec<Term>)>,
     /// The constant part: each Int leaf's `lo`
     base: i64,
     /// The variables psi sums, by name, with their index in `SpecMeta::var_names` and coefficient
@@ -89,7 +92,7 @@ impl Psi {
         let j: Value = serde_json::from_str(&std::fs::read_to_string(desc).map_err(|e| eyre!("WS_SWEEP_DESC {desc}: {e}"))?)?;
         let lay_vars = j["layout"]["vars"].as_array().ok_or_else(|| eyre!("{desc} has no layout.vars"))?;
         let names = P::meta().var_names;
-        let mut p = Psi { terms: Vec::new(), guarded: Vec::new(), base: 0, vars: Vec::new(), base_per_var: Vec::new() };
+        let mut p = Psi { terms: Vec::new(), guarded: Vec::new(), words: Vec::new(), base: 0, vars: Vec::new(), base_per_var: Vec::new() };
         for raw in vars.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (coef, name) = match raw.strip_prefix('-') {
                 Some(n) => (-1, n),
@@ -106,6 +109,10 @@ impl Psi {
             bail!("WS_SWEEP_VARS names no variable");
         }
         p.base = p.base_per_var.iter().sum();
+        let mut ws: Vec<usize> = p.terms.iter().map(|t| t.word).collect();
+        ws.sort_unstable();
+        ws.dedup();
+        p.words = ws.into_iter().map(|w| (w, p.terms.iter().filter(|t| t.word == w).map(|t| Term { guard: None, ..*t }).collect())).collect();
         Ok(p)
     }
 
@@ -206,6 +213,34 @@ impl Psi {
             }
         }
         v
+    }
+
+    /// The part of psi the domain-guarded terms give
+    #[inline(always)]
+    fn guarded_part(&self, s: &[u64]) -> i64 {
+        let mut v = 0;
+        for t in &self.guarded {
+            if t.counts(s) {
+                v += t.val(s);
+            }
+        }
+        v
+    }
+
+    /// psi of `s`, a successor of `parent` whose psi is `parent_psi` and whose guarded terms give
+    /// `parent_guarded`: the parent's, moved by the terms of the words the two states differ in
+    #[inline(always)]
+    pub(crate) fn of_from(&self, parent: &[u64], parent_psi: i64, parent_guarded: i64, s: &[u64]) -> i64 {
+        let mut v = parent_psi - parent_guarded;
+        for (w, ts) in &self.words {
+            let (a, b) = (parent[*w], s[*w]);
+            if a != b {
+                for t in ts {
+                    v += t.val(s) - t.val(parent);
+                }
+            }
+        }
+        v + self.guarded_part(s)
     }
 
     /// Each variable's part of psi
@@ -392,6 +427,8 @@ struct Sink<'a, P: Spec> {
     sort_chunks: bool,
     pending: Vec<P::St>,
     parent: Option<P::St>,
+    /// What the parent's domain-guarded terms give to psi (`Psi::of_from`)
+    parent_guarded: i64,
     gen_all: u64,
     gen_in: u64,
     added: u64,
@@ -425,7 +462,7 @@ impl<'a, P: Spec> Sink<'a, P> {
             next = next.sorted();
         }
         Self {
-            table, hot, probes: AUTO_PROBES, psi, slice, out_depth, buckets, next, cross: Vec::new(), flush_bytes: FLUSH_BYTES, sort_chunks: false, pending: Vec::new(), parent: None,
+            table, hot, probes: AUTO_PROBES, psi, slice, out_depth, buckets, next, cross: Vec::new(), flush_bytes: FLUSH_BYTES, sort_chunks: false, pending: Vec::new(), parent: None, parent_guarded: 0,
             gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, mono: None, check_every, checks: 0, bad: None, io: None,
         }
     }
@@ -541,7 +578,12 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
     #[inline(always)]
     fn emit(&mut self, s: &P::St) {
         self.gen_in += 1;
-        let q = self.psi.of(s.as_ref());
+        let p = self.parent.as_ref().expect("a successor without a parent");
+        let q = self.psi.of_from(p.as_ref(), self.slice, self.parent_guarded, s.as_ref());
+        // a validation run checks the incremental psi against the whole sum on every successor
+        if self.check_every == 1 && q != self.psi.of(s.as_ref()) {
+            self.bad.get_or_insert_with(|| format!("psi {q} moved from the parent, {} summed whole", self.psi.of(s.as_ref())));
+        }
         if q == self.slice {
             self.admit(s);
         } else if q > self.slice {
@@ -846,7 +888,8 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                             let mut k = 0u32;
                             packed::each_in(&raw, P::W, &mut buf, |w| {
                                 let s = P::load(w);
-                                if psi.of(s.as_ref()) != q {
+                                // the files are routed by psi, so this is a sample check only
+                                if (check_every != 0 && P::fingerprint(&s) % check_every == 0) && psi.of(s.as_ref()) != q {
                                     bad_psi.fetch_add(1, Ordering::Relaxed);
                                 }
                                 sink.seeds_in += 1;
@@ -946,6 +989,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                         block.each(P::W, &mut buf, |w| {
                             let s = P::load(w);
                             sink.parent = Some(s);
+                            sink.parent_guarded = psi.guarded_part(s.as_ref());
                             if P::successors(&s, inline, sink) == 0 && deadlock {
                                 sink.err |= ERR_DEADLOCK;
                             }
