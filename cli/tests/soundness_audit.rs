@@ -307,3 +307,6 @@ mod tier0_race;
 
 #[path = "soundness_audit/instance_enabled.rs"]
 mod instance_enabled;
+
+#[path = "soundness_audit/trace_validation.rs"]
+mod trace_validation;
