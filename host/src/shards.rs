@@ -72,8 +72,8 @@ impl Shards {
     }
 
     /// Whether the set holds `fp`; no pass may run concurrently. The warm shard is looked in
-    /// first: one read against the cold shard's three dependent ones, and it holds the keys of
-    /// the last few passes, the likeliest to come round again in a breadth-first search
+    /// first, as it takes one read where the cold shard takes three dependent ones (on
+    /// MCDeepSwitch the order made no difference to the run's cycles)
     #[inline(always)]
     pub(crate) fn has(&self, fp: u64) -> bool {
         self.warm.has(fp) || self.cold[shard_of(fp)].has(low(fp))
