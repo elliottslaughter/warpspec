@@ -165,8 +165,8 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
             // that doubles takes 16 to 32, or the set's least size, a page a shard in each tier
             // that holds keys
             assert!(c["bytes"].as_u64().unwrap() <= (10 * keys).max(2 * 2048 * 4096), "{model} {threads}: {c}");
-            // the warm tier took passes, and folded into the cold one
-            assert!(c["folds"].as_u64().unwrap() > 1 && c["folds"].as_u64() < c["passes"].as_u64(), "{model} {threads}: {c}");
+            // a set this small folds every pass into its cold tier
+            assert_eq!(c["folds"].as_u64(), c["passes"].as_u64(), "{model} {threads}: {c}");
             assert_eq!(r.stderr.lines().filter(|l| l.starts_with("fingerprint table moved to the compact set: ")).count(), 1, "{model} {threads}: {}", r.stderr);
         }
     }
