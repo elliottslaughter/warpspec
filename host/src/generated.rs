@@ -19,6 +19,9 @@ use crate::shards::Shards;
 pub(crate) use crate::spill::first_failure;
 use crate::trace;
 
+/// PROTOTYPE: the psi-ordered sweep-line search (`WS_SWEEP=1`, see the module)
+mod psi_sweep;
+
 /// What the drivers need from one generated model
 pub trait Spec: 'static {
     /// Words per state
@@ -2207,6 +2210,12 @@ impl WithModel for CpuBfs<'_> {
             (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
             (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
             (None, Some(_)) => bail!("--spill without --compact spills the liveness pass's state graph, and this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"),
+            (None, None) if std::env::var_os("WS_SWEEP").is_some() => {
+                if slots.is_some() || ck.active() {
+                    bail!("WS_SWEEP takes no --slots, --checkpoint or --recover");
+                }
+                traced::<P>(psi_sweep::run::<P>(args.inline, threads, args.deadlock::<P>(), auto.config()?.compact_slots), t, trace::PrunedChecks::Checked, threads)
+            }
             (None, None) => {
                 // a checkpoint restores its visited set into a table of the size the run starts
                 // with, so a checkpointed run keeps a fixed table, the size it had before tables
