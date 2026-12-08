@@ -229,9 +229,12 @@ fn a_search_past_the_limit_is_promoted_to_the_compiled_model() {
 
 #[test]
 fn forcing_the_interpreter_stops_on_what_it_does_not_evaluate() {
-    // a liveness property under SYMMETRY, which auto leaves to the compiled model
+    // a liveness property with no tableau under SYMMETRY checked over its orbits, which auto
+    // leaves to the compiled model
     let s = "cli/tests/specs/tier0_liveness/SymLive.tla";
-    let out = tier0(&["check", s, "--cpu", "--no-cache", "--json"])
+    let c = "cli/tests/specs/tier0_liveness/SymLiveOrbits.cfg";
+    let orbits = "--unsafe-symmetry-liveness";
+    let out = tier0(&["check", s, c, "--cpu", "--no-cache", "--json", orbits])
         .output()
         .expect("run warpspec");
     let v = json(&out);
@@ -239,7 +242,7 @@ fn forcing_the_interpreter_stops_on_what_it_does_not_evaluate() {
     assert_eq!(v["result"], "ok", "{v}");
     assert_eq!(counts(&v), (3, 4, 3));
 
-    let out = tier0(&["check", s, "--cpu-backend", "interp", "--json"])
+    let out = tier0(&["check", s, c, "--cpu-backend", "interp", "--json", orbits])
         .output()
         .expect("run warpspec");
     let v = json(&out);
@@ -584,11 +587,31 @@ fn the_default_backend_never_runs_cargo_or_rustc() {
         assert_eq!(counts(&v), (31, 86, 3), "{v}");
     }
 
-    // liveness under a VIEW, which the generator and the interpreter both refuse, stops with
-    // the generator's reason rather than reaching for rustc
+    // liveness under a VIEW, which tier 0 declines, runs on the JIT without reaching for rustc
     let live = "cli/tests/specs/CountdownViewLive.cfg";
     let (code, v) = check(
         &["check", countdown, live, "--cpu", "--no-cache", "--json"],
+        &[],
+    );
+    assert_eq!(code, Some(13), "{v}");
+    assert_eq!(
+        (outcome(&v), &v["cpu_backend"]),
+        ("declined", &"jit".into()),
+        "{v}"
+    );
+    assert_eq!(v["violation"]["property"], "Done", "{v}");
+    assert_eq!(counts(&v), (2, 3, 2), "{v}");
+
+    // a spec both the interpreter and the generator refuse stops with the generator's reason
+    // rather than reaching for rustc
+    let (code, v) = check(
+        &[
+            "check",
+            "interp/tests/specs/NatSubsetInt.tla",
+            "--cpu",
+            "--no-cache",
+            "--json",
+        ],
         &[],
     );
     assert_eq!(code, Some(1), "{v}");
@@ -2113,7 +2136,7 @@ fn passes_or_stops_under_a_memory_limit(name: &str) {
     }
 }
 
-// TLC 2026.11.28: OneBig's one state of a million entries passes with 1 distinct state,
+// TLC 2026.11.28: OneBig's one state of 2.5 million entries passes with 1 distinct state,
 // 2 generated, depth 1 and none queued
 #[cfg(target_os = "linux")]
 #[test]
