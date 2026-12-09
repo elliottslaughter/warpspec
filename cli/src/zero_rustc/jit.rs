@@ -396,6 +396,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
             std::ptr::null()
         },
     }));
+    meas_glue::setup(jit.hosts.arena.as_deref());
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
     // the compile's temporaries are dropped, but glibc keeps the heap it grew to: for a large
@@ -1168,4 +1169,57 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         cached: false,
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// proto measurement, not for upstream: under `WARPSPEC_ARENA_MEM`, one `arena-mem` line a
+/// level with what the shared arena and the nurseries take
+mod meas_glue {
+    use std::sync::OnceLock;
+
+    use warpspec_cranelift::Arena;
+
+    static ARENA: OnceLock<&'static Arena> = OnceLock::new();
+
+    pub(super) fn setup(arena: Option<&'static Arena>) {
+        if std::env::var_os("WARPSPEC_ARENA_MEM").is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        if let Some(a) = arena {
+            let _ = ARENA.set(a);
+        }
+        let _ = tla_gpu_host::meas::HOOK.set(level);
+    }
+
+    fn level(l: &tla_gpu_host::meas::Level) {
+        let m = ARENA.get().map(|a| a.get().mem()).unwrap_or_default();
+        let n = super::nursery_totals();
+        eprintln!(
+            "arena-mem depth={} distinct={} generated={} width={} rss={} table={} hot={} frontier={} values={} buckets={} entries={} payload={} index={} arena={} nursery_now={} nursery_peak={} nursery_made={} promoted={} resets={} nursery_bytes={}",
+            l.depth,
+            l.distinct,
+            l.generated,
+            l.width,
+            tla_gpu_host::meas::rss(),
+            l.table_bytes,
+            l.hot_bytes,
+            l.frontier_bytes,
+            m.values,
+            m.bucket_bytes,
+            m.entry_bytes,
+            m.payload_bytes,
+            m.index_bytes,
+            m.total(),
+            n.0,
+            n.1,
+            n.2,
+            n.3,
+            n.4,
+            n.5
+        );
+    }
+}
+
+/// The nurseries' totals, for the measurement
+fn nursery_totals() -> (u64, u64, u64, u64, u64, u64) {
+    warpspec_intern::nursery::totals()
 }
