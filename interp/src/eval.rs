@@ -1810,37 +1810,62 @@ impl<'p> Machine<'p> {
         Ok(false)
     }
 
+    /// Whether any constant definition with a repeated unbuilt union is registered.
+    pub(crate) fn has_shared_cups(&self) -> bool {
+        !self.shared_cups.borrow().is_empty()
+    }
+
+    /// If `lazy` itself is registered in [`Machine::shared_cups`], returns the first matching
+    /// constant definition name.
+    pub(crate) fn shared_cup_direct(&self, lazy: &Rc<Lazy>) -> Option<String> {
+        self.shared_cups
+            .borrow()
+            .iter()
+            .find(|(c, _)| Rc::ptr_eq(c, lazy))
+            .map(|(_, name)| name.clone())
+    }
+
+    /// If walking `set` reaches an entry in [`Machine::shared_cups`], returns the first
+    /// matching constant definition name in [`Machine::walk_shared`] traversal order.
+    fn shared_cup_name(&self, set: &Value) -> Option<String> {
+        let shared = self.shared_cups.borrow();
+        if shared.is_empty() {
+            return None;
+        }
+        fn find<'a>(set: &Value, shared: &'a [(Rc<Lazy>, String)]) -> Option<&'a str> {
+            let Value::Lazy(l) = set else {
+                return None;
+            };
+            if let Some((_, name)) = shared.iter().find(|(c, _)| Rc::ptr_eq(c, l)) {
+                return Some(name.as_str());
+            }
+            match &**l {
+                Lazy::Cup(a, b) => find(a, shared).or_else(|| find(b, shared)),
+                Lazy::Product(ss) => ss.iter().find_map(|s| find(s, shared)),
+                _ => None,
+            }
+        }
+        find(set, &shared).map(str::to_owned)
+    }
+
+    /// Registers a decoded startup memo value in [`Machine::shared_cups`] on a worker machine.
+    pub(crate) fn push_shared_cup(&self, lazy: Rc<Lazy>, name: String) {
+        self.shared_cups.borrow_mut().push((lazy, name));
+    }
+
     /// Refuses walking `set` in TLC's `elements()` order where the walk reaches a union a
     /// constant definition shares with a repeat ([`Machine::shared_cups`]): TLC meets the
     /// repeat only until some operation built the shared value in place, which the
     /// interpreter does not track
     pub(crate) fn walk_shared(&self, set: &Value) -> R<()> {
-        if self.shared_cups.borrow().is_empty() {
-            return Ok(());
-        }
-        let Value::Lazy(l) = set else {
-            return Ok(());
-        };
-        if let Some((_, name)) = self
-            .shared_cups
-            .borrow()
-            .iter()
-            .find(|(c, _)| Rc::ptr_eq(c, l))
-        {
+        if let Some(name) = self.shared_cup_name(set) {
             return Err(Fault::unsupported(format!(
                 "walking the constant definition {name}, an unbuilt union with a member on both \
                  sides, which TLC walks with the repeat only until an operation such as \
                  Cardinality builds it in place"
             )));
         }
-        match &**l {
-            Lazy::Cup(a, b) => {
-                self.walk_shared(a)?;
-                self.walk_shared(b)
-            }
-            Lazy::Product(ss) => ss.iter().try_for_each(|s| self.walk_shared(s)),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     pub(crate) fn call_closure(

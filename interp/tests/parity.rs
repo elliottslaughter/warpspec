@@ -2026,3 +2026,189 @@ Inv == TLCCache(Apply(Before), 0)
         "expected Unsupported for cfg-valued higher-order operator argument, got {r:?}"
     );
 }
+
+#[test]
+fn parallel_stutter_step_atom_fresh_string_matches_serial() {
+    let tla = r#"---- MODULE ParStutterFreshAtom ----
+EXTENDS Naturals, Sequences, TLC
+VARIABLES x, phase, chosen
+vars == <<x, phase, chosen>>
+Init == x \in 0..39 /\ phase = 0 /\ chosen = ""
+Next ==
+    \/ (x < 39 /\ UNCHANGED vars)
+    \/ (x = 39 /\ phase = 0 /\ x' = x /\ phase' = 1 /\ chosen' = chosen)
+    \/ (x = 39 /\ phase = 1 /\ x' = x /\ phase' = 2
+        /\ chosen' = CHOOSE s \in {ToString(1000 + x), ToString(2000 + x)} : TRUE)
+    \/ (x = 39 /\ phase = 2 /\ UNCHANGED vars)
+StutAction == phase = 0 /\ phase' = 0 /\ x = 39 /\ Len(ToString(2000 + x)) = 4
+Prop == <>[][StutAction]_vars
+Inv == (phase = 2 /\ x = 39) => chosen = ToString(2000 + x)
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nPROPERTY Prop\nINVARIANT Inv\n";
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+    let r1 = check_temp("ParStutterFreshAtom", tla, cfg, &o1, Limits::default())
+        .expect("ParStutterFreshAtom w1");
+    let r4 = check_temp("ParStutterFreshAtom", tla, cfg, &o4, Limits::default())
+        .expect("ParStutterFreshAtom w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(r4.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (42, 82, 3)
+    );
+    assert_eq!(
+        (r4.stats.distinct, r4.stats.generated, r4.stats.depth),
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth)
+    );
+}
+
+#[test]
+fn parallel_deferred_invariant_error_after_fresh_string_matches_serial() {
+    let tla = r#"---- MODULE ParDeferredInvFreshErr ----
+EXTENDS Naturals, Sequences, TLC
+VARIABLES x, phase
+Init == x \in 0..39 /\ phase = 0
+Next ==
+    \/ (phase = 0 /\ x' = 0 /\ phase' = 1)
+    \/ (phase = 1 /\ Len(ToString(2000 + phase)) = 4 /\ x' \in 0..39 /\ phase' = 2)
+    \/ (phase = 2 /\ x' = x /\ phase' = 3)
+    \/ (phase = 3 /\ UNCHANGED <<x, phase>>)
+V == <<x, phase>>
+Inv ==
+    (phase = 3) =>
+        LET c == CHOOSE s \in {ToString(1000 + phase), ToString(1998 + phase)} : TRUE
+        IN IF c = ToString(1998 + phase) THEN TRUE ELSE [<<>> EXCEPT !["a"] = 2] = <<>>
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nVIEW V\nINVARIANT Inv\n";
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+    let r1 = check_temp("ParDeferredInvFreshErr", tla, cfg, &o1, Limits::default())
+        .expect("ParDeferredInvFreshErr w1");
+    let r4 = check_temp("ParDeferredInvFreshErr", tla, cfg, &o4, Limits::default())
+        .expect("ParDeferredInvFreshErr w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(r4.verdict, Verdict::Passed);
+    assert_eq!(
+        (r4.stats.distinct, r4.stats.generated, r4.stats.depth),
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth)
+    );
+}
+
+#[test]
+fn parallel_shared_cup_startup_memo_refuses_like_serial() {
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+
+    let direct_tla = r#"---- MODULE ParSharedCupDirect ----
+EXTENDS Naturals, FiniteSets
+VARIABLES x, y
+C == (SUBSET {1}) \cup (SUBSET {1})
+Init == x \in 0..39 /\ y = {} /\ Cardinality(C) = 2
+Next == x' = x /\ y' \in C
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let r1 = check_temp(
+        "ParSharedCupDirect",
+        direct_tla,
+        cfg,
+        &o1,
+        Limits::default(),
+    );
+    let r4 = check_temp(
+        "ParSharedCupDirect",
+        direct_tla,
+        cfg,
+        &o4,
+        Limits::default(),
+    );
+    match (&r1, &r4) {
+        (Err(Stop::Unsupported(m1)), Err(Stop::Unsupported(m4))) => {
+            assert!(m1.contains("walking the constant definition C"), "{m1}");
+            assert_eq!(m4, m1);
+        }
+        _ => panic!("expected matching Unsupported refusals, got w1={r1:?}, w4={r4:?}"),
+    }
+
+    let nested_tla = r#"---- MODULE ParSharedCupNested ----
+EXTENDS Naturals, FiniteSets
+VARIABLES x, y
+C == (SUBSET {1}) \cup (SUBSET {1})
+D == C \cup {{2}}
+Init == x \in 0..39 /\ y = {} /\ Cardinality(D) = 3
+Next == x' = x /\ y' \in D
+====
+"#;
+    let r1 = check_temp(
+        "ParSharedCupNested",
+        nested_tla,
+        cfg,
+        &o1,
+        Limits::default(),
+    );
+    let r4 = check_temp(
+        "ParSharedCupNested",
+        nested_tla,
+        cfg,
+        &o4,
+        Limits::default(),
+    );
+    match (&r1, &r4) {
+        (Err(Stop::Unsupported(m1)), Err(Stop::Unsupported(m4))) => {
+            assert!(m1.contains("walking the constant definition C"), "{m1}");
+            assert_eq!(m4, m1);
+        }
+        _ => panic!("expected matching Unsupported refusals, got w1={r1:?}, w4={r4:?}"),
+    }
+
+    let record_tla = r#"---- MODULE ParSharedCupRecord ----
+EXTENDS Naturals, FiniteSets
+VARIABLES x, y
+C == (SUBSET {1}) \cup (SUBSET {1})
+R == [c |-> C]
+Init == x \in 0..39 /\ y = {} /\ Cardinality(R.c) = 2
+Next == x' = x /\ y' \in R.c
+====
+"#;
+    let r1 = check_temp(
+        "ParSharedCupRecord",
+        record_tla,
+        cfg,
+        &o1,
+        Limits::default(),
+    );
+    let r4 = check_temp(
+        "ParSharedCupRecord",
+        record_tla,
+        cfg,
+        &o4,
+        Limits::default(),
+    );
+    match (&r1, &r4) {
+        (Err(Stop::Unsupported(m1)), Err(Stop::Unsupported(m4))) => {
+            assert_eq!(m4, m1);
+        }
+        _ => panic!("expected matching Unsupported refusals, got w1={r1:?}, w4={r4:?}"),
+    }
+}

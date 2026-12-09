@@ -1307,10 +1307,83 @@ struct WorkerInit {
     interner_names: Vec<String>,
     startup_memos_buf: Vec<u8>,
     startup_memos: Vec<Option<Range<usize>>>,
+    /// For each startup memo (`op_idx`) containing any `Value::Lazy` handle registered in
+    /// `Machine::shared_cups`, records `(lazy_idx, name)` pairs in `visit_lazy_values`
+    /// traversal order so workers re-register the corresponding decoded `Rc<Lazy>` handles.
+    shared_cup_memos: Vec<(usize, Vec<(usize, String)>)>,
     made_models: Vec<String>,
     limits: Limits,
     deadline: Option<Instant>,
     has_live: bool,
+}
+
+/// Visits every `Value::Lazy` handle reachable from `v` in deterministic pre-order that
+/// matches wire encoding/decoding order, so coordinator and worker traversals assign
+/// identical indices to every nested `Rc<Lazy>`.
+fn visit_lazy_values(v: &Value, f: &mut impl FnMut(&Rc<Lazy>)) {
+    match v {
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) => {}
+        Value::Set(xs) | Value::Seq(xs, _) => {
+            for x in xs.iter() {
+                visit_lazy_values(x, f);
+            }
+        }
+        Value::Rec(fs) => {
+            for (_, x) in fs.iter() {
+                visit_lazy_values(x, f);
+            }
+        }
+        Value::Fun(kv, _) => {
+            for (k, x) in kv.iter() {
+                visit_lazy_values(k, f);
+                visit_lazy_values(x, f);
+            }
+        }
+        Value::Lazy(l) => {
+            f(l);
+            match &**l {
+                Lazy::Interval(..) | Lazy::Nat | Lazy::Int | Lazy::Strings => {}
+                Lazy::Held(xs, held) => {
+                    for x in xs.iter() {
+                        visit_lazy_values(x, f);
+                    }
+                    visit_lazy_values(held, f);
+                }
+                Lazy::Subset(s) | Lazy::Seq(s) => visit_lazy_values(s, f),
+                Lazy::FunSet(d, r) => {
+                    visit_lazy_values(d, f);
+                    visit_lazy_values(r, f);
+                }
+                Lazy::RecSet(fs) => {
+                    for (_, s) in fs {
+                        visit_lazy_values(s, f);
+                    }
+                }
+                Lazy::Product(ss) => {
+                    for s in ss {
+                        visit_lazy_values(s, f);
+                    }
+                }
+                Lazy::Cup(a, b) | Lazy::Diff(a, b) => {
+                    visit_lazy_values(a, f);
+                    visit_lazy_values(b, f);
+                }
+                Lazy::Unreduced(xs, _, origin) => {
+                    for x in xs.iter() {
+                        visit_lazy_values(x, f);
+                    }
+                    match origin {
+                        Origin::Filter(s, _) | Origin::Union(s) => visit_lazy_values(s, f),
+                        Origin::Cap(a, b) | Origin::Diff(a, b) => {
+                            visit_lazy_values(a, f);
+                            visit_lazy_values(b, f);
+                        }
+                        Origin::Enum => {}
+                    }
+                }
+            }
+        }
+    }
 }
 
 enum Job {
@@ -1419,11 +1492,27 @@ impl ParPool {
             .collect();
         let mut dummy_fresh = false;
         let mut startup_memos_buf = Vec::new();
+        let mut shared_cup_memos = Vec::new();
+        let has_shared_cups = m.has_shared_cups();
         let startup_memos: Vec<Option<Range<usize>>> = prog
             .ops
             .iter()
-            .map(|op| {
+            .enumerate()
+            .map(|(idx, op)| {
                 op.memo.borrow().as_ref().map(|v| {
+                    if has_shared_cups {
+                        let mut hits = Vec::new();
+                        let mut lazy_idx = 0usize;
+                        visit_lazy_values(v, &mut |l| {
+                            if let Some(name) = m.shared_cup_direct(l) {
+                                hits.push((lazy_idx, name));
+                            }
+                            lazy_idx += 1;
+                        });
+                        if !hits.is_empty() {
+                            shared_cup_memos.push((idx, hits));
+                        }
+                    }
                     let s = startup_memos_buf.len();
                     encode_value(&mut startup_memos_buf, v, base_ranked, &mut dummy_fresh);
                     s..startup_memos_buf.len()
@@ -1438,6 +1527,7 @@ impl ParPool {
             interner_names,
             startup_memos_buf,
             startup_memos,
+            shared_cup_memos,
             made_models,
             limits: limits.clone(),
             deadline,
@@ -1481,23 +1571,7 @@ impl ParPool {
             }
         }
 
-        let mut st = shared.mu.lock().expect("pool mutex");
-        while st.init_remaining > 0 {
-            st = shared.cv_done.wait(st).expect("pool mutex");
-        }
-        let failed = st.init_failed;
-        if failed {
-            st.shutdown = true;
-            shared.cv_workers.notify_all();
-        }
-        drop(st);
-        let _ = std::fs::remove_dir_all(&snap_dir);
-        if failed {
-            for h in handles {
-                let _ = h.join();
-            }
-            return None;
-        }
+        let handles = finish_init(&shared, handles, &snap_dir)?;
 
         Some(Self {
             shared,
@@ -1678,6 +1752,24 @@ fn worker_main(shared: Arc<Shared>, init: Arc<WorkerInit>) {
                 return;
             };
             *op.memo.borrow_mut() = Some(v);
+        }
+    }
+    for (op_idx, hits) in &init.shared_cup_memos {
+        if let Some(op) = prog.ops.get(*op_idx)
+            && let Some(v) = op.memo.borrow().as_ref()
+        {
+            let mut lazy_idx = 0usize;
+            let mut next = 0usize;
+            visit_lazy_values(v, &mut |l| {
+                if let Some((target_idx, name)) = hits.get(next)
+                    && *target_idx == lazy_idx
+                {
+                    m.push_shared_cup(Rc::clone(l), name.clone());
+                    next += 1;
+                }
+                lazy_idx += 1;
+            });
+            debug_assert_eq!(next, hits.len());
         }
     }
     for mv in &init.made_models {
@@ -2321,10 +2413,12 @@ fn expand_one_parent(
                             *ebits = Some(bits);
                         }
                     }
+                    let stutter =
+                        Recorder::eval_step_bits(m, p, &s, &s).map_err(|f| fault_to_send(m, f));
                     if prog.interner.ranked() > base_ranked {
                         fresh = true;
                     }
-                    Some(Recorder::eval_step_bits(m, p, &s, &s).map_err(|f| fault_to_send(m, f)))
+                    Some(stutter)
                 }
             } else {
                 None
@@ -2439,7 +2533,11 @@ fn run_inv_job(m: &Machine<'_>, prog: &Program, atoms: &[Atom], base_ranked: usi
                         }
                         Err(f) => {
                             job.earliest_fail.fetch_min(idx, Ordering::Relaxed);
-                            InvResult::Fault(fault_to_send(m, f))
+                            if prog.interner.ranked() > base_ranked {
+                                InvResult::InternedFresh
+                            } else {
+                                InvResult::Fault(fault_to_send(m, f))
+                            }
                         }
                     }
                 }
@@ -2492,6 +2590,31 @@ fn run_live_states_job(
             *job.results[idx].lock().expect("live state slot") = Some(r);
         }
     }
+}
+fn finish_init(
+    shared: &Shared,
+    handles: Vec<JoinHandle<()>>,
+    snap_dir: &std::path::Path,
+) -> Option<Vec<JoinHandle<()>>> {
+    let mut st = shared.mu.lock().expect("pool mutex");
+    while st.init_remaining > 0 {
+        st = shared.cv_done.wait(st).expect("pool mutex");
+    }
+    let failed = st.init_failed;
+    if failed {
+        st.shutdown = true;
+        shared.cv_workers.notify_all();
+    }
+    drop(st);
+    if failed {
+        for h in handles {
+            let _ = h.join();
+        }
+        let _ = std::fs::remove_dir_all(snap_dir);
+        return None;
+    }
+    let _ = std::fs::remove_dir_all(snap_dir);
+    Some(handles)
 }
 
 #[cfg(test)]
@@ -2778,6 +2901,145 @@ mod tests {
                 )
                 .unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn finish_init_joins_peers_before_removing_snapshot_dir() {
+        let snap_dir = std::env::temp_dir().join(format!(
+            "warpspec_par_init_cleanup_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&snap_dir);
+        std::fs::create_dir_all(&snap_dir).expect("create temp snap_dir");
+        let root_file = snap_dir.join("Spec.tla");
+        std::fs::write(&root_file, "---- MODULE Spec ----\n====\n").expect("write root file");
+
+        let shared = Arc::new(Shared {
+            mu: Mutex::new(PoolState {
+                epoch: 0,
+                shutdown: false,
+                worker_panicked: false,
+                job: None,
+                remaining: 0,
+                init_failed: false,
+                init_remaining: 2,
+            }),
+            cv_workers: Condvar::new(),
+            cv_done: Condvar::new(),
+        });
+
+        let peer_saw_snap = Arc::new(AtomicBool::new(false));
+        let peer_started = Arc::new(std::sync::Barrier::new(2));
+
+        let shared_panic = Arc::clone(&shared);
+        let barrier_panic = Arc::clone(&peer_started);
+        let h_panic = std::thread::spawn(move || {
+            let _guard = PanicGuard {
+                shared: &shared_panic,
+                armed: true,
+            };
+            barrier_panic.wait();
+            panic!("simulated worker init panic");
+        });
+
+        let shared_peer = Arc::clone(&shared);
+        let barrier_peer = Arc::clone(&peer_started);
+        let saw = Arc::clone(&peer_saw_snap);
+        let root_for_peer = root_file.clone();
+        let h_peer = std::thread::spawn(move || {
+            barrier_peer.wait();
+            // Wait until the panicking worker's PanicGuard has woken finish_init.
+            {
+                let mut st = shared_peer.mu.lock().expect("pool mutex");
+                while !st.init_failed {
+                    st = shared_peer.cv_workers.wait(st).expect("pool mutex");
+                }
+            }
+            // Give finish_init a chance to delete snap_dir early if it does not join first.
+            std::thread::sleep(Duration::from_millis(30));
+            if std::fs::read_to_string(&root_for_peer).is_ok() {
+                saw.store(true, Ordering::SeqCst);
+            }
+            mark_init(&shared_peer, false);
+        });
+
+        let out = finish_init(&shared, vec![h_panic, h_peer], &snap_dir);
+        assert!(out.is_none(), "init must fail when a worker panics");
+        assert!(
+            peer_saw_snap.load(Ordering::SeqCst),
+            "snap_dir was removed before peer worker finished reading it"
+        );
+        assert!(
+            !snap_dir.exists(),
+            "snap_dir must still be removed after peer workers are joined"
+        );
+    }
+
+    #[test]
+    fn visit_lazy_values_round_trips_nested_shared_cups() {
+        let interner = Interner::default();
+        let c_field = interner.atom("c");
+        let p_field = interner.atom("p");
+        let atoms = vec![c_field.clone(), p_field.clone()];
+        let base_ranked = atoms.len();
+        let budget = Budget::OUTSIDE_EVAL;
+
+        let sub = Value::Lazy(Rc::new(Lazy::Subset(
+            Value::set(vec![Value::Int(1)], budget, true).unwrap(),
+        )));
+        let cup = Rc::new(Lazy::Cup(sub.clone(), sub));
+        let cup_val = Value::Lazy(Rc::clone(&cup));
+        let prod = Value::Lazy(Rc::new(Lazy::Product(vec![
+            cup_val.clone(),
+            Value::set(vec![Value::Int(0)], budget, true).unwrap(),
+        ])));
+        let rec = Value::Rec(
+            budget
+                .items(vec![
+                    (c_field, cup_val.clone()),
+                    (
+                        p_field,
+                        Value::Seq(budget.items(vec![prod]).unwrap(), Dom::Interval),
+                    ),
+                ])
+                .unwrap(),
+        );
+
+        let mut hits = Vec::new();
+        let mut idx = 0usize;
+        visit_lazy_values(&rec, &mut |l| {
+            if Rc::ptr_eq(l, &cup) {
+                hits.push(idx);
+            }
+            idx += 1;
+        });
+        assert_eq!(
+            hits.len(),
+            2,
+            "expected both nested cup handles to be found"
+        );
+
+        let mut buf = Vec::new();
+        let mut fresh = false;
+        encode_value(&mut buf, &rec, base_ranked, &mut fresh);
+        let decoded = decode_value(&buf, &atoms, &interner, budget).unwrap();
+
+        let mut decoded_cups = Vec::new();
+        let mut dec_idx = 0usize;
+        let mut next = 0usize;
+        visit_lazy_values(&decoded, &mut |l| {
+            if hits.get(next) == Some(&dec_idx) {
+                decoded_cups.push(Rc::clone(l));
+                next += 1;
+            }
+            dec_idx += 1;
+        });
+        assert_eq!(next, hits.len());
+        assert_eq!(dec_idx, idx);
+        for l in &decoded_cups {
+            assert!(matches!(**l, Lazy::Cup(..)));
         }
     }
 }
