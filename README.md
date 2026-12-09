@@ -34,7 +34,7 @@ cargo binstall warpspec
 cargo install --locked warpspec
 ```
 
-CPU checks need nothing else installed. Apple silicon GPUs need macOS 15 or newer; NVIDIA GPUs need the NVIDIA driver, plus `warpspec install-nvrtc` if a spec falls back to NVRTC. Source builds need Rust 1.97 or newer. Run `warpspec doctor` to check what your machine supports.
+CPU checks need nothing else installed. Apple silicon GPUs need macOS 15 or newer, and NVIDIA GPUs need only the NVIDIA driver. Source builds need Rust 1.97 or newer. Run `warpspec doctor` to check what your machine supports.
 
 For CI, use the [GitHub Action](docs/github-action.md) at `praveenperera/warpspec@v0.3.1`. `install.sh --skill-dir DIR` installs the [agent skill](skills/warpspec/SKILL.md).
 
