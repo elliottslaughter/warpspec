@@ -58,10 +58,14 @@ impl std::fmt::Display for AllocError {
 
 impl std::error::Error for AllocError {}
 
+/// Numbers this process's `Gpu` queues so every `Buffer` and `Batch` enforces single-queue ownership.
+static NEXT_QUEUE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The system GPU and the queue every command buffer goes through
 pub struct Gpu {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    queue_id: u64,
 }
 
 /// A compiled MSL library and how long compiling it took
@@ -347,6 +351,9 @@ impl Kernel {
 pub struct Buffer {
     raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub bytes: usize,
+    /// Immutable requested byte length (unpadded when created via `GpuDevice::alloc`).
+    logical_bytes: usize,
+    owner: u64,
 }
 
 impl Buffer {
@@ -413,7 +420,11 @@ impl Gpu {
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| eyre!("Metal could not create a command queue"))?;
-        Ok(Self { device, queue })
+        Ok(Self {
+            device,
+            queue,
+            queue_id: NEXT_QUEUE_ID.fetch_add(1, Ordering::Relaxed),
+        })
     }
 
     /// The GPU's name, such as `Apple M4 Pro`
@@ -561,7 +572,12 @@ impl Gpu {
             .device
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .ok_or_else(|| AllocError(format!("{what}: Metal could not allocate {bytes} bytes")))?;
-        Ok(Buffer { raw, bytes })
+        Ok(Buffer {
+            raw,
+            bytes,
+            logical_bytes: bytes,
+            owner: self.queue_id,
+        })
     }
 
     /// A command buffer to encode dispatches into
@@ -573,7 +589,125 @@ impl Gpu {
         let enc = cb
             .computeCommandEncoder()
             .ok_or_else(|| eyre!("Metal could not create a compute encoder"))?;
-        Ok(Batch { cb, enc: Some(enc) })
+        Ok(Batch {
+            cb,
+            enc: Some(enc),
+            owner: self.queue_id,
+        })
+    }
+}
+
+impl warpspec_gpu::GpuDevice for Gpu {
+    type Buffer = Buffer;
+    type Error = eyre::Report;
+
+    fn name(&self) -> String {
+        Gpu::name(self)
+    }
+
+    fn memory_bytes(&self) -> u64 {
+        self.working_set()
+    }
+
+    fn alloc(&self, words: u64) -> Result<Buffer> {
+        let bytes = words
+            .checked_mul(8)
+            .and_then(|b| usize::try_from(b).ok())
+            .ok_or_else(|| eyre!("buffer of {words} words overflows usize"))?;
+        let mut buf = self.buffer(bytes, "GPU buffer")?;
+        buf.logical_bytes = bytes;
+        Ok(buf)
+    }
+
+    fn try_alloc(&self, words: u64) -> Result<Option<Buffer>> {
+        match <Self as warpspec_gpu::GpuDevice>::alloc(self, words) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.downcast_ref::<AllocError>().is_some() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn zero(&self, buf: &mut Buffer) -> Result<()> {
+        if buf.owner != self.queue_id {
+            bail!("buffer belongs to another Metal Gpu queue");
+        }
+        // Ensure no previously committed async command buffer on this queue is using `buf`.
+        self.synchronize()?;
+        let len = buf.logical_bytes.min(buf.raw.length());
+        // SAFETY: `buf` belongs exclusively to this queue, `self.synchronize()` completed all
+        // queued GPU work on it, and `len <= buf.raw.length()`.
+        unsafe { std::slice::from_raw_parts_mut(buf.ptr::<u8>(), len).fill(0) };
+        Ok(())
+    }
+
+    fn upload(&self, buf: &mut Buffer, offset_words: u64, data: &[u64]) -> Result<()> {
+        if buf.owner != self.queue_id {
+            bail!("buffer belongs to another Metal Gpu queue");
+        }
+        let off = usize::try_from(offset_words)?;
+        let end = off
+            .checked_add(data.len())
+            .ok_or_else(|| eyre!("upload offset overflow"))?;
+        let len = buf.logical_bytes.min(buf.raw.length());
+        if end.checked_mul(8).is_none_or(|b| b > len) {
+            bail!("upload of {} words at {off} exceeds buffer", data.len());
+        }
+        self.synchronize()?;
+        // SAFETY: `buf` belongs exclusively to this queue, `self.synchronize()` completed all
+        // queued GPU work on it, and `end * 8 <= len <= buf.raw.length()`.
+        unsafe {
+            std::slice::from_raw_parts_mut(buf.ptr::<u64>(), end)[off..end].copy_from_slice(data);
+        }
+        Ok(())
+    }
+
+    fn download(&self, buf: &Buffer, offset_words: u64, out: &mut [u64]) -> Result<()> {
+        if buf.owner != self.queue_id {
+            bail!("buffer belongs to another Metal Gpu queue");
+        }
+        let off = usize::try_from(offset_words)?;
+        let end = off
+            .checked_add(out.len())
+            .ok_or_else(|| eyre!("download offset overflow"))?;
+        let len = buf.logical_bytes.min(buf.raw.length());
+        if end.checked_mul(8).is_none_or(|b| b > len) {
+            bail!("download of {} words at {off} exceeds buffer", out.len());
+        }
+        self.synchronize()?;
+        // SAFETY: `buf` belongs exclusively to this queue, `self.synchronize()` completed all
+        // queued GPU work on it, and `end * 8 <= len <= buf.raw.length()`.
+        out.copy_from_slice(unsafe {
+            &std::slice::from_raw_parts(buf.ptr::<u64>(), end)[off..end]
+        });
+        Ok(())
+    }
+
+    fn copy(&self, dst: &mut Buffer, src: &Buffer, words: u64) -> Result<()> {
+        if dst.owner != self.queue_id || src.owner != self.queue_id {
+            bail!("buffer belongs to another Metal Gpu queue");
+        }
+        let n = usize::try_from(words)?;
+        let bytes = n.checked_mul(8).ok_or_else(|| eyre!("copy overflow"))?;
+        let dst_len = dst.logical_bytes.min(dst.raw.length());
+        let src_len = src.logical_bytes.min(src.raw.length());
+        if bytes > dst_len || bytes > src_len {
+            bail!("copy of {words} words exceeds buffer");
+        }
+        self.synchronize()?;
+        // SAFETY: both buffers belong exclusively to this queue, `self.synchronize()` completed
+        // all queued GPU work on it, `dst` and `src` cannot alias, and `bytes` fits both.
+        unsafe {
+            std::slice::from_raw_parts_mut(dst.ptr::<u64>(), n)
+                .copy_from_slice(std::slice::from_raw_parts(src.ptr::<u64>(), n));
+        }
+        Ok(())
+    }
+
+    fn synchronize(&self) -> Result<()> {
+        // The command queue is FIFO, so committing and waiting on an empty command buffer
+        // waits for every previously committed command buffer on this device to complete.
+        self.batch()?.finish()?;
+        Ok(())
     }
 }
 
@@ -582,6 +716,7 @@ impl Gpu {
 pub struct Batch {
     cb: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     enc: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
+    owner: u64,
 }
 
 /// GPU time a finished command buffer took
@@ -619,6 +754,10 @@ impl Batch {
         offset: usize,
         group: usize,
     ) {
+        assert_eq!(
+            grid.owner, self.owner,
+            "indirect grid buffer belongs to another Metal Gpu queue"
+        );
         let enc = self.bind(k, args);
         // SAFETY: the grid buffer outlives the command buffer, which retains it, and holds
         // three uints at `offset`
@@ -645,7 +784,13 @@ impl Batch {
         for (i, a) in args.iter().enumerate() {
             match a {
                 // SAFETY: the buffer outlives the command buffer, which retains it
-                Arg::Buf(b) => unsafe { enc.setBuffer_offset_atIndex(Some(&b.raw), 0, i) },
+                Arg::Buf(b) => {
+                    assert_eq!(
+                        b.owner, self.owner,
+                        "buffer argument belongs to another Metal Gpu queue"
+                    );
+                    unsafe { enc.setBuffer_offset_atIndex(Some(&b.raw), 0, i) }
+                }
                 // SAFETY: Metal copies the bytes while encoding
                 Arg::Bytes(v) => unsafe {
                     enc.setBytes_length_atIndex(
