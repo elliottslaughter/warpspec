@@ -332,6 +332,29 @@ impl<T> Table<T> {
     }
 }
 
+impl<T> Table<T> {
+    /// proto measurement: calls `f` on every entry, every shard locked; returns the entries,
+    /// the bucket slots allocated, the size of a slot and the index slots (live and retired)
+    pub(crate) fn mem(&self, mut f: impl FnMut(&Entry<T>)) -> (u64, u64, u64, u64) {
+        let guards: Vec<MutexGuard<'_, Writer>> = self.shards.iter().map(|s| lock(&s.writer)).collect();
+        let (mut len, mut buckets, mut slots) = (0u64, 0u64, 0u64);
+        for (sh, g) in self.shards.iter().zip(&guards) {
+            len += u64::from(g.len);
+            slots += sh.slots().0.len() as u64;
+            // SAFETY: a retired index stays allocated until the table drops
+            slots += g.retired.iter().map(|r| unsafe { &*r.0 }.0.len() as u64).sum::<u64>();
+            buckets += (0..BUCKETS)
+                .filter(|&b| sh.buckets[b].get().is_some())
+                .map(|b| 1u64 << (b as u32 + FIRST_BITS))
+                .sum::<u64>();
+            for i in 0..g.len {
+                f(sh.try_entry(i).expect("an entry below a locked length is written"));
+            }
+        }
+        (len, buckets, std::mem::size_of::<OnceLock<Entry<T>>>() as u64, slots)
+    }
+}
+
 /// Every shard locked at once
 pub(crate) struct Frozen<'a>(Vec<MutexGuard<'a, Writer>>);
 
