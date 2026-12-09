@@ -184,8 +184,29 @@ impl<'m> Interp<'m> {
             })?;
             consts.insert(c.name.as_str(), v);
         }
+        let mut funcs = HashMap::new();
+        for f in &m.funcs {
+            if funcs.insert(f.name.as_str(), f).is_some() {
+                return malformed(format!("duplicate function {}", f.name));
+            }
+        }
+        if let crate::ir::Liveness::Lowered(live) = &m.live {
+            for f in &live.funcs {
+                if crate::build::is_non_live_model_hook(&f.name) {
+                    return malformed(format!(
+                        "liveness function {} may not use a safety/model hook name",
+                        f.name
+                    ));
+                }
+                if let Some(existing) = funcs.insert(f.name.as_str(), f)
+                    && existing != f
+                {
+                    return malformed(format!("duplicate function {}", f.name));
+                }
+            }
+        }
         Ok(Interp {
-            funcs: m.funcs.iter().map(|f| (f.name.as_str(), f)).collect(),
+            funcs,
             consts,
             fuel: DEFAULT_FUEL,
             stack_budget: STACK_BUDGET,

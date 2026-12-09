@@ -52,7 +52,7 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
     let mut funcs = Vec::new();
     for item in &file.items {
         if let Item::Fn(f) = item
-            && let Some(sig) = m.fns.get(&f.sig.ident.to_string()).cloned()
+            && let Some(sig) = m.fns.get(&ident_str(&f.sig.ident)).cloned()
         {
             funcs.push(FnCx::lower(&m, f, &sig)?);
         }
@@ -65,12 +65,12 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
     let mut consts = Vec::new();
     for item in &file.items {
         if let Item::Const(c) = item
-            && let Some(k) = m.consts.get(&c.ident.to_string())
+            && let Some(k) = m.consts.get(&ident_str(&c.ident))
         {
             let ty = m.lower_ty(&k.ty)?;
             let value = m.const_val(&c.expr, &ty)?;
             consts.push(Const {
-                name: c.ident.to_string(),
+                name: ident_str(&c.ident),
                 ty,
                 value,
             });
@@ -92,13 +92,13 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
         symmetry: file
             .items
             .iter()
-            .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
+            .any(|i| matches!(i, Item::Fn(f) if ident_str(&f.sig.ident) == "canon")),
         // a generator that predates VIEW support writes neither flag, and lowers no VIEW model
         view: m.consts.contains_key("VIEW") && m.int_const("VIEW")? != 0,
         view_init_error: m.consts.contains_key("INIT_ERROR") && m.int_const("INIT_ERROR")? != 0,
         // a generator that predates it writes none, and its models settle every failure
         inv_one_code: m.consts.contains_key("INV_ONE_CODE") && m.int_const("INV_ONE_CODE")? != 0,
-        pruned_checks: m.pruned_checks,
+        pruned_checks: m.pruned_checks || funcs.iter().any(func_has_sink_pruned),
         pruned_lowered: keep_pruned,
         init_pruned: m.init_pruned.clone(),
         // the places of the pruned entries go with their codes, which a lowering that leaves
@@ -137,10 +137,10 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
     };
     // the atoms only the liveness pass reads: outside the subset, they are left out with the
     // reason, so the safety search still lowers
-    let live = match m.live.as_ref() {
+    let live = match m.live.take() {
         None => Liveness::Off,
-        Some(Err(why)) => Liveness::Unsupported(why.clone()),
-        Some(Ok(code)) => match code.lower(&m) {
+        Some(Err(why)) => Liveness::Unsupported(why),
+        Some(Ok(code)) => match code.lower(&mut m) {
             Ok(live) => Liveness::Lowered(live),
             Err(why) => Liveness::Unsupported(format!("live::{why}")),
         },
@@ -174,21 +174,31 @@ fn pruned_trace(m: &mut ModuleCx, items: &[Item]) -> R<PrunedTrace> {
         })
         .collect();
     let decoder = |f: &ItemFn| {
-        let n = f.sig.ident.to_string();
+        let n = ident_str(&f.sig.ident);
         n == "pruned_var"
             || n.strip_prefix('u')
                 .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
     };
     m.in_trace = true;
+    m.trace_fns.clear();
     let mut sigs = Vec::new();
     for f in fns.iter().filter(|f| decoder(f)) {
-        let name = f.sig.ident.to_string();
+        let name = ident_str(&f.sig.ident);
         if m.fns.contains_key(&name) {
+            m.trace_fns.clear();
+            m.in_trace = false;
             return Err(format!("trace::{name} shares the name of a model function"));
         }
-        let sig = m.sig(f).map_err(|e| format!("trace::{e}"))?;
+        let sig = match m.sig(f) {
+            Ok(s) => s,
+            Err(e) => {
+                m.trace_fns.clear();
+                m.in_trace = false;
+                return Err(format!("trace::{e}"));
+            }
+        };
         sigs.push((*f, sig.clone()));
-        m.fns.insert(name, sig);
+        m.trace_fns.insert(name, sig);
     }
     let mut funcs = Vec::new();
     let mut failed = None;
@@ -201,10 +211,7 @@ fn pruned_trace(m: &mut ModuleCx, items: &[Item]) -> R<PrunedTrace> {
             }
         }
     }
-    // the decoders' names leave the model's functions as they were
-    for (f, _) in &sigs {
-        m.fns.remove(&f.sig.ident.to_string());
-    }
+    m.trace_fns.clear();
     m.in_trace = false;
     if let Some(e) = failed {
         return Err(e);
@@ -212,7 +219,10 @@ fn pruned_trace(m: &mut ModuleCx, items: &[Item]) -> R<PrunedTrace> {
     if !funcs.iter().any(|f| f.name == "pruned_var") {
         return Err("the trace module has no pruned_var".into());
     }
-    let init = match fns.iter().find(|f| f.sig.ident == "init_pruned_var") {
+    let init = match fns
+        .iter()
+        .find(|f| ident_str(&f.sig.ident) == "init_pruned_var")
+    {
         Some(f) => init_pruned_ops(f)?,
         None => Vec::new(),
     };
@@ -233,6 +243,9 @@ fn init_pruned_ops(f: &ItemFn) -> R<InitOps> {
     };
     let mut out = Vec::new();
     for arm in &mt.arms {
+        if has_any_cfg(&arm.attrs) {
+            return Err("conditional cfg attribute on match arm is unsupported".into());
+        }
         let (j, i) = match &arm.pat {
             Pat::Wild(_) => continue,
             Pat::Tuple(t) if t.elems.len() == 2 => {
@@ -315,7 +328,7 @@ fn visit_ops(e: &SynExpr, ops: &mut Vec<VisitOp>) -> R<()> {
 
 /// `Kind::Set`, `Kind::Seq`, `Kind::Rec` or `Kind::Fun` as the visitor's kind code
 fn kind_code(p: &syn::Path) -> R<u32> {
-    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = p.segments.iter().map(|s| ident_str(&s.ident)).collect();
     match segs
         .iter()
         .map(String::as_str)
@@ -340,29 +353,65 @@ struct LiveCode {
     /// `live_tableau` with `out` given its length, where the model has them
     fns: Vec<(ItemFn, Sig)>,
     tables: BTreeMap<String, Table>,
+    /// All constant names declared inside `mod live` (blocks silent fallback to outer constants).
+    local_consts: Vec<String>,
+    /// All function names declared inside `mod live` (blocks silent fallback to outer functions
+    /// such as top-level `fn tableau` when `live::tableau` is omitted).
+    local_fns: Vec<String>,
 }
 
 impl LiveCode {
+    fn install_live_consts(&self, m: &mut ModuleCx) {
+        install_live_consts_map(m, self.state_atoms, self.step_atoms, &self.local_consts);
+    }
+
     /// The `live` module's items: its atom functions, with their signatures, and its tables
-    fn collect(m: &ModuleCx, items: &[&Item]) -> R<Self> {
-        let consts: HashMap<String, &SynExpr> = items
+    fn collect(m: &mut ModuleCx, items: &[&Item]) -> R<Self> {
+        let consts: HashMap<String, &ItemConst> = items
             .iter()
             .filter_map(|it| match it {
-                Item::Const(c) => Some((c.ident.to_string(), &*c.expr)),
+                Item::Const(c) => Some((ident_str(&c.ident), c)),
                 _ => None,
             })
             .collect();
-        let get = |n: &str| {
+        let local_consts: Vec<String> = consts.keys().cloned().collect();
+        let local_fns: Vec<String> = items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(ident_str(&f.sig.ident)),
+                _ => None,
+            })
+            .collect();
+        let get_item = |n: &str| {
             consts
                 .get(n)
                 .copied()
                 .ok_or_else(|| format!("the live module has no {n}"))
         };
-        let atoms = |n: &str| -> R<u64> {
-            u64::try_from(m.eval(get(n)?, &T::Int(Int::U64))?)
-                .map_err(|_| format!("{n} is negative"))
-        };
-        let (state_atoms, step_atoms) = (atoms("STATE_ATOMS")?, atoms("STEP_ATOMS")?);
+        let get = |n: &str| get_item(n).map(|c| &*c.expr);
+        // Block silent fallback to outer constants for any local `const` declared in `mod live`
+        // while evaluating `STATE_ATOMS` and `STEP_ATOMS`.
+        m.in_live = true;
+        m.live_consts.clear();
+        for name in &local_consts {
+            m.live_consts.insert(name.clone(), None);
+        }
+        let atoms_res = (|| -> R<(u64, u64)> {
+            let check_atom_const = |n: &str| -> R<u64> {
+                let item = get_item(n)?;
+                if m.ty(&item.ty)? != T::Int(Int::U64) {
+                    return Err(format!("{n} must have type usize or u64"));
+                }
+                u64::try_from(m.eval(&item.expr, &T::Int(Int::U64))?)
+                    .map_err(|_| format!("{n} is negative"))
+            };
+            let sa = check_atom_const("STATE_ATOMS")?;
+            let ea = check_atom_const("STEP_ATOMS")?;
+            Ok((sa, ea))
+        })();
+        m.live_consts.clear();
+        m.in_live = false;
+        let (state_atoms, step_atoms) = atoms_res?;
         let mut tables = BTreeMap::new();
         for (key, n) in [
             ("atom_names", "ATOM_NAMES"),
@@ -380,70 +429,92 @@ impl LiveCode {
         // the state atoms TLC's tableaux read, which only a VIEW's graph tests apart from the
         // rest; a model generated before it lacks them
         let view = m.consts.contains_key("VIEW") && m.int_const("VIEW")? != 0;
-        if view && let Some(e) = consts.get("TABLEAU_ATOMS") {
+        if view && let Some(c) = consts.get("TABLEAU_ATOMS") {
             tables.insert(
                 "tableau_atoms".to_string(),
-                table(e).map_err(|e| format!("TABLEAU_ATOMS: {e}"))?,
+                table(&c.expr).map_err(|e| format!("TABLEAU_ATOMS: {e}"))?,
             );
         }
+        // Install `mod live` constants BEFORE parsing function signatures so helper parameter
+        // and return types like `[u64; STATE_ATOMS]` resolve inside `mod live`'s own scope.
+        m.in_live = true;
+        install_live_consts_map(m, state_atoms, step_atoms, &local_consts);
+        let res = Self::collect_fns(m, items, state_atoms, step_atoms, view, &tables);
+        m.live_consts.clear();
+        m.in_live = false;
+        let fns = res?;
+        Ok(Self {
+            state_atoms,
+            step_atoms,
+            fns,
+            tables,
+            local_consts,
+            local_fns,
+        })
+    }
+
+    fn collect_fns(
+        m: &ModuleCx,
+        items: &[&Item],
+        state_atoms: u64,
+        step_atoms: u64,
+        view: bool,
+        tables: &BTreeMap<String, Table>,
+    ) -> R<Vec<(ItemFn, Sig)>> {
         let mut fns = Vec::new();
         let words = |n: u64| n.div_ceil(64).max(1);
         for (name, words) in [("state", words(state_atoms)), ("step", words(step_atoms))] {
             let f = items
                 .iter()
                 .find_map(|it| match it {
-                    Item::Fn(f) if f.sig.ident == name => Some(f),
+                    Item::Fn(f) if ident_str(&f.sig.ident) == name => Some(f),
                     _ => None,
                 })
                 .ok_or_else(|| format!("the live module has no fn {name}"))?;
             let mut f = (*f).clone();
             f.sig.ident = syn::Ident::new(&format!("live_{name}"), f.sig.ident.span());
-            // `out: &mut [u64]` holds the atom bits, one fixed-length array in the IR
-            let out = f
-                .sig
-                .inputs
-                .iter_mut()
-                .find_map(|a| match a {
-                    FnArg::Typed(pt) if matches!(&*pt.pat, Pat::Ident(i) if i.ident == "out") => {
-                        Some(pt)
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| format!("live::{name} has no out parameter"))?;
+            // `out: &mut [u64]` or `&mut [u64; words]` (the last parameter) holds the atom bits
+            let out =
+                find_live_out_param(&mut f, m, words).map_err(|e| format!("live::{name}: {e}"))?;
             *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {words}]"))
                 .map_err(|e| e.to_string())?;
             let sig = m.sig(&f)?;
+            let ir_name = ident_str(&f.sig.ident);
+            if m.fns.contains_key(&ir_name) {
+                return Err(format!(
+                    "live::{ir_name} collides with a top-level model function"
+                ));
+            }
             fns.push((f, sig));
         }
         // the [][A]_v conjuncts' checks told apart, which a model generated before it lacks
         if let Some(f) = items.iter().find_map(|it| match it {
-            Item::Fn(f) if f.sig.ident == "step_fault" => Some(f),
+            Item::Fn(f) if ident_str(&f.sig.ident) == "step_fault" => Some(f),
             _ => None,
         }) {
             let mut f = (*f).clone();
             f.sig.ident = syn::Ident::new("live_step_fault", f.sig.ident.span());
+            if m.fns.contains_key("live_step_fault") {
+                return Err(
+                    "live::live_step_fault collides with a top-level model function".into(),
+                );
+            }
             let sig = m.sig(&f)?;
             fns.push((f, sig));
         }
         // the PROPERTIES' initial predicates alone, which the CPU's replay of Init after an
         // error in an initial state's tableau checks and a model generated before it lacks
         if let Some(f) = items.iter().find_map(|it| match it {
-            Item::Fn(f) if f.sig.ident == "init" => Some(f),
+            Item::Fn(f) if ident_str(&f.sig.ident) == "init" => Some(f),
             _ => None,
         }) {
             let mut f = (*f).clone();
             f.sig.ident = syn::Ident::new("live_init", f.sig.ident.span());
-            let out = f
-                .sig
-                .inputs
-                .iter_mut()
-                .find_map(|a| match a {
-                    FnArg::Typed(pt) if matches!(&*pt.pat, Pat::Ident(i) if i.ident == "out") => {
-                        Some(pt)
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| "live::init has no out parameter".to_string())?;
+            if m.fns.contains_key("live_init") {
+                return Err("live::live_init collides with a top-level model function".into());
+            }
+            let out = find_live_out_param(&mut f, m, words(state_atoms))
+                .map_err(|e| format!("live::init: {e}"))?;
             *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {}]", words(state_atoms)))
                 .map_err(|e| e.to_string())?;
             let sig = m.sig(&f)?;
@@ -453,23 +524,17 @@ impl LiveCode {
         if view
             && tables.contains_key("tableau_atoms")
             && let Some(f) = items.iter().find_map(|it| match it {
-                Item::Fn(f) if f.sig.ident == "tableau" => Some(f),
+                Item::Fn(f) if ident_str(&f.sig.ident) == "tableau" => Some(f),
                 _ => None,
             })
         {
             let mut f = (*f).clone();
             f.sig.ident = syn::Ident::new("live_tableau", f.sig.ident.span());
-            let out = f
-                .sig
-                .inputs
-                .iter_mut()
-                .find_map(|a| match a {
-                    FnArg::Typed(pt) if matches!(&*pt.pat, Pat::Ident(i) if i.ident == "out") => {
-                        Some(pt)
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| "live::tableau has no out parameter".to_string())?;
+            if m.fns.contains_key("live_tableau") {
+                return Err("live::live_tableau collides with a top-level model function".into());
+            }
+            let out = find_live_out_param(&mut f, m, words(state_atoms))
+                .map_err(|e| format!("live::tableau: {e}"))?;
             *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {}]", words(state_atoms)))
                 .map_err(|e| e.to_string())?;
             let sig = m.sig(&f)?;
@@ -478,38 +543,165 @@ impl LiveCode {
         // one atom's checks told apart, which a run reads once an atom raised an error and a
         // model generated before it lacks
         if let Some(f) = items.iter().find_map(|it| match it {
-            Item::Fn(f) if f.sig.ident == "atom_fault" => Some(f),
+            Item::Fn(f) if ident_str(&f.sig.ident) == "atom_fault" => Some(f),
             _ => None,
         }) {
             let mut f = (*f).clone();
             f.sig.ident = syn::Ident::new("live_atom_fault", f.sig.ident.span());
+            if m.fns.contains_key("live_atom_fault") {
+                return Err(
+                    "live::live_atom_fault collides with a top-level model function".into(),
+                );
+            }
             let sig = m.sig(&f)?;
             fns.push((f, sig));
         }
-        Ok(Self {
-            state_atoms,
-            step_atoms,
-            fns,
-            tables,
-        })
+        // any additional helper functions defined inside `mod live` (e.g. from `LiveBuilder`)
+        for it in items {
+            let Item::Fn(f) = it else { continue };
+            let name = ident_str(&f.sig.ident);
+            if matches!(
+                name.as_str(),
+                "state" | "step" | "step_fault" | "init" | "tableau" | "atom_fault"
+            ) {
+                continue;
+            }
+            if matches!(
+                name.as_str(),
+                "live_state"
+                    | "live_step"
+                    | "live_init"
+                    | "live_step_fault"
+                    | "live_tableau"
+                    | "live_atom_fault"
+                    | "ON"
+                    | "STATE_ATOMS"
+                    | "STEP_ATOMS"
+                    | "ATOM_NAMES"
+                    | "FAIR"
+                    | "INIT"
+                    | "ACTION"
+                    | "CHECKS"
+                    | "SOLUTIONS"
+                    | "TABLEAU_ATOMS"
+            ) || crate::build::is_non_live_model_hook(&name)
+            {
+                return Err(format!("live::{name} uses a reserved liveness identifier"));
+            }
+            if m.fns.contains_key(&name)
+                || fns
+                    .iter()
+                    .any(|(existing, _)| ident_str(&existing.sig.ident) == name)
+            {
+                return Err(format!("live::{name} collides with another function name"));
+            }
+            let sig = m.sig(f)?;
+            fns.push(((*f).clone(), sig));
+        }
+        Ok(fns)
     }
 
-    fn lower(&self, m: &ModuleCx) -> R<Live> {
+    fn lower(&self, m: &mut ModuleCx) -> R<Live> {
+        // Register `live` module-local function names and module-local constants while lowering
+        // liveness bodies so unqualified references resolve to `live`'s own items while `super::`
+        // resolves to top-level model items.
+        m.in_live = true;
+        m.live_fns.clear();
+        for name in &self.local_fns {
+            m.live_fns.insert(name.clone(), None);
+        }
+        self.install_live_consts(m);
+        for (f, sig) in &self.fns {
+            let ir_name = ident_str(&f.sig.ident);
+            let local_name = match ir_name.as_str() {
+                "live_state" => "state",
+                "live_step" => "step",
+                "live_init" => "init",
+                "live_step_fault" => "step_fault",
+                "live_atom_fault" => "atom_fault",
+                "live_tableau" => "tableau",
+                other => other,
+            }
+            .to_string();
+            if matches!(
+                m.live_fns
+                    .insert(local_name.clone(), Some((ir_name, sig.clone()))),
+                Some(Some(_))
+            ) {
+                m.live_fns.clear();
+                m.live_consts.clear();
+                m.in_live = false;
+                return Err(format!(
+                    "live::{local_name} collides with another live function"
+                ));
+            }
+        }
+        let funcs = self
+            .fns
+            .iter()
+            .map(|(f, sig)| FnCx::lower(m, f, sig))
+            .collect::<R<_>>();
+        m.live_fns.clear();
+        m.live_consts.clear();
+        m.in_live = false;
         Ok(Live {
             state_atoms: self.state_atoms,
             step_atoms: self.step_atoms,
-            funcs: self
-                .fns
-                .iter()
-                .map(|(f, sig)| FnCx::lower(m, f, sig))
-                .collect::<R<_>>()?,
+            funcs: funcs?,
             tables: self.tables.clone(),
         })
     }
 }
 
+fn install_live_consts_map(
+    m: &mut ModuleCx,
+    state_atoms: u64,
+    step_atoms: u64,
+    local_consts: &[String],
+) {
+    m.live_consts.clear();
+    // Every `const` declared inside `mod live` blocks fallback to outer items of the same name.
+    // Do NOT unconditionally insert optional names like `TABLEAU_ATOMS` when absent from `mod live`.
+    for name in local_consts {
+        m.live_consts.insert(name.clone(), None);
+    }
+    m.live_consts.insert(
+        "ON".to_string(),
+        Some((
+            Expr {
+                kind: ExprKind::Bool(true),
+                ty: Ty::Bool,
+            },
+            T::Bool,
+        )),
+    );
+    m.live_consts.insert(
+        "STATE_ATOMS".to_string(),
+        Some((
+            Expr {
+                kind: ExprKind::Int(i128::from(state_atoms)),
+                ty: Ty::Int(Int::U64),
+            },
+            T::Int(Int::U64),
+        )),
+    );
+    m.live_consts.insert(
+        "STEP_ATOMS".to_string(),
+        Some((
+            Expr {
+                kind: ExprKind::Int(i128::from(step_atoms)),
+                ty: Ty::Int(Int::U64),
+            },
+            T::Int(Int::U64),
+        )),
+    );
+}
+
 /// A constant table of the `live` module
 fn table(e: &SynExpr) -> R<Table> {
+    if has_any_cfg(expr_attrs(e)) {
+        return Err("conditional cfg attribute in liveness table is unsupported".into());
+    }
     let list = |es: &mut dyn Iterator<Item = &SynExpr>| es.map(table).collect::<R<_>>();
     Ok(match e {
         SynExpr::Reference(r) => table(&r.expr)?,
@@ -630,7 +822,7 @@ fn asks_pruned(cond: &SynExpr) -> bool {
                 .path
                 .segments
                 .iter()
-                .map(|s| s.ident.to_string())
+                .map(|s| ident_str(&s.ident))
                 .collect();
             segs == ["S", "PRUNED"]
         }
@@ -658,6 +850,18 @@ struct ModuleCx {
     strings: RefCell<Vec<String>>,
     consts: HashMap<String, ConstCx>,
     fns: HashMap<String, Sig>,
+    /// While lowering `mod live`, shadows every `fn` declared inside `mod live` (`Some` for
+    /// lowered functions, `None` for unlowered ones such as `tableau` when `VIEW` is off) so
+    /// unqualified calls never silently fall back to top-level functions.
+    live_fns: HashMap<String, Option<(String, Sig)>>,
+    /// While lowering `mod trace`, maps trace-local decoder names (`pruned_var`, `u0`, ...) to
+    /// their signatures without polluting top-level `fns` (so `super::` resolves strictly to
+    /// top-level model functions).
+    trace_fns: HashMap<String, Sig>,
+    /// While lowering `mod live`, shadows every `const` declared inside `mod live`
+    /// (`ON`, `STATE_ATOMS`, `STEP_ATOMS` as `Some`, tables and unsupported local consts as `None`)
+    /// so unqualified references never silently resolve to outer constants.
+    live_consts: HashMap<String, Option<(Expr, T)>>,
     init: Vec<u64>,
     invariant_names: Vec<String>,
     /// `INIT_EVAL_ERROR`, which a model from an older generator leaves out
@@ -667,11 +871,14 @@ struct ModuleCx {
     /// The `live` module when the PROPERTIES need the liveness pass, or why it is outside the
     /// subset
     live: Option<R<LiveCode>>,
+    /// Whether we are currently resolving items inside `mod live` (only there does `super::`
+    /// refer to the enclosing model file's top-level items).
+    in_live: bool,
 }
 
 /// The arena operation a path `gm::name` names, or why it names none
 fn arena_fn(p: &syn::Path) -> Option<R<ArenaFn>> {
-    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = p.segments.iter().map(|s| ident_str(&s.ident)).collect();
     match segs.as_slice() {
         [m, n] if m == "gm" => {
             Some(ArenaFn::from_name(n).ok_or_else(|| format!("unsupported arena call gm::{n}")))
@@ -695,19 +902,251 @@ fn t_of(t: &Ty) -> T {
 /// marks the trace and liveness modules, and the device code has no other cfg
 /// The runtime function a path `rt::name` names
 fn host_fn(p: &syn::Path) -> Option<HostFn> {
-    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = p.segments.iter().map(|s| ident_str(&s.ident)).collect();
     match segs.as_slice() {
         [m, n] if m == "rt" => HostFn::from_name(n),
         _ => None,
     }
 }
 
+/// Finds and validates the output-buffer parameter of a `mod live` hook (`state`, `step`,
+/// `init`, `tableau`): the final parameter must be `&mut [u64]` or `&mut [u64; words]`.
+/// Never rewrites an earlier parameter or an array of a different length.
+fn find_live_out_param<'a>(f: &'a mut ItemFn, m: &ModuleCx, words: u64) -> R<&'a mut syn::PatType> {
+    let Some(FnArg::Typed(pt)) = f.sig.inputs.last_mut() else {
+        return Err("has no out parameter".into());
+    };
+    let Type::Reference(r) = &*pt.ty else {
+        return Err("out parameter must be &mut [u64] or &mut [u64; words]".into());
+    };
+    if r.mutability.is_none() {
+        return Err("out parameter must be &mut [u64] or &mut [u64; words]".into());
+    }
+    let is_u64 = |t: &Type| {
+        matches!(
+            t,
+            Type::Path(p) if p.path.get_ident().is_some_and(|id| ident_str(id) == "u64")
+        )
+    };
+    match &*r.elem {
+        Type::Slice(sl) if is_u64(&sl.elem) => Ok(pt),
+        Type::Array(arr) if is_u64(&arr.elem) => {
+            let n = u64::try_from(m.eval(&arr.len, &T::Int(Int::U64))?)
+                .map_err(|_| "out parameter array length out of range")?;
+            if n != words {
+                return Err(format!(
+                    "out parameter has length {n}, expected {words} words"
+                ));
+            }
+            Ok(pt)
+        }
+        _ => Err("out parameter must be &mut [u64] or &mut [u64; words]".into()),
+    }
+}
+
+/// Normalizes a Rust identifier by stripping any `r#` raw-identifier prefix, matching Rust's own
+/// name resolution where `r#foo` and `foo` denote the same identifier.
+fn ident_str(id: &syn::Ident) -> String {
+    let s = id.to_string();
+    s.strip_prefix("r#").unwrap_or(&s).to_string()
+}
+
+/// Returns the attributes attached directly to a `syn::Expr`.
+fn expr_attrs(e: &SynExpr) -> &[syn::Attribute] {
+    match e {
+        SynExpr::Array(x) => &x.attrs,
+        SynExpr::Assign(x) => &x.attrs,
+        SynExpr::Async(x) => &x.attrs,
+        SynExpr::Await(x) => &x.attrs,
+        SynExpr::Binary(x) => &x.attrs,
+        SynExpr::Block(x) => &x.attrs,
+        SynExpr::Break(x) => &x.attrs,
+        SynExpr::Call(x) => &x.attrs,
+        SynExpr::Cast(x) => &x.attrs,
+        SynExpr::Closure(x) => &x.attrs,
+        SynExpr::Const(x) => &x.attrs,
+        SynExpr::Continue(x) => &x.attrs,
+        SynExpr::Field(x) => &x.attrs,
+        SynExpr::ForLoop(x) => &x.attrs,
+        SynExpr::Group(x) => &x.attrs,
+        SynExpr::If(x) => &x.attrs,
+        SynExpr::Index(x) => &x.attrs,
+        SynExpr::Infer(x) => &x.attrs,
+        SynExpr::Let(x) => &x.attrs,
+        SynExpr::Lit(x) => &x.attrs,
+        SynExpr::Loop(x) => &x.attrs,
+        SynExpr::Macro(x) => &x.attrs,
+        SynExpr::Match(x) => &x.attrs,
+        SynExpr::MethodCall(x) => &x.attrs,
+        SynExpr::Paren(x) => &x.attrs,
+        SynExpr::Path(x) => &x.attrs,
+        SynExpr::Range(x) => &x.attrs,
+        SynExpr::RawAddr(x) => &x.attrs,
+        SynExpr::Reference(x) => &x.attrs,
+        SynExpr::Repeat(x) => &x.attrs,
+        SynExpr::Return(x) => &x.attrs,
+        SynExpr::Struct(x) => &x.attrs,
+        SynExpr::Try(x) => &x.attrs,
+        SynExpr::TryBlock(x) => &x.attrs,
+        SynExpr::Tuple(x) => &x.attrs,
+        SynExpr::Unary(x) => &x.attrs,
+        SynExpr::Unsafe(x) => &x.attrs,
+        SynExpr::While(x) => &x.attrs,
+        SynExpr::Yield(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+/// Whether `u` is `use super::*;` (the only import allowed inside `mod live`).
+fn is_use_super_glob(u: &syn::ItemUse) -> bool {
+    matches!(
+        &u.tree,
+        syn::UseTree::Path(p) if ident_str(&p.ident) == "super" && matches!(&*p.tree, syn::UseTree::Glob(_))
+    )
+}
+
+/// Returns the normalized final path segment name of an attribute path (e.g. `#[r#cfg(...)]`,
+/// `#[core::cfg(...)]`, `#[cfg_attr(...)]`).
+fn attr_name(attr: &syn::Attribute) -> Option<String> {
+    attr.path().segments.last().map(|s| ident_str(&s.ident))
+}
+
+/// Whether `attrs` contains any conditional compilation attribute (`#[cfg(...)]`,
+/// `#[r#cfg(...)]`, `#[core::cfg(...)]`, `#[cfg_attr(...)]`, etc.).
+fn has_any_cfg(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| matches!(attr_name(a).as_deref(), Some("cfg" | "cfg_attr")))
+}
+
+/// Whether `attr` is the exact host-only `#[cfg(not(target_arch = "nvptx64"))]`.
+fn is_not_nvptx64_cfg(attr: &syn::Attribute) -> bool {
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    if list
+        .path
+        .get_ident()
+        .is_none_or(|id| ident_str(id) != "cfg")
+    {
+        return false;
+    }
+    let Ok(inner) = list.parse_args::<syn::MetaList>() else {
+        return false;
+    };
+    if inner
+        .path
+        .get_ident()
+        .is_none_or(|id| ident_str(id) != "not")
+    {
+        return false;
+    }
+    let Ok(nv) = inner.parse_args::<syn::MetaNameValue>() else {
+        return false;
+    };
+    nv.path
+        .get_ident()
+        .is_some_and(|id| ident_str(id) == "target_arch")
+        && matches!(
+            &nv.value,
+            SynExpr::Lit(syn::ExprLit {
+                lit: Lit::Str(s),
+                ..
+            }) if s.value() == "nvptx64"
+        )
+}
+
+/// Whether `attrs` on `mod live` contains only unconditionally-active attributes or the standard
+/// host-only `#[cfg(not(target_arch = "nvptx64"))]`.
+fn allowed_live_mod_attrs(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().all(|a| match attr_name(a).as_deref() {
+        Some("cfg_attr") => false,
+        Some("cfg") => is_not_nvptx64_cfg(a),
+        _ => true,
+    })
+}
+
+/// Whether `attr` is a `#[cfg_attr(<cond>, <hint>, ...)]` where every conditionally-applied
+/// attribute is a pure optimization/lint hint (`inline`, `cold`, `allow`) rather than another
+/// `cfg` or item-removing attribute.
+fn is_inline_only_cfg_attr(attr: &syn::Attribute) -> bool {
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    let Ok(items) = list.parse_args_with(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+    ) else {
+        return false;
+    };
+    items.len() >= 2
+        && items.iter().skip(1).all(|m| {
+            let name = m.path().segments.last().map(|s| ident_str(&s.ident));
+            matches!(name.as_deref(), Some("inline" | "cold" | "allow"))
+        })
+}
+
 fn host_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("cfg"))
+    attrs
+        .iter()
+        .any(|a| matches!(attr_name(a).as_deref(), Some("cfg")))
+}
+
+/// Checks whether a `use` tree binds any primitive integer type name (e.g. `i32`, `u64`,
+/// including `use aliases::i32::{self};` or a top-level glob `use aliases::*;`).
+fn use_tree_shadows_int(tree: &syn::UseTree, parent: Option<&str>) -> Option<String> {
+    match tree {
+        syn::UseTree::Path(p) => {
+            let seg = ident_str(&p.ident);
+            use_tree_shadows_int(&p.tree, Some(&seg))
+        }
+        syn::UseTree::Name(n) => {
+            let s = ident_str(&n.ident);
+            let bound = if s == "self" {
+                parent.unwrap_or("")
+            } else {
+                s.as_str()
+            };
+            Int::from_rust(bound).map(|_| bound.to_string())
+        }
+        syn::UseTree::Rename(r) => {
+            let s = ident_str(&r.rename);
+            Int::from_rust(&s).map(|_| s)
+        }
+        syn::UseTree::Group(g) => g.items.iter().find_map(|t| use_tree_shadows_int(t, parent)),
+        syn::UseTree::Glob(_) => Some("*".to_string()),
+    }
+}
+
+/// Checks whether a top-level item shadows a Rust primitive integer type name (`i32`, `u64`, ...),
+/// which would alter resolution of associated constants like `i32::MIN`.
+fn item_shadows_int(item: &Item) -> Option<String> {
+    let check = |id: &syn::Ident| {
+        let s = ident_str(id);
+        Int::from_rust(&s).map(|_| s)
+    };
+    match item {
+        Item::Mod(m) => check(&m.ident),
+        Item::Struct(s) => check(&s.ident),
+        Item::Enum(e) => check(&e.ident),
+        Item::Union(u) => check(&u.ident),
+        Item::Type(t) => check(&t.ident),
+        Item::Trait(t) => check(&t.ident),
+        Item::TraitAlias(ta) => check(&ta.ident),
+        Item::ExternCrate(ec) => ec
+            .rename
+            .as_ref()
+            .map(|(_, id)| check(id))
+            .unwrap_or_else(|| check(&ec.ident)),
+        Item::Const(c) => check(&c.ident),
+        Item::Static(s) => check(&s.ident),
+        Item::Use(u) => use_tree_shadows_int(&u.tree, None),
+        Item::Macro(_) => Some("<macro>".to_string()),
+        _ => None,
+    }
 }
 
 fn ident_of(p: &syn::Path) -> Option<String> {
-    p.get_ident().map(|i| i.to_string())
+    p.get_ident().map(ident_str)
 }
 
 /// An integer literal's value: a u128 above i128::MAX as its two's-complement twin
@@ -772,6 +1211,9 @@ impl ModuleCx {
     /// two's complement wrapped to `t`, so unsigned division and shifts and a bool's `!` keep
     /// their Rust meaning
     fn eval(&self, e: &SynExpr, t: &T) -> R<i128> {
+        if has_any_cfg(expr_attrs(e)) {
+            return Err("conditional cfg attribute in constant expression is unsupported".into());
+        }
         let int = match t {
             T::Bool => None,
             T::Int(i) => Some(*i),
@@ -812,14 +1254,44 @@ impl ModuleCx {
                     .path
                     .segments
                     .iter()
-                    .map(|s| s.ident.to_string())
+                    .map(|s| ident_str(&s.ident))
                     .collect();
                 match segs.as_slice() {
-                    [n] => self
+                    [n] => {
+                        if let Some(live_c) = self.live_consts.get(n.as_str()) {
+                            match live_c {
+                                Some((
+                                    Expr {
+                                        kind: ExprKind::Bool(b),
+                                        ..
+                                    },
+                                    _,
+                                )) => i128::from(*b),
+                                Some((
+                                    Expr {
+                                        kind: ExprKind::Int(v),
+                                        ..
+                                    },
+                                    _,
+                                )) => *v,
+                                _ => {
+                                    return Err(format!(
+                                        "live::{n} is a liveness table, not a scalar constant"
+                                    ));
+                                }
+                            }
+                        } else {
+                            self.consts
+                                .get(n)
+                                .and_then(|c| c.value)
+                                .ok_or_else(|| format!("unknown constant {n}"))?
+                        }
+                    }
+                    [s, n] if s == "super" && (self.in_live || self.in_trace) => self
                         .consts
                         .get(n)
                         .and_then(|c| c.value)
-                        .ok_or_else(|| format!("unknown constant {n}"))?,
+                        .ok_or_else(|| format!("unknown constant super::{n}"))?,
                     [t, which] => {
                         let i = Int::from_rust(t)
                             .ok_or_else(|| format!("unknown path {t}::{which}"))?;
@@ -897,10 +1369,19 @@ impl ModuleCx {
                     .path
                     .segments
                     .iter()
-                    .map(|s| s.ident.to_string())
+                    .map(|s| ident_str(&s.ident))
                     .collect();
                 match segs.as_slice() {
-                    [n] => self.consts.get(n).map(|c| c.ty.clone()),
+                    [n] => {
+                        if let Some(live_c) = self.live_consts.get(n.as_str()) {
+                            live_c.as_ref().map(|(_, t)| t.clone())
+                        } else {
+                            self.consts.get(n).map(|c| c.ty.clone())
+                        }
+                    }
+                    [s, n] if s == "super" && (self.in_live || self.in_trace) => {
+                        self.consts.get(n).map(|c| c.ty.clone())
+                    }
                     [t, _] => Int::from_rust(t).map(T::Int),
                     _ => None,
                 }
@@ -915,49 +1396,109 @@ impl ModuleCx {
 
     /// Reads the constants, signatures and metadata before any code is lowered
     fn collect(&mut self, file: &syn::File) -> R<()> {
+        let mut seen_live_mod = false;
         let mut live_items = None;
         let mut init_pruned = None;
         for item in &file.items {
+            if let Some(prim) = item_shadows_int(item) {
+                return Err(format!(
+                    "shadowing primitive integer type `{prim}` is unsupported"
+                ));
+            }
+            if let Item::Const(c) = item
+                && has_any_cfg(&c.attrs)
+            {
+                return Err("conditional cfg attribute on constant is unsupported".into());
+            }
+            if let Item::Fn(f) = item
+                && f.attrs.iter().any(|a| {
+                    matches!(attr_name(a).as_deref(), Some("cfg_attr"))
+                        && !is_inline_only_cfg_attr(a)
+                })
+            {
+                return Err("unsupported conditional cfg_attr attribute on function".into());
+            }
             match item {
-                Item::Mod(md) if md.ident == "live" => {
+                Item::Mod(md) if ident_str(&md.ident) == "live" => {
+                    if !allowed_live_mod_attrs(&md.attrs) {
+                        return Err("unsupported conditional cfg attribute on mod live".into());
+                    }
+                    if seen_live_mod {
+                        return Err("duplicate mod live declaration".into());
+                    }
+                    seen_live_mod = true;
                     let items: Vec<&Item> =
                         md.content.iter().flat_map(|(_, items)| items).collect();
-                    let mut on = false;
+                    // Reject unsupported or conditional bindings inside `mod live` (`#[cfg]`,
+                    // `#[cfg_attr]`, `static`, non-`use super::*` imports, nested modules, etc.)
+                    // so they can never shadow `live::ON` or liveness tables.
+                    self.live_consts.clear();
                     for it in &items {
-                        if let Item::Const(c) = it
-                            && c.ident == "ON"
-                        {
-                            on = self.eval(&c.expr, &T::Bool)? != 0;
+                        match it {
+                            Item::Const(c) if !has_any_cfg(&c.attrs) => {
+                                self.live_consts.insert(ident_str(&c.ident), None);
+                            }
+                            Item::Fn(f) if !has_any_cfg(&f.attrs) => {}
+                            Item::Use(u) if !has_any_cfg(&u.attrs) && is_use_super_glob(u) => {}
+                            _ => {
+                                self.live_consts.clear();
+                                return Err(
+                                    "unsupported or conditional item inside mod live (only unconditional `use super::*;`, consts, and fns are supported)"
+                                        .into(),
+                                );
+                            }
                         }
                     }
+                    self.in_live = true;
+                    let on_res = (|| -> R<bool> {
+                        let mut found = None;
+                        for it in &items {
+                            if let Item::Const(c) = it
+                                && ident_str(&c.ident) == "ON"
+                            {
+                                if found.is_some() {
+                                    return Err("duplicate live::ON declaration".into());
+                                }
+                                found = Some(self.eval(&c.expr, &T::Bool)? != 0);
+                            }
+                        }
+                        Ok(found.unwrap_or(false))
+                    })();
+                    self.live_consts.clear();
+                    self.in_live = false;
+                    let on = on_res?;
                     live_items = on.then_some(items);
                 }
-                Item::Mod(md) if md.ident == "trace" && self.keep_pruned => {
+                Item::Mod(md) if ident_str(&md.ident) == "trace" && self.keep_pruned => {
                     self.trace_items = md.content.as_ref().map(|(_, items)| items.clone());
                 }
-                Item::Const(c) if c.ident == "INIT_PRUNED" => {
+                Item::Const(c) if ident_str(&c.ident) == "INIT_PRUNED" => {
                     self.pruned_checks |= !matches!(&*c.expr, SynExpr::Reference(r) if matches!(&*r.expr, SynExpr::Array(a) if a.elems.is_empty()));
                     init_pruned = Some(&*c.expr);
                 }
-                Item::Fn(f) if pruned_slot(&f.sig.ident.to_string()) => {
+                Item::Const(c) if ident_str(&c.ident) == "HAS_PRUNED_CHECKS" => {
+                    self.pruned_checks |= self.eval(&c.expr, &T::Bool)? != 0;
+                    self.collect_const(c)?;
+                }
+                Item::Fn(f) if pruned_slot(&ident_str(&f.sig.ident)) => {
                     self.pruned_checks = true;
                     if self.keep_pruned {
                         let sig = self.sig(f)?;
-                        self.fns.insert(f.sig.ident.to_string(), sig);
+                        self.fns.insert(ident_str(&f.sig.ident), sig);
                     }
                 }
                 // the slots' dispatcher, which the steps of a model without per-slot steps call
-                Item::Fn(f) if f.sig.ident == "pruned" => {
+                Item::Fn(f) if ident_str(&f.sig.ident) == "pruned" => {
                     if self.keep_pruned {
                         let sig = self.sig(f)?;
-                        self.fns.insert(f.sig.ident.to_string(), sig);
+                        self.fns.insert(ident_str(&f.sig.ident), sig);
                     }
                 }
                 Item::Const(c)
-                    if !pruned_check(&c.ident.to_string())
+                    if !pruned_check(&ident_str(&c.ident))
                         || (self.keep_pruned
                             && matches!(
-                                c.ident.to_string().as_str(),
+                                ident_str(&c.ident).as_str(),
                                 "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
                             )) =>
                 {
@@ -965,11 +1506,11 @@ impl ModuleCx {
                 }
                 Item::Fn(f)
                     if !host_only(&f.attrs)
-                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str())
-                        && !pruned_check(&f.sig.ident.to_string()) =>
+                        && !SKIP_FNS.contains(&ident_str(&f.sig.ident).as_str())
+                        && !pruned_check(&ident_str(&f.sig.ident)) =>
                 {
                     let sig = self.sig(f)?;
-                    self.fns.insert(f.sig.ident.to_string(), sig);
+                    self.fns.insert(ident_str(&f.sig.ident), sig);
                 }
                 _ => {}
             }
@@ -981,9 +1522,15 @@ impl ModuleCx {
         if self.keep_pruned
             && let Some(e) = init_pruned
         {
+            if has_any_cfg(expr_attrs(e)) {
+                return Err("conditional cfg attribute in INIT_PRUNED is unsupported".into());
+            }
             let SynExpr::Reference(r) = e else {
                 return Err("INIT_PRUNED is not a slice".into());
             };
+            if has_any_cfg(expr_attrs(&r.expr)) {
+                return Err("conditional cfg attribute in INIT_PRUNED is unsupported".into());
+            }
             let SynExpr::Array(a) = &*r.expr else {
                 return Err("INIT_PRUNED is not a slice".into());
             };
@@ -999,11 +1546,19 @@ impl ModuleCx {
     }
 
     fn collect_const(&mut self, c: &ItemConst) -> R<()> {
-        let name = c.ident.to_string();
+        let name = ident_str(&c.ident);
+        if has_any_cfg(expr_attrs(&c.expr)) {
+            return Err(format!(
+                "conditional cfg attribute in {name} is unsupported"
+            ));
+        }
         match name.as_str() {
             // Init's states and the names live in the metadata, not the code
             "INIT" => {
                 let words = |e: &SynExpr| -> R<Vec<u64>> {
+                    if has_any_cfg(expr_attrs(e)) {
+                        return Err("conditional cfg attribute in INIT is unsupported".into());
+                    }
                     let SynExpr::Array(words) = e else {
                         return Err("an INIT state is not an array".into());
                     };
@@ -1026,10 +1581,18 @@ impl ModuleCx {
                     // too many states to list, as runs `(first, step, n)`: the n states
                     // `first + i * step`, word by word with wrapping
                     SynExpr::Reference(r) => {
+                        if has_any_cfg(expr_attrs(&r.expr)) {
+                            return Err("conditional cfg attribute in INIT is unsupported".into());
+                        }
                         let SynExpr::Array(runs) = &*r.expr else {
                             return Err("INIT is not an array of runs".into());
                         };
                         for run in &runs.elems {
+                            if has_any_cfg(expr_attrs(run)) {
+                                return Err(
+                                    "conditional cfg attribute in INIT is unsupported".into()
+                                );
+                            }
                             let SynExpr::Tuple(t) = run else {
                                 return Err("an INIT run is not a tuple".into());
                             };
@@ -1058,6 +1621,9 @@ impl ModuleCx {
                 let SynExpr::Reference(r) = &*c.expr else {
                     return Err("INIT_AT is not a slice".into());
                 };
+                if has_any_cfg(expr_attrs(&r.expr)) {
+                    return Err("conditional cfg attribute in INIT_AT is unsupported".into());
+                }
                 let SynExpr::Array(a) = &*r.expr else {
                     return Err("INIT_AT is not a slice".into());
                 };
@@ -1093,10 +1659,21 @@ impl ModuleCx {
                     let SynExpr::Reference(r) = &*c.expr else {
                         return Err("INVARIANT_NAMES is not a slice".into());
                     };
+                    if has_any_cfg(expr_attrs(&r.expr)) {
+                        return Err(
+                            "conditional cfg attribute in INVARIANT_NAMES is unsupported".into(),
+                        );
+                    }
                     let SynExpr::Array(a) = &*r.expr else {
                         return Err("INVARIANT_NAMES is not a slice".into());
                     };
                     for e in &a.elems {
+                        if has_any_cfg(expr_attrs(e)) {
+                            return Err(
+                                "conditional cfg attribute in INVARIANT_NAMES is unsupported"
+                                    .into(),
+                            );
+                        }
                         let SynExpr::Lit(syn::ExprLit {
                             lit: Lit::Str(s), ..
                         }) = e
@@ -1126,6 +1703,9 @@ impl ModuleCx {
 
     /// A constant's value of type `t`
     fn const_val(&self, e: &SynExpr, t: &Ty) -> R<ConstVal> {
+        if has_any_cfg(expr_attrs(e)) {
+            return Err("conditional cfg attribute in constant value is unsupported".into());
+        }
         match (e, t) {
             (SynExpr::Array(a), Ty::Array(et, n)) => {
                 if a.elems.len() as u64 != *n {
@@ -1177,6 +1757,9 @@ impl ModuleCx {
             let FnArg::Typed(pt) = a else {
                 return Err(format!("{}: a method", f.sig.ident));
             };
+            if has_any_cfg(&pt.attrs) {
+                return Err("conditional cfg attribute on parameter is unsupported".into());
+            }
             let t = match &*pt.ty {
                 Type::Reference(r)
                     if visitor
@@ -1189,9 +1772,12 @@ impl ModuleCx {
                 // their `[u64; FAM]` or as `&[]` for a slot with no families
                 Type::Reference(r)
                     if r.mutability.is_none()
-                        && (f.sig.ident == "pruned"
-                            || pruned_slot(&f.sig.ident.to_string())
-                            || (self.in_trace && f.sig.ident == "pruned_var"))
+                        && {
+                            let fname = ident_str(&f.sig.ident);
+                            fname == "pruned"
+                                || pruned_slot(&fname)
+                                || (self.in_trace && fname == "pruned_var")
+                        }
                         && matches!(&*r.elem, Type::Slice(sl) if matches!(&*sl.elem, Type::Path(p) if p.path.is_ident("u64"))) =>
                 {
                     let fam = match self.consts.get("FAM").and_then(|c| c.value) {
@@ -1237,7 +1823,7 @@ fn quote_ty(t: &Type) -> String {
 
 fn pat_name(p: &Pat) -> R<String> {
     match p {
-        Pat::Ident(i) => Ok(i.ident.to_string()),
+        Pat::Ident(i) => Ok(ident_str(&i.ident)),
         Pat::Type(t) => pat_name(&t.pat),
         _ => Err("unsupported pattern".into()),
     }
@@ -1330,6 +1916,36 @@ const RESERVED: &[&str] = &[
     "throw",
     "try",
     "typename",
+    "static_cast",
+    "const_cast",
+    "dynamic_cast",
+    "reinterpret_cast",
+    "typeid",
+    "wchar_t",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "concept",
+    "consteval",
+    "constinit",
+    "requires",
+    "final",
+    "override",
+    "import",
+    "module",
+    "NULL",
+    "_Alignas",
+    "_Alignof",
+    "_Atomic",
+    "_Complex",
+    "_Generic",
+    "_Imaginary",
+    "_Noreturn",
+    "_Static_assert",
+    "_Thread_local",
     "size_t",
     "ptrdiff_t",
     "and",
@@ -1372,9 +1988,17 @@ const RESERVED: &[&str] = &[
     "main",
 ];
 
+/// Whether `name` is reserved by a C-family backend (C/C++/CUDA/MSL keyword, `ws_` helper
+/// prefix, or `m_` global-constant prefix).
+pub(crate) fn is_c_reserved(name: &str) -> bool {
+    RESERVED.contains(&name) || name.starts_with("ws_") || name.starts_with("m_")
+}
+
 /// A name for `name` that no backend reserves: helpers start `ws_`, constants `m_`
 fn safe_ident(name: &str) -> String {
-    if RESERVED.contains(&name) || name.starts_with("ws_") || name.starts_with("m_") {
+    if name.starts_with("ws_") || name.starts_with("m_") {
+        format!("v_{name}")
+    } else if RESERVED.contains(&name) {
         format!("{name}_")
     } else {
         name.to_string()
@@ -1392,11 +2016,17 @@ enum Frame {
         label: Label,
         name: Option<String>,
         ret: T,
+        /// `true` for statement-position `Stmt::Labeled` (exits carry `None`),
+        /// `false` for expression-position `ExprKind::Block` (exits carry `Some(expr)`).
+        stmt: bool,
     },
     /// A labeled block whose value is the enclosing function's or expression block's: a
     /// `break` to its label leaves that
     Tail(String),
     Loop,
+    /// Inside a `match` / `switch` arm: bare `break` may not cross into an enclosing loop
+    /// because C-family `break` would exit the `switch` instead.
+    Switch,
 }
 
 /// One binding of a Rust name
@@ -1425,7 +2055,7 @@ struct FnCx<'m> {
 
 impl<'m> FnCx<'m> {
     fn lower(m: &'m ModuleCx, f: &ItemFn, sig: &Sig) -> R<Func> {
-        let name = f.sig.ident.to_string();
+        let name = ident_str(&f.sig.ident);
         let ctx = |e: String| format!("{name}: {e}");
         let mut vars = Vec::new();
         for infer in [true, false] {
@@ -1476,7 +2106,7 @@ impl<'m> FnCx<'m> {
                 .collect::<R<Vec<_>>>()
                 .map_err(ctx)?;
             return Ok(Func {
-                name: f.sig.ident.to_string(),
+                name: ident_str(&f.sig.ident),
                 params,
                 sink: sig.sink(),
                 ret: m.lower_ty(&sig.ret).map_err(ctx)?,
@@ -1606,6 +2236,54 @@ impl<'m> FnCx<'m> {
                 Ok(e)
             }
             (T::Lit | T::Var(_), T::Lit | T::Var(_)) => Ok(e),
+            (T::Tuple(ts), T::Unit) if ts.is_empty() => {
+                if matches!(&e.kind, ExprKind::Tuple(v) if v.is_empty()) {
+                    Ok(unit())
+                } else {
+                    let label = self.label();
+                    Ok(Expr {
+                        kind: ExprKind::Block {
+                            label,
+                            body: Block {
+                                stmts: vec![
+                                    Stmt::Expr(e),
+                                    Stmt::Exit {
+                                        label,
+                                        value: Some(unit()),
+                                    },
+                                ],
+                            },
+                        },
+                        ty: Ty::Unit,
+                    })
+                }
+            }
+            (T::Unit, T::Tuple(ts)) if ts.is_empty() => {
+                let empty = Expr {
+                    kind: ExprKind::Tuple(Vec::new()),
+                    ty: Ty::Tuple(Vec::new()),
+                };
+                if matches!(&e.kind, ExprKind::Tuple(v) if v.is_empty()) {
+                    Ok(empty)
+                } else {
+                    let label = self.label();
+                    Ok(Expr {
+                        kind: ExprKind::Block {
+                            label,
+                            body: Block {
+                                stmts: vec![
+                                    Stmt::Expr(e),
+                                    Stmt::Exit {
+                                        label,
+                                        value: Some(empty),
+                                    },
+                                ],
+                            },
+                        },
+                        ty: Ty::Tuple(Vec::new()),
+                    })
+                }
+            }
             _ if self.infer => Ok(e),
             _ => Err(format!("{have:?} where {want:?} is expected")),
         }
@@ -1623,7 +2301,7 @@ impl<'m> FnCx<'m> {
                         value: v,
                     };
                 }
-                Frame::Tail(_) | Frame::Loop => {}
+                Frame::Tail(_) | Frame::Loop | Frame::Switch => {}
             }
         }
         Stmt::Return(v)
@@ -1640,18 +2318,56 @@ impl<'m> FnCx<'m> {
         fn_ret.clone()
     }
 
+    fn yield_is_stmt(&self) -> bool {
+        for f in self.frames.iter().rev() {
+            if let Frame::Value { stmt, .. } = f {
+                return *stmt;
+            }
+        }
+        false
+    }
+
+    fn enclosing_value_label(&self) -> Option<&str> {
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Value { name, .. } => return name.as_deref(),
+                Frame::Fn => return None,
+                Frame::Tail(l) => return Some(l.as_str()),
+                Frame::Loop | Frame::Switch => {}
+            }
+        }
+        None
+    }
+
+    fn inside_value_block(&self) -> bool {
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Value { stmt, .. } => return !*stmt,
+                Frame::Fn => return false,
+                Frame::Tail(_) | Frame::Loop | Frame::Switch => {}
+            }
+        }
+        false
+    }
+
     /// Lowers `b` as a function's or expression block's body whose value has type `ret`
     fn block_tail(&mut self, b: &SynBlock, ret: &T) -> R<Block> {
         self.scopes.push(Vec::new());
         let n = b.stmts.len();
         let mut out = Block::default();
+        let yield_unit = *ret == T::Unit && self.inside_value_block();
+        let mut yielded = false;
         for (i, s) in b.stmts.iter().enumerate() {
             match s {
-                SynStmt::Expr(e, None) if i + 1 == n && *ret != T::Unit => {
-                    self.tail(e, ret, &mut out)?
+                SynStmt::Expr(e, None) if i + 1 == n && (*ret != T::Unit || yield_unit) => {
+                    self.tail(e, ret, &mut out)?;
+                    yielded = true;
                 }
                 s => self.stmt(s, ret, &mut out)?,
             }
+        }
+        if yield_unit && !yielded {
+            out.stmts.push(self.yield_(Some(unit())));
         }
         self.scopes.pop();
         Ok(out)
@@ -1660,6 +2376,9 @@ impl<'m> FnCx<'m> {
     /// Lowers `e`, the value of the enclosing function or expression block, as statements that
     /// yield it
     fn tail(&mut self, e: &SynExpr, ret: &T, out: &mut Block) -> R<()> {
+        if has_any_cfg(expr_attrs(e)) {
+            return Err("conditional cfg attribute on expression is unsupported".into());
+        }
         match e {
             SynExpr::Paren(p) => self.tail(&p.expr, ret, out),
             SynExpr::Block(b) => {
@@ -1685,8 +2404,27 @@ impl<'m> FnCx<'m> {
                 });
                 Ok(())
             }
-            SynExpr::Match(mt) if self.m.in_trace && *ret == T::Unit => {
-                let s = self.unit_switch(mt)?;
+            SynExpr::If(i) if *ret == T::Unit => {
+                let s = self.if_stmt(i, ret)?;
+                out.stmts.push(s);
+                if self.inside_value_block() {
+                    out.stmts.push(self.yield_(Some(unit())));
+                }
+                Ok(())
+            }
+            SynExpr::While(_) if *ret == T::Unit => {
+                self.stmt_expr(e, ret, out)?;
+                if self.inside_value_block() {
+                    out.stmts.push(self.yield_(Some(unit())));
+                }
+                Ok(())
+            }
+            SynExpr::Match(mt) if *ret == T::Unit && (self.m.in_trace || self.yield_is_stmt()) => {
+                let s = if match_arms_all_diverge(mt, self.enclosing_value_label()) {
+                    self.switch(mt, ret)?
+                } else {
+                    self.unit_switch(mt, ret)?
+                };
                 out.stmts.push(s);
                 Ok(())
             }
@@ -1695,8 +2433,22 @@ impl<'m> FnCx<'m> {
                 out.stmts.push(s);
                 Ok(())
             }
+            SynExpr::Return(_) | SynExpr::Continue(_) => self.stmt_expr(e, ret, out),
+            SynExpr::Loop(lp) if !syn_block_has_bare_break(&lp.body) => self.stmt_expr(e, ret, out),
+            SynExpr::Loop(_) if *ret == T::Unit => {
+                self.stmt_expr(e, ret, out)?;
+                out.stmts.push(self.yield_(Some(unit())));
+                Ok(())
+            }
+            SynExpr::Break(br) if br.label.is_some() => self.stmt_expr(e, ret, out),
             // a trace decoder's arm, which yields nothing: its call is a statement
-            e if self.m.in_trace && *ret == T::Unit => self.stmt_expr(e, ret, out),
+            e if self.m.in_trace && *ret == T::Unit => {
+                self.stmt_expr(e, ret, out)?;
+                if self.inside_value_block() {
+                    out.stmts.push(self.yield_(Some(unit())));
+                }
+                Ok(())
+            }
             e => {
                 let (c, t) = self.expr(e, Some(ret))?;
                 let c = self.coerce(c, &t, ret)?;
@@ -1713,22 +2465,62 @@ impl<'m> FnCx<'m> {
 
     /// A `match` on an integer that yields nothing, as a switch whose arms each leave the
     /// labeled block around it, so none falls through
-    fn unit_switch(&mut self, mt: &ExprMatch) -> R<Stmt> {
+    fn unit_switch(&mut self, mt: &ExprMatch, fn_ret: &T) -> R<Stmt> {
         let label = self.label();
-        let Stmt::Switch {
-            scrutinee,
-            mut arms,
-        } = self.switch(mt, &T::Unit)?
-        else {
-            unreachable!("switch gives a switch")
-        };
-        for a in &mut arms {
-            a.body.stmts.push(Stmt::Exit { label, value: None });
+        let (c, ct) = self.expr(&mt.expr, None)?;
+        let it = ct.int().ok_or("match on a non-integer")?;
+        let mut arms = Vec::new();
+        let mut has_default = false;
+        let mut taken = std::collections::HashSet::new();
+        for arm in &mt.arms {
+            if has_any_cfg(&arm.attrs) {
+                return Err("conditional cfg attribute on match arm is unsupported".into());
+            }
+            if arm.guard.is_some() {
+                return Err("match guards are unsupported".into());
+            }
+            let mut cases = Vec::new();
+            let mut default = false;
+            arm_cases(&arm.pat, it, &mut cases, &mut default)?;
+            cases.retain(|v| !has_default && taken.insert(*v));
+            let reachable = !has_default && (default || !cases.is_empty());
+            has_default |= default;
+            let mut body = Block::default();
+            self.scopes.push(Vec::new());
+            // Because `unit_switch` wraps its `Switch` in a synthetic `Stmt::Labeled`, control
+            // flow inside an arm may not cross that boundary via `return`, `break`, `continue`,
+            // or an outer labeled `break 'done` (which `Interp` and C-family lambdas reject).
+            self.frames.push(Frame::Value {
+                label,
+                name: None,
+                ret: T::Unit,
+                stmt: true,
+            });
+            let r = match &*arm.body {
+                SynExpr::Block(b) if b.label.is_none() => {
+                    self.block_unit(&b.block, fn_ret).map(|inner| body = inner)
+                }
+                e => self.stmt_expr(e, fn_ret, &mut body),
+            };
+            self.frames.pop();
+            self.scopes.pop();
+            r?;
+            body.stmts.push(Stmt::Exit { label, value: None });
+            if reachable {
+                arms.push(Arm {
+                    cases,
+                    default,
+                    body,
+                });
+            }
+        }
+        if !has_default {
+            return Err("match without a wildcard arm".into());
         }
         Ok(Stmt::Labeled {
             label,
             body: Block {
-                stmts: vec![Stmt::Switch { scrutinee, arms }],
+                stmts: vec![Stmt::Switch { scrutinee: c, arms }],
             },
         })
     }
@@ -1741,6 +2533,9 @@ impl<'m> FnCx<'m> {
         let mut has_default = false;
         let mut taken = std::collections::HashSet::new();
         for arm in &mt.arms {
+            if has_any_cfg(&arm.attrs) {
+                return Err("conditional cfg attribute on match arm is unsupported".into());
+            }
             if arm.guard.is_some() {
                 return Err("match guards are unsupported".into());
             }
@@ -1755,7 +2550,9 @@ impl<'m> FnCx<'m> {
             has_default |= default;
             let mut body = Block::default();
             self.scopes.push(Vec::new());
+            self.frames.push(Frame::Switch);
             let r = self.tail(&arm.body, ret, &mut body);
+            self.frames.pop();
             self.scopes.pop();
             r?;
             if reachable {
@@ -1774,8 +2571,18 @@ impl<'m> FnCx<'m> {
 
     fn stmt(&mut self, s: &SynStmt, fn_ret: &T, out: &mut Block) -> R<()> {
         match s {
-            SynStmt::Local(l) => self.local(l, out),
-            SynStmt::Expr(e, _) => self.stmt_expr(e, fn_ret, out),
+            SynStmt::Local(l) => {
+                if has_any_cfg(&l.attrs) {
+                    return Err("conditional cfg attribute on statement is unsupported".into());
+                }
+                self.local(l, out)
+            }
+            SynStmt::Expr(e, _) => {
+                if has_any_cfg(expr_attrs(e)) {
+                    return Err("conditional cfg attribute on statement is unsupported".into());
+                }
+                self.stmt_expr(e, fn_ret, out)
+            }
             SynStmt::Item(_) => Err("items inside a function are unsupported".into()),
             SynStmt::Macro(_) => Err("macros are unsupported".into()),
         }
@@ -1798,24 +2605,29 @@ impl<'m> FnCx<'m> {
         };
         match pat {
             Pat::Ident(pi) => {
-                let name = pi.ident.to_string();
+                let name = ident_str(&pi.ident);
                 // `let t = &mut place;` binds a reference; `&` of a temporary binds its value,
-                // as does `&` of a path that names a constant rather than a place
-                if let SynExpr::Reference(r) = &*init.expr
-                    && is_place(&r.expr)
-                    && let (c, t) = self.expr(&r.expr, ann.as_ref().map(|a| a.deref()))?
-                    && let Some(place) = try_place(&c)
-                {
-                    let inner = t.deref().clone();
-                    let local = self.bind(&name, T::Ref(Box::new(inner), r.mutability.is_some()));
-                    out.stmts.push(Stmt::LetRef {
-                        local,
-                        place,
-                        mutable: r.mutability.is_some(),
-                    });
-                    return Ok(());
+                // as does `&` of a path that names a constant rather than a place.
+                if let SynExpr::Reference(r) = strip_parens(&init.expr) {
+                    if r.mutability.is_some() && !is_rust_place(&r.expr) {
+                        return Err("mutable reference to a temporary is unsupported".into());
+                    }
+                    if is_rust_place(&r.expr)
+                        && let (c, t) = self.expr(&r.expr, ann.as_ref().map(|a| a.deref()))?
+                        && let Some(place) = try_place(&c)
+                    {
+                        let inner = t.deref().clone();
+                        let local =
+                            self.bind(&name, T::Ref(Box::new(inner), r.mutability.is_some()));
+                        out.stmts.push(Stmt::LetRef {
+                            local,
+                            place,
+                            mutable: r.mutability.is_some(),
+                        });
+                        return Ok(());
+                    }
                 }
-                let value = match &*init.expr {
+                let value = match strip_parens(&init.expr) {
                     SynExpr::Reference(r) => &*r.expr,
                     e => e,
                 };
@@ -1864,7 +2676,7 @@ impl<'m> FnCx<'m> {
                 // every binding gets a fresh name, so no value reads a name bound here
                 for (p, (c, ty)) in pt.elems.iter().zip(vals) {
                     let n = match p {
-                        Pat::Ident(pi) => pi.ident.to_string(),
+                        Pat::Ident(pi) => ident_str(&pi.ident),
                         Pat::Wild(_) => continue,
                         _ => return Err("nested tuple patterns are unsupported".into()),
                     };
@@ -1875,6 +2687,13 @@ impl<'m> FnCx<'m> {
             }
             Pat::Tuple(pt) => {
                 let (c, t) = self.expr(&init.expr, ann.as_ref())?;
+                if pt.elems.is_empty()
+                    && (matches!(t.deref(), T::Unit)
+                        || matches!(t.deref(), T::Tuple(ts) if ts.is_empty()))
+                {
+                    out.stmts.push(Stmt::Expr(c));
+                    return Ok(());
+                }
                 let T::Tuple(ts) = t.deref().clone() else {
                     return Err("tuple pattern on a non-tuple".into());
                 };
@@ -1889,7 +2708,7 @@ impl<'m> FnCx<'m> {
                 });
                 for (j, (p, et)) in pt.elems.iter().zip(&ts).enumerate() {
                     let n = match p {
-                        Pat::Ident(pi) => pi.ident.to_string(),
+                        Pat::Ident(pi) => ident_str(&pi.ident),
                         Pat::Wild(_) => continue,
                         _ => return Err("nested tuple patterns are unsupported".into()),
                     };
@@ -1922,13 +2741,23 @@ impl<'m> FnCx<'m> {
 
     fn stmt_expr(&mut self, e: &SynExpr, fn_ret: &T, out: &mut Block) -> R<()> {
         match e {
-            // a trace decoder's `match` picks the visitor calls to make, and yields nothing
-            SynExpr::Match(mt) if self.m.in_trace => {
-                let s = self.unit_switch(mt)?;
+            // a statement-position `match`: if every arm diverges (returns or exits the
+            // immediately enclosing labeled block), lower directly as a diverging `Stmt::Switch`
+            // (no synthetic `Stmt::Labeled` wrapper); otherwise lower via `unit_switch`.
+            SynExpr::Match(mt) => {
+                let s = if match_arms_all_diverge(mt, self.enclosing_value_label()) {
+                    let target_ret = self.yield_ty(fn_ret);
+                    self.switch(mt, &target_ret)?
+                } else {
+                    self.unit_switch(mt, fn_ret)?
+                };
                 out.stmts.push(s);
                 Ok(())
             }
             SynExpr::Assign(a) => {
+                if !is_rust_place(&a.left) {
+                    return Err("assignment to a temporary is unsupported".into());
+                }
                 let (l, lt) = self.expr(&a.left, None)?;
                 let (r, rt) = self.expr(&a.right, Some(lt.deref()))?;
                 let r = self.coerce(r, &rt, &lt)?;
@@ -1939,6 +2768,9 @@ impl<'m> FnCx<'m> {
                 Ok(())
             }
             SynExpr::Binary(b) if is_compound(&b.op) => {
+                if !is_rust_place(&b.left) {
+                    return Err("assignment to a temporary is unsupported".into());
+                }
                 let (l, lt) = self.expr(&b.left, None)?;
                 let op = compound_base(&b.op);
                 let (v, _) = self.binop(&op, l.clone(), &lt, &b.right, Some(lt.deref()))?;
@@ -2012,6 +2844,7 @@ impl<'m> FnCx<'m> {
                     label,
                     name: Some(name),
                     ret: T::Unit,
+                    stmt: true,
                 });
                 let body = self.block_tail(&b.block, &T::Unit);
                 self.frames.pop();
@@ -2032,11 +2865,32 @@ impl<'m> FnCx<'m> {
                         self.label_target(&label)?;
                         let ret = self.yield_ty(fn_ret);
                         let v = match &br.expr {
+                            Some(v) if ret == T::Unit => {
+                                if !matches!(strip_parens(v), SynExpr::Tuple(t) if t.elems.is_empty())
+                                {
+                                    let (c, t) = self.expr(v, Some(&ret))?;
+                                    if t != T::Unit {
+                                        return Err(format!("{t:?} where Unit is expected"));
+                                    }
+                                    out.stmts.push(Stmt::Expr(c));
+                                }
+                                if self.yield_is_stmt() {
+                                    None
+                                } else {
+                                    Some(unit())
+                                }
+                            }
                             Some(v) => {
                                 let (c, t) = self.expr(v, Some(&ret))?;
                                 Some(self.coerce(c, &t, &ret)?)
                             }
-                            None => None,
+                            None => {
+                                if ret == T::Unit && !self.yield_is_stmt() {
+                                    Some(unit())
+                                } else {
+                                    None
+                                }
+                            }
                         };
                         out.stmts.push(self.yield_(v));
                     }
@@ -2111,8 +2965,11 @@ impl<'m> FnCx<'m> {
         for f in self.frames.iter().rev() {
             match f {
                 Frame::Loop => return Ok(()),
+                Frame::Switch if what == "break" => {
+                    return Err("break across a match into an enclosing loop is unsupported".into());
+                }
                 Frame::Value { .. } | Frame::Fn => break,
-                Frame::Tail(_) => {}
+                Frame::Tail(_) | Frame::Switch => {}
             }
         }
         Err(format!("{what} outside a loop of its own block"))
@@ -2126,7 +2983,7 @@ impl<'m> FnCx<'m> {
                 Frame::Tail(l) if l == label => return Ok(()),
                 Frame::Value { name: Some(l), .. } if l == label => return Ok(()),
                 Frame::Value { .. } | Frame::Fn => break,
-                Frame::Tail(_) | Frame::Loop => {}
+                Frame::Tail(_) | Frame::Loop | Frame::Switch => {}
             }
         }
         Err(format!(
@@ -2146,6 +3003,7 @@ impl<'m> FnCx<'m> {
             label,
             name,
             ret: ret.clone(),
+            stmt: false,
         });
         self.scopes.push(Vec::new());
         let mut b = Block::default();
@@ -2163,6 +3021,9 @@ impl<'m> FnCx<'m> {
     }
 
     fn expr(&mut self, e: &SynExpr, want: Option<&T>) -> R<(Expr, T)> {
+        if has_any_cfg(expr_attrs(e)) {
+            return Err("conditional cfg attribute on expression is unsupported".into());
+        }
         let want = want.map(|w| self.resolve(w.clone()));
         let want = want.as_ref();
         match e {
@@ -2195,6 +3056,9 @@ impl<'m> FnCx<'m> {
             SynExpr::Path(p) => self.path(&p.path),
             SynExpr::Unary(u) => self.unary(u, want),
             SynExpr::Reference(r) => {
+                if r.mutability.is_some() && !is_rust_place(&r.expr) {
+                    return Err("mutable reference to a temporary value is unsupported".into());
+                }
                 let (c, t) = self.expr(&r.expr, want.map(|w| w.deref()))?;
                 Ok((
                     c,
@@ -2369,6 +3233,7 @@ impl<'m> FnCx<'m> {
                 ))
             }
             SynExpr::Macro(m) if m.mac.path.is_ident("matches") => self.matches(m),
+            SynExpr::Tuple(tu) if tu.elems.is_empty() => Ok((unit(), T::Unit)),
             SynExpr::Tuple(tu) => {
                 let ts = match want.map(|w| w.deref()) {
                     Some(T::Tuple(ts)) => ts.clone(),
@@ -2483,7 +3348,7 @@ impl<'m> FnCx<'m> {
     }
 
     fn path(&mut self, p: &syn::Path) -> R<(Expr, T)> {
-        let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        let segs: Vec<String> = p.segments.iter().map(|s| ident_str(&s.ident)).collect();
         match segs.as_slice() {
             [n] => {
                 if let Some(b) = self.lookup(n).cloned() {
@@ -2500,6 +3365,14 @@ impl<'m> FnCx<'m> {
                         t,
                     ));
                 }
+                if let Some(live_c) = self.m.live_consts.get(n.as_str()) {
+                    return match live_c {
+                        Some((expr, t)) => Ok((expr.clone(), t.clone())),
+                        None => Err(format!(
+                            "live::{n} is a liveness table, not a scalar constant"
+                        )),
+                    };
+                }
                 if let Some(c) = self.m.consts.get(n) {
                     let ty = self.ir_ty(&c.ty)?;
                     return Ok((
@@ -2511,6 +3384,19 @@ impl<'m> FnCx<'m> {
                     ));
                 }
                 Err(format!("unknown name {n}"))
+            }
+            [s, n] if s == "super" && (self.m.in_live || self.m.in_trace) => {
+                if let Some(c) = self.m.consts.get(n) {
+                    let ty = self.ir_ty(&c.ty)?;
+                    return Ok((
+                        Expr {
+                            kind: ExprKind::Const(n.clone()),
+                            ty,
+                        },
+                        c.ty.clone(),
+                    ));
+                }
+                Err(format!("unknown constant super::{n}"))
             }
             // a sink that asks for the checks on pruned successors, as every lowered one that
             // keeps them does
@@ -2837,7 +3723,7 @@ impl<'m> FnCx<'m> {
                 (call(k, vec![rc, c], ty), t)
             }
             // wraps at the most negative value, as Rust's release builds do
-            ("abs", 0) => (call(Intrinsic::Abs, vec![rc], ty), t),
+            ("abs" | "wrapping_abs", 0) => (call(Intrinsic::Abs, vec![rc], ty), t),
             ("div_euclid", 1) => {
                 let a = arg(self, 0)?;
                 (call(Intrinsic::DivEuclid, vec![rc, a], ty), t)
@@ -2877,13 +3763,49 @@ impl<'m> FnCx<'m> {
         if let Some(f) = arena_fn(&p.path) {
             return self.arena_call(f?, c);
         }
-        let name = ident_of(&p.path).ok_or("call of a qualified path")?;
-        let sig = self
-            .m
-            .fns
-            .get(&name)
-            .cloned()
-            .ok_or_else(|| format!("call of unknown function {name}"))?;
+        let (name, sig) = if let Some(ident) = ident_of(&p.path) {
+            if self.lookup(&ident).is_some() {
+                return Err(format!("{ident} is a local variable, not a function"));
+            }
+            if let Some(live_f) = self.m.live_fns.get(&ident) {
+                match live_f {
+                    Some((ir_name, sig)) => (ir_name.clone(), sig.clone()),
+                    None => return Err(format!("live::{ident} was not lowered for this model")),
+                }
+            } else if self.m.live_consts.contains_key(&ident) {
+                return Err(format!("live::{ident} is a constant, not a function"));
+            } else if let Some(sig) = self.m.trace_fns.get(&ident) {
+                (ident, sig.clone())
+            } else {
+                let sig = self
+                    .m
+                    .fns
+                    .get(&ident)
+                    .cloned()
+                    .ok_or_else(|| format!("call of unknown function {ident}"))?;
+                (ident, sig)
+            }
+        } else {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| ident_str(&s.ident))
+                .collect();
+            let [s, n] = segs.as_slice() else {
+                return Err("call of a qualified path".into());
+            };
+            if s != "super" || !(self.m.in_live || self.m.in_trace) {
+                return Err("call of a qualified path".into());
+            }
+            let sig = self
+                .m
+                .fns
+                .get(n)
+                .cloned()
+                .ok_or_else(|| format!("call of unknown function super::{n}"))?;
+            (n.clone(), sig)
+        };
         if sig.params.len() != c.args.len() {
             return Err(format!("{name}: argument count"));
         }
@@ -2896,10 +3818,17 @@ impl<'m> FnCx<'m> {
             let (code, at) = self.expr(a, Some(pt.deref()))?;
             let code = self.coerce(code, &at, pt.deref())?;
             args.push(match pt {
-                T::Ref(_, true) => Arg::Place(to_place(code)?),
+                T::Ref(_, true) => {
+                    if is_mut_snapshot_ref(a) {
+                        return Err(format!(
+                            "{name}: mutable reference to a temporary value is unsupported"
+                        ));
+                    }
+                    Arg::Place(to_place(code)?)
+                }
                 T::Ref(_, false) => match try_place(&code) {
-                    Some(p) => Arg::Place(p),
-                    None => Arg::Value(code),
+                    Some(p) if !is_snapshot_ref(a) => Arg::Place(p),
+                    _ => Arg::Value(code),
                 },
                 _ => Arg::Value(code),
             });
@@ -3109,6 +4038,56 @@ fn to_place(e: Expr) -> R<Place> {
     try_place(&e).ok_or_else(|| "assignment to a non-place".to_string())
 }
 
+/// Whether `e` is a snapshot reference `&expr` (or `&mut expr`) whose operand is not a pure
+/// Rust place (e.g. `&{ x }` or `&{ x }[0]`), forcing a temporary copy rather than borrowing
+/// the place.
+fn is_snapshot_ref(e: &SynExpr) -> bool {
+    match strip_parens(e) {
+        SynExpr::Reference(r) => !is_rust_place(&r.expr),
+        _ => false,
+    }
+}
+
+/// Whether `e` is a mutable reference `&mut expr` to a temporary value (e.g. `&mut { x }`),
+/// which mutates a copy in Rust rather than the original local.
+fn is_mut_snapshot_ref(e: &SynExpr) -> bool {
+    match strip_parens(e) {
+        SynExpr::Reference(r) if r.mutability.is_some() => !is_rust_place(&r.expr),
+        _ => false,
+    }
+}
+
+/// Whether `e` is a pure Rust place expression (path, deref of a place or reference to a place,
+/// index, or field over a place).
+fn is_rust_place(e: &SynExpr) -> bool {
+    match strip_parens(e) {
+        SynExpr::Path(_) => true,
+        SynExpr::Unary(u) if matches!(u.op, SynUn::Deref(_)) => is_rust_ref_to_place(&u.expr),
+        SynExpr::Index(ix) => is_rust_place(&ix.expr),
+        SynExpr::Field(f) => is_rust_place(&f.base),
+        _ => false,
+    }
+}
+
+/// Whether `e` evaluates to a reference pointing at a pure Rust place (either a place holding a
+/// reference, or `&place` / `&mut place`, excluding temporaries such as `&mut { y }`).
+fn is_rust_ref_to_place(e: &SynExpr) -> bool {
+    match strip_parens(e) {
+        SynExpr::Reference(r) => is_rust_place(&r.expr),
+        other => is_rust_place(other),
+    }
+}
+
+fn strip_parens(mut e: &SynExpr) -> &SynExpr {
+    loop {
+        match e {
+            SynExpr::Paren(p) => e = &p.expr,
+            SynExpr::Group(g) => e = &g.expr,
+            _ => return e,
+        }
+    }
+}
+
 fn try_place(e: &Expr) -> Option<Place> {
     Some(match &e.kind {
         ExprKind::Local(l) => Place::Local(*l),
@@ -3182,6 +4161,69 @@ fn pat_tests(p: &Pat, it: Int, x: &Expr, out: &mut Vec<Expr>) -> R<()> {
     Ok(())
 }
 
+/// Whether every arm of `mt` unconditionally diverges via `return` or `break 'enclosing` (so the
+/// `match` can lower directly as a diverging `Stmt::Switch` with no synthetic `Stmt::Labeled`).
+fn match_arms_all_diverge(mt: &ExprMatch, enclosing_label: Option<&str>) -> bool {
+    !mt.arms.is_empty()
+        && mt
+            .arms
+            .iter()
+            .all(|a| expr_always_diverges(&a.body, enclosing_label))
+}
+
+fn expr_always_diverges(e: &SynExpr, enclosing_label: Option<&str>) -> bool {
+    match strip_parens(e) {
+        SynExpr::Return(_) => true,
+        SynExpr::Continue(c) if c.label.is_none() => true,
+        SynExpr::Loop(lp) => !syn_block_has_bare_break(&lp.body),
+        SynExpr::Break(br) => {
+            matches!(
+                (&br.label, enclosing_label),
+                (Some(l), Some(target)) if ident_str(&l.ident) == target
+            )
+        }
+        SynExpr::Block(b) if b.label.is_none() => b.block.stmts.iter().any(|s| match s {
+            SynStmt::Expr(inner, _) => expr_always_diverges(inner, enclosing_label),
+            _ => false,
+        }),
+        SynExpr::If(i) => {
+            i.else_branch
+                .as_ref()
+                .is_some_and(|(_, els)| expr_always_diverges(els, enclosing_label))
+                && i.then_branch.stmts.iter().any(|s| match s {
+                    SynStmt::Expr(inner, _) => expr_always_diverges(inner, enclosing_label),
+                    _ => false,
+                })
+        }
+        SynExpr::Match(m) => match_arms_all_diverge(m, enclosing_label),
+        _ => false,
+    }
+}
+
+fn syn_block_has_bare_break(b: &SynBlock) -> bool {
+    b.stmts.iter().any(|s| match s {
+        SynStmt::Expr(e, _) => syn_expr_has_bare_break(e),
+        _ => false,
+    })
+}
+
+fn syn_expr_has_bare_break(e: &SynExpr) -> bool {
+    match strip_parens(e) {
+        SynExpr::Break(br) => br.label.is_none(),
+        SynExpr::Block(b) => syn_block_has_bare_break(&b.block),
+        SynExpr::If(i) => {
+            syn_block_has_bare_break(&i.then_branch)
+                || i.else_branch
+                    .as_ref()
+                    .is_some_and(|(_, els)| syn_expr_has_bare_break(els))
+        }
+        SynExpr::Match(m) => m.arms.iter().any(|a| syn_expr_has_bare_break(&a.body)),
+        // Nested loops consume their own bare `break`.
+        SynExpr::Loop(_) | SynExpr::While(_) | SynExpr::ForLoop(_) => false,
+        _ => false,
+    }
+}
+
 fn arm_cases(p: &Pat, it: Int, out: &mut Vec<i128>, default: &mut bool) -> R<()> {
     match p {
         Pat::Wild(_) => *default = true,
@@ -3203,15 +4245,63 @@ fn arm_cases(p: &Pat, it: Int, out: &mut Vec<i128>, default: &mut bool) -> R<()>
     Ok(())
 }
 
-fn is_place(e: &SynExpr) -> bool {
-    match e {
-        SynExpr::Path(_) => true,
-        SynExpr::Index(i) => is_place(&i.expr),
-        SynExpr::Field(f) => is_place(&f.base),
-        SynExpr::Paren(p) => is_place(&p.expr),
-        SynExpr::Unary(u) => matches!(u.op, SynUn::Deref(_)) && is_place(&u.expr),
-        _ => false,
+/// Whether `f` contains any inline `sink.pruned(...)` call.
+fn func_has_sink_pruned(f: &Func) -> bool {
+    fn in_block(b: &Block) -> bool {
+        b.stmts.iter().any(in_stmt)
     }
+    fn in_stmt(s: &Stmt) -> bool {
+        match s {
+            Stmt::Let { init: e, .. }
+            | Stmt::Expr(e)
+            | Stmt::Return(Some(e))
+            | Stmt::Exit { value: Some(e), .. } => in_expr(e),
+            Stmt::Assign { place, value } => in_place(place) || in_expr(value),
+            Stmt::LetRef { place, .. } => in_place(place),
+            Stmt::If { cond, then, els } => {
+                in_expr(cond) || in_block(then) || els.as_ref().is_some_and(in_block)
+            }
+            Stmt::While { cond, body } => in_expr(cond) || in_block(body),
+            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => in_block(body),
+            Stmt::Switch { scrutinee, arms } => {
+                in_expr(scrutinee) || arms.iter().any(|a| in_block(&a.body))
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Exit { value: None, .. } => {
+                false
+            }
+        }
+    }
+    fn in_place(p: &Place) -> bool {
+        match p {
+            Place::Local(_) => false,
+            Place::Index(b, i) => in_place(b) || in_expr(i),
+            Place::Field(b, _) => in_place(b),
+        }
+    }
+    fn in_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Sink(SinkCall::Pruned(_)) => true,
+            ExprKind::Block { body, .. } => in_block(body),
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x)
+            | ExprKind::Sink(SinkCall::Emit(x)) => in_expr(x),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => in_expr(a) || in_expr(b),
+            ExprKind::Select(c, a, b) => in_expr(c) || in_expr(a) || in_expr(b),
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs)
+            | ExprKind::Arena(_, xs) => xs.iter().any(in_expr),
+            ExprKind::Call { args, .. } => args.iter().any(|a| match a {
+                Arg::Value(x) => in_expr(x),
+                Arg::Place(p) => in_place(p),
+            }),
+            _ => false,
+        }
+    }
+    in_block(&f.body)
 }
 
 fn is_shift(op: &SynBin) -> bool {
