@@ -1788,6 +1788,8 @@ pub struct Auto {
     pub disk_reserve: u64,
     /// zstd's level for the frontier once it reaches the budget, or 0 to leave it as it is
     pub frontier_level: i32,
+    /// Keys the compact set's cold tier holds before the keys of later passes stay warm
+    pub warm_from: u64,
 }
 
 /// The auto-sized table's flags, which `--slots` and `--compact` turn off
@@ -1824,11 +1826,15 @@ pub struct AutoArgs {
     /// waits on disk; 0 leaves it at the level it was packed at
     #[arg(long, value_name = "LEVEL", default_value_t = DENSE_LEVEL, hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
     pub auto_frontier_level: i32,
+    /// Keys the compact set's cold tier holds before the keys of later passes stay in its warm
+    /// tier, to fold into the cold one at a quarter of it, rather than fold in at every pass
+    #[arg(long, value_name = "KEYS", default_value_t = crate::shards::WARM_FROM, hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
+    pub auto_warm_from: u64,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30, auto_frontier_level: DENSE_LEVEL }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30, auto_frontier_level: DENSE_LEVEL, auto_warm_from: crate::shards::WARM_FROM }
     }
 }
 
@@ -1854,7 +1860,7 @@ impl AutoArgs {
         // frontier and the doubled table
         let fit = (ram / 8 / 4).max(16);
         let start = self.auto_start.min(self.auto_max_slots).min(1 << (63 - fit.leading_zeros()));
-        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve, frontier_level: self.auto_frontier_level })
+        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve, frontier_level: self.auto_frontier_level, warm_from: self.auto_warm_from })
     }
 }
 
@@ -2390,7 +2396,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
-                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "warm_keys": h.warm_len()});
+                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "budget_folds": h.budget_folds, "warm_keys": h.warm_len()});
             }
             if let Some(sp) = spool {
                 x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
@@ -2541,7 +2547,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     let counts = Shards::counts(&table, threads);
                     let mut h = match hot.take() {
                         Some(h) => h,
-                        None => Shards::new()?,
+                        None => Shards::new()?.warm_from(a.warm_from),
                     };
                     // the set as it takes the table's keys, a few shards growing at a time,
                     // beside the table and the frontier
@@ -2643,6 +2649,37 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         Err(e) => bail!("writing the frontier to {} failed at depth {} with {held} states: {e}", a.dir.display(), tot.depth),
                     }
                     continue;
+                }
+                // before the search spills its keys, with as much of the frontier on disk as can
+                // go, the compact set folds its warm tier into the cold one: a warm key takes 6 to
+                // 7 bytes and a cold one about 4, so a warm tier of a sixty-fourth of the budget
+                // or more leaves room for more states in memory. It folds only if that takes the
+                // search back under the budget by a hundred-and-twenty-eighth, the table's keys
+                // folded in too, or it would spill straight after; the fold's peak may pass the
+                // budget by a thirty-second. Keys found since go warm again, so the search folds
+                // again each time they reach a sixty-fourth of the budget, until a fold no longer
+                // leaves that room
+                if over
+                    && let Some(h) = hot.as_mut()
+                    && h.warm_bytes() >= a.ram / 64
+                {
+                    let counts = Shards::counts(&table, threads);
+                    let (after, peak) = h.bytes_folding(&counts, threads);
+                    if cap * 8 + after + frontier + a.ram / 128 <= a.ram && cap * 8 + peak + frontier <= a.ram + a.ram / 32 {
+                        let t = Instant::now();
+                        h.take_folding(&table, &counts, threads)?;
+                        par_over(&[&table.0[..]], threads, || (), |_, slot| slot.store(0, Ordering::Relaxed));
+                        grow_s += t.elapsed().as_secs_f64();
+                        eprintln!("the compact set folded its warm tier at the {} memory budget at depth {} with {held} states, before spilling: {} keys in {}, from {}", human_bytes(a.ram), tot.depth, h.len(), human_bytes(h.bytes()), human_bytes(hot_bytes));
+                        // the states that found no room go in now, as after any pass
+                        let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
+                        for s in std::mem::take(&mut part.pending) {
+                            sink.admit(&s);
+                        }
+                        part.take(sink);
+                        ended = false;
+                        continue;
+                    }
                 }
                 if over || (need && !can_grow) {
                     let budget = human_bytes(a.ram);
