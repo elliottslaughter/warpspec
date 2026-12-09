@@ -823,7 +823,10 @@ impl<'a> WireReader<'a> {
                 }
                 _ => None,
             },
-            (TAG_HELD, _) | (TAG_LAZY_OTHER, _) | (_, Value::Lazy(_)) => None,
+            (TAG_HELD, _)
+            | (TAG_LAZY_OTHER, _)
+            | (TAG_INTERVAL, Value::Set(_))
+            | (_, Value::Lazy(_)) => None,
             _ => Some(false),
         }
     }
@@ -2487,6 +2490,294 @@ fn run_live_states_job(
                 job.interned_fresh.store(true, Ordering::Relaxed);
             }
             *job.results[idx].lock().expect("live state slot") = Some(r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interval(lo: i64, hi: i64) -> Value {
+        Value::Lazy(Rc::new(Lazy::Interval(lo, hi)))
+    }
+
+    fn int_set(xs: &[i64]) -> Value {
+        Value::set(
+            xs.iter().copied().map(Value::Int).collect(),
+            Budget::OUTSIDE_EVAL,
+            false,
+        )
+        .expect("sorted int set")
+    }
+
+    fn encode_state_with_parent(
+        parent: &[Value],
+        succ: &[Value],
+        base_ranked: usize,
+    ) -> (Vec<u8>, bool) {
+        let mut buf = Vec::new();
+        let mut fresh = false;
+        for (p, v) in parent.iter().zip(succ.iter()) {
+            if v.identical(p) {
+                buf.push(TAG_SAME_AS_PARENT);
+            } else {
+                encode_value(&mut buf, v, base_ranked, &mut fresh);
+            }
+        }
+        (buf, fresh)
+    }
+
+    #[test]
+    fn wire_eq_state_equates_interval_with_listed_set_and_respects_exact_dom() {
+        let interner = Interner::default();
+        let a = interner.atom("a");
+        let b = interner.atom("b");
+        let atoms = vec![a.clone(), b.clone()];
+        let base_ranked = atoms.len();
+        let budget = Budget::OUTSIDE_EVAL;
+
+        let check_pair = |wire_val: Value, cand_val: Value, expect_eq: bool, expect_ident: bool| {
+            // Place a changed integer and an unchanged variable after slot 0 so fallback
+            // decoding must reset and advance the reader cleanly to subsequent slots.
+            let parent = vec![Value::Int(0), Value::Int(1), Value::Int(99)];
+            let succ = vec![wire_val, Value::Int(7), Value::Int(99)];
+            let cand = vec![cand_val, Value::Int(7), Value::Int(99)];
+            let (wire, fresh) = encode_state_with_parent(&parent, &succ, base_ranked);
+            assert!(!fresh, "test values only use pre-ranked atoms");
+            assert_eq!(
+                wire_eq_state(&wire, &parent, &cand, &atoms, &interner, budget).unwrap(),
+                expect_eq
+            );
+            assert_eq!(
+                wire_identical_state(&wire, &parent, &cand, &atoms, &interner, budget).unwrap(),
+                expect_ident
+            );
+        };
+
+        // Top-level intervals against listed sets (non-empty, empty, and mismatches).
+        check_pair(interval(1, 3), int_set(&[1, 2, 3]), true, false);
+        check_pair(interval(1, 3), int_set(&[1, 2, 4]), false, false);
+        check_pair(interval(1, 3), int_set(&[1, 2]), false, false);
+        check_pair(interval(1, 0), Value::empty_set(), true, false);
+        check_pair(interval(2, 1), Value::empty_set(), true, false);
+        check_pair(interval(1, 0), int_set(&[1]), false, false);
+
+        // Reverse direction and interval-vs-interval sanity checks.
+        check_pair(int_set(&[1, 2, 3]), interval(1, 3), true, false);
+        check_pair(Value::empty_set(), interval(1, 0), true, false);
+        check_pair(interval(1, 3), interval(1, 3), true, true);
+        check_pair(interval(1, 0), interval(2, 1), true, false);
+
+        // Nested in Rec.
+        let rec_wire = Value::rec(
+            vec![(a.clone(), interval(1, 3)), (b.clone(), interval(1, 0))],
+            budget,
+        )
+        .unwrap();
+        let rec_cand = Value::rec(
+            vec![
+                (a.clone(), int_set(&[1, 2, 3])),
+                (b.clone(), Value::empty_set()),
+            ],
+            budget,
+        )
+        .unwrap();
+        let rec_diff = Value::rec(
+            vec![(a, int_set(&[1, 2, 4])), (b, Value::empty_set())],
+            budget,
+        )
+        .unwrap();
+        check_pair(rec_wire.clone(), rec_cand, true, false);
+        check_pair(rec_wire, rec_diff, false, false);
+
+        // Nested in Seq.
+        let seq_wire = Value::seq(vec![interval(1, 3), interval(1, 0)], budget).unwrap();
+        let seq_cand = Value::seq(vec![int_set(&[1, 2, 3]), Value::empty_set()], budget).unwrap();
+        let seq_diff = Value::seq(vec![int_set(&[1, 2, 3]), int_set(&[0])], budget).unwrap();
+        check_pair(seq_wire.clone(), seq_cand, true, false);
+        check_pair(seq_wire, seq_diff, false, false);
+
+        // Nested in Set.
+        let set_wire = Value::set(vec![interval(1, 3), int_set(&[4])], budget, false).unwrap();
+        let set_cand = Value::set(vec![int_set(&[1, 2, 3]), int_set(&[4])], budget, false).unwrap();
+        let set_empty_wire =
+            Value::set(vec![interval(1, 0), int_set(&[1])], budget, false).unwrap();
+        let set_empty_cand =
+            Value::set(vec![Value::empty_set(), int_set(&[1])], budget, false).unwrap();
+        check_pair(set_wire, set_cand, true, false);
+        check_pair(set_empty_wire, set_empty_cand, true, false);
+
+        // Nested in Fun (both key and mapped value).
+        let fun_wire =
+            Value::fun(vec![(interval(1, 3), interval(1, 0))], Dom::Listed, budget).unwrap();
+        let fun_cand = Value::fun(
+            vec![(int_set(&[1, 2, 3]), Value::empty_set())],
+            Dom::Listed,
+            budget,
+        )
+        .unwrap();
+        let fun_diff = Value::fun(
+            vec![(int_set(&[1, 2, 3]), int_set(&[1]))],
+            Dom::Listed,
+            budget,
+        )
+        .unwrap();
+        check_pair(fun_wire.clone(), fun_cand, true, false);
+        check_pair(fun_wire, fun_diff, false, false);
+    }
+
+    #[test]
+    fn wire_eq_key_equates_interval_with_listed_set_directly_and_via_var_ref() {
+        let interner = Interner::default();
+        let id_field = interner.atom("id");
+        let s_field = interner.atom("s");
+        let atoms = vec![id_field.clone(), s_field.clone()];
+        let base_ranked = atoms.len();
+        let budget = Budget::OUTSIDE_EVAL;
+
+        for (iv, set_eq, set_ne) in [
+            (interval(1, 3), int_set(&[1, 2, 3]), int_set(&[1, 2, 4])),
+            (interval(1, 0), Value::empty_set(), int_set(&[1])),
+        ] {
+            let parent = vec![Value::Int(5), Value::Int(0)];
+            let succ = vec![Value::Int(5), iv.clone()];
+            let (succ_wire, fresh) = encode_state_with_parent(&parent, &succ, base_ranked);
+            assert!(!fresh);
+
+            // 1. Direct TAG_INTERVAL key (no TAG_VAR_REF).
+            let mut direct_key = Vec::new();
+            let mut key_fresh = false;
+            encode_value(&mut direct_key, &iv, base_ranked, &mut key_fresh);
+            assert!(!key_fresh);
+            assert_eq!(direct_key[0], TAG_INTERVAL);
+            assert!(
+                wire_eq_key(
+                    &direct_key,
+                    &succ_wire,
+                    &parent,
+                    &set_eq,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+            assert!(
+                !wire_eq_key(
+                    &direct_key,
+                    &succ_wire,
+                    &parent,
+                    &set_ne,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+
+            // 2. Top-level TAG_VAR_REF pointing to TAG_INTERVAL in succ_wire.
+            let var_ref_key = vec![TAG_VAR_REF, 1];
+            assert!(
+                wire_eq_key(
+                    &var_ref_key,
+                    &succ_wire,
+                    &parent,
+                    &set_eq,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+            assert!(
+                !wire_eq_key(
+                    &var_ref_key,
+                    &succ_wire,
+                    &parent,
+                    &set_ne,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+
+            // 3. Tuple VIEW `<<id, s>>` with TAG_VAR_REF inside TAG_SEQ.
+            let mut seq_key = vec![TAG_SEQ, dom_to_u8(Dom::Interval)];
+            write_u32(&mut seq_key, 2);
+            encode_value(&mut seq_key, &Value::Int(5), base_ranked, &mut key_fresh);
+            seq_key.push(TAG_VAR_REF);
+            seq_key.push(1);
+            let seq_cand_eq = Value::seq(vec![Value::Int(5), set_eq.clone()], budget).unwrap();
+            let seq_cand_ne = Value::seq(vec![Value::Int(5), set_ne.clone()], budget).unwrap();
+            assert!(
+                wire_eq_key(
+                    &seq_key,
+                    &succ_wire,
+                    &parent,
+                    &seq_cand_eq,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+            assert!(
+                !wire_eq_key(
+                    &seq_key,
+                    &succ_wire,
+                    &parent,
+                    &seq_cand_ne,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+
+            // 4. Record VIEW `[id |-> id, s |-> s]` with TAG_VAR_REF inside TAG_REC.
+            let mut rec_key = vec![TAG_REC];
+            write_u32(&mut rec_key, 2);
+            write_atom(&mut rec_key, &id_field, base_ranked, &mut key_fresh);
+            encode_value(&mut rec_key, &Value::Int(5), base_ranked, &mut key_fresh);
+            write_atom(&mut rec_key, &s_field, base_ranked, &mut key_fresh);
+            rec_key.push(TAG_VAR_REF);
+            rec_key.push(1);
+            let rec_cand_eq = Value::rec(
+                vec![(id_field.clone(), Value::Int(5)), (s_field.clone(), set_eq)],
+                budget,
+            )
+            .unwrap();
+            let rec_cand_ne = Value::rec(
+                vec![(id_field.clone(), Value::Int(5)), (s_field.clone(), set_ne)],
+                budget,
+            )
+            .unwrap();
+            assert!(
+                wire_eq_key(
+                    &rec_key,
+                    &succ_wire,
+                    &parent,
+                    &rec_cand_eq,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
+            assert!(
+                !wire_eq_key(
+                    &rec_key,
+                    &succ_wire,
+                    &parent,
+                    &rec_cand_ne,
+                    &atoms,
+                    &interner,
+                    budget
+                )
+                .unwrap()
+            );
         }
     }
 }

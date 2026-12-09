@@ -675,6 +675,224 @@ Next == id' = id /\ iv' = 3..1
 }
 
 #[test]
+fn parallel_interval_equals_kept_set_matches_counts_and_depth() {
+    let assert_same = |label: &str, r1: &warpspec_interp::Report, r4: &warpspec_interp::Report| {
+        assert_eq!(r1.verdict, r4.verdict, "{label}: verdict");
+        assert_eq!(r1.stats.distinct, r4.stats.distinct, "{label}: distinct");
+        assert_eq!(r1.stats.generated, r4.stats.generated, "{label}: generated");
+        assert_eq!(r1.stats.depth, r4.stats.depth, "{label}: depth");
+        assert_eq!(r1.stats.queue, r4.stats.queue, "{label}: queue");
+        assert_eq!(
+            r1.stats.widest_level, r4.stats.widest_level,
+            "{label}: widest_level"
+        );
+        assert_eq!(r1.stats.init, r4.stats.init, "{label}: init");
+        assert_eq!(r1.trace, r4.trace, "{label}: trace");
+        assert_eq!(r1.prints, r4.prints, "{label}: prints");
+    };
+
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+
+    // 1. Non-empty interval successor `1..3` matches kept listed set `{1, 2, 3}` (40 init states
+    //    > PAR_THRESHOLD so parallel workers expand level 0).
+    let intv_set_tla = r#"---- MODULE ParIntvVsSet ----
+EXTENDS Naturals
+VARIABLES id, s
+Init == id \in 0..39 /\ s = {1, 2, 3}
+Next == id' = id /\ s' = 1..3
+====
+"#;
+    let r1 = check_temp(
+        "ParIntvVsSet",
+        intv_set_tla,
+        "INIT Init\nNEXT Next\n",
+        &o1,
+        Limits::default(),
+    )
+    .expect("ParIntvVsSet w1");
+    let r4 = check_temp(
+        "ParIntvVsSet",
+        intv_set_tla,
+        "INIT Init\nNEXT Next\n",
+        &o4,
+        Limits::default(),
+    )
+    .expect("ParIntvVsSet w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (40, 80, 1)
+    );
+    assert_same("ParIntvVsSet", &r1, &r4);
+
+    // 2. Empty interval (`1..0` / `2..1`) and nested intervals in Rec/Seq/Set match kept sets.
+    let empty_nested_tla = r#"---- MODULE ParEmptyIntvVsSet ----
+EXTENDS Naturals
+VARIABLES id, e, r
+Init ==
+    /\ id \in 0..39
+    /\ e = {}
+    /\ r = [a |-> {}, b |-> <<{1, 2, 3}>>, c |-> {{}, {1, 2, 3}}]
+Next ==
+    /\ id' = id
+    /\ e' = 1..0
+    /\ r' = [a |-> 2..1, b |-> <<1..3>>, c |-> {1..0, 1..3}]
+====
+"#;
+    let r1 = check_temp(
+        "ParEmptyIntvVsSet",
+        empty_nested_tla,
+        "INIT Init\nNEXT Next\n",
+        &o1,
+        Limits::default(),
+    )
+    .expect("ParEmptyIntvVsSet w1");
+    let r4 = check_temp(
+        "ParEmptyIntvVsSet",
+        empty_nested_tla,
+        "INIT Init\nNEXT Next\n",
+        &o4,
+        Limits::default(),
+    )
+    .expect("ParEmptyIntvVsSet w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (40, 80, 1)
+    );
+    assert_same("ParEmptyIntvVsSet", &r1, &r4);
+
+    // 3. SYMMETRY canonicalization key comparing `1..3` against kept `{1, 2, 3}`.
+    let sym_tla = r#"---- MODULE ParIntvSym ----
+EXTENDS Naturals, TLC
+CONSTANT Nodes
+VARIABLES id, n, s
+Sym == Permutations(Nodes)
+Init == id \in 0..39 /\ n \in Nodes /\ s = {1, 2, 3}
+Next == id' = id /\ n' = n /\ s' = 1..3
+====
+"#;
+    let sym_cfg = "CONSTANT Nodes = {n1, n2}\nSYMMETRY Sym\nINIT Init\nNEXT Next\n";
+    let r1 =
+        check_temp("ParIntvSym", sym_tla, sym_cfg, &o1, Limits::default()).expect("ParIntvSym w1");
+    let r4 =
+        check_temp("ParIntvSym", sym_tla, sym_cfg, &o4, Limits::default()).expect("ParIntvSym w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (40, 120, 1)
+    );
+    assert_same("ParIntvSym", &r1, &r4);
+}
+
+#[test]
+fn parallel_interval_view_does_not_raise_spurious_invariant_violation() {
+    let assert_same = |label: &str, r1: &warpspec_interp::Report, r4: &warpspec_interp::Report| {
+        assert_eq!(r1.verdict, r4.verdict, "{label}: verdict");
+        assert_eq!(r1.stats.distinct, r4.stats.distinct, "{label}: distinct");
+        assert_eq!(r1.stats.generated, r4.stats.generated, "{label}: generated");
+        assert_eq!(r1.stats.depth, r4.stats.depth, "{label}: depth");
+        assert_eq!(r1.stats.queue, r4.stats.queue, "{label}: queue");
+        assert_eq!(
+            r1.stats.widest_level, r4.stats.widest_level,
+            "{label}: widest_level"
+        );
+        assert_eq!(r1.stats.init, r4.stats.init, "{label}: init");
+        assert_eq!(r1.trace, r4.trace, "{label}: trace");
+        assert_eq!(r1.prints, r4.prints, "{label}: prints");
+    };
+
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+    let view_cfg = "INIT Init\nNEXT Next\nVIEW V\nINVARIANT Inv\n";
+
+    // 1. VIEW `<<id, s>>` with INVARIANT `~bad`: successor `s' = 1..3, bad' = TRUE` has the same
+    //    view as kept `s = {1, 2, 3}, bad = FALSE` and must be deduplicated instead of raising a
+    //    spurious invariant violation.
+    let view_tla = r#"---- MODULE ParIntvViewNoFalseViol ----
+EXTENDS Naturals
+VARIABLES id, s, bad
+Init == id \in 0..39 /\ s = {1, 2, 3} /\ bad = FALSE
+Next ==
+    \/ (bad = FALSE /\ id' = id /\ s' = 1..3 /\ bad' = TRUE)
+    \/ (bad = TRUE /\ UNCHANGED <<id, s, bad>>)
+V == <<id, s>>
+Inv == ~bad
+====
+"#;
+    let r1 = check_temp(
+        "ParIntvViewNoFalseViol",
+        view_tla,
+        view_cfg,
+        &o1,
+        Limits::default(),
+    )
+    .expect("ParIntvViewNoFalseViol w1");
+    let r4 = check_temp(
+        "ParIntvViewNoFalseViol",
+        view_tla,
+        view_cfg,
+        &o4,
+        Limits::default(),
+    )
+    .expect("ParIntvViewNoFalseViol w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (40, 80, 1)
+    );
+    assert_same("ParIntvViewNoFalseViol", &r1, &r4);
+
+    // 2. Empty interval under VIEW `<<id, s>>` with INVARIANT `~bad`.
+    let view_empty_tla = r#"---- MODULE ParEmptyIntvViewNoFalseViol ----
+EXTENDS Naturals
+VARIABLES id, s, bad
+Init == id \in 0..39 /\ s = {} /\ bad = FALSE
+Next ==
+    \/ (bad = FALSE /\ id' = id /\ s' = 1..0 /\ bad' = TRUE)
+    \/ (bad = TRUE /\ UNCHANGED <<id, s, bad>>)
+V == <<id, s>>
+Inv == ~bad
+====
+"#;
+    let r1 = check_temp(
+        "ParEmptyIntvViewNoFalseViol",
+        view_empty_tla,
+        view_cfg,
+        &o1,
+        Limits::default(),
+    )
+    .expect("ParEmptyIntvViewNoFalseViol w1");
+    let r4 = check_temp(
+        "ParEmptyIntvViewNoFalseViol",
+        view_empty_tla,
+        view_cfg,
+        &o4,
+        Limits::default(),
+    )
+    .expect("ParEmptyIntvViewNoFalseViol w4");
+    assert_eq!(r1.verdict, Verdict::Passed);
+    assert_eq!(
+        (r1.stats.distinct, r1.stats.generated, r1.stats.depth),
+        (40, 80, 1)
+    );
+    assert_same("ParEmptyIntvViewNoFalseViol", &r1, &r4);
+}
+
+#[test]
 fn soundness_regressions_for_cache_lazy_sets_and_overrides() {
     // TLCCache must not bleed cached values across states
     let r = check_temp(
