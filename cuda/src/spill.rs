@@ -290,11 +290,18 @@ pub(crate) fn run(
                 extra,
             ))
         }
-        Ok(SpillOutcome::SpanLimit(_)) => {
+        Ok(SpillOutcome::SpanLimit(limit)) => {
+            let err = match limit {
+                warpspec_gpu::Limit::Span(warpspec_gpu::Full::LevelTable) => ERR_TABLE_FULL,
+                warpspec_gpu::Limit::Span(warpspec_gpu::Full::Candidates) => {
+                    warpspec_gpu::abi::ERR_FRONTIER_FULL
+                }
+                warpspec_gpu::Limit::SetFull { .. } => warpspec_gpu::abi::ERR_SET_FULL,
+            };
             let extra = json!({"level_slots": slots, "candidates": cands, "compact": compact});
             Ok(finish(
                 Totals::default(),
-                Some(Stop::new(ERR_TABLE_FULL, 0)),
+                Some(Stop::new(err, 0)),
                 device,
                 setup_s,
                 start,
@@ -302,6 +309,24 @@ pub(crate) fn run(
                 extra,
             ))
         }
-        Err(e) => Err(SearchError::Stopped(format!("{e:#}"))),
+        Err(e) => {
+            if let Some(limit) = e.downcast_ref::<warpspec_gpu::Limit>() {
+                let raw = limit.to_string();
+                return Err(SearchError::CapacityLimit {
+                    kind: limit.capacity_kind(),
+                    message: raw
+                        .strip_prefix("checker error: ")
+                        .unwrap_or(&raw)
+                        .to_string(),
+                });
+            }
+            if let Some(limit) = e.downcast_ref::<warpspec_gpu::CapacityLimit>() {
+                return Err(SearchError::CapacityLimit {
+                    kind: limit.kind,
+                    message: limit.message.clone(),
+                });
+            }
+            Err(SearchError::Stopped(format!("{e:#}")))
+        }
     }
 }
