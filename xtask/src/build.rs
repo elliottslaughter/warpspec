@@ -252,7 +252,7 @@ pub fn env(root: &Path, check: bool) -> Result<bool> {
 pub fn install_oxide(root: &Path) -> Result<()> {
     let ox = Oxide::from_env(root)?;
     fs::create_dir_all(&ox.cargo_home)?;
-    // rustup and its toolchains stay shared with ~/.cargo
+    // rustup and its toolchains stay the user's own
     let rustup_home = env_path("RUSTUP_HOME").unwrap_or(util::home()?.join(".rustup"));
     if !ox.at_pin() {
         let mut add = ox.command("rustup")?;
@@ -266,10 +266,12 @@ pub fn install_oxide(root: &Path) -> Result<()> {
             TOOLCHAIN,
         ]);
         util::run_checked(&mut add)?;
-        let mut install = ox.command(util::home()?.join(".cargo/bin/cargo"))?;
+        // rustup picks the toolchain's cargo, which no CARGO_HOME locates reliably: the
+        // command's CARGO_HOME is the project's, and the caller's may hold no proxy
+        let mut install = ox.command("rustup")?;
         install
             .env("RUSTUP_HOME", &rustup_home)
-            .arg(format!("+{TOOLCHAIN}"))
+            .args(["run", TOOLCHAIN, "cargo"])
             .args([
                 "install",
                 "--locked",
