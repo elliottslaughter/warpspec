@@ -2184,6 +2184,27 @@ impl FpTable {
 
         (2, 0)
     }
+
+    /// Whether `fp` sits within `probes` probes of its slot; no insert may run concurrently
+    pub(crate) fn contains_within<P: Spec>(&self, fp: u64, probes: u64) -> bool {
+        let cap = self.0.len() as u64;
+        let mut i = P::slot_of(fp, cap);
+        for _ in 0..probes.min(cap) {
+            let cur = self.0[i as usize].load(Ordering::Relaxed);
+            if cur == fp {
+                return true;
+            }
+            if cur == 0 {
+                return false;
+            }
+            i += 1;
+            if i == cap {
+                i = 0;
+            }
+        }
+
+        false
+    }
 }
 
 /// The compact visited set (store/src/cset.rs) in host memory
@@ -4255,13 +4276,13 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         for s in std::mem::take(&mut part.pending) {
                             sink.admit_as(&s, how);
                             // the waiting states are checked in TLC's order too
-                            if sink.stopped() {
-                                stopped_in_order = true;
+                            if sink.done() {
+                                stopped_in_order = sink.stopped();
                                 break;
                             }
                         }
                         part.take(sink);
-                        if stopped_in_order {
+                        if stopped_in_order || full_stops::<P>(part.err) || halted::<P>() {
                             break;
                         }
                         continue;
@@ -4332,9 +4353,6 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let grow_err = sink.table.take_err();
                 part.take(sink);
                 grow_err?;
-                if stopped_in_order {
-                    break;
-                }
             } else {
                 let level = Level { segs: &cur, chunks: &chunks };
                 let defer = !part.pending.is_empty();
@@ -4358,6 +4376,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 for s in sinks {
                     part.take(s);
                 }
+            }
+            if stopped_in_order || full_stops::<P>(part.err) || halted::<P>() {
+                break;
             }
         }
 
@@ -4402,7 +4423,12 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 if threads == 1 {
                     let mut new: std::collections::HashSet<u64> = part.next.iter().flatten().map(P::fingerprint).collect();
                     new.extend(table.lacks::<P>(&part.pending, threads).into_iter().map(P::fingerprint));
-                    let run = || run_level::<P>(cur.iter().flatten(), width, (tot.depth, tot.gen_all, tot.distinct), &|fp| new.contains(&fp), false, deadlock);
+                    // a full fixed table dropped successors after it filled, so they are absent
+                    // from both `part.next` and `table`; every earlier level's states are in
+                    // `table`, so a fingerprint absent from `table` is new in this level too
+                    let full = err & ERR_TABLE_FULL != 0;
+                    let is_new = |fp| new.contains(&fp) || (full && !table.contains_within::<P>(fp, MAX_PROBE.into()));
+                    let run = || run_level::<P>(cur.iter().flatten(), width, (tot.depth, tot.gen_all, tot.distinct), &is_new, false, deadlock);
                     match replay_quietly::<P, _>(regs.as_ref(), run) {
                         LevelRun::Stopped(s) => StopReplay::Found(s),
                         LevelRun::Done { .. } => StopReplay::NoFailure,
@@ -4866,5 +4892,253 @@ mod tests {
         c.push(([0; 512], 1, 0));
         assert_eq!(c.0.len(), 1);
         assert!(c.0[0].capacity() < 64, "first chunk grew on demand, got cap {}", c.0[0].capacity());
+    }
+
+    /// Minimal model whose level 1 has `(1, 0)` (which fills a small fixed table and then emits
+    /// `(2, 0)` when `INV_FAILS`) followed by a deadlocking state `(1, 1)` (or, when `WIDE`,
+    /// `CHUNK + 1` states so `(1, CHUNK)` sits in a second chunk past `CHUNK` states).
+    struct FullTableMock<const SYMMETRY: bool, const VIEW: bool, const INV_FAILS: bool, const WIDE: bool>;
+
+    impl<const SYMMETRY: bool, const VIEW: bool, const INV_FAILS: bool, const WIDE: bool> Spec for FullTableMock<SYMMETRY, VIEW, INV_FAILS, WIDE> {
+        const W: usize = 2;
+        type St = [u64; 2];
+
+        fn meta() -> &'static SpecMeta {
+            const fn make(symmetry: bool, view: bool) -> SpecMeta {
+                SpecMeta {
+                    name: "full_table_mock",
+                    code: ModelCode::Generated(b"full_table_mock"),
+                    check_deadlock: true,
+                    symmetry,
+                    init_generated: 1,
+                    init_error: None,
+                    view,
+                    invariant_names: &["Inv"],
+                    inv_eval_error: 1 << 30,
+                    inv_overflow: 1 << 31,
+                    inv_one_code: true,
+                    var_names: &["x", "y"],
+                    slot_names: &[],
+                    pruned_property: 1 << 29,
+                    pruned_truncated: 1 << 28,
+                    init_pruned: &[],
+                    init_replay: InitReplay::Indexed(&[]),
+                    pruned_checks: false,
+                    live: LiveMeta {
+                        on: false,
+                        state_atoms: 0,
+                        step_atoms: 0,
+                        atom_names: &[],
+                        fair: &[],
+                        init: &[],
+                        action: &[],
+                        checks: &[],
+                        tableau: None,
+                        solutions: &[],
+                    },
+                    intern: None,
+                    runtime: None,
+                    labels_each_copy: true,
+                }
+            }
+            static PLAIN: SpecMeta = make(false, false);
+            static SYM: SpecMeta = make(true, false);
+            static VIEW_ONLY: SpecMeta = make(false, true);
+            static BOTH: SpecMeta = make(true, true);
+            match (SYMMETRY, VIEW) {
+                (false, false) => &PLAIN,
+                (true, false) => &SYM,
+                (false, true) => &VIEW_ONLY,
+                (true, true) => &BOTH,
+            }
+        }
+
+        fn init() -> &'static [Self::St] {
+            static INIT: [[u64; 2]; 1] = [[0, 0]];
+            &INIT
+        }
+
+        fn load(w: &[u64]) -> Self::St {
+            [w[0], w[1]]
+        }
+
+        fn successors<K: GenSink<Self::St>>(s: &Self::St, _: bool, sink: &mut K) -> u32 {
+            let mut emit = |t: [u64; 2]| {
+                sink.generated();
+                sink.emit(&t);
+            };
+            match (s[0], s[1]) {
+                (0, 0) => {
+                    let hi = if WIDE { (CHUNK * 2) as u64 } else { 1 };
+                    for y in 0..=hi {
+                        emit([1, y]);
+                    }
+                    (hi + 1) as u32
+                }
+                (1, 0) => {
+                    // enough distinct states to overflow a 16-slot (or 4096-slot when WIDE) table
+                    let fan: u64 = if WIDE { 4500 } else { 32 };
+                    for y in 1..=fan {
+                        emit([3, y]);
+                    }
+                    if INV_FAILS {
+                        emit([2, 0]);
+                        (fan + 1) as u32
+                    } else {
+                        fan as u32
+                    }
+                }
+                // deadlocking state at the end of level 1
+                (1, y) if (WIDE && y == (CHUNK * 2) as u64) || (!WIDE && y == 1) => 0,
+                _ => {
+                    emit(*s);
+                    1
+                }
+            }
+        }
+
+        fn invariants_hold(s: &Self::St) -> u32 {
+            u32::from(s[0] == 2)
+        }
+
+        fn fingerprint(s: &Self::St) -> u64 {
+            // unique nonzero 64-bit fingerprint per (x, y)
+            ((s[0] + 1) << 32) | (s[1] + 1)
+        }
+
+        fn slot_of(fp: u64, cap: u64) -> u64 {
+            fp.wrapping_mul(0x9e37_79b9_7f4a_7c15) % cap
+        }
+
+        fn live_state(_: &Self::St, _: bool, _: &mut [u64]) -> u32 {
+            0
+        }
+
+        fn live_step(_: &Self::St, _: &Self::St, _: bool, _: &mut [u64]) -> u32 {
+            0
+        }
+
+        fn live_tableau(_: &Self::St, _: &mut [u64]) -> u32 {
+            0
+        }
+
+        fn live_init(_: &Self::St, _: &mut [u64]) -> Option<u32> {
+            None
+        }
+
+        fn step_fault(_: &Self::St, _: &Self::St) -> u32 {
+            0
+        }
+
+        fn atom_fault(_: &Self::St, _: &Self::St, _: u32) -> u32 {
+            0
+        }
+
+        fn decode_var(_: &Self::St, _: usize) -> Result<crate::trace::Val> {
+            unreachable!()
+        }
+
+        fn fmt_var(_: &Self::St, _: usize, _: &mut String) -> Result<()> {
+            unreachable!()
+        }
+
+        fn traced_successors(_: &Self::St, _: &mut dyn FnMut(u32, &Self::St)) {}
+        fn traced_pruned(_: &Self::St, _: &mut dyn FnMut(u32, u32, &[u64])) {}
+
+        fn decode_pruned_var(_: &Self::St, _: u32, _: &[u64], _: usize) -> Result<crate::trace::Val> {
+            unreachable!()
+        }
+
+        fn decode_init_pruned_var(_: usize, _: usize) -> Result<crate::trace::Val> {
+            unreachable!()
+        }
+
+        fn fmt_pruned_var(_: &Self::St, _: u32, _: &[u64], _: usize, _: &mut String) -> Result<()> {
+            unreachable!()
+        }
+
+        fn fmt_init_pruned_var(_: usize, _: usize, _: &mut String) -> Result<()> {
+            unreachable!()
+        }
+
+        fn overflow_action(_: &Self::St, _: trace::PrunedChecks) -> Option<OverflowAction> {
+            None
+        }
+
+        fn decode_overflow_var(_: &Self::St, _: trace::PrunedChecks, _: usize) -> Result<crate::trace::Val> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn contains_within_probes_past_collisions_and_stops_at_empty_or_cap() {
+        type M = FullTableMock<false, false, false, false>;
+        let table = FpTable::new(4).unwrap();
+        let fps = [10u64, 20, 30, 40];
+        for &fp in &fps[..3] {
+            assert_eq!(table.insert::<M>(fp), 1);
+            assert!(table.contains_within::<M>(fp, MAX_PROBE.into()));
+        }
+        assert!(!table.contains_within::<M>(fps[3], MAX_PROBE.into()));
+        assert_eq!(table.insert::<M>(fps[3]), 1);
+        for &fp in &fps {
+            assert!(table.contains_within::<M>(fp, MAX_PROBE.into()));
+        }
+        // table is completely full: absent key must still terminate and return false
+        assert!(!table.contains_within::<M>(99, MAX_PROBE.into()));
+    }
+
+    #[test]
+    fn fixed_table_full_stops_breaks_outer_loop_for_symmetry_and_view() {
+        let ck = CheckpointArgs::default();
+        // SYMMETRY and VIEW stop on table full rather than expanding later states into deadlock
+        for threads in [1, 4] {
+            let e = cpu_bfs_of::<FullTableMock<true, false, true, false>>(false, threads, &Sizing::Fixed(16), &ck, true, Props::Off).unwrap_err();
+            assert!(e.downcast_ref::<Stopped>().is_none(), "sym threads={threads} must stop on capacity, got {e:#}");
+            assert_eq!(e.to_string(), "checker error: table full", "sym threads={threads}");
+
+            let e = cpu_bfs_of::<FullTableMock<false, true, true, false>>(false, threads, &Sizing::Fixed(16), &ck, true, Props::Off).unwrap_err();
+            assert!(e.downcast_ref::<Stopped>().is_none(), "view threads={threads} must stop on capacity, got {e:#}");
+            assert_eq!(e.to_string(), "checker error: table full", "view threads={threads}");
+        }
+
+        // Multi-chunk level (3 chunks, 2 threads): once chunk 0 fills the table and halts
+        // expand_from before chunk 2, the outer loop breaks instead of launching another pass;
+        // if worker 1 concurrently raced into chunk 2's deadlock before chunk 0 finished,
+        // recount_stop settles to TLC's Inv violation, never to Deadlock.
+        let e = cpu_bfs_of::<FullTableMock<true, false, true, true>>(false, 2, &Sizing::Fixed(4096), &ck, true, Props::Off).unwrap_err();
+        match e.downcast_ref::<Stopped>() {
+            None => assert_eq!(e.to_string(), "checker error: table full"),
+            Some(stop) => assert_eq!(
+                stop.cause,
+                Cause::Invariant { code: 1, failure: InvFailure::Violated("Inv") },
+                "wide sym must stop on table full or TLC's Inv, never Deadlock: {e:#}"
+            ),
+        }
+    }
+
+    #[test]
+    fn single_worker_full_table_replay_checks_dropped_states() {
+        let ck = CheckpointArgs::default();
+        // Plain model (not full_stops): (2, 0) is dropped after the 16-slot table fills and fails
+        // Inv before (1, 1) deadlocks; single-worker replay must treat dropped states as new so
+        // Inv wins over the later deadlock on both 1 and 4 threads
+        for threads in [1, 4] {
+            let e = cpu_bfs_of::<FullTableMock<false, false, true, false>>(false, threads, &Sizing::Fixed(16), &ck, true, Props::Off).unwrap_err();
+            let stop = e.downcast_ref::<Stopped>().unwrap_or_else(|| panic!("threads={threads}: expected Stopped, got {e:#}"));
+            assert_eq!(
+                stop.cause,
+                Cause::Invariant { code: 1, failure: InvFailure::Violated("Inv") },
+                "threads={threads}"
+            );
+            assert_eq!(stop.other, ERR_TABLE_FULL, "threads={threads}");
+        }
+
+        // Plain model where all dropped states pass Inv and (1, 1) deadlocks: replay must still
+        // find the deadlock cleanly
+        let e = cpu_bfs_of::<FullTableMock<false, false, false, false>>(false, 1, &Sizing::Fixed(16), &ck, true, Props::Off).unwrap_err();
+        let stop = e.downcast_ref::<Stopped>().unwrap_or_else(|| panic!("expected Stopped, got {e:#}"));
+        assert_eq!(stop.cause, Cause::Deadlock);
+        assert_eq!(stop.other, ERR_TABLE_FULL);
     }
 }

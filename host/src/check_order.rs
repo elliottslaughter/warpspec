@@ -1687,7 +1687,7 @@ pub(crate) fn settle_level_stop<P: Spec>(
         }
         StopReplay::TooLarge => {
             let ambiguous_kind =
-                (err & ERR_DEADLOCK != 0) && (err & (ERR_INVARIANT | ERR_ENCODING) != 0);
+                (err & SPEC_ERRORS).count_ones() > 1 || (err & ERR_TABLE_FULL != 0);
             let ambiguous_inv = (err & ERR_INVARIANT != 0) && multi_inv;
             Err(RecountLimit::new(ambiguous_kind || ambiguous_inv).into())
         }
@@ -3159,5 +3159,40 @@ mod tests {
         let gate = SpillLevelGate::new(true, true);
         let err = gate.check_level::<MockInitStop<1>>(0, 0).unwrap_err();
         assert!(err.downcast_ref::<InitError>().is_some());
+    }
+
+    #[test]
+    fn too_large_replay_marks_mixed_and_table_full_levels_ambiguous() {
+        let ambiguous = |err: u64, inv: u32, multi_inv: bool, sym: bool| -> bool {
+            let e = if sym {
+                settle_level_stop::<MockModel>(err, inv, multi_inv, || StopReplay::TooLarge)
+                    .unwrap_err()
+            } else {
+                settle_level_stop::<MockInitStop<0>>(err, inv, multi_inv, || StopReplay::TooLarge)
+                    .unwrap_err()
+            };
+            e.downcast_ref::<RecountLimit>()
+                .expect("RecountLimit")
+                .ambiguous
+        };
+
+        // Single spec error without table overflow is unambiguous unless multiple invariants apply.
+        assert!(!ambiguous(ERR_DEADLOCK, 0, false, false));
+        assert!(!ambiguous(ERR_ENCODING, 0, false, false));
+        assert!(!ambiguous(ERR_INVARIANT, 1, false, false));
+        assert!(ambiguous(ERR_INVARIANT, 1, true, false));
+
+        // Any two distinct spec error kinds leave TLC's first failure unknown.
+        assert!(ambiguous(ERR_DEADLOCK | ERR_INVARIANT, 1, false, false));
+        assert!(ambiguous(ERR_DEADLOCK | ERR_ENCODING, 0, false, false));
+        assert!(ambiguous(ERR_INVARIANT | ERR_ENCODING, 1, false, false));
+
+        // A full table beside any spec error may have skipped or masked an earlier failure,
+        // both under full_stops (SYMMETRY/VIEW/runtime) and on plain multi-worker tables.
+        for sym in [false, true] {
+            assert!(ambiguous(ERR_TABLE_FULL | ERR_DEADLOCK, 0, false, sym));
+            assert!(ambiguous(ERR_TABLE_FULL | ERR_ENCODING, 0, false, sym));
+            assert!(ambiguous(ERR_TABLE_FULL | ERR_INVARIANT, 1, false, sym));
+        }
     }
 }
