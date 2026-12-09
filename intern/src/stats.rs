@@ -1025,37 +1025,24 @@ pub fn level(a: &InternArena, inp: &LevelIn<'_>) -> String {
     let mut blocks: Vec<(Vec<u8>, Vec<u64>, Vec<Handle>, u64)> = Vec::new(); // bytes, content hashes, roots, states
     let mut packed_words: Vec<u8> = Vec::new();
     let mut packed_blocks: Vec<Vec<u8>> = Vec::new();
-    let ((), ser_instr, ser_s) = counted(&ic, || {
-        let mut cur_b = usize::MAX;
-        (inp.each)(&mut |b, hs, _| {
-            if b % every != 0 {
-                return;
-            }
-            if b != cur_b {
-                cur_b = b;
-                blocks.push((Vec::new(), Vec::new(), Vec::new(), 0));
-            }
-            let blk = blocks.last_mut().unwrap();
-            for &h in hs {
-                ser(a, run, Handle(h), &mut blk.0);
-                blk.2.push(Handle(h));
-            }
-            blk.3 += 1;
-        });
-    });
-    // the packed words besides the handles, zeroed where handles sit, block by block
+    // the sampled blocks' roots first, uncounted, so the count below is the serializer's alone
+    // and not also the walk over the rest of the frontier
+    let mut picked: Vec<(usize, Vec<Handle>)> = Vec::new();
     {
         let mut cur_b = usize::MAX;
-        (inp.each)(&mut |b, _, ws| {
+        (inp.each)(&mut |b, hs, ws| {
             if b % every != 0 {
                 return;
             }
             if b != cur_b {
                 cur_b = b;
+                picked.push((b, Vec::new()));
                 if !packed_words.is_empty() {
                     packed_blocks.push(std::mem::take(&mut packed_words));
                 }
             }
+            picked.last_mut().unwrap().1.extend(hs.iter().map(|&h| Handle(h)));
+            // the packed words besides the handles, zeroed where handles sit
             for (w, &x) in ws.iter().enumerate() {
                 let mut x = x;
                 for &(hw, off) in inp.handle_pos {
@@ -1070,6 +1057,20 @@ pub fn level(a: &InternArena, inp: &LevelIn<'_>) -> String {
             packed_blocks.push(std::mem::take(&mut packed_words));
         }
     }
+    let per_state = inp.vars.len().max(1);
+    let ((), ser_instr, ser_s) = counted(&ic, || {
+        for (_, hs) in &picked {
+            let mut blk = (Vec::new(), Vec::new(), Vec::with_capacity(hs.len()), 0u64);
+            for st in hs.chunks(per_state) {
+                for &h in st {
+                    ser(a, run, h, &mut blk.0);
+                    blk.2.push(h);
+                }
+                blk.3 += 1;
+            }
+            blocks.push(blk);
+        }
+    });
     let states: u64 = blocks.iter().map(|b| b.3).sum();
     let raw: u64 = blocks.iter().map(|b| b.0.len() as u64).sum();
     // the values only, and the values with the other words, packed per block
