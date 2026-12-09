@@ -28,6 +28,7 @@ mod error;
 pub mod ffi;
 mod fmt;
 pub mod gm;
+pub mod meas;
 pub mod nursery;
 mod serial;
 mod ops;
