@@ -364,10 +364,12 @@ fn safety(
 
         if let Some(stop) = out.stop {
             // a full frontier lost states the table holds, so only a restart redoes it; a
-            // table that also filled starts over small and grows again
+            // table that also filled skipped invariant checks, so any spec error recorded in
+            // the same level is incomplete and still needs a restart
             let fills = ERR_FRONTIER_FULL | ERR_TABLE_FULL;
-            let grow_front =
-                stop.err & ERR_FRONTIER_FULL != 0 && stop.err & !fills == 0 && frontier.is_none();
+            let grow_front = stop.err & ERR_FRONTIER_FULL != 0
+                && (stop.err & !fills == 0 || stop.err & ERR_TABLE_FULL != 0)
+                && frontier.is_none();
             if grow_front && fits(k, cap * 4) {
                 cap *= 4;
                 ran.notes.push(format!(
@@ -1282,12 +1284,18 @@ pub fn stage(
     // a level that failed more than one way goes to the CPU runner, which replays it in TLC's
     // order: an overflow beside the invariant its level failed may be an error TLC raises,
     // which every layout raises, rather than a value a wider layout holds
+    let overflow_unsettled = ran
+        .stop
+        .as_ref()
+        .is_some_and(|stop| crate::outcome::gpu_capacity_invalidates_verdict(&model.meta, stop));
     let ambiguous = crate::cuda::same_level(&verdict, level_overflow)
         || ran
             .stop
             .as_ref()
-            .is_some_and(|stop| crate::cuda::ambiguous_gpu_stop(&model.meta, stop.err));
-    let settles = if ambiguous || gpu_trace::first_failure_unsettled(&model.meta, &verdict) {
+            .is_some_and(|stop| crate::cuda::ambiguous_gpu_stop(&model.meta, stop));
+    let settles = if overflow_unsettled {
+        crate::cuda::Settles::CpuAfterOverflow
+    } else if ambiguous || gpu_trace::first_failure_unsettled(&model.meta, &verdict) {
         crate::cuda::Settles::Cpu
     } else {
         crate::cuda::Settles::Gpu

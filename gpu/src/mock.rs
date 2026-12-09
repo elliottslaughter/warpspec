@@ -31,7 +31,9 @@ use crate::bfs::{
     BfsControl, BfsDevice, BfsStats, MAX_SLOTS, Next, PlainConfig, first_fit, front_at, grow_at,
     grown_frontier, grown_slots, growth_sizes, next, run_plain,
 };
-use crate::compact::{CompactDevice, DeviceCompactConfig, run_device_compact, run_host_compact};
+use crate::compact::{
+    CompactDevice, DeviceCompactConfig, HostCompactOutcome, run_device_compact, run_host_compact,
+};
 use crate::error::{Full, Limit, LiveError, SearchError};
 use crate::live::{LiveDevice, RecCtl, RunParams, Sweep, SweepArgs, Verdict, run as run_live};
 use crate::sim::{SimDevice, SimOptions, StepResult, Walk, run as run_sim, walkable};
@@ -689,6 +691,67 @@ fn bfs_growth_helpers_and_decision_table() {
     );
 }
 
+#[test]
+fn plain_bfs_restarts_and_refills_when_table_and_frontier_overflow_beside_deadlock() {
+    // Level 0: state 0 -> level 1: states 1 and 2.
+    // Level 2: state 1 emits 10..=29 (overflowing initial slots=16 and frontier=8) plus state 99
+    // which breaks Inv (skipped when ERR_TABLE_FULL triggers); state 2 deadlocks.
+    let dev = MockBfsModel {
+        succ: |s| match s {
+            0 => vec![1, 2],
+            1 => (10..=29).chain(std::iter::once(99)).collect(),
+            2 => vec![],
+            _ => vec![s],
+        },
+        fp: |s| s + 1,
+        inv: |s| if s == 99 { 1 } else { 0 },
+        deadlock: true,
+        mem_words: 0,
+    };
+    let meta = base_meta(vec![0], vec!["Inv"]);
+
+    // With frontier=12, front_at(12, 64)=3 > 2, so level 1 (n=2) does not proactively grow the
+    // frontier and level 2 overflows BOTH slots=16 and frontier=12 beside ERR_DEADLOCK.
+    let growing = PlainConfig {
+        slots: 16,
+        max_slots: 128,
+        frontier: 12,
+        max_frontier: 64,
+        batch: 4,
+        grow_load: 2.0,
+        fourfold_below: 1 << 26,
+        max_in_flight: 1,
+        progress_every: Duration::ZERO,
+        levels: false,
+        progress: None,
+        log2_grows: false,
+        log_post_level: false,
+    };
+    let out = run_plain(&dev, &meta, &growing, Instant::now()).unwrap();
+    let stop = out
+        .stop
+        .expect("stops once level 2 finishes with complete checks");
+    assert_eq!(stop.err & ERR_TABLE_FULL, 0, "{stop:?}");
+    assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+    assert_ne!(stop.err & ERR_INVARIANT, 0, "{stop:?}");
+    assert_eq!(stop.inv, 1);
+    assert!(!out.frontier_restarts.is_empty());
+    assert!(!out.table_grows.is_empty());
+
+    // With fixed sizes, the stop retains both capacity bits beside ERR_DEADLOCK so the CLI
+    // knows invariant checks were skipped.
+    let fixed = PlainConfig {
+        max_slots: 16,
+        max_frontier: 12,
+        ..growing
+    };
+    let out = run_plain(&dev, &meta, &fixed, Instant::now()).unwrap();
+    let stop = out.stop.expect("fixed search stops");
+    assert_ne!(stop.err & ERR_TABLE_FULL, 0, "{stop:?}");
+    assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "{stop:?}");
+    assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+}
+
 // ---------------------------------------------------------------------------
 // 2. Device-resident --compact mock + tests
 // ---------------------------------------------------------------------------
@@ -787,6 +850,9 @@ impl CompactDevice for MockDeviceCompact {
         } else {
             for s in inputs {
                 let succs = (self.succ)(s);
+                if succs.is_empty() {
+                    self.stats[3] |= ERR_DEADLOCK;
+                }
                 self.stats[0] += succs.len() as u64;
                 self.stats[1] += succs.len() as u64;
                 for t in succs {
@@ -933,6 +999,67 @@ fn device_compact_counts_and_set_full_and_symmetry_skip() {
     assert_eq!(stop.err, ERR_TABLE_FULL);
     // Only checked level 0 (init), NOT level 1 where table overflowed!
     assert_eq!(sym_dev.checked_calls, 1);
+
+    // Candidate or frontier overflow beside a deadlock preserves ERR_FRONTIER_FULL in stop.err
+    // (both with and without SYMMETRY), even if the device did not set ERR_FRONTIER_FULL in fstats.
+    for sym in [false, true] {
+        let mut dl_dev = MockDeviceCompact::new(
+            |s| match s {
+                0 => vec![1, 2],
+                1 => vec![10, 11, 12, 99], // 4 candidates > cands/frontier=2, dropping 99 (breaks Inv)
+                2 => vec![],               // deadlocks
+                _ => vec![s],
+            },
+            |s| s + 1,
+            |s| if s == 99 { 1 } else { 0 },
+            100,
+            100,
+            2,
+        );
+        let mut m = base_meta(vec![0], vec!["Inv"]);
+        m.symmetry = sym;
+        let tight_cfg = DeviceCompactConfig {
+            slots: 100,
+            frontier: 2,
+            cands: 2,
+            buckets: cset::MIN_NB,
+            levels: false,
+            progress: None,
+        };
+        let out = run_device_compact(&mut dl_dev, &m, &tight_cfg, Instant::now()).unwrap();
+        let stop = out.stop.expect("stops at level 2");
+        assert_ne!(stop.err & ERR_DEADLOCK, 0, "sym={sym}: {stop:?}");
+        assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "sym={sym}: {stop:?}");
+    }
+
+    // Even if `filter` exceeds `cfg.frontier` without setting fstats[3], run_device_compact
+    // still ORs ERR_FRONTIER_FULL into stop.err when another error stops the level.
+    let mut over_next = MockDeviceCompact::new(
+        |s| match s {
+            0 => vec![1, 2],
+            1 => vec![10, 11, 12, 99], // fits in cands=10, exceeds frontier=2
+            2 => vec![],               // sets ERR_DEADLOCK
+            _ => vec![s],
+        },
+        |s| s + 1,
+        |s| if s == 99 { 1 } else { 0 },
+        100,
+        100,
+        10,
+    );
+    let m = base_meta(vec![0], vec!["Inv"]);
+    let over_cfg = DeviceCompactConfig {
+        slots: 100,
+        frontier: 2,
+        cands: 10,
+        buckets: cset::MIN_NB,
+        levels: false,
+        progress: None,
+    };
+    let out = run_device_compact(&mut over_next, &m, &over_cfg, Instant::now()).unwrap();
+    let stop = out.stop.expect("stops at level 2");
+    assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+    assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "{stop:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,7 +1486,80 @@ fn spill_and_host_compact_overflow_symmetry_and_blind_invariants() {
         };
         assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
         assert_ne!(stop.err & ERR_INVARIANT, 0, "{stop:?}");
+        assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "{stop:?}");
         assert_eq!(stop.inv, 1);
+    }
+
+    // 9. Single-state candidate or level-table overflow beside a deadlock preserves the exact
+    //    capacity bit in both run_host_compact and run_spill (with and without SYMMETRY) so
+    //    the CLI settles the incomplete level instead of reporting a bogus Deadlock.
+    {
+        fn overflow_and_deadlock(s: u64) -> Range<u64> {
+            match s >> 8 {
+                1 => 0..10, // overflows cap=2 or level_slots=2
+                _ => 0..0,  // deadlocks
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = SpillConfig {
+            dir: dir.path().to_path_buf(),
+            ram: 0,
+        };
+        for sym in [false, true] {
+            for (cap, level_slots, want_bit) in [
+                (2u64, 1 << 16, ERR_FRONTIER_FULL),
+                (16u64, 2u64, ERR_TABLE_FULL),
+            ] {
+                let mut meta = base_meta(vec![1 << 8, 2 << 8], vec!["Inv"]);
+                meta.symmetry = sym;
+
+                let mut m1 = MockSpill::new(overflow_and_deadlock, cap);
+                m1.chunk_size = 1;
+                m1.level_slots = level_slots;
+                let mut a1 = SpillAdapter::new(m1);
+                let out1 = run_host_compact(&mut a1, &meta, 1, false).unwrap();
+                let HostCompactOutcome::Stopped { stop } = out1 else {
+                    panic!("expected Stopped for host compact (sym={sym}, want={want_bit})");
+                };
+                assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+                assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+
+                let mut m2 = MockSpill::new(overflow_and_deadlock, cap);
+                m2.chunk_size = 1;
+                m2.level_slots = level_slots;
+                let mut a2 = SpillAdapter::new(m2);
+                let out2 = run_spill(&mut a2, &meta, &cfg, 1, false).unwrap();
+                let SpillOutcome::Stopped(stop) = out2 else {
+                    panic!("expected Stopped for spill (sym={sym}, want={want_bit})");
+                };
+                assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+                assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+            }
+        }
+    }
+
+    // 10. Under SYMMETRY, a full compact set (Limit::SetFull) beside a deadlock preserves
+    //     ERR_SET_FULL in HostCompactOutcome::Stopped so the CLI settles the incomplete level.
+    {
+        const BATCH: usize = 4 * MIN_BATCH;
+        fn fill_set_then_deadlock(s: u64) -> Range<u64> {
+            match s >> 8 {
+                1 => 0..BATCH as u64,
+                _ => 0..0,
+            }
+        }
+        let mut meta = base_meta(vec![1 << 8, 2 << 8], vec!["Inv"]);
+        meta.symmetry = true;
+        let mut mock = MockSpill::new(fill_set_then_deadlock, BATCH as u64);
+        mock.chunk_size = 1;
+        mock.room = BATCH - 1;
+        let mut adapter = SpillAdapter::new(mock);
+        let out = run_host_compact(&mut adapter, &meta, 1, false).unwrap();
+        let HostCompactOutcome::Stopped { stop } = out else {
+            panic!("expected Stopped with ERR_SET_FULL | ERR_DEADLOCK");
+        };
+        assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+        assert_ne!(stop.err & ERR_SET_FULL, 0, "{stop:?}");
     }
 }
 

@@ -1722,7 +1722,25 @@ fn classify_runner_stop(stop: &Value, raw: Option<&Value>) -> (Verdict, bool) {
                     false,
                 );
             }
-            let verdict = if err & ERR_DEADLOCK != 0 {
+            let cap_full = err & (ERR_FRONTIER_FULL | ERR_TABLE_FULL | ERR_SET_FULL) != 0;
+            let capacity_stop = || {
+                if err & ERR_FRONTIER_FULL != 0 {
+                    Stop::new(StopKind::Capacity, "frontier full")
+                        .with_hint(FRONTIER_HINT)
+                        .into()
+                } else if err & ERR_TABLE_FULL != 0 {
+                    Stop::new(StopKind::Capacity, "table full")
+                        .with_hint(TABLE_FULL_HINT)
+                        .into()
+                } else {
+                    Stop::new(StopKind::Capacity, "compact set full")
+                        .with_hint(TABLE_FULL_HINT)
+                        .into()
+                }
+            };
+            let verdict = if cap_full && (err & (ERR_DEADLOCK | ERR_ENCODING) != 0) {
+                capacity_stop()
+            } else if err & ERR_DEADLOCK != 0 {
                 Verdict::Deadlock
             } else if err & ERR_INVARIANT != 0 {
                 match stop
@@ -1741,18 +1759,8 @@ fn classify_runner_stop(stop: &Value, raw: Option<&Value>) -> (Verdict, bool) {
                 }
             } else if err & ERR_ENCODING != 0 {
                 next_failure(raw)
-            } else if err & ERR_FRONTIER_FULL != 0 {
-                Stop::new(StopKind::Capacity, "frontier full")
-                    .with_hint(FRONTIER_HINT)
-                    .into()
-            } else if err & ERR_TABLE_FULL != 0 {
-                Stop::new(StopKind::Capacity, "table full")
-                    .with_hint(TABLE_FULL_HINT)
-                    .into()
-            } else if err & ERR_SET_FULL != 0 {
-                Stop::new(StopKind::Capacity, "compact set full")
-                    .with_hint(TABLE_FULL_HINT)
-                    .into()
+            } else if cap_full {
+                capacity_stop()
             } else {
                 Stop::new(StopKind::Runner, msg()).into()
             };
@@ -1860,6 +1868,32 @@ fn classify_runner_stop(stop: &Value, raw: Option<&Value>) -> (Verdict, bool) {
     }
 }
 
+/// Whether a GPU level stop's capacity overflow (`ERR_TABLE_FULL`, `ERR_FRONTIER_FULL`, or
+/// `ERR_SET_FULL`) leaves the level's spec verdict incomplete: dropped successors skip
+/// `invariants_hold` (and under `SYMMETRY` or `VIEW` can also alias a dropped representative),
+/// so a deadlock, encoding overflow, or unsettled invariant failure from that level cannot be
+/// reported as final without settling in TLC's order.
+pub(crate) fn gpu_capacity_invalidates_verdict(
+    meta: &warpspec_lir::meta::ModelMeta,
+    stop: &warpspec_lir::meta::Stop,
+) -> bool {
+    use warpspec_abi::{
+        ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL, ERR_TABLE_FULL,
+    };
+
+    let cap = stop.err & (ERR_TABLE_FULL | ERR_FRONTIER_FULL | ERR_SET_FULL);
+    if cap == 0 || stop.init.is_some() {
+        return false;
+    }
+    if stop.err & (ERR_DEADLOCK | ERR_ENCODING) != 0 {
+        return true;
+    }
+    if stop.err & ERR_INVARIANT != 0 {
+        return meta.symmetry || meta.view || !meta.inv_one_code || meta.pruned.codes().is_some();
+    }
+    false
+}
+
 /// Builds the typed `runner_stop` JSON value for a GPU search/simulation stop from `(meta, stop)`.
 pub fn gpu_stop_value(
     meta: &warpspec_lir::meta::ModelMeta,
@@ -1886,6 +1920,13 @@ pub fn gpu_stop_value(
         None
     };
     let capacity = stop.err & !SPEC_ERRORS;
+    if gpu_capacity_invalidates_verdict(meta, stop) {
+        return serde_json::json!({
+            "kind": StopReason::CheckerBits.as_wire(),
+            "errors": capacity,
+            "level_overflow": false,
+        });
+    }
     if stop.err & ERR_DEADLOCK != 0 {
         return serde_json::json!({
             "kind": StopReason::CheckerStop.as_wire(),
@@ -2873,13 +2914,20 @@ mod tests {
             })
         ));
 
-        // CheckerBits ranking (deadlock > invariant > encoding > capacity)
+        // CheckerBits treats a capacity overflow beside deadlock/encoding as a capacity stop,
+        // since dropped successors skipped invariant checks; level_overflow still reflects bit 4.
         let bits = format!(
             r#"{{"runner_stop":{{"kind":"checker_bits","errors":{},"invariant":"Inv","level_overflow":true}}}}"#,
             warpspec_abi::ERR_DEADLOCK | warpspec_abi::ERR_ENCODING | warpspec_abi::ERR_TABLE_FULL
         );
         let out = parse_typed_runner(false, &bits, "");
-        assert!(matches!(out.verdict, Verdict::Deadlock));
+        assert!(matches!(
+            out.verdict,
+            Verdict::Stopped(Stop {
+                kind: StopKind::Capacity,
+                ..
+            })
+        ));
         assert!(out.level_overflow);
     }
 
@@ -3295,14 +3343,17 @@ mod tests {
         assert!(
             matches!(bits(warpspec_abi::ERR_ENCODING | warpspec_abi::ERR_INVARIANT, "Inv"), Verdict::Violated { ref property } if property == "Inv")
         );
+        // Capacity overflow alongside deadlock or encoding overflow means dropped successors
+        // skipped invariant checks, so raw CheckerBits must stop with Capacity instead of
+        // claiming Deadlock or EncodingLimit.
         assert!(matches!(
             bits(
                 warpspec_abi::ERR_ENCODING | warpspec_abi::ERR_TABLE_FULL,
                 ""
             ),
-            Verdict::EncodingLimit(OverflowSite::Next {
-                action: None,
-                site: None
+            Verdict::Stopped(Stop {
+                kind: StopKind::Capacity,
+                ..
             })
         ));
         assert!(matches!(
@@ -3314,7 +3365,20 @@ mod tests {
                 warpspec_abi::ERR_TABLE_FULL | warpspec_abi::ERR_DEADLOCK,
                 ""
             ),
-            Verdict::Deadlock
+            Verdict::Stopped(Stop {
+                kind: StopKind::Capacity,
+                ..
+            })
+        ));
+        assert!(matches!(
+            bits(
+                warpspec_abi::ERR_FRONTIER_FULL | warpspec_abi::ERR_DEADLOCK,
+                ""
+            ),
+            Verdict::Stopped(Stop {
+                kind: StopKind::Capacity,
+                ..
+            })
         ));
         assert!(
             matches!(bits(warpspec_abi::ERR_INVARIANT | warpspec_abi::ERR_TABLE_FULL, "NonZero"), Verdict::Violated { ref property } if property == "NonZero")
@@ -3333,6 +3397,104 @@ mod tests {
             })
         ));
         assert_eq!(full.exit_code(Mode::Exhaustive), 1);
+    }
+
+    #[test]
+    fn gpu_stop_value_invalidates_incomplete_verdicts_on_capacity_overflow() {
+        use warpspec_abi::{
+            ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL,
+            ERR_TABLE_FULL,
+        };
+        use warpspec_lir::meta::{InitCutoff, ModelMeta, Pruned, Stop as KernelStop};
+
+        let base_meta = || {
+            let mut m = ModelMeta::parse(serde_json::json!({
+                "name": "M", "words": 1, "init": [0], "init_generated": 1,
+                "check_deadlock": true, "invariant_names": ["Inv"],
+                "inv_eval_error": 1u32 << 30, "inv_overflow": 1u32 << 29, "liveness": null,
+                "symmetry": false,
+            }))
+            .unwrap();
+            m.inv_one_code = true;
+            m
+        };
+        let parse_gpu = |meta: &ModelMeta, stop: &KernelStop| {
+            parse_runner(false, &gpu_stop_record(meta, stop).to_string(), "").verdict
+        };
+
+        let m = base_meta();
+        // Deadlock or encoding overflow beside any capacity overflow must never claim a spec
+        // verdict directly; fail closed to Capacity.
+        for cap in [ERR_TABLE_FULL, ERR_FRONTIER_FULL, ERR_SET_FULL] {
+            for spec in [ERR_DEADLOCK, ERR_ENCODING, ERR_DEADLOCK | ERR_INVARIANT] {
+                let stop =
+                    KernelStop::new(cap | spec, if spec & ERR_INVARIANT != 0 { 1 } else { 0 });
+                assert!(gpu_capacity_invalidates_verdict(&m, &stop), "{stop:?}");
+                assert!(
+                    matches!(
+                        parse_gpu(&m, &stop),
+                        Verdict::Stopped(Stop {
+                            kind: StopKind::Capacity,
+                            ..
+                        })
+                    ),
+                    "{stop:?}"
+                );
+            }
+        }
+
+        // Single-code invariant alone without SYMMETRY, VIEW, or pruned checks stays sound.
+        let one_inv = KernelStop::new(ERR_TABLE_FULL | ERR_INVARIANT, 1);
+        assert!(!gpu_capacity_invalidates_verdict(&m, &one_inv));
+        assert!(matches!(
+            parse_gpu(&m, &one_inv),
+            Verdict::Violated { ref property } if property == "Inv"
+        ));
+
+        // Under SYMMETRY, VIEW, multiple invariant codes, or pruned checks, an invariant beside
+        // a capacity overflow is unsettled and must fail closed to Capacity.
+        for mutating in [
+            |x: &mut ModelMeta| x.symmetry = true,
+            |x: &mut ModelMeta| x.view = true,
+            |x: &mut ModelMeta| x.inv_one_code = false,
+            |x: &mut ModelMeta| x.pruned = Pruned::Checked(Default::default()),
+        ] {
+            let mut mm = base_meta();
+            mutating(&mut mm);
+            assert!(gpu_capacity_invalidates_verdict(&mm, &one_inv));
+            assert!(matches!(
+                parse_gpu(&mm, &one_inv),
+                Verdict::Stopped(Stop {
+                    kind: StopKind::Capacity,
+                    ..
+                })
+            ));
+        }
+
+        // A seed-level stop already resolved across all of Init stays a violation.
+        let init_stop = KernelStop::in_init(
+            ERR_SET_FULL | ERR_INVARIANT,
+            1,
+            InitCutoff {
+                generated: 1,
+                distinct: 1,
+            },
+        );
+        assert!(!gpu_capacity_invalidates_verdict(&m, &init_stop));
+        assert!(matches!(
+            parse_gpu(&m, &init_stop),
+            Verdict::Violated { ref property } if property == "Inv"
+        ));
+
+        // An undecodable invariant code still fails closed as Runner even beside capacity bits.
+        let bad_inv = KernelStop::new(ERR_TABLE_FULL | ERR_INVARIANT, 99);
+        assert!(matches!(
+            parse_gpu(&m, &bad_inv),
+            Verdict::Stopped(Stop {
+                kind: StopKind::Runner,
+                ..
+            })
+        ));
     }
 
     #[test]

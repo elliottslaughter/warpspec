@@ -1111,9 +1111,30 @@ mod tests {
             next(&ctl(STOP_DONE, 0), &full, fixed.0, fixed.1),
             Next::Done
         );
-        let with_inv = stats(100, ERR_TABLE_FULL | ERR_INVARIANT);
-        assert_eq!(next(&ctl(STOP_DONE, 0), &with_inv, t, f), Next::Refill);
-        for err in [ERR_FRONTIER_FULL, ERR_FRONTIER_FULL | ERR_TABLE_FULL] {
+        // A full table skipped invariant checks on dropped successors, so any spec error
+        // recorded in the same level still needs a refill (or restart if the frontier also
+        // overflowed) whenever capacity can grow.
+        for err in [
+            ERR_TABLE_FULL | ERR_INVARIANT,
+            ERR_TABLE_FULL | ERR_DEADLOCK,
+            ERR_TABLE_FULL | ERR_ENCODING,
+        ] {
+            assert_eq!(
+                next(&ctl(STOP_DONE, 0), &stats(100, err), t, f),
+                Next::Refill
+            );
+            assert_eq!(
+                next(&ctl(STOP_DONE, 0), &stats(100, err), fixed.0, fixed.1),
+                Next::Done
+            );
+        }
+        for err in [
+            ERR_FRONTIER_FULL,
+            ERR_FRONTIER_FULL | ERR_TABLE_FULL,
+            ERR_FRONTIER_FULL | ERR_TABLE_FULL | ERR_DEADLOCK,
+            ERR_FRONTIER_FULL | ERR_TABLE_FULL | ERR_ENCODING,
+            ERR_FRONTIER_FULL | ERR_TABLE_FULL | ERR_INVARIANT,
+        ] {
             assert_eq!(
                 next(&ctl(STOP_DONE, 0), &stats(9, err), t, f),
                 Next::Restart
@@ -1129,6 +1150,7 @@ mod tests {
             ERR_INVARIANT,
             ERR_DEADLOCK,
             ERR_FRONTIER_FULL | ERR_INVARIANT,
+            ERR_FRONTIER_FULL | ERR_DEADLOCK,
         ] {
             assert_eq!(next(&ctl(STOP_DONE, 0), &stats(9, err), t, f), Next::Done);
         }

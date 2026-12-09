@@ -100,6 +100,10 @@ pub enum Settles {
     /// invariant whose code does not name the failure TLC meets first, and only a search in
     /// TLC's order tells which it is, so the GPU's verdict is none until the CPU names it
     Cpu,
+    /// The CPU runner: the search's last level overflowed its table or buffers beside a spec
+    /// fault, leaving some successors unchecked, so the GPU's verdict is incomplete and any
+    /// spec failure the CPU meets in TLC's order settles the level
+    CpuAfterOverflow,
 }
 
 /// The check's verdict once the CPU runner reran for the trace, and what to show of the rerun
@@ -116,15 +120,27 @@ impl Found {
     /// The stop a check ends on when the CPU runner stopped with `stop` before it settled a
     /// level only it settles, or None when the GPU's verdict stands without the CPU
     pub fn unsettled(&self, stop: &Stop) -> Option<Stop> {
-        (self.settles == Settles::Cpu).then(|| Stop {
-            kind: stop.kind,
-            message: format!(
-                "the {} search's last level failed more than one way or failed an invariant, and the CPU runner, which tells which failure TLC meets first there, stopped before it did: {}",
-                self.gpu.name(),
-                stop.message
-            ),
-            hint: stop.hint.clone(),
-        })
+        match self.settles {
+            Settles::Gpu => None,
+            Settles::Cpu => Some(Stop {
+                kind: stop.kind,
+                message: format!(
+                    "the {} search's last level failed more than one way or failed an invariant, and the CPU runner, which tells which failure TLC meets first there, stopped before it did: {}",
+                    self.gpu.name(),
+                    stop.message
+                ),
+                hint: stop.hint.clone(),
+            }),
+            Settles::CpuAfterOverflow => Some(Stop {
+                kind: stop.kind,
+                message: format!(
+                    "the {} search's last level overflowed its table or buffers beside a failure, leaving some successors unchecked, and the CPU runner, which settles the level in TLC's order, stopped before it did: {}",
+                    self.gpu.name(),
+                    stop.message
+                ),
+                hint: stop.hint.clone(),
+            }),
+        }
     }
 
     /// The check's verdict once the CPU runner, rerun for the trace, reported `cpu`, with the
@@ -157,7 +173,34 @@ impl Found {
             });
         }
         let same = |v: &Verdict| same_failure(v, &cpu.verdict);
-        let (verdict, found) = if same(&self.verdict) {
+        let (verdict, found) = if self.settles == Settles::CpuAfterOverflow {
+            if is_spec_failure(&cpu.verdict) {
+                (
+                    cpu.verdict.clone().with_stats_of(&self.verdict),
+                    format!(
+                        "the {gpu} search's last level overflowed beside a failure; the CPU runner, in TLC's order, met this failure first"
+                    ),
+                )
+            } else if self.view {
+                return match self.verdict {
+                    Verdict::Stopped(stop) => Err(stop),
+                    other => Err(Stop::new(
+                        StopKind::Capacity,
+                        format!(
+                            "the {gpu} search's last level overflowed beside a failure ({other:?}), and the CPU rerun under VIEW did not reach it"
+                        ),
+                    )),
+                };
+            } else {
+                return Err(Stop::new(
+                    StopKind::Runner,
+                    format!(
+                        "the {gpu} and CPU {run}s disagree: {gpu} found {:?}, the CPU {:?}",
+                        self.verdict, cpu.verdict
+                    ),
+                ));
+            }
+        } else if same(&self.verdict) {
             // the CPU's, which names the action of an overflow in Next and carries the lasso
             // it printed, with the GPU search's counts and timings
             (
@@ -225,13 +268,27 @@ impl Found {
     }
 }
 
-/// Whether a GPU level stop `err` can hold multiple failures whose TLC order the GPU cannot
-/// decide (a deadlock beside an invariant/overflow, or an invariant failure when multiple
-/// invariants are configured and the GPU only records the lowest failing code)
-pub(crate) fn ambiguous_gpu_stop(meta: &ModelMeta, err: u64) -> bool {
+/// Whether a GPU level stop can hold multiple failures whose TLC order the GPU cannot decide
+/// (a deadlock beside an invariant/overflow, an invariant failure when multiple invariants are
+/// configured and the GPU only records the lowest failing code, or a capacity overflow beside
+/// a spec failure whose dropped successors skipped invariant checks)
+pub(crate) fn ambiguous_gpu_stop(meta: &ModelMeta, stop: &warpspec_lir::meta::Stop) -> bool {
+    let err = stop.err;
     let multi_kind = (err & ERR_DEADLOCK != 0) && (err & (ERR_INVARIANT | ERR_ENCODING) != 0);
     let multi_inv = (err & ERR_INVARIANT != 0) && meta.invariant_names.len() > 1;
-    multi_kind || multi_inv
+    multi_kind || multi_inv || crate::outcome::gpu_capacity_invalidates_verdict(meta, stop)
+}
+
+fn is_spec_failure(v: &Verdict) -> bool {
+    matches!(
+        v,
+        Verdict::Violated { .. }
+            | Verdict::PropertyViolated { .. }
+            | Verdict::LivenessViolated { .. }
+            | Verdict::Deadlock
+            | Verdict::Error(_)
+            | Verdict::EncodingLimit(_)
+    )
 }
 
 /// Whether a search that stopped on `verdict` failed an invariant beside a successor that
@@ -887,19 +944,25 @@ fn search(
     // order for the failure TLC meets first and its totals there: an overflow beside the
     // invariant its level failed may be an error TLC raises, which every layout raises,
     // rather than a value a wider layout holds
+    let overflow_unsettled = ran
+        .stop
+        .as_ref()
+        .is_some_and(|stop| crate::outcome::gpu_capacity_invalidates_verdict(&model.meta, stop));
     let ambiguous = same_level(&parsed.verdict, level_overflow)
         || ran
             .stop
             .as_ref()
-            .is_some_and(|stop| ambiguous_gpu_stop(&model.meta, stop.err));
-    if !violation
-        || (!opts.traces(gpu_trace::settled_by_trace(&model.meta, &parsed.verdict)) && !ambiguous)
+            .is_some_and(|stop| ambiguous_gpu_stop(&model.meta, stop));
+    if !ambiguous
+        && (!violation || !opts.traces(gpu_trace::settled_by_trace(&model.meta, &parsed.verdict)))
     {
         report.level_overflow = level_overflow;
         return Ok(Ok(Stage::Done(parsed.verdict)));
     }
     let mut verdict = parsed.verdict;
-    let settles = if ambiguous || gpu_trace::first_failure_unsettled(&model.meta, &verdict) {
+    let settles = if overflow_unsettled {
+        Settles::CpuAfterOverflow
+    } else if ambiguous || gpu_trace::first_failure_unsettled(&model.meta, &verdict) {
         Settles::Cpu
     } else {
         Settles::Gpu
@@ -1999,5 +2062,120 @@ mod tests {
         let live_s = partial.live.as_ref().expect("liveness kernels").compile_s;
         assert!(live_s > 0.0);
         assert_eq!(partial.build_s(), partial.kernels.compile_s() + live_s);
+    }
+
+    #[test]
+    fn ambiguous_gpu_stop_and_overflow_settlement_cover_capacity_beside_faults() {
+        use warpspec_abi::{
+            ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL,
+            ERR_TABLE_FULL,
+        };
+        use warpspec_lir::meta::Stop as KernelStop;
+
+        let mut m = ModelMeta::parse(json!({
+            "name": "M", "words": 1, "init": [0], "init_generated": 1,
+            "check_deadlock": true, "invariant_names": ["Inv"],
+            "inv_eval_error": 1u32 << 30, "inv_overflow": 1u32 << 29, "liveness": null,
+            "symmetry": false,
+        }))
+        .expect("metadata");
+        m.inv_one_code = true;
+
+        // Pure capacity stops are not ambiguous.
+        for cap in [ERR_TABLE_FULL, ERR_FRONTIER_FULL, ERR_SET_FULL] {
+            assert!(!ambiguous_gpu_stop(&m, &KernelStop::new(cap, 0)));
+        }
+        // Capacity overflow beside deadlock or encoding overflow is ambiguous.
+        for cap in [ERR_TABLE_FULL, ERR_FRONTIER_FULL, ERR_SET_FULL] {
+            assert!(ambiguous_gpu_stop(
+                &m,
+                &KernelStop::new(cap | ERR_DEADLOCK, 0)
+            ));
+            assert!(ambiguous_gpu_stop(
+                &m,
+                &KernelStop::new(cap | ERR_ENCODING, 0)
+            ));
+        }
+        // Single-code invariant alone beside capacity overflow is settled without SYMMETRY/VIEW.
+        assert!(!ambiguous_gpu_stop(
+            &m,
+            &KernelStop::new(ERR_FRONTIER_FULL | ERR_INVARIANT, 1)
+        ));
+        let mut sym = m.clone();
+        sym.symmetry = true;
+        assert!(ambiguous_gpu_stop(
+            &sym,
+            &KernelStop::new(ERR_TABLE_FULL | ERR_INVARIANT, 1)
+        ));
+
+        // Settlement after an incomplete overflowed level accepts the CPU's TLC-order violation
+        // even though the GPU skipped checking that invariant and saw only Deadlock + Capacity.
+        let overflow_found = |view: bool| Found {
+            gpu: Gpu::Cuda,
+            verdict: Verdict::Stopped(Stop::new(StopKind::Capacity, "table full")),
+            level: vec![Verdict::Deadlock],
+            replay: None,
+            view,
+            level_overflow: false,
+            settles: Settles::CpuAfterOverflow,
+        };
+        let cpu_inv = parse_runner(
+            false,
+            r#"{"trace":[{"x":0},{"x":1},{"x":2}],"runner_stop":{"kind":"checker_stop","cause":{"kind":"invariant","invariant_kind":"violated","name":"Inv"},"other_errors":0,"level_overflow":false}}"#,
+            VIOLATED,
+        );
+        let settled = overflow_found(false)
+            .settle(&cpu_inv)
+            .expect("CPU invariant settles overflowed GPU level");
+        assert!(matches!(settled.verdict, Verdict::Violated { ref property } if property == "Inv"));
+        assert!(settled.traced);
+
+        // If the CPU also hits capacity first, settlement fails closed with Capacity.
+        let cpu_cap = parse_runner(
+            false,
+            &crate::outcome::gpu_capacity_stop_record(
+                warpspec_abi::CapacityKind::TableFull,
+                "table full",
+            )
+            .to_string(),
+            "",
+        );
+        let err = overflow_found(false)
+            .settle(&cpu_cap)
+            .expect_err("capacity stop stays unsettled");
+        assert_eq!(err.kind, StopKind::Capacity);
+        assert!(err.message.contains("overflowed"), "{}", err.message);
+
+        // Under VIEW, if the CPU rerun passes because it kept a different view representative,
+        // an overflowed GPU level must fail closed with Capacity, never Passed or Deadlock.
+        let cpu_ok = parse_runner(
+            true,
+            r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"seconds":0.01,"status":"ok"}"#,
+            "",
+        );
+        let view_err = overflow_found(true)
+            .settle(&cpu_ok)
+            .expect_err("VIEW rerun passing after GPU overflow fails closed with Capacity");
+        assert_eq!(view_err.kind, StopKind::Capacity);
+
+        // Without VIEW, CPU passing after GPU saw a fault is a Runner disagreement.
+        let plain_err = overflow_found(false)
+            .settle(&cpu_ok)
+            .expect_err("non-VIEW disagreement");
+        assert_eq!(plain_err.kind, StopKind::Runner);
+
+        // without_trace fails closed when only the CPU settles an overflowed level.
+        let opts = check(&[]);
+        let mut report = crate::report::Draft::new(None);
+        let build_stop = Stop::new(StopKind::Build, "cargo build failed".to_string());
+        let wt_err = crate::check::without_trace(
+            &opts,
+            &mut report,
+            Some(&overflow_found(false)),
+            build_stop,
+            "",
+        )
+        .expect_err("without_trace must not trust an overflowed GPU level");
+        assert_eq!(wt_err.kind, StopKind::Build);
     }
 }

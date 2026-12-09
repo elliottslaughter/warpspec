@@ -156,8 +156,11 @@ pub fn run_device_compact<D: CompactDevice>(
         };
 
         let (st, f) = dev.read_stats_pair()?;
-        let err = st[3] | f[3];
+        let mut err = st[3] | f[3];
         if err != 0 {
+            if n_cand > cfg.cands || n_next > cfg.frontier {
+                err |= ERR_FRONTIER_FULL;
+            }
             let mut stop = Stop::new(err, inv_code(st[4]));
             if tot.depth == 0 {
                 stop = resolve_init_stop(meta, stop, |init| dev.eval_init(init))?;
@@ -444,6 +447,7 @@ impl<D: SpillDevice> HostCompact<'_, D> {
         }
 
         self.drain(&mut misses, &mut next, &mut acc, DrainKind::Last)?;
+        let had_blind = self.blind.is_some();
         if let Some(e) = self.blind.take() {
             eprintln!(
                 "warning: a compact insert failed once the level had already failed ({e:#}), so the level's later states went unchecked and TLC may report another of its failures"
@@ -452,6 +456,15 @@ impl<D: SpillDevice> HostCompact<'_, D> {
         let mut f = acc.expand;
         f.add(acc.reached);
         if f.err != 0 {
+            // Preserve any capacity overflow that dropped candidates or compact-set entries in
+            // this level so the caller knows deferred invariant checks were skipped.
+            f.err |= self.adapter.overflow_bits();
+            if let Some(limit) = self.full.take() {
+                f.err |= limit_err_bit(&limit);
+            }
+            if had_blind {
+                f.err |= ERR_SET_FULL;
+            }
             return Err(Halt::Stop(Stop::new(f.err, f.inv)));
         }
         if let Some(l) = self.full.take() {
@@ -616,6 +629,14 @@ impl<D: SpillDevice> HostCompact<'_, D> {
             }
         }
         Ok(())
+    }
+}
+
+fn limit_err_bit(limit: &Limit) -> u64 {
+    match limit {
+        Limit::Span(Full::LevelTable) => ERR_TABLE_FULL,
+        Limit::Span(Full::Candidates) => ERR_FRONTIER_FULL,
+        Limit::SetFull { .. } => ERR_SET_FULL,
     }
 }
 

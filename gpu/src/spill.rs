@@ -107,6 +107,9 @@ pub struct SpillAdapter<D> {
     level_faults: Faults,
     /// True once a single-state capacity overflow happened in the current level.
     single_overflow_seen: bool,
+    /// Exact capacity bits (`ERR_TABLE_FULL` / `ERR_FRONTIER_FULL`) recorded on single-state
+    /// overflows in the current level.
+    overflow_bits: u64,
     /// True once a spec fault was observed *after* `single_overflow_seen` (which causes
     /// `warpspec_store::spill::past_overflow` to skip sifting subsequent spans).
     late_fault_seen: bool,
@@ -127,6 +130,7 @@ impl<D: SpillDevice> SpillAdapter<D> {
             last_overflow: None,
             level_faults: Faults::default(),
             single_overflow_seen: false,
+            overflow_bits: 0,
             late_fault_seen: false,
             orbits: false,
             check_late_misses: false,
@@ -157,10 +161,15 @@ impl<D: SpillDevice> SpillAdapter<D> {
         self.last_overflow
     }
 
+    pub(crate) fn overflow_bits(&self) -> u64 {
+        self.overflow_bits
+    }
+
     pub(crate) fn begin_level(&mut self, depth: u64) {
         self.depth = depth;
         self.level_faults = Faults::default();
         self.single_overflow_seen = false;
+        self.overflow_bits = 0;
         self.late_fault_seen = false;
     }
 
@@ -206,7 +215,15 @@ impl<D: SpillDevice> SpillAdapter<D> {
                 if keep > 0 {
                     self.dev.filter_misses(keep, out).map_err(Into::into)?;
                 }
-                let which = if res.n_cand > cands {
+                let cand_over = res.n_cand > cands || res.err & ERR_FRONTIER_FULL != 0;
+                let table_over = res.err & ERR_TABLE_FULL != 0;
+                if cand_over {
+                    self.overflow_bits |= ERR_FRONTIER_FULL;
+                }
+                if table_over {
+                    self.overflow_bits |= ERR_TABLE_FULL;
+                }
+                let which = if cand_over {
                     Full::Candidates
                 } else {
                     Full::LevelTable
@@ -482,6 +499,12 @@ pub fn run_spill<D: SpillDevice>(
                     inv: s.inv,
                 };
                 merged.add(adapter.level_faults);
+                // `tier::search` sets `shape.table_full` (`ERR_TABLE_FULL`) as a generic marker
+                // for any single-state overflow; replace that placeholder with the exact
+                // capacity bit(s) recorded by the adapter.
+                if adapter.overflow_bits != 0 {
+                    merged.err = (merged.err & !ERR_TABLE_FULL) | adapter.overflow_bits;
+                }
                 let stop = Stop::new(merged.err, merged.inv);
                 let stop = if adapter.depth() == 0 {
                     resolve_init_stop(meta, stop, |init| {

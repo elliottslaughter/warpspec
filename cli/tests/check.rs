@@ -5341,6 +5341,186 @@ State 6: <Send>
         assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
         assert_eq!(json(&out)["backend"], "metal");
     }
+
+    /// Capacity overflow beside a deadlock or Next evaluation error on Metal must never report
+    /// the secondary deadlock/error when dropped successors skipped an invariant check: compact,
+    /// spill (plain and under SYMMETRY), and plain fixed-table/frontier runs all settle to TLC's
+    /// invariant violation (or fail closed with Capacity when VIEW hits a full table first).
+    #[test]
+    fn capacity_overflow_beside_fault_on_metal_settles_to_tlc_verdict() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let spill = dir.path().join("spill");
+        std::fs::create_dir_all(&spill).expect("spill dir");
+        let spill_str = spill.to_str().expect("utf-8");
+
+        let write_spec = |name: &str, tla: &str, cfg: &str| {
+            let p = dir.path().join(format!("{name}.tla"));
+            std::fs::write(&p, tla).expect("write tla");
+            std::fs::write(dir.path().join(format!("{name}.cfg")), cfg).expect("write cfg");
+            p.to_str().expect("utf-8").to_string()
+        };
+
+        let det_dl = write_spec(
+            "DetTblDl",
+            "---- MODULE DetTblDl ----\n\
+             EXTENDS Naturals\n\
+             VARIABLES x, y\n\
+             Init == x = 0 /\\ y = 0\n\
+             Next ==\n\
+               \\/ (x = 0 /\\ x' = 1 /\\ y' \\in {0, 1})\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 3 /\\ y' \\in 1..300)\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 2 /\\ y' = 0)\n\
+               \\/ (x \\in {2, 3} /\\ UNCHANGED <<x, y>>)\n\
+             Inv == x # 2\n\
+             ====\n",
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        );
+        let sym_dl = write_spec(
+            "CompactSymDl",
+            "---- MODULE CompactSymDl ----\n\
+             EXTENDS Naturals, TLC\n\
+             CONSTANTS a, b\n\
+             VARIABLES x, y, p\n\
+             Init == x = 0 /\\ y = 0 /\\ p = a\n\
+             Next ==\n\
+               \\/ (x = 0 /\\ x' = 1 /\\ y' \\in {0, 1} /\\ p' = p)\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 3 /\\ y' \\in 1..300 /\\ p' = p)\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 2 /\\ y' = 0 /\\ p' = b)\n\
+               \\/ (x \\in {2, 3} /\\ UNCHANGED <<x, y, p>>)\n\
+             Inv == x # 2\n\
+             Perms == Permutations({a, b})\n\
+             ====\n",
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANTS\n  a = a\n  b = b\nSYMMETRY Perms\n",
+        );
+        let det_enc = write_spec(
+            "DetTblEnc",
+            "---- MODULE DetTblEnc ----\n\
+             EXTENDS Integers\n\
+             VARIABLES x, y\n\
+             Init == x = 0 /\\ y = 0\n\
+             Next ==\n\
+               \\/ (x = 0 /\\ x' = 1 /\\ y' \\in {0, 1})\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 3 /\\ y' \\in 1..300)\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 2 /\\ y' = 0)\n\
+               \\/ (x = 1 /\\ y = 1 /\\ x' = 1 \\div (x - 1) /\\ y' = 1)\n\
+               \\/ (x \\in {2, 3} /\\ UNCHANGED <<x, y>>)\n\
+             Inv == x # 2\n\
+             ====\n",
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        );
+        let plain_dl = write_spec(
+            "MetalPlainTblDl",
+            "---- MODULE MetalPlainTblDl ----\n\
+             EXTENDS Naturals\n\
+             VARIABLES x, y, z\n\
+             Init == x = 0 /\\ y = 0 /\\ z = 0\n\
+             Next ==\n\
+               \\/ (x = 0 /\\ x' = 1 /\\ y' \\in 0..600 /\\ z' = 0)\n\
+               \\/ (x = 1 /\\ y < 600 /\\ x' = 3 /\\ y' = y /\\ z' \\in 1..600)\n\
+               \\/ (x = 1 /\\ y = 0 /\\ x' = 2 /\\ y' = 0 /\\ z' = 0)\n\
+               \\/ (x \\in {2, 3} /\\ UNCHANGED <<x, y, z>>)\n\
+             Inv == x # 2\n\
+             ====\n",
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        );
+        let view_late = write_spec(
+            "MetalViewLateInv",
+            "---- MODULE MetalViewLateInv ----\n\
+             EXTENDS Naturals\n\
+             VARIABLES x, y, z\n\
+             Init == x = 0 /\\ y = 0 /\\ z = 0\n\
+             Next ==\n\
+               \\/ (x = 0 /\\ x' = 1 /\\ y' \\in 0..600 /\\ z' = 0)\n\
+               \\/ (x = 1 /\\ y < 600 /\\ x' = 3 /\\ y' = y /\\ z' \\in 1..600)\n\
+               \\/ (x = 1 /\\ y = 599 /\\ x' = 2 /\\ y' = 599 /\\ z' = 0)\n\
+               \\/ (x \\in {2, 3} /\\ UNCHANGED <<x, y, z>>)\n\
+             Inv == x # 2\n\
+             V == <<x, y, z>>\n\
+             ====\n",
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW V\n",
+        );
+
+        let compact: &[&str] = &["--gpu", "--compact", "64", "--frontier", "32", "--json"];
+        let compact_quiet: &[&str] = &[
+            "--gpu",
+            "--compact",
+            "64",
+            "--frontier",
+            "32",
+            "--no-trace",
+            "--json",
+        ];
+        let spilled: &[&str] = &[
+            "--gpu",
+            "--compact",
+            "64",
+            "--frontier",
+            "32",
+            "--spill",
+            spill_str,
+            "--spill-ram",
+            "0",
+            "--json",
+        ];
+        for (spec, extra, want_trace) in [
+            (det_dl.as_str(), compact, true),
+            (det_dl.as_str(), compact_quiet, false),
+            (det_dl.as_str(), spilled, true),
+            (sym_dl.as_str(), compact, true),
+            (sym_dl.as_str(), spilled, true),
+            (det_enc.as_str(), compact, true),
+            (
+                plain_dl.as_str(),
+                &["--gpu", "--slots", "262144", "--no-trace", "--json"][..],
+                false,
+            ),
+            (
+                plain_dl.as_str(),
+                &[
+                    "--gpu",
+                    "--slots",
+                    "262144",
+                    "--frontier",
+                    "1024",
+                    "--no-trace",
+                    "--json",
+                ][..],
+                false,
+            ),
+        ] {
+            let mut args = vec!["check", spec];
+            args.extend_from_slice(extra);
+            let out = run(&args);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+            assert_eq!(v["backend"], "metal", "{args:?}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{args:?}: {v}");
+            if want_trace {
+                assert_eq!(
+                    v["trace"].as_array().map(Vec::len),
+                    Some(3),
+                    "{args:?}: {v}"
+                );
+            }
+        }
+
+        // Under VIEW when the CPU rerun also hits the fixed table limit before reaching the late
+        // invariant violation, fail closed with Capacity (exit 1), never Deadlock (exit 11).
+        let out = run(&[
+            "check",
+            &view_late,
+            "--gpu",
+            "--slots",
+            "262144",
+            "--no-trace",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{v}");
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        assert_eq!(std::fs::read_dir(&spill).expect("spill dir").count(), 0);
+    }
 }
 
 #[test]

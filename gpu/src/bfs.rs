@@ -141,9 +141,14 @@ pub fn next(
         };
     }
     let fills = ERR_TABLE_FULL | ERR_FRONTIER_FULL;
-    if err & ERR_FRONTIER_FULL != 0 && err & !fills == 0 && frontier < max_frontier {
+    // A full table short-circuits emit before invariant checks, so any spec error recorded
+    // in the same level is incomplete: restart when the frontier also overflowed and can
+    // grow, or refill when only the table filled and can grow.
+    let table_full = err & ERR_TABLE_FULL != 0;
+    if err & ERR_FRONTIER_FULL != 0 && (err & !fills == 0 || table_full) && frontier < max_frontier
+    {
         Next::Restart
-    } else if err & ERR_TABLE_FULL != 0 && err & ERR_FRONTIER_FULL == 0 && slots < max_slots {
+    } else if table_full && err & ERR_FRONTIER_FULL == 0 && slots < max_slots {
         Next::Refill
     } else {
         Next::Done
