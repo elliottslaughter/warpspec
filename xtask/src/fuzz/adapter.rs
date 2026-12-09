@@ -16,9 +16,11 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use color_eyre::eyre::{Context, Result, eyre};
+use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -236,6 +238,187 @@ impl Outcome {
             },
         }
     }
+
+    /// Parses `warpspec tlc` stdout/stderr and exit status into the FuzzTLA outcome model
+    pub fn from_tlc_output(stdout: &str, stderr: &str, status: Option<i32>) -> Self {
+        static TLC_STATS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^(\d+) states generated, (\d+) distinct states found")
+                .expect("valid regex")
+        });
+        static TLC_INV: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^Error: Invariant (\S+) is violated").expect("valid regex")
+        });
+        static TLC_PROP: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"^Error: (?:Temporal property|Action property|Property) (.+?) (?:was|is) violated",
+            )
+            .expect("valid regex")
+        });
+
+        let combined = if stderr.is_empty() {
+            stdout.to_string()
+        } else if stdout.is_empty() {
+            stderr.to_string()
+        } else {
+            format!("{stdout}\n{stderr}")
+        };
+        let first_error = || -> String {
+            combined
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Error:"))
+                .map(one_line)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    combined
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| {
+                            !l.is_empty()
+                                && !l.starts_with("TLC2 Version")
+                                && !l.starts_with("Running ")
+                                && !l.starts_with("Starting ")
+                                && !l.starts_with("Finished in ")
+                        })
+                        .map(one_line)
+                        .unwrap_or_default()
+                })
+        };
+
+        match status {
+            Some(0) => match TLC_STATS.captures_iter(stdout).last() {
+                Some(caps) => match (caps[1].parse::<u64>(), caps[2].parse::<u64>()) {
+                    (Ok(generated), Ok(distinct)) => Self::Passed {
+                        generated,
+                        distinct,
+                    },
+                    _ => Self::Fault {
+                        kind: "output".into(),
+                        message: "warpspec tlc printed unparseable statistics".into(),
+                    },
+                },
+                None => Self::Fault {
+                    kind: "output".into(),
+                    message: "warpspec tlc exited 0 without a statistics line".into(),
+                },
+            },
+            Some(10) => Self::Counterexample {
+                exit: TlcViolation::Assumption,
+                what: first_error(),
+            },
+            Some(11) => Self::Counterexample {
+                exit: TlcViolation::Deadlock,
+                what: "deadlock".into(),
+            },
+            Some(12) => {
+                let what = combined
+                    .lines()
+                    .find_map(|l| TLC_INV.captures(l.trim()).map(|c| c[1].to_string()))
+                    .unwrap_or_else(first_error);
+                Self::Counterexample {
+                    exit: TlcViolation::Safety,
+                    what,
+                }
+            }
+            Some(13) => {
+                let what = combined
+                    .lines()
+                    .find_map(|l| TLC_PROP.captures(l.trim()).map(|c| c[1].to_string()))
+                    .unwrap_or_else(first_error);
+                Self::Counterexample {
+                    exit: TlcViolation::Liveness,
+                    what,
+                }
+            }
+            Some(code @ (14 | 75 | 76 | 77)) => Self::EvalError {
+                exit: code as u8,
+                message: first_error(),
+            },
+            Some(255) => {
+                // Stock FuzzTLA's TlcOutcomeClassifier only treats exit 255 as SPEC_EVAL when
+                // the diagnostic names TLC's integer-overflow string; other CLI 255 evaluation
+                // errors (e.g. \div by zero, SubSeq out of range) map to SPEC_EVAL (75) so
+                // FuzzTLA compares them as evaluation failures rather than filing a crash.
+                // Never mask an inconclusive encoding stop as an evaluation failure.
+                let message = first_error();
+                let lower = combined.to_ascii_lowercase();
+                if init_outside_encoding(&combined)
+                    || lower.contains("encoding overflow")
+                    || lower.contains("encoding limit")
+                {
+                    Self::EncodingStop { message }
+                } else {
+                    let exit = if combined.contains("TLC can't handle a number this big.") {
+                        255
+                    } else {
+                        75
+                    };
+                    Self::EvalError { exit, message }
+                }
+            }
+            Some(code @ (150 | 151)) => Self::Rejected {
+                exit: code as u8,
+                message: first_error(),
+            },
+            Some(1) => {
+                let msg = first_error();
+                let lower = combined.to_ascii_lowercase();
+                if init_outside_encoding(&combined) || lower.contains("encoding overflow") {
+                    Self::EncodingStop { message: msg }
+                } else if combined.trim().is_empty()
+                    || generator_crashed(&msg)
+                    || combined.contains("panicked at")
+                    || lower.contains("cargo build failed")
+                    || lower.contains("compiling the runner failed")
+                    || lower.contains("runner_stop")
+                    || lower.contains("runner printed no summary")
+                    || lower.contains("model library failed")
+                    || lower.contains("disagreed")
+                    || lower.contains("internal error")
+                {
+                    Self::Fault {
+                        kind: "process".into(),
+                        message: if msg.is_empty() {
+                            "warpspec tlc exited 1 with no diagnostic".into()
+                        } else {
+                            msg
+                        },
+                    }
+                } else if lower.contains("table full")
+                    || lower.contains("frontier full")
+                    || lower.contains("compact set full")
+                {
+                    Self::Refused {
+                        reason: Refusal::Capacity,
+                        message: msg,
+                    }
+                } else if is_explicit_tlc_refusal(&msg.to_ascii_lowercase()) {
+                    Self::Refused {
+                        reason: Refusal::Unsupported,
+                        message: msg,
+                    }
+                } else {
+                    Self::Fault {
+                        kind: "process".into(),
+                        message: format!("unrecognized warpspec tlc exit 1: {msg}"),
+                    }
+                }
+            }
+            Some(code) => Self::Fault {
+                kind: "process".into(),
+                message: format!(
+                    "warpspec tlc exited with status {code}: {}",
+                    one_line(&util::tail_lines(&combined, 5))
+                ),
+            },
+            None => Self::Fault {
+                kind: "process".into(),
+                message: format!(
+                    "warpspec tlc terminated by signal: {}",
+                    one_line(&util::tail_lines(&combined, 5))
+                ),
+            },
+        }
+    }
 }
 
 impl Outcome {
@@ -351,10 +534,35 @@ struct ReportError {
     message: Option<String>,
 }
 
-/// A generation stop's message that is a Rust panic, or none, as after a signal: warpspec
-/// writes "no error message" for a generator that died with nothing on stderr
+/// Whether a lowercased `warpspec tlc` exit-1 `Error:` line names an intentional refusal rather
+/// than an unexpected internal failure. Checked only on the primary error line (never `hint:`
+/// lines or rustc stderr) so internal engine disagreements and build failures always fault.
+fn is_explicit_tlc_refusal(lower_error_line: &str) -> bool {
+    [
+        "unsupported",
+        "not supported",
+        "does not support",
+        "is implemented by tlc in java",
+        "cannot lower",
+        "does not track",
+        "refused",
+        "too many states",
+        "exceeds limit",
+    ]
+    .iter()
+    .any(|needle| lower_error_line.contains(needle))
+}
+
+/// A generation stop's message that is a Rust panic, signal termination, or silent exit:
+/// warpspec writes `"no error message"`, `"the generator was killed by a signal: ..."`, or
+/// `"the generator stopped with exit code ..."` when the generator dies without a typed refusal
 pub(crate) fn generator_crashed(message: &str) -> bool {
-    message.is_empty() || message == "no error message" || message.contains("panicked at")
+    message.is_empty()
+        || message == "no error message"
+        || message.contains("no error message")
+        || message.contains("panicked at")
+        || message.contains("the generator was killed by a signal")
+        || message.contains("the generator stopped with exit code")
 }
 
 /// A generation stop on an initial value outside the range or shape warpspec inferred for its
@@ -494,6 +702,83 @@ pub fn warpspec_command(opts: &AdapterOpts, module: &Path, cfg: &Path) -> Comman
         .arg(&opts.cache_dir)
         .env_remove("WARPSPEC_CACHE_DIR");
     cmd
+}
+
+/// Optional TLC seed/fingerprint settings passed to `warpspec tlc`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlcSeedOpts {
+    pub seed: Option<u64>,
+    pub fp: Option<u8>,
+}
+
+/// The `warpspec tlc` check of `module` under `cfg` with `opts.warpspec`
+pub fn warpspec_tlc_command(
+    opts: &AdapterOpts,
+    module: &Path,
+    cfg: &Path,
+    seeds: TlcSeedOpts,
+) -> Command {
+    let mut cmd = Command::new(opts.warpspec.path());
+    cmd.arg("tlc").args(["-workers", "1", "-deadlock"]);
+    if let Some(seed) = seeds.seed {
+        cmd.arg("-seed").arg(seed.to_string());
+    }
+    if let Some(fp) = seeds.fp {
+        cmd.arg("-fp").arg(fp.to_string());
+    }
+    cmd.arg("-config")
+        .arg(cfg)
+        .arg(module)
+        .env("WARPSPEC_NO_GPU", "1")
+        .env("WARPSPEC_CACHE_DIR", &opts.cache_dir);
+    cmd
+}
+
+/// Checks `module` under `cfg` with `warpspec tlc` on one CPU worker
+pub fn check_tlc(
+    opts: &AdapterOpts,
+    cfg: &Path,
+    module: &Path,
+    seeds: TlcSeedOpts,
+) -> Result<Outcome> {
+    let cfg = &util::absolute(cfg)?;
+    let module = &util::absolute(module)?;
+    let text = fs::read_to_string(cfg).wrap_err_with(|| format!("read {}", cfg.display()))?;
+    let ours = cfg.with_extension("warpspec.cfg");
+    let checked = without_deadlock(&text);
+    fs::write(&ours, &checked).wrap_err_with(|| format!("write {}", ours.display()))?;
+    let kept = match &opts.archive {
+        Some(archive) => {
+            let source = fs::read_to_string(module)
+                .wrap_err_with(|| format!("read {}", module.display()))?;
+            let dir = archive.join(archive_key(&source)).join(cfg_key(&checked));
+            fs::create_dir_all(&dir).wrap_err_with(|| format!("create {}", dir.display()))?;
+            fs::write(dir.join("FuzzInput.tla"), &source)?;
+            fs::write(dir.join("FuzzInput.cfg"), &checked)?;
+            Some(dir)
+        }
+        None => None,
+    };
+
+    let mut cmd = warpspec_tlc_command(opts, module, &ours, seeds);
+    if let Some(dir) = module.parent() {
+        cmd.current_dir(dir);
+    }
+    let dir = module
+        .parent()
+        .map(|d| format!("{}/", d.display()))
+        .unwrap_or_default();
+    let outcome = match util::capture(&mut cmd, Some(opts.timeout))? {
+        Waited::TimedOut => Outcome::Timeout {
+            seconds: opts.timeout.as_secs(),
+        },
+        Waited::Done(c) => Outcome::from_tlc_output(&c.stdout, &c.stderr, c.status.code()),
+    };
+    let outcome = outcome.without_prefix(&dir);
+    if let Some(kept) = kept {
+        fs::write(kept.join(ARCHIVED_VERDICT), outcome.verdict().label())?;
+    }
+    Ok(outcome)
 }
 
 /// Checks `module` under `cfg` with warpspec on one CPU thread
@@ -800,5 +1085,156 @@ mod tests {
             without_deadlock("SPECIFICATION Spec\nCHECK_DEADLOCK TRUE\n"),
             "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n"
         );
+    }
+
+    #[test]
+    fn tlc_output_maps_to_fuzztla_outcomes() {
+        let pass = "TLC2 Version 2.19\nModel checking completed. No error has been found.\n15 states generated, 7 distinct states found, 0 states left on queue.\n";
+        assert_eq!(
+            Outcome::from_tlc_output(pass, "", Some(0)),
+            Outcome::Passed {
+                generated: 15,
+                distinct: 7
+            }
+        );
+        assert!(matches!(
+            Outcome::from_tlc_output("TLC2 Version 2.19\n", "", Some(0)),
+            Outcome::Fault { kind, .. } if kind == "output"
+        ));
+
+        assert_eq!(
+            Outcome::from_tlc_output("Error: Invariant Inv is violated.\n", "", Some(12)),
+            Outcome::Counterexample {
+                exit: TlcViolation::Safety,
+                what: "Inv".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output(
+                "Error: Temporal property Prop was violated.\n",
+                "",
+                Some(13)
+            ),
+            Outcome::Counterexample {
+                exit: TlcViolation::Liveness,
+                what: "Prop".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output("Error: Deadlock reached.\n", "", Some(11)),
+            Outcome::Counterexample {
+                exit: TlcViolation::Deadlock,
+                what: "deadlock".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output("Error: Evaluating Next failed.\n", "", Some(75)),
+            Outcome::EvalError {
+                exit: 75,
+                message: "Evaluating Next failed.".into()
+            }
+        );
+        // Exit 255 without TLC's integer-overflow marker maps to SPEC_EVAL (75) so stock
+        // FuzzTLA compares it as an evaluation failure rather than filing a crash.
+        assert_eq!(
+            Outcome::from_tlc_output("Error: Division by zero.\n", "", Some(255)),
+            Outcome::EvalError {
+                exit: 75,
+                message: "Division by zero.".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output(
+                "Error: TLC can't handle a number this big.\n",
+                "",
+                Some(255)
+            ),
+            Outcome::EvalError {
+                exit: 255,
+                message: "TLC can't handle a number this big.".into()
+            }
+        );
+        assert!(matches!(
+            Outcome::from_tlc_output(
+                "Error: liveness evaluation failed or hit encoding overflow\n",
+                "",
+                Some(255)
+            ),
+            Outcome::EncodingStop { .. }
+        ));
+        assert!(generator_crashed(
+            "the generator was killed by a signal: SIGSEGV"
+        ));
+        assert!(generator_crashed(
+            "the generator stopped with exit code 101: no error message"
+        ));
+        assert_eq!(
+            Outcome::from_tlc_output("Error: Parse error.\n", "", Some(150)),
+            Outcome::Rejected {
+                exit: 150,
+                message: "Parse error.".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output("Error: unsupported: RandomElement\n", "", Some(1)),
+            Outcome::Refused {
+                reason: Refusal::Unsupported,
+                message: "unsupported: RandomElement".into()
+            }
+        );
+        assert_eq!(
+            Outcome::from_tlc_output("Error: table full at depth 3\n", "", Some(1)),
+            Outcome::Refused {
+                reason: Refusal::Capacity,
+                message: "table full at depth 3".into()
+            }
+        );
+        // Internal engine disagreements (`hint: check this spec with TLC`) and runner build
+        // failures (`compiling the runner failed:`) must always fault, never refuse.
+        assert!(matches!(
+            Outcome::from_tlc_output(
+                "Error: tier-0 interpreter and compiled engine disagreed\nhint: check this spec with TLC\n",
+                "",
+                Some(1)
+            ),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output(
+                "Error: compiling the runner failed:\nerror[E0277]: trait bound not implemented\n",
+                "",
+                Some(1)
+            ),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        // Unrecognized exit-1 diagnostics (e.g. runner crashes) must fault, never refuse.
+        assert!(matches!(
+            Outcome::from_tlc_output("Error: the runner printed no summary\n", "", Some(1)),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("Error: unexpected exit from helper\n", "", Some(1)),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("Error: Encoding overflow\n", "", Some(1)),
+            Outcome::EncodingStop { .. }
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("Error: initial value 7 does not fit Int\n", "", Some(1)),
+            Outcome::EncodingStop { .. }
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("", "thread 'main' panicked at x.rs:1", Some(1)),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("", "", Some(1)),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
+        assert!(matches!(
+            Outcome::from_tlc_output("", "killed", None),
+            Outcome::Fault { kind, .. } if kind == "process"
+        ));
     }
 }
