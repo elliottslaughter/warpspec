@@ -167,9 +167,15 @@ fn pruned_fails<P: Spec>(code: u32, props: bool) -> bool {
 }
 
 impl<St: Copy> Expansion<St> {
-    fn new<P: Spec<St = St>>(props: bool) -> Self {
-        let check = P::meta().runtime.map(|_| P::invariants_hold as fn(&St) -> u32);
-        let halt = P::meta().runtime.map(|_| Halt { cur: None, props, bits: Vec::new(), action_fails: action_fails::<P>, pruned_fails: pruned_fails::<P> });
+    fn new<P: Spec<St = St>>(props: bool, generate: bool) -> Self {
+        let check = (!generate)
+            .then(|| P::meta().runtime.map(|_| P::invariants_hold as fn(&St) -> u32))
+            .flatten();
+        let halt = (!generate)
+            .then(|| {
+                P::meta().runtime.map(|_| Halt { cur: None, props, bits: Vec::new(), action_fails: action_fails::<P>, pruned_fails: pruned_fails::<P> })
+            })
+            .flatten();
         Self { kept: Vec::new(), generated: 0, events: Vec::new(), check, codes: Vec::new(), halt }
     }
 
@@ -241,9 +247,9 @@ impl<St: Copy> GenSink<St> for Expansion<St> {
 enum End {
     /// At the last of its states
     Kept,
-    /// At a successor of its last state that CONSTRAINT or ACTION_CONSTRAINT pruned, the first
-    /// that fails with this pruned-check code
-    PrunedSuccessor(u32),
+    /// At a successor of its last state that CONSTRAINT or ACTION_CONSTRAINT pruned: the
+    /// `ord`-th (0-based) distinct pruned `(slot, cursor)` entry that fails with `code`
+    PrunedSuccessor { code: u32, ord: usize },
     /// At the initial state at this index of `SpecMeta::init_pruned`, the behavior having no states
     PrunedInit(usize),
 }
@@ -265,6 +271,9 @@ enum Fault<St> {
     Atom(Report),
     /// Under `--refuse-draws`, a choice whose outcome depends on how TLC's simulator draws
     Draw(Draw),
+    /// Under `-generate`, Next/CONSTRAINT/INVARIANT ran TLCSet/Print/PrintT side effects during
+    /// expansion whose order or per-successor isolation differs from TLC's probabilistic walk
+    GenerateEffects { level: u64 },
 }
 
 /// A choice of the walk whose outcome depends on TLC's random draws, which this walk does not
@@ -365,6 +374,86 @@ struct Plan<'a> {
     depth: u64,
     /// `--refuse-draws`: stop at the first choice whose outcome depends on TLC's draws
     refuse_draws: bool,
+    /// TLC `-generate` probabilistic single-successor mode: draw and check one candidate
+    /// successor at a time instead of checking and counting every successor of a state
+    generate: bool,
+}
+
+/// Environment variable set by the CLI on the spawned runner when `-generate` / `--generate`
+/// asks for probabilistic single-successor behavior generation
+const ENV_GENERATE: &str = "WARPSPEC_SIMULATE_GENERATE";
+
+/// One non-kept candidate successor produced by `P::successors`, reconstructed from
+/// [`Expansion::events`] so `-generate` can interleave kept and non-kept candidates uniformly
+/// without disturbing the kept-successor RNG stream shared with `cli/src/sim_file.rs`
+#[derive(Clone, Copy)]
+enum NonKept {
+    /// Pruned successor failing check `code` at 0-based `P::traced_pruned` occurrence `ord`
+    Pruned { code: u32, ord: usize, wide_overflow: bool },
+    Overflow,
+}
+
+/// Partition of `ex`'s candidate successors into kept `(idx, wide_overflow)` entries,
+/// failing/overflowing non-kept events, and the count of pruned candidates that passed all checks
+struct Candidates {
+    kept: Vec<(usize, bool)>,
+    non_kept: Vec<NonKept>,
+    pruned_ok: u64,
+}
+
+/// Reconstructs the candidate events from `ex` together with the count of pruned candidates
+/// that passed all invariants and action properties (which emit only `generated()` calls)
+fn build_candidates<St>(ex: &Expansion<St>) -> Candidates {
+    let mut kept = Vec::with_capacity(ex.kept.len());
+    let mut non_kept = Vec::new();
+    let mut seen_pruned: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut i = 0;
+    while i < ex.events.len() {
+        match ex.events[i] {
+            Event::Kept { idx, at_gen } => {
+                let wide_overflow = matches!(ex.events.get(i + 1), Some(Event::Overflow { at_gen: g2 }) if *g2 == at_gen);
+                i += if wide_overflow { 2 } else { 1 };
+                kept.push((idx, wide_overflow));
+            }
+            Event::Pruned { code, at_gen } => {
+                // Multi-copy CONSTRAINED slots emit `j` Pruned events sharing the same `at_gen`
+                // for one `(slot, cursor)` entry in `P::traced_pruned`
+                let ord = *seen_pruned.entry(code).or_insert(0);
+                let mut count = 0usize;
+                while matches!(ex.events.get(i), Some(Event::Pruned { code: c2, at_gen: g2 }) if *c2 == code && *g2 == at_gen) {
+                    count += 1;
+                    i += 1;
+                }
+                let wide_overflow = matches!(ex.events.get(i), Some(Event::Overflow { at_gen: g2 }) if *g2 == at_gen);
+                if wide_overflow {
+                    i += 1;
+                }
+                *seen_pruned.entry(code).or_insert(0) += 1;
+                for _ in 0..count {
+                    non_kept.push(NonKept::Pruned { code, ord, wide_overflow });
+                }
+            }
+            Event::Overflow { at_gen } => {
+                i += 1;
+                while matches!(ex.events.get(i), Some(Event::Overflow { at_gen: g2 }) if *g2 == at_gen) {
+                    i += 1;
+                }
+                if let Some(&Event::Pruned { code, at_gen: g2 }) = ex.events.get(i)
+                    && g2 == at_gen
+                {
+                    let ord = *seen_pruned.entry(code).or_insert(0);
+                    *seen_pruned.entry(code).or_insert(0) += 1;
+                    i += 1;
+                    non_kept.push(NonKept::Pruned { code, ord, wide_overflow: true });
+                } else {
+                    non_kept.push(NonKept::Overflow);
+                }
+            }
+        }
+    }
+    let accounted = kept.len() as u64 + non_kept.len() as u64;
+    let pruned_ok = ex.generated.saturating_sub(accounted);
+    Candidates { kept, non_kept, pruned_ok }
 }
 
 /// Maps a `[][A]_v` conjunct evaluation failure into `Fault`
@@ -398,6 +487,9 @@ fn kept_action_fault<P: Spec>(cur: &P::St, t: &P::St, bits: &mut Vec<u64>) -> Op
 /// Next generates go into `tally`, `path` and `ex` are scratch space
 fn walk<P: Spec>(plan: Plan<'_>, id: u64, block: u64, stop: &AtomicU64, tally: &mut Tally, path: &mut Vec<P::St>, ex: &mut Expansion<P::St>) -> Walk<P::St> {
     let mut rng = Rng::for_trace(plan.seed, id);
+    // Independent stream for interleaving kept vs pruned/overflow candidates in `-generate`,
+    // keeping `rng` aligned with `cli/src/sim_file.rs` on Init and kept-successor picks
+    let mut gen_rng = Rng::for_trace(mix(plan.seed ^ 0xA5A5_5A5A_5A5A_5A5A), id);
     let init = P::init();
     let mut bits = Vec::new();
     let writes = crate::generated::writes_registers::<P>();
@@ -431,6 +523,204 @@ fn walk<P: Spec>(plan: Plan<'_>, id: u64, block: u64, stop: &AtomicU64, tally: &
         // `generated` counts every successor and error once
         let level = path.len() as u64;
         let one_action = P::meta().slot_names.len() <= 1;
+        if plan.generate {
+            if plan.refuse_draws {
+                let draw = match ex.generated {
+                    events @ 2.. => Some(Draw::Successors { level, events }),
+                    _ if !one_action && crate::rt::effects() != effects => Some(Draw::Effects { level }),
+                    _ => None,
+                };
+                if let Some(d) = draw {
+                    return failed(Fault::Draw(d), std::mem::take(path), std::mem::take(&mut regs));
+                }
+            }
+            // Refuse TLCSet/Print/PrintT side effects executed during `P::successors` whenever
+            // multiple actions, multiple successors, or CONSTRAINT/ACTION_CONSTRAINT checks
+            // exist (disabled branches may mutate registers before enabled ones, multi-successor
+            // expansions mutate/print for every successor, and CONSTRAINT effects run before
+            // invariant checks). A lone deterministic successor with one action and no
+            // constraints has unambiguous effect order.
+            if crate::rt::effects() != effects && (!one_action || P::meta().pruned_checks || ex.generated > 1) {
+                return failed(Fault::GenerateEffects { level }, std::mem::take(path), std::mem::take(&mut regs));
+            }
+            // Any non-TLC encoding or wide-fork overflow in `ex.events` must stop with
+            // `ERR_ENCODING` on both rustc and JIT (`model_abi` increments `generated` for
+            // both the wide-fork representative and its overflow marker), so `-generate`
+            // triggers layout widening identically across backends instead of bypassing it.
+            let has_overflow = ex.events.iter().any(|e| matches!(e, Event::Overflow { .. }));
+            if has_overflow {
+                if let Some(r) = regs.last() {
+                    crate::rt::restore(r);
+                }
+                let action = P::overflow_action(&cur, PrunedChecks::Checked);
+                let is_tlc_error = matches!(action, Some(OverflowAction::Slot { fault, .. }) if Raised::of(Some(fault)).is_some());
+                if !is_tlc_error {
+                    let pruning = matches!(action, Some(OverflowAction::Slot { stage, .. }) if stage.is_pruning());
+                    if pruning {
+                        tally.generated += 1;
+                    }
+                    return Walk::Failed(Failure {
+                        trace_id: id,
+                        fault: Fault::Safety { err: ERR_ENCODING, code: 0 },
+                        states: std::mem::take(path),
+                        end: End::Kept,
+                        regs: std::mem::take(&mut regs),
+                    });
+                }
+            }
+            let Candidates { kept, mut non_kept, mut pruned_ok } = build_candidates(ex);
+            let k = kept.len() as u64;
+            let kept_pick = if kept.is_empty() { 0 } else { rng.pick(kept.len()) };
+            let mut advanced = false;
+            loop {
+                let non_kept_rem = non_kept.len() as u64 + pruned_ok;
+                let remaining = k + non_kept_rem;
+                if remaining == 0 {
+                    break;
+                }
+                let hit_kept = if non_kept_rem == 0 {
+                    true
+                } else if k == 0 {
+                    false
+                } else {
+                    gen_rng.below(remaining) < k
+                };
+                if hit_kept {
+                    let (idx, wide_overflow) = kept[kept_pick];
+                    tally.generated += 1;
+                    let t = &ex.kept[idx];
+                    let inv_effects = crate::rt::effects();
+                    let c = P::invariants_hold(t);
+                    // When the cfg has a CONSTRAINT/ACTION_CONSTRAINT, `P::successors` already
+                    // evaluated it before `P::invariants_hold`, so invariant side effects would
+                    // run in reverse order relative to TLC
+                    if P::meta().pruned_checks && crate::rt::effects() != inv_effects {
+                        return failed(Fault::GenerateEffects { level }, std::mem::take(path), std::mem::take(&mut regs));
+                    }
+                    if c != 0 {
+                        path.push(*t);
+                        return Walk::Failed(Failure {
+                            trace_id: id,
+                            fault: Fault::Safety { err: ERR_INVARIANT, code: c },
+                            states: std::mem::take(path),
+                            end: End::Kept,
+                            regs: std::mem::take(&mut regs),
+                        });
+                    }
+                    if plan.props
+                        && let Some(fault) = kept_action_fault::<P>(&cur, t, &mut bits)
+                    {
+                        path.push(*t);
+                        return Walk::Failed(Failure {
+                            trace_id: id,
+                            fault,
+                            states: std::mem::take(path),
+                            end: End::Kept,
+                            regs: std::mem::take(&mut regs),
+                        });
+                    }
+                    if wide_overflow {
+                        return Walk::Failed(Failure {
+                            trace_id: id,
+                            fault: Fault::Safety { err: ERR_ENCODING, code: 0 },
+                            states: std::mem::take(path),
+                            end: End::Kept,
+                            regs: std::mem::take(&mut regs),
+                        });
+                    }
+                    path.push(*t);
+                    advanced = true;
+                    break;
+                }
+                let nk = if non_kept_rem == 1 { 0 } else { gen_rng.below(non_kept_rem) };
+                if nk >= non_kept.len() as u64 {
+                    pruned_ok -= 1;
+                    tally.generated += 1;
+                    continue;
+                }
+                match non_kept.swap_remove(nk as usize) {
+                    NonKept::Pruned { code, ord, wide_overflow } => {
+                        tally.generated += 1;
+                        match PrunedCheck::parse::<P>(code) {
+                            PrunedCheck::Invariant { code: c, .. } => {
+                                return Walk::Failed(Failure {
+                                    trace_id: id,
+                                    fault: Fault::Safety { err: ERR_INVARIANT, code: c },
+                                    states: std::mem::take(path),
+                                    end: End::PrunedSuccessor { code, ord },
+                                    regs: std::mem::take(&mut regs),
+                                });
+                            }
+                            PrunedCheck::Truncated => {
+                                return Walk::Failed(Failure {
+                                    trace_id: id,
+                                    fault: Fault::Safety { err: ERR_ENCODING, code: 0 },
+                                    states: std::mem::take(path),
+                                    end: End::Kept,
+                                    regs: std::mem::take(&mut regs),
+                                });
+                            }
+                            PrunedCheck::Property { index: k, error } if plan.props => {
+                                let fault = match error {
+                                    Some(f) => property_error::<P>(k, Some(f)),
+                                    None => Fault::Property(PropertyKind::Action, k),
+                                };
+                                return Walk::Failed(Failure {
+                                    trace_id: id,
+                                    fault,
+                                    states: std::mem::take(path),
+                                    end: End::PrunedSuccessor { code, ord },
+                                    regs: std::mem::take(&mut regs),
+                                });
+                            }
+                            PrunedCheck::Property { .. } => {
+                                if wide_overflow {
+                                    return Walk::Failed(Failure {
+                                        trace_id: id,
+                                        fault: Fault::Safety { err: ERR_ENCODING, code: 0 },
+                                        states: std::mem::take(path),
+                                        end: End::Kept,
+                                        regs: std::mem::take(&mut regs),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    NonKept::Overflow => {
+                        if let Some(r) = regs.last() {
+                            crate::rt::restore(r);
+                        }
+                        let pruning = matches!(
+                            P::overflow_action(&cur, PrunedChecks::Checked),
+                            Some(OverflowAction::Slot { stage, .. }) if stage.is_pruning()
+                        );
+                        if pruning {
+                            tally.generated += 1;
+                        }
+                        return Walk::Failed(Failure {
+                            trace_id: id,
+                            fault: Fault::Safety { err: ERR_ENCODING, code: 0 },
+                            states: std::mem::take(path),
+                            end: End::Kept,
+                            regs: std::mem::take(&mut regs),
+                        });
+                    }
+                }
+            }
+            if !advanced {
+                if deadlock_on_simulation(n, true, plan.deadlock) {
+                    return Walk::Failed(Failure {
+                        trace_id: id,
+                        fault: Fault::Safety { err: ERR_DEADLOCK, code: 0 },
+                        states: std::mem::take(path),
+                        end: End::Kept,
+                        regs: std::mem::take(&mut regs),
+                    });
+                }
+                break;
+            }
+            continue;
+        }
         if plan.refuse_draws && !one_action {
             let draw = match ex.generated {
                 events @ 2.. => Some(Draw::Successors { level, events }),
@@ -494,7 +784,7 @@ fn walk<P: Spec>(plan: Plan<'_>, id: u64, block: u64, stop: &AtomicU64, tally: &
                                 trace_id: id,
                                 fault: Fault::Safety { err: ERR_INVARIANT, code: c },
                                 states: std::mem::take(path),
-                                end: End::PrunedSuccessor(code),
+                                end: End::PrunedSuccessor { code, ord: 0 },
                                 regs: std::mem::take(&mut regs),
                             });
                         }
@@ -518,7 +808,7 @@ fn walk<P: Spec>(plan: Plan<'_>, id: u64, block: u64, stop: &AtomicU64, tally: &
                                 trace_id: id,
                                 fault,
                                 states: std::mem::take(path),
-                                end: End::PrunedSuccessor(code),
+                                end: End::PrunedSuccessor { code, ord: 0 },
                                 regs: std::mem::take(&mut regs),
                             });
                         }
@@ -613,7 +903,7 @@ fn run_walks<P: Spec>(plan: Plan<'_>, threads: NonZeroUsize) -> (Tally, Option<F
                 sc.spawn(|| {
                     let mut mine = Vec::new();
                     let mut path = Vec::with_capacity(plan.depth.min(1 << 16) as usize + 1);
-                    let mut ex = Expansion::new::<P>(plan.props);
+                    let mut ex = Expansion::new::<P>(plan.props, plan.generate);
                     loop {
                         let b = next.fetch_add(1, Ordering::Relaxed);
                         if b >= blocks || b > stop.load(Ordering::Relaxed) {
@@ -671,7 +961,7 @@ fn replay<P: Spec>(plan: Plan<'_>, id: u64) -> Result<(Tally, Option<Failure<P::
     }
     let mut tally = Tally::default();
     let mut path = Vec::new();
-    let mut ex = Expansion::new::<P>(plan.props);
+    let mut ex = Expansion::new::<P>(plan.props, plan.generate);
     Ok(match walk::<P>(plan, id, 0, &AtomicU64::new(u64::MAX), &mut tally, &mut path, &mut ex) {
         Walk::Done { steps } => {
             tally.done(steps);
@@ -685,6 +975,11 @@ fn replay<P: Spec>(plan: Plan<'_>, id: u64) -> Result<(Tally, Option<Failure<P::
 /// Walks the random behaviors `sim` asks for of model `P` on `threads` workers; the run's
 /// summary, or a `Stopped` error carrying it when a behavior fails
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Value> {
+    let generate = std::env::var_os(ENV_GENERATE).is_some_and(|v| v == "1");
+    run_with_mode::<P>(args, threads, sim, generate)
+}
+
+fn run_with_mode<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs, generate: bool) -> Result<Value> {
     // TLC's simulator computes all of Init before it walks a behavior
     check_pre_init_eval::<P>()?;
     // the runner's own --threads 0 runs on one worker, which the summary reports
@@ -693,7 +988,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
     let props = live.on && !args.skip_liveness;
     // the bound is read once, as every behavior's product is small and checked many times
     let spill = if props && !live.checks.is_empty() { Some(liveness::LiveSpill::auto(None)?) } else { None };
-    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), props, live: spill.as_ref(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth, refuse_draws: sim.refuse_draws };
+    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), props, live: spill.as_ref(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth, refuse_draws: sim.refuse_draws, generate };
     let traced = !args.trace.no_trace;
     let start = Instant::now();
     // the live counts start from Init's states, as the summary's do
@@ -713,7 +1008,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
                 "states_per_s": generated as f64 / secs.max(1e-9),
                 "failing_trace": failing,
             },
-            "extra": {"threads": threads.get(), "inline": args.inline},
+            "extra": {"threads": threads.get(), "inline": args.inline, "generate": plan.generate},
         })
     };
 
@@ -747,7 +1042,8 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
 
     // TLC stops on an Init no state satisfies, and a pass over no behavior would claim too much
     if P::init().is_empty() {
-        bail!("no initial state satisfies Init and the CONSTRAINT, so --simulate has no behavior to walk");
+        let flag = if plan.generate { "--generate" } else { "--simulate" };
+        bail!("no initial state satisfies Init and the CONSTRAINT, so {flag} has no behavior to walk");
     }
 
     let walked = match sim.replay {
@@ -768,9 +1064,38 @@ fn failure_path<P: Spec>(target: Target, states: Vec<P::St>, end: End, regs: &[B
     crate::progress::pause();
     match end {
         End::Kept => trace::path_through_regs::<P>(target, states, regs),
-        End::PrunedSuccessor(code) => trace::path_through_regs::<P>(target, states, regs).and_then(|p| trace::ends_pruned::<P>(p, code)),
+        End::PrunedSuccessor { code, ord } => {
+            trace::path_through_regs::<P>(target, states, regs).and_then(|p| ends_pruned_at::<P>(p, code, ord))
+        }
         End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
     }
+}
+
+/// Extends `path` past its last state to the `ord`-th (0-based) pruned successor failing with `code`
+fn ends_pruned_at<P: Spec>(mut path: trace::Path<P::St>, code: u32, ord: usize) -> Result<trace::Path<P::St>> {
+    if ord == 0 {
+        return trace::ends_pruned::<P>(path, code);
+    }
+    let last = path.states.last().ok_or_else(|| color_eyre::eyre::eyre!("a pruned successor with no state before it"))?;
+    let mut found = None;
+    let mut seen = 0usize;
+    let regs = crate::rt::snapshot();
+    let writes = crate::generated::writes_registers::<P>();
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
+    crate::rt::set_level(path.states.len() as u64);
+    crate::rt::expand_begin();
+    P::traced_pruned(last, &mut |k, c, it| {
+        if found.is_none() && c == code {
+            if seen == ord {
+                found = Some(trace::PrunedEnd::Successor { slot: k, it: it.to_vec() });
+            }
+            seen += 1;
+        }
+    });
+    crate::rt::mute(was);
+    crate::rt::restore(&regs);
+    path.pruned = Some(found.ok_or_else(|| color_eyre::eyre::eyre!("no slot builds pruned successor #{ord} of trace state {}", path.states.len()))?);
+    Ok(path)
 }
 
 /// What a run whose behavior failed comes to: a `Stopped` error for an invariant, a deadlock
@@ -788,6 +1113,9 @@ fn finish<P: Spec>(f: Failure<P::St>, initial: bool, traced: bool, mut summary: 
         Fault::Safety { err, code } => Err(stopped::<P>(crate::init_order::Safety { err, inv: code }, initial, f.states, f.end, &f.regs, traced, summary)),
         Fault::Atom(e) => Err(e),
         Fault::Draw(d) => Err(d.error()),
+        Fault::GenerateEffects { level } => Err(color_eyre::eyre::eyre!(
+            "warpspec -generate cannot reproduce TLC's per-successor TLCSet/Print/PrintT side effects at level {level}"
+        )),
         Fault::Property(kind, k) => {
             let property = match kind {
                 PropertyKind::Initial => live.init[k].0,
@@ -1063,5 +1391,45 @@ mod tests {
         let zero = simulate("voting", 0, sim).expect("Voting's invariant holds");
         assert_eq!(counts(&v), counts(&zero));
         assert_eq!(zero["extra"]["threads"], 1);
+    }
+}
+
+#[cfg(test)]
+mod generate_unit_tests {
+    use super::*;
+
+    fn expansion(generated: u64, events: Vec<Event>) -> Expansion<u64> {
+        Expansion { kept: Vec::new(), generated, events, check: None, codes: Vec::new(), halt: None }
+    }
+
+    #[test]
+    fn build_candidates_coalesces_wide_overflows_tracks_pruned_ord_and_counts_pruned_ok() {
+        let ex = expansion(
+            9,
+            vec![
+                Event::Kept { idx: 0, at_gen: 1 },
+                Event::Kept { idx: 1, at_gen: 2 },
+                Event::Overflow { at_gen: 2 },
+                // Multi-copy burst of 2 pruned events at at_gen=4 shares ord=0
+                Event::Pruned { code: 3, at_gen: 4 },
+                Event::Pruned { code: 3, at_gen: 4 },
+                // Second distinct pruned slot with same code=3 gets ord=1
+                Event::Pruned { code: 3, at_gen: 5 },
+                Event::Overflow { at_gen: 5 },
+                Event::Overflow { at_gen: 6 },
+                Event::Overflow { at_gen: 6 },
+                Event::Overflow { at_gen: 7 },
+                Event::Pruned { code: 9, at_gen: 7 },
+            ],
+        );
+        let c = build_candidates(&ex);
+        assert_eq!(c.kept, vec![(0, false), (1, true)]);
+        assert_eq!(c.non_kept.len(), 5);
+        assert_eq!(c.pruned_ok, 2);
+        assert!(matches!(c.non_kept[0], NonKept::Pruned { code: 3, ord: 0, wide_overflow: false }));
+        assert!(matches!(c.non_kept[1], NonKept::Pruned { code: 3, ord: 0, wide_overflow: false }));
+        assert!(matches!(c.non_kept[2], NonKept::Pruned { code: 3, ord: 1, wide_overflow: true }));
+        assert!(matches!(c.non_kept[3], NonKept::Overflow));
+        assert!(matches!(c.non_kept[4], NonKept::Pruned { code: 9, ord: 0, wide_overflow: true }));
     }
 }
