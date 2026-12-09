@@ -806,7 +806,8 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
     }
     let buckets = Buckets { dir: dir.to_path_buf(), level, files: Mutex::new(BTreeMap::new()), live: AtomicU64::new(0), peak: AtomicU64::new(0), total: AtomicU64::new(0), states: AtomicU64::new(0), hard_cap: disk_cap + (disk_cap / 16).max(1 << 30), flush_bytes: env_u64("WS_SWEEP_CHUNK_BYTES", FLUSH_BYTES as u64) as usize, sort_chunks: std::env::var_os("WS_SWEEP_SORT").is_some() };
     let start = Instant::now();
-    let mut tot = Totals { gen_all: m.init_generated, ..Default::default() };
+    // Init's states count in `generated_in_model` as the plain search's seed level emits them
+    let mut tot = Totals { gen_all: m.init_generated, gen_in: P::init().len() as u64, ..Default::default() };
     let mut best: Option<Found> = None;
     let mut checks = 0u64;
 
