@@ -29,6 +29,7 @@ pub mod ffi;
 mod fmt;
 pub mod gm;
 pub mod nursery;
+mod serial;
 mod ops;
 mod order;
 mod snapshot;
