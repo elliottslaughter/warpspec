@@ -395,7 +395,9 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-impl<'a> Gen<'a> {
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::GenCore<'a>>>
+    Gen<'a, B, C>
+{
     /// Calls recursive operator `op`, named `n`, on `args`, some known only at run time, as a
     /// loop; None where its body does not recurse as a loop computes or does not stage as one,
     /// for the caller to unroll it as before
@@ -634,12 +636,12 @@ impl<'a> Gen<'a> {
         let outer = Outer::enter(cx);
         // a step that uses a runtime operator, such as TLCGet or Print, would run it once
         // rather than once per call, so it is staged with what it registered forgotten
-        let ((r, regs), uses_rt) = self.rt.probe(|| {
-            let regs = (self.rt.reads(), self.rt.sets());
-            let r = self.rec_step_in(
+        let ((r, regs), uses_rt) = self.pure_probe(|g| {
+            let regs = (g.rt.reads(), g.rt.sets());
+            let r = g.rec_step_in(
                 cx, plan, ps, scope, args, vary, comps, lts, src, &lay, &at, pack,
             );
-            (r, regs != (self.rt.reads(), self.rt.sets()))
+            (r, regs != (g.rt.reads(), g.rt.sets()))
         });
         let uses_rt = uses_rt || regs;
         // the step's checks became its flag words, so only its statements stay

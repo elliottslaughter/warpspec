@@ -1034,22 +1034,13 @@ pub struct Cx {
     pub keeps: BTreeSet<String>,
     /// In the second action of `A \\cdot B`, the variables `A` kept unchanged from `s`
     pub over_keeps: BTreeSet<String>,
-    /// The state variable whose unmodified value `ev` just read from `src` (or from an
-    /// `over_keeps` entry in `\\cdot`), so an assignment derives `keeps` from staging itself
-    pub read_of: Option<String>,
     /// Evaluated lazy-constructor domain metadata attached to the value `ev` just returned
     pub lazy_dom: Option<LazyDom>,
-    /// Lazy-constructor domain metadata for `@` while evaluating an EXCEPT replacement
-    pub at_lazy: Option<LazyDom>,
-    /// Result of evaluating an EXCEPT leaf replacement: `Some(ld)` when the leaf ran
-    pub except_rhs_lazy: Option<Option<LazyDom>>,
-    /// Result of evaluating an EXCEPT leaf replacement's origins: `Some(orig)` when the leaf ran
-    pub(crate) except_rhs_orig: Option<OriginTree>,
+    /// Scoped metadata active only while staging an `EXCEPT` update (`@` and leaf replacement)
+    pub(crate) except_meta: Option<Box<ExceptMeta>>,
     /// Cached function bindings reachable in the value `ev` just returned, structured by key
     /// and element position so projections and short-circuit ops drop untouched bindings
     pub(crate) fn_origins: OriginTree,
-    /// Cached function bindings for `@` while evaluating an EXCEPT replacement
-    pub(crate) at_origins: OriginTree,
     /// Cached function bindings the values staged by the `ev`s directly inside the one in
     /// progress reached, so a node whose value the origin tracking does not follow still
     /// reports what may be inside it (`Gen::untracked_origins`)
@@ -1632,12 +1623,19 @@ pub struct Memo {
     /// whether staging it emitted code that runs only where `conds` hold, such as a
     /// recursion loop, whose value elsewhere is no evaluation's
     reach: bool,
-    /// the state variable whose unmodified value staging it read, if any
-    read_of: Option<String>,
     /// evaluated lazy-constructor domain metadata attached to `v`, if any
     lazy_dom: Option<LazyDom>,
     /// cached function bindings reachable in `v`
     fn_origins: OriginTree,
+}
+
+/// Scoped metadata for evaluating an `EXCEPT` update (`@` and its leaf replacement)
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExceptMeta {
+    pub(crate) at_lazy: Option<LazyDom>,
+    pub(crate) at_origins: OriginTree,
+    pub(crate) rhs_lazy: Option<Option<LazyDom>>,
+    pub(crate) rhs_orig: Option<OriginTree>,
 }
 
 /// Cached function bindings reachable in a staged value, paired with whether reaching each
@@ -2034,6 +2032,38 @@ fn holds_no_fn(v: &V) -> bool {
 /// `origins` with each binding marked as reached only under some condition
 fn conditional_origins(origins: &[(CacheId, bool)]) -> FnOrigins {
     origins.iter().map(|(id, _)| (id.clone(), true)).collect()
+}
+
+/// Whether an AST expression can evaluate directly to an unnormalized TLC `FcnLambdaValue`
+/// (`direct`) or to a container holding one (`nested`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LazyFnReach {
+    direct: bool,
+    nested: bool,
+}
+
+impl LazyFnReach {
+    const NONE: Self = Self {
+        direct: false,
+        nested: false,
+    };
+    const BOTH: Self = Self {
+        direct: true,
+        nested: true,
+    };
+
+    #[inline]
+    fn any(self) -> bool {
+        self.direct || self.nested
+    }
+
+    #[inline]
+    fn or(self, other: Self) -> Self {
+        Self {
+            direct: self.direct || other.direct,
+            nested: self.nested || other.nested,
+        }
+    }
 }
 
 /// Whether `v` may represent a TLA+ function constructor (whose cached `FcnLambdaValue`
@@ -2597,7 +2627,14 @@ pub const STANDARD: &str = "!standard!";
 /// A runtime bitset set by its universe's members and its words' codes
 type SetKey = (Vec<CV>, Vec<String>);
 
-pub struct Gen<'a> {
+/// Core state of the generator shared between effectful ([`Gen`]) and pure/probe
+/// ([`PureGen`]) evaluation contexts.
+///
+/// Deliberately excludes [`crate::const_eval::Builtins`]: effectful evaluation holds
+/// [`crate::const_eval::EffectBuiltins`], while pure/probe evaluation holds only
+/// [`crate::const_eval::PureBuiltins`] (`&Builtins`), making `&mut Builtins` statically
+/// unreachable in pure contexts.
+pub struct GenCore<'a> {
     pub defs: HashMap<String, &'a Def>,
     /// An action-level `\E x \in S` over a runtime bitset whose universe holds more members
     /// than this walks them in a loop level of a family slot rather than unrolling:
@@ -2773,9 +2810,6 @@ pub struct Gen<'a> {
     /// branches: TLC builds and checks the successor of each branch before it evaluates the
     /// next, where the slot runs every branch's write before its one successor is checked
     pub forked_sets: Cell<bool>,
-    /// The TLC and CommunityModules operators TLC implements in Java that the generator
-    /// evaluates on constants (`const_eval`), with their seed, registers and prints
-    pub builtins: Rc<crate::const_eval::Builtins>,
     /// Constants declared only by an external `-postCondition` module (outside the spec's
     /// own module graph), which the cfg never binds and whose evaluation fails in TLC
     pub unbound: HashSet<String>,
@@ -2830,6 +2864,90 @@ pub struct Gen<'a> {
     pub expr_loc: Option<ExprLoc<'a>>,
     /// The definitions a use may build in place before a walk enumerates them
     pub shared_sets: crate::act::shared::SharedSetUses,
+}
+
+/// Generator parameterized by its evaluation effect capability `B`
+/// ([`crate::const_eval::EffectBuiltins`] for effectful passes,
+/// [`crate::const_eval::PureBuiltins`] for pure/probe/speculative passes).
+pub struct Gen<
+    'a,
+    B: crate::const_eval::BuiltinsAccess = crate::const_eval::EffectBuiltins,
+    C: std::borrow::Borrow<GenCore<'a>> = GenCore<'a>,
+> {
+    pub(crate) core: C,
+    /// Effectful or pure read-only capability for TLC/CommunityModules Java operators.
+    /// In [`PureGen`], `B = PureBuiltins<'_>`, making `&mut Builtins` statically unreachable.
+    pub builtins: B,
+    pub(crate) _marker: std::marker::PhantomData<&'a ()>,
+}
+
+/// Type-enforced pure/probe generator view: borrows [`GenCore`] immutably and wraps only
+/// [`crate::const_eval::PureBuiltins`] (`&Builtins`), so `&mut Builtins` is statically
+/// unreachable.
+pub type PureGen<'g, 'a> = Gen<'a, crate::const_eval::PureBuiltins<'g>, &'g GenCore<'a>>;
+
+impl<'a> Gen<'a> {
+    pub(crate) fn new(core: GenCore<'a>, builtins: crate::const_eval::EffectBuiltins) -> Self {
+        Self {
+            core,
+            builtins,
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>> std::ops::Deref
+    for Gen<'a, B, C>
+{
+    type Target = GenCore<'a>;
+
+    #[inline]
+    fn deref(&self) -> &GenCore<'a> {
+        self.core.borrow()
+    }
+}
+
+impl<'a> std::ops::DerefMut for Gen<'a> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut GenCore<'a> {
+        &mut self.core
+    }
+}
+
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>> Gen<'a, B, C> {
+    /// Runs `f` in a type-enforced pure probe context (`&PureGen`): `&mut Builtins` is
+    /// statically unreachable inside `f`, `rt` runtime-op state is snapshotted and restored,
+    /// and any new `memo` entries added during the probe are discarded.
+    pub(crate) fn pure_probe<T>(&self, f: impl FnOnce(&PureGen<'_, 'a>) -> T) -> (T, bool) {
+        let core = self.core.borrow();
+        let defs: HashSet<String> = core.memo.borrow().keys().cloned().collect();
+        let out = self.builtins.read_builtins(|b| {
+            let pure_g = Gen {
+                core,
+                builtins: crate::const_eval::PureBuiltins::new(b),
+                _marker: std::marker::PhantomData,
+            };
+            core.rt.probe(|| f(&pure_g))
+        });
+        core.memo.borrow_mut().retain(|k, _| defs.contains(k));
+        out
+    }
+
+    /// Read-only query on `&Builtins`, always available in both pure and effectful contexts.
+    #[inline]
+    pub(crate) fn read_builtins<T>(&self, f: impl FnOnce(&crate::const_eval::Builtins) -> T) -> T {
+        self.builtins.read_builtins(f)
+    }
+
+    /// Runs `f` with `&mut Builtins` when this generator is effectful; statically returns
+    /// `None` in [`PureGen`].
+    #[inline]
+    pub(crate) fn with_effects<T>(
+        &self,
+        f: impl FnOnce(&mut crate::const_eval::Builtins) -> T,
+    ) -> Option<T> {
+        self.builtins.with_effects(f)
+    }
 }
 
 /// On-demand source span resolver for lowered expressions
@@ -3562,7 +3680,7 @@ pub fn shape_tag(path: &str) -> String {
     format!("{path}#shape")
 }
 
-impl Gen<'_> {
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>> Gen<'a, B, C> {
     /// Files the shape of each part of `v`, stored into the type `t` that `Ty::infer` gave the
     /// variable `path`, whose domain differs from the type's: a tuple of another length or a
     /// record with other fields, which Init's values did not show
@@ -3642,7 +3760,10 @@ pub fn want_listed(u: &Univ, x: &CV) {
 
 /// One constant of the same shape as a runtime value, to infer its type from: the least
 /// value a runtime integer can take (or zero when unbounded), and the first of an enum
-fn shape(g: &Gen, v: &V) -> Option<CV> {
+fn shape<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>>(
+    g: &Gen<'a, B, C>,
+    v: &V,
+) -> Option<CV> {
     Some(match v {
         V::C(c) => c.clone(),
         V::I(_) => CV::Int(g.irange(v).map_or(0, |(lo, _)| lo)),
@@ -3712,7 +3833,7 @@ const MAX_POSSIBLE: usize = 4096;
 
 /// The most members a constant interval `a..b` is listed with; the generator holds a constant
 /// set by its members, and one past this would exhaust memory before any bound applies
-const MAX_LISTED_RANGE: usize = 1 << 22;
+const MAX_LISTED_RANGE: usize = warpspec_value::LIST_LIMIT as usize;
 
 /// The index in `u` of the first of `vals` where they lie there in one run, in their order
 fn run_start(u: &Univ, vals: &[CV]) -> Option<usize> {
@@ -3726,7 +3847,10 @@ fn run_start(u: &Univ, vals: &[CV]) -> Option<usize> {
 /// Every constant a runtime value can take, when that is small and known: enums, Booleans,
 /// integers with known bounds, records or tuples of them, and every subset of the elements a
 /// runtime bitset may hold
-fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
+fn possible<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>>(
+    g: &Gen<'a, B, C>,
+    v: &V,
+) -> Option<Vec<CV>> {
     const MAX: usize = MAX_POSSIBLE;
     Some(match v {
         V::C(c) => vec![c.clone()],
@@ -4218,40 +4342,39 @@ fn clash_error(a: &V, b: &V) -> String {
 /// ranked name, by its text
 #[derive(Clone, Debug, Default)]
 pub struct TlcOrder {
-    /// The ranks every clone shares, as the generator and its builtins evaluate together,
-    /// and which order every value the generator makes once installed (`install`)
-    ranks: Rc<crate::cv::NameRanks>,
+    /// Shared TLC `UniqueString` interning table owned by `warpspec-sema`
+    inner: warpspec_sema::TlcNameOrder,
 }
 
 impl TlcOrder {
     /// The order of `names`, each ranked by its first occurrence
     pub fn new(names: impl IntoIterator<Item = String>) -> Self {
         TlcOrder {
-            ranks: Rc::new(crate::cv::NameRanks::new(names)),
+            inner: warpspec_sema::TlcNameOrder::new(names),
         }
     }
 
     /// Orders every value this thread's generation makes, while the guard lives, by this
     /// order, the strings the startup makes included as it makes them (`crate::cv::name_cmp`)
     pub fn install(&self) -> crate::cv::NameOrder {
-        crate::cv::NameOrder::install(self.ranks.clone())
+        self.inner.install()
     }
 
     /// When TLC interned `name`: among the names it read, or after them all among the
     /// strings its startup made, if either
     pub fn rank(&self, name: &str) -> Option<usize> {
-        self.ranks.rank(name)
+        self.inner.rank(name)
     }
 
     /// Notes string `s`, which TLC made, and so interned, `at`
     pub fn intern(&self, s: &str, at: crate::cv::MadeAt) -> R<()> {
-        self.ranks.make(s, at)
+        self.inner.intern(s, at)
     }
 
     /// Ends TLC's startup: the names ranked so far are the model's whole order, which its
     /// layouts, arena and traces follow, and a string made later stays unranked
     pub fn close(&self) {
-        self.ranks.close();
+        self.inner.close();
     }
 
     /// The positions of record field `names` in TLC's order: the names TLC interned before
@@ -4260,20 +4383,13 @@ impl TlcOrder {
     /// orders by when it first made each. Names TLC's Java interns itself are not in the
     /// table, so only a record the spec built may be ordered this way
     pub fn fields(&self, names: &[&str]) -> Option<Vec<usize>> {
-        let (mut known, late): (Vec<usize>, Vec<usize>) =
-            (0..names.len()).partition(|&i| self.rank(names[i]).is_some());
-        if late.len() > 1 {
-            return None;
-        }
-        known.sort_by_key(|&i| self.rank(names[i]));
-        known.extend(late);
-        Some(known)
+        self.inner.fields(names)
     }
 
     /// The ranked names, first ranked first, which a model's interned arena orders its
     /// strings and model values by (`warpspec_intern::NameOrder`)
     pub fn names(&self) -> Vec<String> {
-        self.ranks.names()
+        self.inner.names()
     }
 
     /// TLC's order on values of one kind (`compareTo`), extended to a total order by
@@ -4981,7 +5097,7 @@ fn mk_var(u: Rc<Univ>, code: String, fields: Vec<(String, V)>) -> V {
     V::Var(u, code, fields)
 }
 
-impl<'a> Gen<'a> {
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>> Gen<'a, B, C> {
     /// The operator the cfg's `n <- m` makes of the name `n`: `m`, whose definition TLC
     /// binds `n` to, or `n` itself
     pub fn resolved<'n>(&'n self, n: &'n str) -> &'n str {
@@ -7995,7 +8111,7 @@ impl<'a> Gen<'a> {
 
     /// TLC's `ValueVec` bound, [`crate::const_eval::Builtins::value_vec_bound`]
     fn value_vec_bound(&self) -> u64 {
-        self.builtins.value_vec_bound()
+        self.read_builtins(|b| b.value_vec_bound())
     }
 
     /// Refuses `TLCEval(x)` where TLC may list a set of more members than its `ValueVec`
@@ -8006,12 +8122,13 @@ impl<'a> Gen<'a> {
     fn tlc_eval_within_bound(&self, x: &V) -> R<()> {
         let bound = self.value_vec_bound() as usize;
         let most = match x {
-            V::C(c) => return self.builtins.within_listing_bound(c, "TLCEval", false),
+            V::C(c) => {
+                return self.read_builtins(|b| b.within_listing_bound(c, "TLCEval", false));
+            }
             V::E(u, _) => {
-                return u
-                    .list
-                    .iter()
-                    .try_for_each(|c| self.builtins.within_listing_bound(c, "TLCEval", false));
+                return u.list.iter().try_for_each(|c| {
+                    self.read_builtins(|b| b.within_listing_bound(c, "TLCEval", false))
+                });
             }
             // TLCEval lists no set inside a function, record or tuple
             V::I(_)
@@ -8033,7 +8150,7 @@ impl<'a> Gen<'a> {
             _ => Err(format!(
                 "TLCEval of a runtime set that may have more than {bound} members, past \
                  -maxSetSize {}, which TLC lists or not depending on how it built the set",
-                self.builtins.max_set_size()
+                self.read_builtins(|b| b.max_set_size())
             )),
         }
     }
@@ -8043,7 +8160,7 @@ impl<'a> Gen<'a> {
         if (n as u64) > self.value_vec_bound() {
             return Err(crate::cv::eval_error(format!(
                 "Attempted to construct a set with too many elements (>{}).",
-                self.builtins.max_set_size()
+                self.read_builtins(|b| b.max_set_size())
             )));
         }
         Ok(())
@@ -8082,7 +8199,7 @@ impl<'a> Gen<'a> {
                 op,
                 &format!(
                     "of {walked} members, past -maxSetSize {}",
-                    self.builtins.max_set_size()
+                    self.read_builtins(|b| b.max_set_size())
                 ),
             )),
             SetBuild::Unknown => Ok(res),
@@ -8103,7 +8220,7 @@ impl<'a> Gen<'a> {
         let over = || {
             eval_error(format!(
                 "Attempted to construct a set with too many elements (>{}).",
-                self.builtins.max_set_size()
+                self.read_builtins(|b| b.max_set_size())
             ))
         };
         match op {
@@ -8120,7 +8237,7 @@ impl<'a> Gen<'a> {
                 Err(format!(
                     "{x} \\cup {y}, past -maxSetSize {}, which TLC lists or keeps described \
                      depending on how it built {y}",
-                    self.builtins.max_set_size()
+                    self.read_builtins(|b| b.max_set_size())
                 ))
             }
             "\\cap" => match (as_iv(x), as_iv(y)) {
@@ -9024,7 +9141,7 @@ impl<'a> Gen<'a> {
                             if n > self.value_vec_bound() as u128 {
                                 return Err(eval_error(format!(
                                     "Attempted to construct a set with too many elements (>{}).",
-                                    self.builtins.max_set_size()
+                                    self.read_builtins(|b| b.max_set_size())
                                 )));
                             }
                             self.listed_bound(
@@ -10632,7 +10749,7 @@ impl<'a> Gen<'a> {
             } else {
                 format!(
                     "of {walked} members, past -maxSetSize {}",
-                    self.builtins.max_set_size()
+                    self.read_builtins(|b| b.max_set_size())
                 )
             };
             return Err(SetBuild::unknown("UNION", &what));
@@ -12565,7 +12682,6 @@ impl<'a> Gen<'a> {
     // ---- state variables ------------------------------------------------------
 
     pub fn read_var(&self, cx: &mut Cx, v: &str) -> R<V> {
-        cx.read_of = None;
         cx.lazy_dom = None;
         self.state_reads.set(self.state_reads.get() + 1);
         if cx.primed {
@@ -12591,13 +12707,10 @@ impl<'a> Gen<'a> {
                     "{v} read in the second action of \\cdot, which the first leaves unassigned"
                 )
             })?;
-            if cx.over_keeps.contains(v) {
-                cx.read_of = Some(v.to_string());
-            }
             return Ok(x);
         }
         // TLC evaluates a POSTCONDITION with no state, so a variable there is its error
-        if cx.src.is_none() && self.builtins.in_post() {
+        if cx.src.is_none() && self.read_builtins(|b| b.in_post()) {
             return Err(eval_error(format!(
                 "In evaluation, the identifier {v} is either undefined or not an operator."
             )));
@@ -12608,7 +12721,6 @@ impl<'a> Gen<'a> {
         cx.vars_read.insert(v.to_string());
         let key = format!("{src}.{v}");
         if let Some(x) = cx.cache.get(&key) {
-            cx.read_of = Some(v.to_string());
             return Ok(x.clone());
         }
         let lay = self
@@ -12626,8 +12738,89 @@ impl<'a> Gen<'a> {
         let x = self.tag_state_set(v, x);
         let x = self.tag_nested_sets(v, x)?;
         cx.cache.insert(key, x.clone());
-        cx.read_of = Some(v.to_string());
         Ok(x)
+    }
+
+    /// Whether `ast` in `env` reads state variable `var` directly without modifying it
+    /// (respecting `.cfg` overrides, `LET` aliases, and `A \cdot B` kept variables).
+    pub(crate) fn is_unmodified_var_read(
+        &self,
+        cx: &Cx,
+        env: &Env<'a>,
+        ast: &'a Ast,
+        var: &str,
+    ) -> bool {
+        if cx.init || cx.primed {
+            return false;
+        }
+        if cx.over.is_some() {
+            if !cx.over_keeps.contains(var) {
+                return false;
+            }
+        } else if cx.src.is_none() {
+            return false;
+        }
+        self.ast_reads_var(env, ast, var, 0)
+    }
+
+    fn ast_reads_var(&self, env: &Env<'a>, ast: &'a Ast, var: &str, depth: usize) -> bool {
+        if depth > 32 {
+            return false;
+        }
+        match ast {
+            Ast::Ident(n) => {
+                if let Some(f) = lookup_frame(env, n) {
+                    return match &f.b {
+                        Bind::Lazy(a, e, _) => self.ast_reads_var(e, a, var, depth + 1),
+                        Bind::Op([], _, body, e) => self.ast_reads_var(e, body, var, depth + 1),
+                        _ => false,
+                    };
+                }
+                if self.vars.iter().any(|v| v == n) {
+                    return n == var;
+                }
+                if let Some(r) = self.subst.get(n) {
+                    if r == n || self.consts.contains_key(r) {
+                        return false;
+                    }
+                    if self.vars.iter().any(|v| v == r) {
+                        return r == var;
+                    }
+                    return self
+                        .defs
+                        .get(r)
+                        .copied()
+                        .filter(|d| d.params.is_empty())
+                        .is_some_and(|d| self.ast_reads_var(&None, &d.body, var, depth + 1));
+                }
+                if self.consts.contains_key(n) {
+                    return false;
+                }
+                self.defs
+                    .get(n)
+                    .copied()
+                    .filter(|d| d.params.is_empty())
+                    .is_some_and(|d| self.ast_reads_var(&None, &d.body, var, depth + 1))
+            }
+            Ast::Let(defs, body) => {
+                self.ast_reads_var(&self.bind_let(env, defs), body, var, depth + 1)
+            }
+            Ast::Apply(n, args) => match self.user_call(env, n, args) {
+                Ok(Some((body, e))) => self.ast_reads_var(&e, body, var, depth + 1),
+                _ => false,
+            },
+            Ast::If(c, a, _) if matches!(&**c, Ast::Bool(true)) => {
+                self.ast_reads_var(env, a, var, depth + 1)
+            }
+            Ast::If(c, _, b) if matches!(&**c, Ast::Bool(false)) => {
+                self.ast_reads_var(env, b, var, depth + 1)
+            }
+            Ast::If(_, a, b) => {
+                self.ast_reads_var(env, a, var, depth + 1)
+                    && self.ast_reads_var(env, b, var, depth + 1)
+            }
+            _ => false,
+        }
     }
 
     /// SANY's source location string for expression `a`, when available
@@ -13768,14 +13961,14 @@ impl<'a> Gen<'a> {
         }
         // probe bound sets first so a huge domain (> MAX_WIDE_KEYS) is not eagerly enumerated
         let mut probe_sets = Cx::default();
-        let (sets_ok, sets_fx) = self.rt.probe(|| {
+        let (sets_ok, sets_fx) = self.pure_probe(|g| {
             let mut total: usize = 1;
             for b in bounds {
-                let s = self.ev(&mut probe_sets, &None, &b.set).ok()?;
-                if self.v_set_rep(&s) == SetRep::Lazy {
+                let s = g.ev(&mut probe_sets, &None, &b.set).ok()?;
+                if g.v_set_rep(&s) == SetRep::Lazy {
                     return None;
                 }
-                let c = self.const_cv(&s)?;
+                let c = g.const_cv(&s)?;
                 let len = usize::try_from(c.count()?).ok()?;
                 let mult = if b.tuple { 1 } else { b.names.len() };
                 for _ in 0..mult {
@@ -13791,15 +13984,15 @@ impl<'a> Gen<'a> {
             return false;
         }
         let reads_before = self.state_reads.get();
-        let uncached_before = self.builtins.uncached();
+        let uncached_before = self.read_builtins(|b| b.uncached());
         let mut probe = Cx::default();
-        let (built, fx) = self.rt.probe(|| self.ev(&mut probe, &None, body));
+        let (built, fx) = self.pure_probe(|g| g.ev(&mut probe, &None, body));
         let materialized = match built {
             Ok(V::C(c))
                 if !fx
                     && probe.checks.is_empty()
                     && self.state_reads.get() == reads_before
-                    && self.builtins.uncached() == uncached_before
+                    && self.read_builtins(|b| b.uncached()) == uncached_before
                     && !matches!(probe.lazy_dom, Some(LazyDom::Lambda { .. })) =>
             {
                 if !self.rt.probing() {
@@ -14770,7 +14963,6 @@ impl<'a> Gen<'a> {
                         return Err(crate::cv::eval_error("both arms of an IF fail".into()));
                     }
                 };
-                cx.read_of = None;
                 cx.lazy_dom = None;
                 cx.fn_origins = origs;
                 out
@@ -14814,7 +15006,6 @@ impl<'a> Gen<'a> {
         }
         struct CaseAcc {
             v: V,
-            read_of: Option<String>,
             lazy_dom: Option<LazyDom>,
             origins: OriginTree,
             sure: bool,
@@ -14827,7 +15018,6 @@ impl<'a> Gen<'a> {
                 failed |= v.is_none();
                 v.map(|v| CaseAcc {
                     v,
-                    read_of: cx.read_of.take(),
                     lazy_dom: cx.lazy_dom.take(),
                     origins: std::mem::take(&mut cx.fn_origins),
                     sure,
@@ -14848,22 +15038,16 @@ impl<'a> Gen<'a> {
                 failed = true;
                 continue;
             };
-            let (read_of, lazy_dom, origins) = (
-                cx.read_of.take(),
-                cx.lazy_dom.take(),
-                std::mem::take(&mut cx.fn_origins),
-            );
+            let (lazy_dom, origins) = (cx.lazy_dom.take(), std::mem::take(&mut cx.fn_origins));
             acc = Some(match acc {
                 None => CaseAcc {
                     v,
-                    read_of,
                     lazy_dom,
                     origins,
                     sure,
                 },
                 Some(rest) => CaseAcc {
                     v: self.select(cx, &c, v, rest.v)?,
-                    read_of: None,
                     lazy_dom: None,
                     origins: OriginTree::branch(origins, rest.origins),
                     sure: false,
@@ -14873,11 +15057,9 @@ impl<'a> Gen<'a> {
         Ok(match acc {
             Some(a) => {
                 if a.sure {
-                    cx.read_of = a.read_of;
                     cx.lazy_dom = a.lazy_dom;
                     cx.fn_origins = a.origins;
                 } else {
-                    cx.read_of = None;
                     cx.lazy_dom = None;
                     cx.fn_origins = a.origins.make_conditional();
                 }
@@ -14899,7 +15081,6 @@ impl<'a> Gen<'a> {
                         )
                     },
                 )?;
-                cx.read_of = None;
                 cx.lazy_dom = None;
                 v
             }
@@ -15222,7 +15403,6 @@ impl<'a> Gen<'a> {
                 }
                 cx.conds.truncate(n);
             }
-            cx.read_of = m.read_of;
             cx.lazy_dom = m.lazy_dom;
             cx.fn_origins = m.fn_origins;
             return Ok(m.v);
@@ -15244,7 +15424,7 @@ impl<'a> Gen<'a> {
             cx.raised,
             cx.unlogged,
             cx.used_prime,
-            self.builtins.uncached(),
+            self.read_builtins(|b| b.uncached()),
             self.guarded_code.get(),
             self.rt.reads(),
             self.rt.sets(),
@@ -15273,7 +15453,7 @@ impl<'a> Gen<'a> {
         if cx.raised == raised + log.count
             && cx.unlogged == unlogged
             && (cache_rt
-                || (self.builtins.uncached() == uncached
+                || (self.read_builtins(|b| b.uncached()) == uncached
                     && !rt_volatile
                     && cx.memo_len() < MAX_CX_MEMO))
         {
@@ -15289,7 +15469,6 @@ impl<'a> Gen<'a> {
                     read_state,
                     used_prime,
                     reach: self.guarded_code.get() != guarded || rt_volatile,
-                    read_of: cx.read_of.clone(),
                     lazy_dom: cx.lazy_dom.clone(),
                     fn_origins: cx.fn_origins.clone(),
                 },
@@ -15341,23 +15520,28 @@ impl<'a> Gen<'a> {
         if let Some(d) = self.defs.get(r).filter(|d| d.params.is_empty()) {
             // a body that draws draws afresh at each use in an ASSUME, and is refused
             // outside one
-            if self.builtins.drew(r) && self.builtins.in_assume() {
-                let name = self.builtins.fresh_name(n, r);
-                let was = self.builtins.redraw(false);
-                self.builtins
-                    .enter(crate::const_eval::FrameKind::Def, &name);
+            if self.read_builtins(|b| b.drew(r) && b.in_assume()) {
+                let Some((name, was)) = self.with_effects(|b| {
+                    let name = b.fresh_name(n, r);
+                    let was = b.redraw(false);
+                    b.enter(crate::const_eval::FrameKind::Def, &name);
+                    (name, was)
+                }) else {
+                    return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                };
                 let v = self.ev(cx, &None, &d.body);
-                self.builtins.redraw(was);
-                self.builtins.leave(true, &name)?;
+                self.with_effects(|b| b.redraw(was));
+                if let Some(res) = self.with_effects(|b| b.leave(true, &name)) {
+                    res?;
+                }
                 return v;
             }
             // one that only reads drawn values has their value at every use, while the
             // definition's own value drew apart from them
-            if !self.builtins.drew(r) && self.builtins.draws_via(r) {
+            if self.read_builtins(|b| !b.drew(r) && b.draws_via(r)) {
                 let key = format!("{n} <- {r}");
                 let cid = CacheId::SubstDef(key.clone());
                 if let Some(c) = self.memo.borrow().get(&key) {
-                    cx.read_of = None;
                     cx.lazy_dom = self.memo_lazy.borrow().get(&key).cloned();
                     self.apply_norm_to_lazy_dom(cx, &cid);
                     cx.fn_origins = self
@@ -15368,14 +15552,22 @@ impl<'a> Gen<'a> {
                         .unwrap_or_default();
                     return Ok(V::C(c.clone()));
                 }
-                let was = self.builtins.redraw(false);
-                self.builtins.enter(crate::const_eval::FrameKind::Def, &key);
+                let was = self.with_effects(|b| {
+                    let was = b.redraw(false);
+                    b.enter(crate::const_eval::FrameKind::Def, &key);
+                    was
+                });
                 let v = self.ev(cx, &None, &d.body);
-                self.builtins.redraw(was);
+                if let Some(was) = was {
+                    self.with_effects(|b| b.redraw(was));
+                }
                 let constant = matches!(v, Ok(V::C(_)));
-                let left = self.builtins.leave(constant, &key)?;
+                let memoize = match self.with_effects(|b| b.leave(constant, &key)) {
+                    Some(res) => res?.memoize,
+                    None => false,
+                };
                 if let Ok(V::C(c)) = &v
-                    && left.memoize
+                    && memoize
                 {
                     if let Some(ld) = &cx.lazy_dom {
                         self.memo_lazy.borrow_mut().insert(key.clone(), ld.clone());
@@ -15389,7 +15581,8 @@ impl<'a> Gen<'a> {
                             .insert(key.clone(), cx.fn_origins.clone());
                     }
                     self.memo.borrow_mut().insert(key, c.clone());
-                    if may_be_fn(&V::C(c.clone()))
+                    if self.ast_may_be_lazy_fn(&None, &d.body, 0)
+                        && may_be_fn(&V::C(c.clone()))
                         && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. }))
                     {
                         self.record_fn_norm(cx, &[(cid, false)])?;
@@ -15398,8 +15591,228 @@ impl<'a> Gen<'a> {
                 return v;
             }
         }
-        self.builtins.substituted(n, r)?;
+        self.read_builtins(|b| b.substituted(n, r))?;
         Ok(v)
+    }
+
+    /// Whether `ast` in `env` can evaluate to an unnormalized TLC `FcnLambdaValue` whose
+    /// behavior differs before and after `toFcnRcd` normalization. Tuples (`<<0>>`), records,
+    /// scalars, sets, `CHOOSE` over non-singleton sets, `@@` of non-nested-lazy functions,
+    /// and state-variable projections never produce a lazy `FcnLambdaValue`, so tracking
+    /// normalization state on them is unnecessary and must not trigger cross-branch ambiguity
+    /// refusals.
+    ///
+    /// Uses a single memoized pass with a fixed visit budget returning `(direct, nested)` so
+    /// both nested projections (`<<t[1]>>`) and deep parameterized operator diamonds run in
+    /// bounded time.
+    fn ast_may_be_lazy_fn(&self, env: &Env<'a>, ast: &'a Ast, _depth: usize) -> bool {
+        let mut memo = HashMap::new();
+        let mut visits = 0usize;
+        self.ast_lazy_fn_reach(env, ast, 0, &mut visits, &mut memo)
+            .direct
+    }
+
+    fn ast_lazy_fn_reach(
+        &self,
+        env: &Env<'a>,
+        ast: &'a Ast,
+        depth: usize,
+        visits: &mut usize,
+        memo: &mut HashMap<(usize, u64), LazyFnReach>,
+    ) -> LazyFnReach {
+        const MAX_VISITS: usize = 4096;
+        if depth > 64 || *visits >= MAX_VISITS {
+            return LazyFnReach::BOTH;
+        }
+        let key = (ast as *const Ast as usize, frame_id(env));
+        if let Some(&cached) = memo.get(&key) {
+            return cached;
+        }
+        *visits += 1;
+        // Conservative cycle breaker for recursive definitions
+        memo.insert(key, LazyFnReach::BOTH);
+        let res = match ast {
+            Ast::FuncCons(_, body) => {
+                let b = self.ast_lazy_fn_reach(env, body, depth + 1, visits, memo);
+                LazyFnReach {
+                    direct: true,
+                    nested: b.any(),
+                }
+            }
+            Ast::At => LazyFnReach::BOTH,
+            Ast::Tuple(xs) => LazyFnReach {
+                direct: false,
+                nested: xs.iter().any(|x| {
+                    self.ast_lazy_fn_reach(env, x, depth + 1, visits, memo)
+                        .any()
+                }),
+            },
+            Ast::Record(fs) => LazyFnReach {
+                direct: false,
+                nested: fs.iter().any(|(_, x)| {
+                    self.ast_lazy_fn_reach(env, x, depth + 1, visits, memo)
+                        .any()
+                }),
+            },
+            // `k :> v` builds a normalized FcnRcdValue whose image is `v` (never `k`)
+            Ast::Bin(":>", _, v) => LazyFnReach {
+                direct: false,
+                nested: self
+                    .ast_lazy_fn_reach(env, v, depth + 1, visits, memo)
+                    .any(),
+            },
+            // `f @@ g` builds a normalized FcnRcdValue whose images come from `f` and `g`'s
+            // images (so `f` itself being a lazy constructor does NOT make its images lazy)
+            Ast::Bin("@@", a, b) => LazyFnReach {
+                direct: false,
+                nested: self
+                    .ast_lazy_fn_reach(env, a, depth + 1, visits, memo)
+                    .nested
+                    || self
+                        .ast_lazy_fn_reach(env, b, depth + 1, visits, memo)
+                        .nested,
+            },
+            Ast::App(g, _) | Ast::Field(g, _) => {
+                let r = self.ast_lazy_fn_reach(env, g, depth + 1, visits, memo);
+                LazyFnReach {
+                    direct: r.nested,
+                    nested: r.nested,
+                }
+            }
+            Ast::Except(base, ups) => {
+                let b = self.ast_lazy_fn_reach(env, base, depth + 1, visits, memo);
+                let u = ups.iter().any(|(_, rhs)| {
+                    self.ast_lazy_fn_reach(env, rhs, depth + 1, visits, memo)
+                        .any()
+                });
+                LazyFnReach {
+                    direct: b.direct,
+                    nested: b.nested || u,
+                }
+            }
+            Ast::If(_, a, b) => self
+                .ast_lazy_fn_reach(env, a, depth + 1, visits, memo)
+                .or(self.ast_lazy_fn_reach(env, b, depth + 1, visits, memo)),
+            Ast::Case(arms, other) => {
+                let mut acc = LazyFnReach::NONE;
+                for (_, b) in arms {
+                    acc = acc.or(self.ast_lazy_fn_reach(env, b, depth + 1, visits, memo));
+                }
+                if let Some(o) = other {
+                    acc = acc.or(self.ast_lazy_fn_reach(env, o, depth + 1, visits, memo));
+                }
+                acc
+            }
+            Ast::Let(defs, body) => {
+                self.ast_lazy_fn_reach(&self.bind_let(env, defs), body, depth + 1, visits, memo)
+            }
+            Ast::Choose(b, _) => match &b.set {
+                Ast::SetEnum(xs) if xs.len() == 1 => {
+                    self.ast_lazy_fn_reach(env, &xs[0], depth + 1, visits, memo)
+                }
+                Ast::SetEnum(xs) => LazyFnReach {
+                    direct: false,
+                    nested: xs.iter().any(|x| {
+                        self.ast_lazy_fn_reach(env, x, depth + 1, visits, memo)
+                            .nested
+                    }),
+                },
+                _ => LazyFnReach::NONE,
+            },
+            Ast::Ident(n) => {
+                if let Some(f) = lookup_frame(env, n) {
+                    match &f.b {
+                        Bind::Lazy(a, e, _) => {
+                            self.ast_lazy_fn_reach(e, a, depth + 1, visits, memo)
+                        }
+                        Bind::Op([], _, body, e) => {
+                            self.ast_lazy_fn_reach(e, body, depth + 1, visits, memo)
+                        }
+                        Bind::Val(_) => LazyFnReach {
+                            direct: !f.origins.direct.is_empty() || !f.origins.other.is_empty(),
+                            nested: !f.origins.entries.is_empty()
+                                || !f.origins.elems.is_empty()
+                                || !f.origins.other.is_empty(),
+                        },
+                        Bind::At(_) => LazyFnReach::BOTH,
+                        Bind::Op(..) => LazyFnReach::NONE,
+                    }
+                } else if let Some(r) = self.resolve_subst(n) {
+                    if self.vars.iter().any(|v| v == r) || self.consts.contains_key(r) {
+                        LazyFnReach::NONE
+                    } else {
+                        self.defs
+                            .get(r)
+                            .copied()
+                            .filter(|d| d.params.is_empty())
+                            .map_or(LazyFnReach::NONE, |d| {
+                                self.ast_lazy_fn_reach(&None, &d.body, depth + 1, visits, memo)
+                            })
+                    }
+                } else {
+                    LazyFnReach::NONE
+                }
+            }
+            Ast::Apply(n, args) => {
+                // Resolve local/module user operators and cfg substitutions BEFORE matching
+                // built-in operator names so a user-defined `Tail(x)` or `Print(a, b)` is
+                // classified by its own body rather than the standard operator.
+                if let Some(Bind::Op(_, _, body, _)) = self.op_named(env, n)
+                    && self.is_recursive(n, body)
+                {
+                    LazyFnReach::BOTH
+                } else if let Ok(Some((body, e))) = self.user_call(env, n, args) {
+                    self.ast_lazy_fn_reach(&e, body, depth + 1, visits, memo)
+                } else {
+                    match n.strip_prefix(STANDARD).unwrap_or(n.as_str()) {
+                        "Print" if args.len() == 2 => {
+                            self.ast_lazy_fn_reach(env, &args[1], depth + 1, visits, memo)
+                        }
+                        "Head" if args.len() == 1 => {
+                            let r = self.ast_lazy_fn_reach(env, &args[0], depth + 1, visits, memo);
+                            LazyFnReach {
+                                direct: r.nested,
+                                nested: r.nested,
+                            }
+                        }
+                        "Tail" | "SubSeq" if !args.is_empty() => LazyFnReach {
+                            direct: false,
+                            nested: self
+                                .ast_lazy_fn_reach(env, &args[0], depth + 1, visits, memo)
+                                .nested,
+                        },
+                        "Append" if args.len() == 2 => LazyFnReach {
+                            direct: false,
+                            nested: self
+                                .ast_lazy_fn_reach(env, &args[0], depth + 1, visits, memo)
+                                .nested
+                                || self
+                                    .ast_lazy_fn_reach(env, &args[1], depth + 1, visits, memo)
+                                    .any(),
+                        },
+                        _ => LazyFnReach::NONE,
+                    }
+                }
+            }
+            _ => LazyFnReach::NONE,
+        };
+        memo.insert(key, res);
+        res
+    }
+
+    /// Whether constructing the lazy function represented by `ast` in `env` can evaluate a
+    /// runtime TLC operator (`Print`, `PrintT`, `TLCSet`, `TLCGet`) during cached `LET` setup.
+    ///
+    /// For a direct `[x \in S |-> body]`, TLC evaluates only the bound sets `S` at `LET`-bind
+    /// time (keeping `body` lazy per application). For any compound setup expression (`IF`,
+    /// `CASE`, `EXCEPT`, tuple/record projections, operator calls), fail closed conservatively
+    /// whenever `reaches_rt_ops` finds any runtime TLC operator so `lazy_fn` never replays
+    /// setup effects or volatile register reads across uses.
+    fn lazy_fn_setup_has_effects(&self, env: &Env<'a>, ast: &'a Ast, _depth: usize) -> bool {
+        match ast {
+            Ast::FuncCons(bounds, _) => bounds.iter().any(|b| self.reaches_rt_ops(&b.set, env)),
+            _ => self.reaches_rt_ops(ast, env),
+        }
     }
 
     fn ident(&self, cx: &mut Cx, env: &Env<'a>, n: &str) -> R<V> {
@@ -15409,7 +15822,6 @@ impl<'a> Gen<'a> {
         if let Some(f) = lookup_frame(env, n) {
             return match f.b.clone() {
                 Bind::Val(v) => {
-                    cx.read_of = None;
                     cx.lazy_dom = None;
                     cx.fn_origins = f.origins.clone();
                     Ok(v)
@@ -15423,12 +15835,14 @@ impl<'a> Gen<'a> {
                         self.memo_ev_with(cx, key, from == LazyFrom::Expr, |cx| self.ev(cx, &e, a));
                     cx.fresh = was;
                     let v = v?;
-                    self.apply_norm_to_lazy_dom(cx, &cid);
-                    if may_be_fn(&v) && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
-                        self.record_fn_norm(cx, &[(cid.clone(), false)])?;
-                    }
-                    if matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
-                        merge_origins(&mut cx.fn_origins.direct, vec![(cid, false)]);
+                    if self.ast_may_be_lazy_fn(&e, a, 0) {
+                        self.apply_norm_to_lazy_dom(cx, &cid);
+                        if may_be_fn(&v) && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
+                            self.record_fn_norm(cx, &[(cid.clone(), false)])?;
+                        }
+                        if matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
+                            merge_origins(&mut cx.fn_origins.direct, vec![(cid, false)]);
+                        }
                     }
                     Ok(v)
                 }
@@ -15438,12 +15852,14 @@ impl<'a> Gen<'a> {
                     let v = self.scoped(cx, a, |cx| {
                         self.memo_ev_with(cx, key, from == LazyFrom::Expr, |cx| self.ev(cx, &e, a))
                     })?;
-                    self.apply_norm_to_lazy_dom(cx, &cid);
-                    if may_be_fn(&v) && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
-                        self.record_fn_norm(cx, &[(cid.clone(), false)])?;
-                    }
-                    if matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
-                        merge_origins(&mut cx.fn_origins.direct, vec![(cid, false)]);
+                    if self.ast_may_be_lazy_fn(&e, a, 0) {
+                        self.apply_norm_to_lazy_dom(cx, &cid);
+                        if may_be_fn(&v) && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
+                            self.record_fn_norm(cx, &[(cid.clone(), false)])?;
+                        }
+                        if matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
+                            merge_origins(&mut cx.fn_origins.direct, vec![(cid, false)]);
+                        }
                     }
                     Ok(v)
                 }
@@ -15457,7 +15873,6 @@ impl<'a> Gen<'a> {
         }
         if cx.primed && is_fresh(&cx.fresh, n) {
             // a read of the state the ENABLED is trying, which no memo may outlive
-            cx.read_of = None;
             cx.lazy_dom = None;
             self.state_reads.set(self.state_reads.get() + 1);
             cx.used_prime = true;
@@ -15481,7 +15896,6 @@ impl<'a> Gen<'a> {
             return v;
         }
         if let Some(c) = self.consts.get(n) {
-            cx.read_of = None;
             cx.lazy_dom = None;
             return Ok(V::C(c.clone()));
         }
@@ -15491,18 +15905,23 @@ impl<'a> Gen<'a> {
             }
             // TLC computes a definition the cfg substitutes for a constant apart from the
             // others, so what the ones it reads drew is drawn again for it rather than lent
-            if self.builtins.redrawing() && (self.builtins.drew(n) || self.builtins.draws_via(n)) {
-                let name = self.builtins.redraw_name(n);
-                self.builtins
-                    .enter(crate::const_eval::FrameKind::Def, &name);
+            if self.read_builtins(|b| b.redrawing() && (b.drew(n) || b.draws_via(n))) {
+                let Some(name) = self.with_effects(|b| {
+                    let name = b.redraw_name(n);
+                    b.enter(crate::const_eval::FrameKind::Def, &name);
+                    name
+                }) else {
+                    return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                };
                 let v = self.ev(cx, &None, &d.body);
-                self.builtins.leave(matches!(v, Ok(V::C(_))), &name)?;
+                if let Some(res) = self.with_effects(|b| b.leave(matches!(v, Ok(V::C(_))), &name)) {
+                    res?;
+                }
                 return v;
             }
             let cid = CacheId::ConstDef(n.to_string());
             if let Some(c) = self.memo.borrow().get(n) {
-                self.builtins.read_def(n);
-                cx.read_of = None;
+                self.with_effects(|b| b.read_def(n));
                 cx.lazy_dom = self.memo_lazy.borrow().get(n).cloned();
                 self.apply_norm_to_lazy_dom(cx, &cid);
                 cx.fn_origins = self
@@ -15519,29 +15938,39 @@ impl<'a> Gen<'a> {
             // print or set is kept only when the value is memoized for the whole model. One
             // its startup has yet to reach is computed again there, drawing again
             let pending = self.startup_pending.borrow().contains(n);
-            let frame = match pending {
-                true => self.builtins.redraw_name(n),
-                false => n.to_string(),
-            };
-            self.builtins
-                .enter(crate::const_eval::FrameKind::Def, &frame);
-            // only a substituted definition's own body draws again, so the value memoized for
-            // any other definition is the one TLC computes for it
-            let was = self.builtins.redraw(self.subst.values().any(|r| r == n));
+            let frame_and_was = self.with_effects(|b| {
+                let frame = match pending {
+                    true => b.redraw_name(n),
+                    false => n.to_string(),
+                };
+                b.enter(crate::const_eval::FrameKind::Def, &frame);
+                // only a substituted definition's own body draws again, so the value memoized for
+                // any other definition is the one TLC computes for it
+                let was = b.redraw(self.subst.values().any(|r| r == n));
+                (frame, was)
+            });
             let v = self.nested(n, || {
                 self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
             });
-            self.builtins.redraw(was);
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
             let constant = matches!(v, Ok(V::C(_)))
                 && self.state_reads.get() == before
                 && (cx.raised, cx.unlogged) == raised;
-            let left = self.builtins.leave(constant, &frame)?;
+            let memoize = match frame_and_was {
+                Some((frame, was)) => {
+                    self.with_effects(|b| b.redraw(was));
+                    match self.with_effects(|b| b.leave(constant, &frame)) {
+                        Some(res) => res?.memoize,
+                        None => false,
+                    }
+                }
+                None => false,
+            };
             let v = v?;
             if let V::C(c) = &v
-                && left.memoize
+                && memoize
                 && !pending
             {
                 if let Some(ld) = &cx.lazy_dom {
@@ -15558,7 +15987,10 @@ impl<'a> Gen<'a> {
                         .insert(n.to_string(), cx.fn_origins.clone());
                 }
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
-                if may_be_fn(&v) && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. })) {
+                if self.ast_may_be_lazy_fn(&None, &d.body, 0)
+                    && may_be_fn(&v)
+                    && !matches!(cx.lazy_dom, Some(LazyDom::Lambda { .. }))
+                {
                     // TLC's processConstantDefns materializes reducible-domain constants at startup
                     if !self.rt.probing() {
                         self.global_fn_norms
@@ -15572,7 +16004,6 @@ impl<'a> Gen<'a> {
             }
             return Ok(v);
         }
-        cx.read_of = None;
         cx.lazy_dom = None;
         if self.unbound.contains(n) {
             return Err(crate::cv::eval_error(format!(
@@ -15590,7 +16021,10 @@ impl<'a> Gen<'a> {
             "Int" => CV::Sym(Box::new(Sym::Int)),
             "STRING" => CV::Sym(Box::new(Sym::Str)),
             "BOOLEAN" => CV::set(vec![CV::Bool(false), CV::Bool(true)]),
-            _ => match self.builtins.tlc_name(n) {
+            _ => match self
+                .with_effects(|b| b.tlc_name(n))
+                .unwrap_or_else(|| self.read_builtins(|b| b.tlc_name_pure(n)))
+            {
                 Some(r) => r?,
                 None => return Err(format!("unknown name {n}")),
             },
@@ -15683,10 +16117,129 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Whether `e` in lexical scope `env` reaches a built-in runtime TLC operator (`Print`,
+    /// `PrintT`, `TLCSet`, `TLCGet`), resolving local operators, captured argument scopes, and
+    /// `.cfg` substitutions before matching standard names.
+    pub(crate) fn reaches_rt_ops(&self, e: &'a Ast, env: &Env<'a>) -> bool {
+        const MAX_VISITS: usize = 4096;
+        fn walk<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>>(
+            g: &Gen<'a, B, C>,
+            a: &'a Ast,
+            env: &Env<'a>,
+            visits: &mut usize,
+            seen: &mut HashSet<(usize, u64)>,
+            rec_bodies: &mut HashSet<(usize, u64)>,
+        ) -> bool {
+            if *visits >= MAX_VISITS {
+                return true;
+            }
+            let key = (a as *const Ast as usize, frame_id(env));
+            if !seen.insert(key) {
+                return false;
+            }
+            *visits += 1;
+            match a {
+                Ast::Let(defs, body) => {
+                    let env2 = g.bind_let(env, defs);
+                    walk(g, body, &env2, visits, seen, rec_bodies)
+                }
+                Ast::Ident(n) => {
+                    if let Some(f) = lookup_frame(env, n) {
+                        return match &f.b {
+                            Bind::Lazy(b, e2, _) | Bind::Op(_, _, b, e2) => {
+                                walk(g, b, e2, visits, seen, rec_bodies)
+                            }
+                            Bind::Val(_) | Bind::At(_) => false,
+                        };
+                    }
+                    if g.vars.iter().any(|v| v == n) || g.consts.contains_key(n) {
+                        return false;
+                    }
+                    let r = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+                    if g.consts.contains_key(r) {
+                        return false;
+                    }
+                    g.defs
+                        .get(r)
+                        .copied()
+                        .filter(|d| d.params.is_empty())
+                        .is_some_and(|d| walk(g, &d.body, &None, visits, seen, rec_bodies))
+                }
+                Ast::Apply(n, args) => {
+                    if args
+                        .iter()
+                        .any(|arg| walk(g, arg, env, visits, seen, rec_bodies))
+                    {
+                        return true;
+                    }
+                    if let Some(std_name) = n.strip_prefix(STANDARD) {
+                        return matches!(std_name, "Print" | "PrintT" | "TLCSet" | "TLCGet");
+                    }
+                    // Break cycles on pure value-parameter recursive definitions (whose args
+                    // were already walked above), keyed on `(body_ptr, captured_env_id)` so
+                    // distinct closures capturing different operators (e.g. `Run(Pure, 0)` vs
+                    // `Run(Read, 0)`) are never conflated.
+                    let rec_key: Option<(usize, u64)> = match lookup_frame(env, n).map(|f| &f.b) {
+                        Some(Bind::Op(_, ar, body, captured)) => (g.is_recursive(n, body)
+                            && ar.is_none_or(|a| a.iter().all(|&k| k == 0)))
+                        .then_some((*body as *const Ast as usize, frame_id(captured))),
+                        Some(_) => None,
+                        None => {
+                            let r = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+                            g.defs.get(r).and_then(|d| {
+                                (!g.evaluated.contains(r)
+                                    && g.is_recursive(r, &d.body)
+                                    && d.op_arity.iter().all(|&k| k == 0))
+                                .then_some((&d.body as *const Ast as usize, 0))
+                            })
+                        }
+                    };
+                    // Delegate to `user_call` so higher-order operator parameters (`Run(Read)`),
+                    // LAMBDAs, local operators, and `.cfg` substitutions bind accurately.
+                    match g.user_call(env, n, args) {
+                        Ok(Some((body, call_env))) => {
+                            if let Some(rk) = rec_key
+                                && !rec_bodies.insert(rk)
+                            {
+                                return false;
+                            }
+                            walk(g, body, &call_env, visits, seen, rec_bodies)
+                        }
+                        Ok(None) => {
+                            if let Some(f) = lookup_frame(env, n) {
+                                return match &f.b {
+                                    Bind::Lazy(b, e2, _) => {
+                                        walk(g, b, e2, visits, seen, rec_bodies)
+                                    }
+                                    _ => false,
+                                };
+                            }
+                            let r = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+                            matches!(r, "Print" | "PrintT" | "TLCSet" | "TLCGet")
+                        }
+                        Err(_) => true,
+                    }
+                }
+                _ => warpspec_syntax::lower::children(a)
+                    .into_iter()
+                    .any(|c| walk(g, c, env, visits, seen, rec_bodies)),
+            }
+        }
+        let mut visits = 0;
+        walk(
+            self,
+            e,
+            env,
+            &mut visits,
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
+    }
+
     /// Whether `e`, or a definition it names, has a subterm that `bad` holds of
     fn reaches(&self, e: &'a Ast, env: &Env<'a>, bad: &dyn Fn(&Ast) -> bool) -> bool {
-        fn walk<'a>(
-            g: &Gen<'a>,
+        fn walk<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>>(
+            g: &Gen<'a, B, C>,
             a: &'a Ast,
             env: &Env<'a>,
             bad: &dyn Fn(&Ast) -> bool,
@@ -16805,7 +17358,7 @@ impl<'a> Gen<'a> {
                 ))),
             })
             .collect::<R<Vec<_>>>()?;
-        let fp = self.builtins.fingerprint_index();
+        let fp = self.read_builtins(|b| b.fingerprint_index());
         let order = causal_order(&lines, &keys, fp)
             .map_err(|why| refuse(format!("and the generator does not order it {why}")))?;
         Ok(CV::Tup(order.into_iter().map(|i| xs[i].clone()).collect()))
@@ -16858,8 +17411,8 @@ impl<'a> Gen<'a> {
             }
         };
         match args.as_slice() {
-            [Ast::Str(k)] if builtin && k == "config" => self.builtins.config_field(f),
-            [Ast::Str(k)] if builtin && k == "stats" => self.builtins.stats_field(f),
+            [Ast::Str(k)] if builtin && k == "config" => self.read_builtins(|b| b.config_field(f)),
+            [Ast::Str(k)] if builtin && k == "stats" => self.read_builtins(|b| b.stats_field(f)),
             _ => None,
         }
     }
@@ -16867,7 +17420,6 @@ impl<'a> Gen<'a> {
     fn apply_op(&self, cx: &mut Cx, env: &Env<'a>, n: &str, args: &'a [Ast]) -> R<V> {
         if let Some(n) = n.strip_prefix(STANDARD) {
             let v = self.apply_standard(cx, env, n, args)?;
-            cx.read_of = None;
             if n != "Print" {
                 cx.lazy_dom = None;
             }
@@ -16892,7 +17444,6 @@ impl<'a> Gen<'a> {
                     vs.push(self.ev(cx, env, a)?);
                 }
                 let v = self.call_rec(cx, &op, n, vs)?;
-                cx.read_of = None;
                 cx.lazy_dom = None;
                 return Ok(v);
             }
@@ -16911,7 +17462,6 @@ impl<'a> Gen<'a> {
             return r;
         }
         let v = self.apply_standard(cx, env, n, args)?;
-        cx.read_of = None;
         if n != "Print" {
             cx.lazy_dom = None;
         }
@@ -16958,8 +17508,12 @@ impl<'a> Gen<'a> {
                 // a file TLC writes for each state stops the run where it is reached, so a
                 // model that never reaches it, such as an export in the disjunct after an
                 // invariant that holds, still checks
-                if crate::const_eval::Builtins::is_effect(op) && !self.builtins.performs_effects() {
-                    self.builtins.trap(op);
+                if crate::const_eval::Builtins::is_effect(op)
+                    && !self.read_builtins(|b| b.performs_effects())
+                {
+                    if self.with_effects(|b| b.trap(op)).is_none() {
+                        return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                    }
                     self.check(cx, "false".into(), Kind::Error(Raise::Core));
                     return Ok(V::C(CV::Bool(true)));
                 }
@@ -17009,7 +17563,10 @@ impl<'a> Gen<'a> {
                         None => return Err(crate::bundled::override_error(op)),
                     }
                 }
-                return match self.builtins.java(op, &vals, &fcns, &held) {
+                return match self
+                    .with_effects(|b| b.java(op, &vals, &fcns, &held))
+                    .unwrap_or_else(|| self.read_builtins(|b| b.java_pure(op, &vals, &fcns, &held)))
+                {
                     Some(r) => r.map(V::C),
                     None => Err(crate::bundled::override_error(op)),
                 };
@@ -17054,9 +17611,15 @@ impl<'a> Gen<'a> {
                                 format!("{lo}..{hi}")
                             }
                         }
-                        _ => self.builtins.tlc_string_strict(c, &held)?,
+                        _ => self.read_builtins(|b| b.tlc_string_strict(c, &held))?,
                     };
-                    if let Some(at) = self.builtins.made_at() {
+                    if let Some(at) = self.read_builtins(|b| b.made_at()) {
+                        if B::IS_PURE
+                            && at == crate::cv::MadeAt::Startup
+                            && self.order.rank(&s).is_none()
+                        {
+                            return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                        }
                         self.order.intern(&s, at)?;
                     }
                     return Ok(V::C(CV::Str(s)));
@@ -17075,10 +17638,24 @@ impl<'a> Gen<'a> {
                                     .into(),
                             );
                         }
-                        self.builtins
-                            .tlc("ToString", &[c], std::slice::from_ref(&held))
-                            .expect("ToString is a TLC builtin")
-                            .map(V::C)
+                        self.with_effects(|b| {
+                            b.tlc(
+                                "ToString",
+                                std::slice::from_ref(&c),
+                                std::slice::from_ref(&held),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            self.read_builtins(|b| {
+                                b.tlc_pure(
+                                    "ToString",
+                                    std::slice::from_ref(&c),
+                                    std::slice::from_ref(&held),
+                                )
+                            })
+                        })
+                        .expect("ToString is a TLC builtin")
+                        .map(V::C)
                     }
                     x if let Some(vals) = self.ty_of(&x).as_ref().and_then(Self::values_of) => {
                         if vals.iter().any(has_contiguous_int_set) {
@@ -17091,7 +17668,9 @@ impl<'a> Gen<'a> {
                         // refused rather than raised
                         let mut graph = Vec::with_capacity(vals.len());
                         for v in vals {
-                            let s = self.builtins.tlc_string_strict(&v, &held).map_err(|e| {
+                            let s = self
+                                .read_builtins(|b| b.tlc_string_strict(&v, &held))
+                                .map_err(|e| {
                                 format!(
                                     "ToString of a runtime value that may be {v}, which TLC fails to write: {}",
                                     e.strip_prefix(crate::cv::EVAL_ERROR).unwrap_or(&e)
@@ -17110,14 +17689,21 @@ impl<'a> Gen<'a> {
                 let v = self.ev(cx, env, &args[0])?;
                 let v_orig = std::mem::take(&mut cx.fn_origins);
                 self.record_print_norm(cx, &v, &v_orig)?;
-                if !self.builtins.prints_here() {
-                    self.builtins.print_skipped("PrintT");
+                if !self.read_builtins(|b| b.prints_here()) {
+                    if self.with_effects(|b| b.print_skipped("PrintT")).is_none() {
+                        return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                    }
                     return Ok(V::C(CV::Bool(true)));
                 }
                 return match self.const_cv(&v) {
-                    Some(v) => Ok(V::C(self.builtins.print_t(&v))),
+                    Some(v) => match self.with_effects(|b| b.print_t(&v)) {
+                        Some(res) => Ok(V::C(res)),
+                        None => Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string()),
+                    },
                     None => {
-                        self.builtins.print_skipped("PrintT");
+                        if self.with_effects(|b| b.print_skipped("PrintT")).is_none() {
+                            return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                        }
                         Ok(V::C(CV::Bool(true)))
                     }
                 };
@@ -17129,14 +17715,21 @@ impl<'a> Gen<'a> {
                 let v = self.ev(cx, env, &args[1])?;
                 let v_orig = std::mem::take(&mut cx.fn_origins);
                 let v_lazy = cx.lazy_dom.take();
-                let res = if !self.builtins.prints_here() {
-                    self.builtins.print_skipped("Print");
+                let res = if !self.read_builtins(|b| b.prints_here()) {
+                    if self.with_effects(|b| b.print_skipped("Print")).is_none() {
+                        return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                    }
                     v
                 } else {
                     match (self.const_cv(&out), self.const_cv(&v)) {
-                        (Some(out), Some(vc)) => V::C(self.builtins.print2(&out, &vc)),
+                        (Some(out), Some(vc)) => match self.with_effects(|b| b.print2(&out, &vc)) {
+                            Some(res) => V::C(res),
+                            None => return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string()),
+                        },
                         _ => {
-                            self.builtins.print_skipped("Print");
+                            if self.with_effects(|b| b.print_skipped("Print")).is_none() {
+                                return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                            }
                             v
                         }
                     }
@@ -17161,18 +17754,22 @@ impl<'a> Gen<'a> {
                     CV::Tup(xs) => xs.clone(),
                     CV::Fun(kv) if kv.is_empty() => Vec::new(),
                     _ => {
-                        return Err(self.builtins.fail(crate::cv::module_error(format!(
+                        let msg = crate::cv::module_error(format!(
                             "SortSeq of {c}, which is not a sequence"
-                        ))));
+                        ));
+                        return Err(self.with_effects(|b| b.fail(msg.clone())).unwrap_or(msg));
                     }
                 };
                 let sorted = crate::const_eval::sort_seq(xs, |a, b| {
                     match self.call_vals(cx, &op, vec![V::C(a.clone()), V::C(b.clone())])? {
                         V::C(CV::Bool(r)) => Ok(r),
                         // TLC's Java fails on a value it cannot compare by
-                        V::C(v) => Err(self.builtins.fail(crate::cv::module_error(format!(
-                            "SortSeq's operator gave {v}, which is not a Boolean"
-                        )))),
+                        V::C(v) => {
+                            let msg = crate::cv::module_error(format!(
+                                "SortSeq's operator gave {v}, which is not a Boolean"
+                            ));
+                            Err(self.with_effects(|b| b.fail(msg.clone())).unwrap_or(msg))
+                        }
                         v => Err(format!(
                             "SortSeq's operator gave {v:?}, not a constant Boolean"
                         )),
@@ -17591,15 +18188,21 @@ impl<'a> Gen<'a> {
             }
             // TLCSet("exit", TRUE) for a state stops TLC's search, and stops the run here;
             // any other value leaves the search going
-            ("TLCSet", [V::C(CV::Str(k)), v]) if k == "exit" && !self.builtins.in_assume() => {
+            ("TLCSet", [V::C(CV::Str(k)), v])
+                if k == "exit" && !self.read_builtins(|b| b.in_assume()) =>
+            {
                 match v {
                     V::C(CV::Bool(true)) => {
-                        self.builtins.trap("TLCSet(\"exit\")");
+                        if self.with_effects(|b| b.trap("TLCSet(\"exit\")")).is_none() {
+                            return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                        }
                         self.check(cx, "false".into(), Kind::Error(Raise::Core));
                     }
                     V::C(_) => {}
                     v => {
-                        self.builtins.trap("TLCSet(\"exit\")");
+                        if self.with_effects(|b| b.trap("TLCSet(\"exit\")")).is_none() {
+                            return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                        }
                         let stop = bv(v)?;
                         self.check(cx, format!("!({stop})"), Kind::Error(Raise::Core));
                     }
@@ -17620,7 +18223,10 @@ impl<'a> Gen<'a> {
                             .collect()
                     };
                 let held: Vec<HeldFields> = args.iter().map(|x| self.how_held(env, x)).collect();
-                match consts.and_then(|cs| self.builtins.tlc(n, &cs, &held)) {
+                match consts.and_then(|cs| {
+                    self.with_effects(|b| b.tlc(n, &cs, &held))
+                        .unwrap_or_else(|| self.read_builtins(|b| b.tlc_pure(n, &cs, &held)))
+                }) {
                     Some(Ok(CV::Tup(xs)))
                         if xs.is_empty()
                             && n == "RandomElement"
@@ -18371,7 +18977,7 @@ impl<'a> Gen<'a> {
             let mut probe = cx.clone();
             probe.fn_origins.clear();
             probe.lazy_dom = None;
-            let (r, _) = self.rt.probe(|| self.ev(&mut probe, &senv, x));
+            let (r, _) = self.pure_probe(|g| g.ev(&mut probe, &senv, x));
             let Some(c) = r.ok().and_then(|v| self.const_cv(&v)) else {
                 return unsure();
             };
@@ -19134,7 +19740,7 @@ impl<'a> Gen<'a> {
             return false;
         }
         let mut cx = Cx::default();
-        let (res, used_rt) = self.rt.probe(|| self.materialize(&mut cx, v));
+        let (res, used_rt) = self.pure_probe(|g| g.materialize(&mut cx, v));
         !used_rt && res.is_ok() && cx.checks.is_empty() && cx.err_at.is_empty()
     }
 
@@ -20137,16 +20743,17 @@ impl<'a> Gen<'a> {
         let doms = self.except_doms(env, base, prev_ups, &keys, lazy.as_ref());
         let leaf_lazy = lazy.as_ref().and_then(|l| l.at_path(&keys)).cloned();
         let leaf_orig = orig.at_path(&keys);
-        let prev_at = std::mem::replace(&mut cx.at_lazy, leaf_lazy);
-        let prev_at_orig = std::mem::replace(&mut cx.at_origins, leaf_orig);
-        let prev_rhs = cx.except_rhs_lazy.take();
-        let prev_rhs_orig = cx.except_rhs_orig.take();
+        let prev_except = cx.except_meta.replace(Box::new(ExceptMeta {
+            at_lazy: leaf_lazy,
+            at_origins: leaf_orig,
+            rhs_lazy: None,
+            rhs_orig: None,
+        }));
         let raised_before = cx.raised;
         let res = self.except_at(cx, env, v, &keys, e, &doms);
-        cx.at_lazy = prev_at;
-        cx.at_origins = prev_at_orig;
-        let rhs_lazy = std::mem::replace(&mut cx.except_rhs_lazy, prev_rhs);
-        let rhs_orig = std::mem::replace(&mut cx.except_rhs_orig, prev_rhs_orig);
+        let meta = std::mem::replace(&mut cx.except_meta, prev_except)
+            .expect("except_meta pushed before except_at");
+        let (rhs_lazy, rhs_orig) = (meta.rhs_lazy, meta.rhs_orig);
         let v = res?;
         if cx.raised != raised_before && doms.iter().any(|d| matches!(d, ExceptDom::Lazy(_))) {
             let globals: Vec<CacheId> = orig
@@ -20210,8 +20817,10 @@ impl<'a> Gen<'a> {
         let Some((key, rest)) = keys.split_first() else {
             let env2 = bind(env, "@", Bind::Val(v));
             let out = self.ev(cx, &env2, e)?;
-            cx.except_rhs_lazy = Some(cx.lazy_dom.take());
-            cx.except_rhs_orig = Some(std::mem::take(&mut cx.fn_origins));
+            if let Some(meta) = cx.except_meta.as_deref_mut() {
+                meta.rhs_lazy = Some(cx.lazy_dom.take());
+                meta.rhs_orig = Some(std::mem::take(&mut cx.fn_origins));
+            }
             return Ok(out);
         };
         let rest_doms = doms.get(1..).unwrap_or(&[]);
@@ -20554,21 +21163,9 @@ impl<'a> Gen<'a> {
             ));
         }
         if !memo_node(e) || !self.closed(env, e) {
-            cx.read_of = None;
             cx.lazy_dom = None;
             cx.fn_origins.clear();
             let v = self.ev_node(cx, env, e)?;
-            if !matches!(
-                e,
-                Ast::Ident(_)
-                    | Ast::Let(..)
-                    | Ast::Apply(..)
-                    | Ast::If(..)
-                    | Ast::Case(..)
-                    | Ast::At
-            ) {
-                cx.read_of = None;
-            }
             if !matches!(
                 e,
                 Ast::Ident(_)
@@ -20601,7 +21198,6 @@ impl<'a> Gen<'a> {
             None => self.memo_filters.borrow().get(&key).cloned(),
         };
         if let Some(v) = hit {
-            cx.read_of = None;
             cx.lazy_dom = self.memo_lazy.borrow().get(&key).cloned();
             cx.fn_origins = self
                 .memo_origins
@@ -20611,19 +21207,17 @@ impl<'a> Gen<'a> {
                 .unwrap_or_default();
             return Ok(v);
         }
-        cx.read_of = None;
         cx.lazy_dom = None;
         cx.fn_origins.clear();
         let before = self.state_reads.get();
         let raised = (cx.raised, cx.unlogged);
-        let uncached_before = self.builtins.uncached();
+        let uncached_before = self.read_builtins(|b| b.uncached());
         let rt_reads = self.rt.reads();
         let rt_sets = self.rt.sets();
         let rt_uses = self.rt.uses();
         let fx_run = cx.effects.run().len();
         let fx_start = cx.effects.start().len();
         let v = self.ev_node(cx, env, e)?;
-        cx.read_of = None;
         if !matches!(e, Ast::FuncCons(..)) {
             cx.lazy_dom = None;
         }
@@ -20647,7 +21241,7 @@ impl<'a> Gen<'a> {
         };
         if (matches!(v, V::C(_)) || lazy_filter)
             && rt_clean
-            && self.builtins.uncached() == uncached_before
+            && self.read_builtins(|b| b.uncached()) == uncached_before
             && self.state_reads.get() == before
             && (cx.raised, cx.unlogged) == raised
         {
@@ -20715,7 +21309,7 @@ impl<'a> Gen<'a> {
             return None;
         }
         Some(
-            if r != n && !self.builtins.drew(r) && self.builtins.draws_via(r) {
+            if r != n && self.read_builtins(|b| !b.drew(r) && b.draws_via(r)) {
                 CacheId::SubstDef(format!("{n} <- {r}"))
             } else {
                 CacheId::ConstDef(r.to_string())
@@ -20879,20 +21473,25 @@ impl<'a> Gen<'a> {
     fn ev_at_sign(&self, cx: &mut Cx, env: &Env<'a>) -> R<V> {
         match lookup(env, "@") {
             Some(Bind::Val(v)) => {
-                cx.read_of = None;
-                cx.lazy_dom = cx.at_lazy.clone();
-                cx.fn_origins = cx.at_origins.clone();
+                if let Some(meta) = cx.except_meta.as_deref() {
+                    cx.lazy_dom = meta.at_lazy.clone();
+                    cx.fn_origins = meta.at_origins.clone();
+                } else {
+                    cx.lazy_dom = None;
+                    cx.fn_origins.clear();
+                }
                 Ok(v.clone())
             }
             Some(Bind::Lazy(ast, lenv, _)) => self.ev(cx, lenv, ast),
             Some(Bind::At(ev_val)) => {
                 let v = self.apply_except_val(cx, ev_val.clone(), &[])?;
-                cx.read_of = None;
-                if cx.at_lazy.is_some() {
-                    cx.lazy_dom = cx.at_lazy.clone();
-                }
-                if !cx.at_origins.is_empty() {
-                    cx.fn_origins = cx.at_origins.clone();
+                if let Some(meta) = cx.except_meta.as_deref() {
+                    if meta.at_lazy.is_some() {
+                        cx.lazy_dom = meta.at_lazy.clone();
+                    }
+                    if !meta.at_origins.is_empty() {
+                        cx.fn_origins = meta.at_origins.clone();
+                    }
                 }
                 Ok(v)
             }
@@ -21482,7 +22081,7 @@ impl<'a> Gen<'a> {
                 return Err(format!(
                     "a filter over {n} members, past -maxSetSize {}, keeps a number of them \
                      known only at run time, which TLC bounds where it lists it",
-                    self.builtins.max_set_size()
+                    self.read_builtins(|b| b.max_set_size())
                 ));
             }
             picked.extend(kept.into_iter().map(|x| (x, C(CV::Bool(true)))));
@@ -21810,7 +22409,7 @@ impl<'a> Gen<'a> {
         }
         // TLC holds the record with its fields as written until it normalizes it
         let written: Vec<&str> = fs.iter().map(|(n, _)| n.as_str()).collect();
-        self.builtins.note_built(&written);
+        self.with_effects(|b| b.note_built(&written));
         crate::cv::sort_fields(&mut out);
         cx.lazy_dom = (!nested.is_empty()).then_some(LazyDom::Nested(nested));
         cx.fn_origins = OriginTree {
@@ -21919,7 +22518,6 @@ impl<'a> Gen<'a> {
             && let Bind::Val(rv @ V::C(_)) = &fr.b
             && fr.origins.is_empty()
         {
-            cx.read_of = None;
             cx.lazy_dom = None;
             cx.fn_origins = OriginTree::default();
             let out = self.field(cx, rv, f)?;
@@ -22242,7 +22840,6 @@ impl<'a> Gen<'a> {
                 if bs.is_empty() {
                     return Err(crate::cv::eval_error("both arms of an IF fail".into()));
                 }
-                cx.read_of = None;
                 cx.lazy_dom = None;
                 cx.fn_origins = OriginTree::default();
                 Ok(PickedVal::Branches(bs))
@@ -22311,7 +22908,6 @@ impl<'a> Gen<'a> {
         if bs.is_empty() {
             return Err(crate::cv::eval_error("no arm of a CASE holds".into()));
         }
-        cx.read_of = None;
         cx.lazy_dom = None;
         cx.fn_origins = OriginTree::default();
         Ok(PickedVal::Branches(bs))
@@ -22470,7 +23066,6 @@ impl<'a> Gen<'a> {
                 let out = self.pick(cx, picked, None)?.ok_or_else(|| {
                     crate::cv::eval_error("applying a function outside its domain".into())
                 })?;
-                cx.read_of = None;
                 cx.lazy_dom = None;
                 cx.fn_origins = match origs {
                     Some(o) if survived < total => o.make_conditional(),
@@ -22757,7 +23352,7 @@ impl<'a> Gen<'a> {
         // where the key's parts are tested against the domain sets below, as TLC tests
         // them, the build sorts none of those sets, which TLC never does here
         probe.applied_at_key = lambda_parts(bounds, sets.clone(), &ks).map(|_| bounds.as_ptr());
-        let (built, effects) = self.rt.probe(|| self.ev(&mut probe, fenv, node));
+        let (built, effects) = self.pure_probe(|g| g.ev(&mut probe, fenv, node));
         probe.applied_at_key = None;
         let why = match built {
             Ok(fv) if !effects && !Self::adds_checks(cx, &probe) => {
@@ -22790,6 +23385,12 @@ impl<'a> Gen<'a> {
                 }
                 "applying a function at one key, whose other keys may add checks or effects"
                     .to_string()
+            }
+            Err(m) if m == crate::const_eval::PURE_EFFECT_REFUSAL => {
+                if !global_ids.is_empty() {
+                    self.record_global_lazy_use(global_ids)?;
+                }
+                "applying a function at one key, whose other keys may run effects".to_string()
             }
             Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
                 if !global_ids.is_empty() {
@@ -23441,7 +24042,10 @@ impl<'a> Gen<'a> {
             Ast::Ident(n) => {
                 if let Some(fr) = lookup_frame(env, n) {
                     return match &fr.b {
-                        Bind::Lazy(a, e, _) => {
+                        Bind::Lazy(a, e, from) => {
+                            if !self.ast_may_be_lazy_fn(e, a, 0) {
+                                return Ok(None);
+                            }
                             let cid = CacheId::Local(*a as *const Ast as usize, frame_id(e));
                             match self.fn_norm_status(cx, &cid) {
                                 NormStatus::Normalized => Ok(None),
@@ -23449,7 +24053,17 @@ impl<'a> Gen<'a> {
                                     "{} is conditionally normalized across branches",
                                     cid.label()
                                 )),
-                                NormStatus::Lazy => self.lazy_fn(cx, e, a, hops + 1),
+                                NormStatus::Lazy => {
+                                    if *from == LazyFrom::Expr
+                                        && self.lazy_fn_setup_has_effects(e, a, 0)
+                                    {
+                                        return Err(
+                                            "cached LET function with effectful domain or projection cannot be applied lazily across uses"
+                                                .to_string(),
+                                        );
+                                    }
+                                    self.lazy_fn(cx, e, a, hops + 1)
+                                }
                             }
                         }
                         Bind::Op([], _, body, e) => self.lazy_fn(cx, e, body, hops + 1),
@@ -23465,10 +24079,10 @@ impl<'a> Gen<'a> {
                 let Some(d) = self.defs.get(r).copied() else {
                     return Ok(None);
                 };
-                if !d.params.is_empty() {
+                if !d.params.is_empty() || !self.ast_may_be_lazy_fn(&None, &d.body, 0) {
                     return Ok(None);
                 }
-                let cid = if r != n && !self.builtins.drew(r) && self.builtins.draws_via(r) {
+                let cid = if r != n && self.read_builtins(|b| !b.drew(r) && b.draws_via(r)) {
                     CacheId::SubstDef(format!("{n} <- {r}"))
                 } else {
                     CacheId::ConstDef(r.to_string())
@@ -24632,7 +25246,7 @@ impl<'a> Gen<'a> {
     fn ev_cdot(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, b: &'a Ast) -> R<V> {
         // TLC refuses a composition it reaches without its property, which a walk of Next
         // stages where reached (`act::Gen::enumerate_cdot_cont`); a Boolean one stops here
-        if let Some(reason) = self.builtins.cdot_disabled() {
+        if let Some(reason) = self.read_builtins(|b| b.cdot_disabled()) {
             return Err(format!(
                 "action composition (\\cdot), which TLC evaluates only with -D{}=true, and {reason}",
                 crate::const_eval::CDOT_PROPERTY
@@ -25448,18 +26062,19 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Whether the generator can evaluate `s` to a value here, found by evaluating it as a
-    /// probe whose checks, memos and effects are all undone, so the caller then evaluates
-    /// `s`, or what it is built from, once for real
+    /// Whether the generator can evaluate `s` to a value here, found by evaluating it in a
+    /// type-enforced pure probe (`PureGen`, where `&mut Builtins` is statically unreachable)
+    /// so the caller then evaluates `s`, or what it is built from, once for real. If the
+    /// probe encounters an effectful builtin (`PURE_EFFECT_REFUSAL`), returns `true` so the
+    /// caller evaluates `s` once in effectful mode rather than splitting it across syntax
+    /// passes that would re-evaluate subterms.
     fn builds(&self, cx: &Cx, env: &Env<'a>, s: &'a Ast) -> bool {
         let mut probe = cx.clone();
-        let defs: HashSet<String> = self.memo.borrow().keys().cloned().collect();
-        let (built, _) = self.rt.probe(|| {
-            self.builtins
-                .speculate(|| self.ev(&mut probe, env, s).is_ok())
+        let (built, _) = self.pure_probe(|g| match g.ev(&mut probe, env, s) {
+            Ok(_) => true,
+            Err(m) if m == crate::const_eval::PURE_EFFECT_REFUSAL => true,
+            Err(_) => false,
         });
-        // a definition first evaluated by the probe is evaluated again, with its effects
-        self.memo.borrow_mut().retain(|k, _| defs.contains(k));
         built
     }
 
@@ -25534,13 +26149,13 @@ impl<'a> Gen<'a> {
     /// the value is one TLC keeps lazy, such as `Nat`, and otherwise whether it has more
     /// members than the bound, or a number the generator cannot tell
     fn past_bound(&self, cx: &Cx, env: &Env<'a>, t: &'a Ast) -> bool {
-        let mut cx = cx.clone();
-        let n = match self.ev(&mut cx, env, t) {
-            Ok(v) if Self::value_held(&v) == set_build::Held::Lazy => return false,
+        let mut probe = cx.clone();
+        let (n, _) = self.pure_probe(|g| match g.ev(&mut probe, env, t) {
+            Ok(v) if Self::value_held(&v) == set_build::Held::Lazy => Some(0),
             Ok(V::C(c)) => c.count(),
-            Ok(v) => self.domain_of(&mut cx, &v).ok().map(|d| d.len() as u128),
+            Ok(v) => g.domain_of(&mut probe, &v).ok().map(|d| d.len() as u128),
             Err(_) => None,
-        };
+        });
         n.is_none_or(|n| n > u128::from(self.value_vec_bound()))
     }
 
@@ -26294,8 +26909,7 @@ impl<'a> Gen<'a> {
                         .ok_or_else(|| "@@ of non-functions".to_string())?;
                     // TLC holds the function with f's domain and then g's in their orders
                     if let Some(fs) = rec_fields(&out) {
-                        self.builtins
-                            .note_unsorted(fs.iter().map(|(n, _)| n.as_str()));
+                        self.with_effects(|b| b.note_unsorted(fs.iter().map(|(n, _)| n.as_str())));
                     }
                     let mut other = x_orig.nested_conditional();
                     merge_origins(&mut other, y_orig.nested_conditional());
@@ -26342,7 +26956,7 @@ impl<'a> Gen<'a> {
                 };
                 if let (Some(f), Some(both)) = (names(&kv[..split]), names(&kv)) {
                     let g = names(&h_kv).unwrap_or_default();
-                    self.builtins.note_combined(&f, &g, &both);
+                    self.with_effects(|b| b.note_combined(&f, &g, &both));
                 }
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
                 cx.fn_origins = OriginTree {
@@ -26396,7 +27010,7 @@ impl<'a> Gen<'a> {
                 let cap = V::X(Box::new(SetX::Cap(Box::new(x), Box::new(y))));
                 let mut probe = cx.clone();
                 let before = (probe.checks.len(), probe.err_at.len());
-                let (res, used_rt) = self.rt.probe(|| self.materialize(&mut probe, &cap));
+                let (res, used_rt) = self.pure_probe(|g| g.materialize(&mut probe, &cap));
                 if !used_rt
                     && let Ok(v) = res
                     && probe.checks.len() == before.0
@@ -26416,7 +27030,7 @@ impl<'a> Gen<'a> {
             let diff = V::X(Box::new(SetX::Diff(Box::new(x), Box::new(y))));
             let mut probe = cx.clone();
             let before = (probe.checks.len(), probe.err_at.len());
-            let (res, used_rt) = self.rt.probe(|| self.materialize(&mut probe, &diff));
+            let (res, used_rt) = self.pure_probe(|g| g.materialize(&mut probe, &diff));
             if !used_rt
                 && let Ok(v) = res
                 && probe.checks.len() == before.0
@@ -26461,7 +27075,10 @@ impl<'a> Gen<'a> {
         // TLC joins two strings too, and interns the string it makes
         if let (V::C(CV::Str(a)), V::C(CV::Str(b))) = (&x, &y) {
             let s = format!("{a}{b}");
-            if let Some(at) = self.builtins.made_at() {
+            if let Some(at) = self.read_builtins(|b| b.made_at()) {
+                if B::IS_PURE && at == crate::cv::MadeAt::Startup && self.order.rank(&s).is_none() {
+                    return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string());
+                }
                 self.order.intern(&s, at)?;
             }
             return Ok(V::C(CV::Str(s)));
@@ -26748,7 +27365,7 @@ pub fn is_fresh(f: &Fresh, n: &str) -> bool {
     f.as_ref().is_some_and(|s| s.contains(n))
 }
 
-impl Gen<'_> {
+impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a>>> Gen<'a, B, C> {
     /// The fresh variables `f` leaves for staging `at`, code an argument or operator closure
     /// carries from where it was written: an instance that encloses the `ENABLED` but not
     /// `at` substitutes into `at` before the `ENABLED` sees it, primes included
