@@ -5695,7 +5695,9 @@ fn generator_limits_are_flags_that_key_the_model() {
     assert_eq!(counts(&v), (801, 1201, 3), "{v}");
     assert!(
         v["notes"].to_string().contains("msgs: held as handles")
-            && v["notes"].to_string().contains("over the 1 MB limit (--max-code-mb)"),
+            && v["notes"]
+                .to_string()
+                .contains("over the 1 MB limit (--max-code-mb)"),
         "{v}"
     );
 

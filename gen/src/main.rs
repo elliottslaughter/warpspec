@@ -7819,7 +7819,8 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         let (model, report) = generate(&args).expect("SparseStoreWide");
         let src = crate::emit::file(&model, &report);
         // each successor slot's code is written once, in the slot functions build and fault call
-        let build = &src[src.find("fn slot_0(").expect("slot_0")..src.find("pub fn successors<").expect("successors")];
+        let build = &src[src.find("fn slot_0(").expect("slot_0")
+            ..src.find("pub fn successors<").expect("successors")];
         // msgs has 6 slots: Send's union holds 7 members and Fan's 7, then 8
         for wide in ["sp_build_7_7(", "sp_build_8_8("] {
             assert!(!build.contains(wide), "a successor builds {wide}");
