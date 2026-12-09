@@ -53,6 +53,8 @@ mod report;
 mod runner;
 mod runtime;
 mod sany;
+mod sany_xml;
+mod sim_file;
 mod symmetry_liveness;
 mod tlc;
 mod trace_dump;
@@ -378,12 +380,20 @@ struct CheckArgs {
     /// Number of random behaviors to walk with --simulate [default: 10000]
     #[arg(long, alias = "traces", value_name = "N", value_parser = check::parse_traces, requires = "simulate")]
     num_traces: Option<u64>,
-    /// Maximum steps per behavior with --simulate [default: 100]
-    #[arg(long, value_name = "N", value_parser = check::parse_sim_depth, requires = "simulate")]
+    /// Maximum steps per behavior with --simulate, or -1 for unbounded [default: 100]
+    #[arg(long, value_name = "N", allow_hyphen_values = true, value_parser = check::parse_sim_depth, requires = "simulate")]
     depth: Option<u64>,
     /// Random seed for --simulate
     #[arg(long, value_name = "N", requires = "simulate")]
     seed: Option<u64>,
+    /// Aril mixed into the simulation RNG seed for --simulate [default: 0]
+    #[arg(
+        long,
+        value_name = "N",
+        allow_hyphen_values = true,
+        requires = "simulate"
+    )]
+    aril: Option<i64>,
     /// Replay a single behavior index N from a --simulate --seed run
     #[arg(long, value_name = "N", requires_all = ["simulate", "seed"], conflicts_with = "gpu")]
     replay: Option<u64>,
@@ -791,11 +801,15 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         ),
         cpu_backend,
         simulate: args.simulate.then(|| {
+            let depth = args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH);
+            let unbounded_depth = args.depth == Some(runner::Simulate::UNBOUNDED_DEPTH);
             runner::Simulate::total(
                 args.num_traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
                 generator::TlcWorkers::of(args.threads),
-                args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
+                depth,
+                unbounded_depth,
                 runner::SimSeed::Own(args.seed.unwrap_or_else(check::random_seed)),
+                args.aril.unwrap_or(0),
             )
         }),
         replay: args.replay,
@@ -850,6 +864,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         diagnostics,
         trace_output,
         symmetry_liveness: Some(SymmetryRequest::check(args.unsafe_symmetry_liveness)),
+        lncheck_off: false,
     }
 }
 
@@ -1062,6 +1077,10 @@ mod tests {
                 traces: 10_000,
                 depth: 100,
                 seed: runner::SimSeed::Own(5),
+                aril: 0,
+                file: None,
+                unbounded_depth: false,
+                workers: 4,
                 num: Some(2_500),
             }
         );

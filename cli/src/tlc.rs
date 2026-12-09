@@ -100,9 +100,11 @@ Options:
   -workers N|auto     CPU worker threads [default: auto; 1 under VIEW]
   -continue           Keep checking past violations
   -dfid N             Depth-first iterative deepening up to N states
-  -simulate [num=N]   Walk N random behaviors [default: 10000]
-  -depth N            Maximum steps per simulated behavior [default: 100]
+  -simulate [num=N][,file=PREFIX]
+                      Walk random behaviors (unbounded without num=N)
+  -depth N            Maximum steps per simulated behavior, or -1 for unbounded [default: 100]
   -seed N             Seed reported in TLC's config record
+  -aril N             Aril mixed into the simulation RNG seed [default: 0]
   -fp N               Fingerprint polynomial index reported in TLC's config record
   -checkpoint MIN     Save checkpoints every MIN minutes into -metadir; 0 disables [default: 0]
   -recover DIR        Resume a checkpoint from DIR
@@ -121,9 +123,9 @@ Options:
                       Check MOD!OP after search finishes; repeatable
   -userFile FILE      Write Print and PrintT output to FILE
   -maxSetSize N       Maximum enumerated set size [default: 1000000]
-  -lncheck WHEN       Accepts final or seqfinal; off is refused
+  -lncheck WHEN       Accepts final, seqfinal, or off
   -cleanup, -terse, -gzip, -fpbits N, -fpmem X, -noGenerateSpecTE,
-  -teSpecOutDir DIR, -aril N
+  -teSpecOutDir DIR
                       Ignored with a warning
   -generateSpecTE, -debugger
                       Unsupported; exits with an error
@@ -182,14 +184,6 @@ const IGNORED: &[(&str, Takes, &str)] = &[
         "-teSpecOutDir",
         Takes::Text,
         "warpspec writes no trace-exploration spec",
-    ),
-    (
-        "-aril",
-        Takes::Integer {
-            min: i64::MIN,
-            max: i64::MAX,
-        },
-        "warpspec derives no seed from it",
     ),
 ];
 
@@ -280,6 +274,9 @@ pub struct Invocation {
     /// `--sound-symmetry-liveness`, warpspec's own: check temporal PROPERTIES under a SYMMETRY
     /// over every state rather than over the orbits as TLC does
     pub sound_symmetry_liveness: bool,
+    /// `-lncheck off`: skip temporal liveness cycle checking while keeping initial-state and
+    /// action properties
+    pub lncheck_off: bool,
     /// The Java system properties `warpspec java` takes from the command line, which
     /// `TLCGet("-D...")` reads
     pub jvm_properties: JvmProperties,
@@ -368,9 +365,11 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         lib_first: Vec::new(),
         libs: Vec::new(),
         sound_symmetry_liveness: false,
+        lncheck_off: false,
         jvm_properties: JvmProperties::default(),
     };
-    let (mut simulate, mut traces, mut depth, mut seed) = (false, None, None, None);
+    let (mut simulate, mut traces, mut sim_file, mut depth, mut seed, mut aril) =
+        (false, None, None, None, None, None);
     // the arguments after -simulate that TLC reads as its options, such as `num=10`
     let mut sim_options: Option<String> = None;
     while let Some(arg) = args.next() {
@@ -410,6 +409,14 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
                     .map_err(|_| bad("-seed", &v, "expected an integer".into()))?;
                 seed = Some(n);
             }
+            "-aril" => {
+                let v = value("-aril")?;
+                // TLC's aril is a Java long
+                let n: i64 = v
+                    .parse()
+                    .map_err(|_| bad("-aril", &v, "expected an integer".into()))?;
+                aril = Some(n);
+            }
             "-fp" => {
                 let v = value("-fp")?;
                 inv.fp = Some(v.parse().ok().and_then(FpIndex::new).ok_or_else(|| {
@@ -421,17 +428,15 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
                 })?);
             }
             "-lncheck" => match LivenessCheck::parse(&value("-lncheck")?) {
-                LivenessCheck::Final => {}
-                LivenessCheck::Off => {
-                    return Err(ArgError::Unsupported {
-                        flag: "-lncheck off".into(),
-                        why: "warpspec always searches the complete state graph for liveness cycles, which TLC skips under it",
-                    });
+                LivenessCheck::Final => inv.lncheck_off = false,
+                LivenessCheck::Off => inv.lncheck_off = true,
+                LivenessCheck::Periodic => {
+                    inv.lncheck_off = false;
+                    inv.ignored.push((
+                        "-lncheck".into(),
+                        "warpspec checks liveness once the state graph is complete",
+                    ));
                 }
-                LivenessCheck::Periodic => inv.ignored.push((
-                    "-lncheck".into(),
-                    "warpspec checks liveness once the state graph is complete",
-                )),
             },
             "-maxSetSize" => {
                 let v = value("-maxSetSize")?;
@@ -591,27 +596,54 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         for option in options.split(',') {
             match option.split_once('=') {
                 Some(("num", n)) => traces = Some(sim_num(n)?),
+                Some(("file", f)) => {
+                    if f.is_empty() {
+                        return Err(bad(
+                            "-simulate file",
+                            f,
+                            "expected a non-empty file prefix".into(),
+                        ));
+                    }
+                    sim_file = Some(absolute(PathBuf::from(f)));
+                }
                 _ => {
                     return Err(ArgError::Unsupported {
                         flag: format!("-simulate {option}"),
-                        why: "warpspec's -simulate takes only num=N",
+                        why: "warpspec's -simulate takes only num=N and file=PREFIX",
                     });
                 }
             }
         }
     }
     if simulate {
+        if sim_file.is_some() && traces.is_none_or(|n| n == i64::MAX) {
+            return Err(ArgError::Tlc(
+                "Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.".into(),
+            ));
+        }
         // TLC's workers each walk num behaviors
         let workers = inv.workers.map_or_else(TlcWorkers::default, TlcWorkers::of);
+        let (sim_depth, unbounded_depth) = match depth {
+            Some((d, u)) => (d, u),
+            None => (runner::Simulate::DEFAULT_DEPTH, false),
+        };
+        // TLC applies `-aril` only when `-seed` is explicitly given and `aril > 0`
+        let effective_aril = match (seed, aril) {
+            (Some(_), Some(a)) if a > 0 => a,
+            _ => 0,
+        };
         inv.simulate = Some(
             runner::Simulate::tlc(
                 traces,
                 workers,
-                depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
+                sim_depth,
+                unbounded_depth,
                 seed.map_or_else(
                     || runner::SimSeed::Own(check::random_seed()),
                     runner::SimSeed::Tlc,
                 ),
+                effective_aril,
+                sim_file,
             )
             .map_err(|why| {
                 bad(
@@ -626,6 +658,10 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         if depth.is_some() {
             inv.ignored
                 .push(("-depth".into(), "it applies only to -simulate"));
+        }
+        if aril.is_some() {
+            inv.ignored
+                .push(("-aril".into(), "it applies only to -simulate"));
         }
     }
     // TLCGet("config").seed reads the long's bits back as TLC's
@@ -743,21 +779,28 @@ fn sim_num(v: &str) -> Result<i64, ArgError> {
     })
 }
 
-/// `-depth N` as TLC parses it, a Java int, of which warpspec walks only a positive number of
-/// steps
-fn sim_depth(v: &str) -> Result<u64, ArgError> {
+/// `-depth N` as TLC parses it, a Java int: positive, or `-1` (and `i32::MAX`) for unbounded
+/// behavior length
+fn sim_depth(v: &str) -> Result<(u64, bool), ArgError> {
     let n: i32 = v.parse().map_err(|_| {
         ArgError::Tlc(format!(
             "Error: An integer for trace length required. But encountered {v}"
         ))
     })?;
-    u64::try_from(n).ok().filter(|&n| n > 0).ok_or_else(|| {
-        bad(
-            "-depth",
-            v,
-            "warpspec walks a positive number of steps".into(),
-        )
-    })
+    if n == -1 || n == i32::MAX {
+        return Ok((runner::Simulate::UNBOUNDED_DEPTH, true));
+    }
+    u64::try_from(n)
+        .ok()
+        .filter(|&n| n > 0)
+        .map(|n| (n, false))
+        .ok_or_else(|| {
+            bad(
+                "-depth",
+                v,
+                "warpspec walks a positive number of steps, or -1 for unbounded".into(),
+            )
+        })
 }
 
 /// The options `warpspec check` refuses together, refused here before any check runs
@@ -841,11 +884,14 @@ impl Invocation {
             // the depth-first search, and the labeled search -dump and -coverage need, run on
             // the CPU only
             backend: BackendChoice::from_flags(
-                self.dfid.is_some() || self.dump.is_some() || self.coverage,
+                self.dfid.is_some()
+                    || self.dump.is_some()
+                    || self.coverage
+                    || self.simulate.as_ref().is_some_and(|s| s.file.is_some()),
                 false,
             ),
             cpu_backend,
-            simulate: self.simulate,
+            simulate: self.simulate.clone(),
             replay: None,
             seed: self.seed,
             threads: self.workers.unwrap_or(Threads::Auto),
@@ -919,6 +965,7 @@ impl Invocation {
                 self.sound_symmetry_liveness,
                 self.no_warning,
             )),
+            lncheck_off: self.lncheck_off && self.simulate.is_none() && self.dfid.is_none(),
         }
     }
 }
@@ -1505,6 +1552,10 @@ fn searching(out: &mut Lines, header: &progress::Header, inv: &Invocation) {
 /// SANY's end, the start of the check, the warnings for ignored options and the prints
 /// before the search
 fn opening(out: &mut Lines, header: &progress::Header, inv: &Invocation, started: SystemTime) {
+    // SANY emits stale PlusCal translation warnings during syntax parsing (even with -nowarning)
+    for w in &header.pcal_warnings {
+        out.push(Msg::new(CODE_GENERAL, Class::Warning, w.clone()));
+    }
     out.push(Msg::new(2219, Class::Info, "SANY finished."));
     out.push(Msg::new(
         2185,
@@ -1512,7 +1563,7 @@ fn opening(out: &mut Lines, header: &progress::Header, inv: &Invocation, started
         format!("Starting... ({})", timestamp(started, ' ')),
     ));
     // TLC warns as it starts, before the ASSUMEs print
-    if header.symmetry_warning && !inv.no_warning {
+    if header.symmetry_warning && !inv.no_warning && !inv.lncheck_off {
         // without -tool, TLC follows it with how to turn it off
         out.push(Msg {
             plain: Some(format!(
@@ -1773,6 +1824,10 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
                 bare_end: draft.trace_bare_end,
                 view_error: draft.view_error.as_ref(),
                 rebuild: draft.rebuild.as_ref(),
+                error_state_only: draft
+                    .simulation
+                    .as_ref()
+                    .is_some_and(|s| s.plan.unbounded_depth),
             },
             draft.mode,
             report.overflow_cause(),
@@ -1814,8 +1869,8 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             2210,
             Class::Info,
             format!(
-                "The number of states generated: {}\nSimulation using seed {} and aril 0",
-                run.states_generated, sim.plan.seed
+                "The number of states generated: {}\nSimulation using seed {} and aril {}",
+                run.states_generated, sim.plan.seed, sim.plan.aril
             ),
         ));
     } else if let Some(s) = counted
@@ -1910,7 +1965,19 @@ fn coverage(out: &mut Lines, draft: &Draft, clock: &Clock) {
             format!("<{at}>: {}:{}", a.distinct, a.generated),
         ));
     }
-    out.push(Msg::new(2202, Class::Info, "End of statistics."));
+    let elapsed = clock
+        .finished
+        .duration_since(clock.started)
+        .unwrap_or_default();
+    if elapsed >= Duration::from_secs(300) {
+        out.push(Msg::new(
+            2777,
+            Class::Info,
+            "End of statistics (please note that for performance reasons large models\nare best checked with coverage and cost statistics disabled).",
+        ));
+    } else {
+        out.push(Msg::new(2202, Class::Info, "End of statistics."));
+    }
 }
 
 /// The breadth-first totals TLC closes with: tier 0's at a failure that stopped the search,
@@ -2097,6 +2164,7 @@ fn found_failure(
             bare_end: false,
             view_error: None,
             rebuild: None,
+            error_state_only: false,
         },
         mode,
         cause,
@@ -2123,6 +2191,8 @@ struct Trace<'a> {
     view_error: Option<&'a ViewError>,
     /// The error TLC raises rebuilding its last step, which it prints instead of that state
     rebuild: Option<&'a crate::report::Rebuild>,
+    /// Under `-simulate -depth -1`, TLC emits code 2120 and only the final error state (code 2216)
+    error_state_only: bool,
 }
 
 /// TLC's messages for one failure: what failed, with the layout overflow `cause` behind it,
@@ -2143,6 +2213,7 @@ fn failure(
         bare_end,
         view_error,
         rebuild,
+        error_state_only,
     } = trace;
     let mut steps = trace_text.map(|t| steps(t, bare_end)).unwrap_or_default();
     // the newline that ends a violating initial state's text, unless it prints bare
@@ -2153,6 +2224,17 @@ fn failure(
         .map(|(_, vars)| vars.trim_end());
     let error = |code: u16, text: String| Msg::new(code, Class::Error, text);
     let behavior = || error(2121, "The behavior up to this point is:".into());
+    let emit_error_state = |out: &mut Lines, steps: &[Step]| {
+        out.push(Msg::new(2120, Class::Info, "The error state is:\n"));
+        if let Some(Step::State { vars, .. }) =
+            steps.iter().rev().find(|s| matches!(s, Step::State { .. }))
+        {
+            out.push(Msg {
+                plain: Some(format!("State :\n{vars}\n")),
+                ..Msg::new(2216, Class::State, format!(":\n{vars}\n"))
+            });
+        }
+    };
     match v {
         // TLC prints a violating initial state inside the message
         Verdict::Violated { property } => match initial.or(match steps.as_slice() {
@@ -2166,6 +2248,10 @@ fn failure(
             _ => {
                 out.push(error(2110, format!("Invariant {property} is violated.")));
                 if !steps.is_empty() {
+                    if error_state_only {
+                        emit_error_state(out, &steps);
+                        return;
+                    }
                     out.push(behavior());
                 }
             }
@@ -2173,6 +2259,10 @@ fn failure(
         Verdict::Deadlock => {
             out.push(error(2114, "Deadlock reached.".into()));
             if !steps.is_empty() {
+                if error_state_only {
+                    emit_error_state(out, &steps);
+                    return;
+                }
                 out.push(behavior());
             }
         }
@@ -2191,6 +2281,10 @@ fn failure(
                 format!("Action property {property} is violated."),
             ));
             if !steps.is_empty() {
+                if error_state_only {
+                    emit_error_state(out, &steps);
+                    return;
+                }
                 out.push(behavior());
             }
         }
@@ -2453,6 +2547,10 @@ fn failure(
                     EvalError::InitIncomplete(_) | EvalError::InitInvariant(_)
                 )
             {
+                if error_state_only {
+                    emit_error_state(out, &steps);
+                    return;
+                }
                 out.push(behavior());
             }
         }
@@ -2864,12 +2962,42 @@ mod tests {
         // -simulate without sub-options leaves the next argument alone
         let bare = parsed(&["-simulate", "S"]).expect("a bare -simulate parses");
         assert_eq!(bare.spec, PathBuf::from("S.tla"));
-        // without num TLC walks until stopped and reports Long.MAX_VALUE, where warpspec
-        // walks its default
+        // without num TLC walks until stopped and reports Long.MAX_VALUE
         assert_eq!(
             bare.simulate.map(|s| (s.traces, s.num)),
-            Some((10_000, Some(i64::MAX)))
+            Some((runner::Simulate::UNBOUNDED_TRACES, Some(i64::MAX)))
         );
+        // -simulate file=PREFIX,num=N and -depth -1 and -seed/-aril N
+        let with_file = parsed(&[
+            "-simulate",
+            "file=sim_out,num=3",
+            "-depth",
+            "-1",
+            "-seed",
+            "9",
+            "-aril",
+            "42",
+            "S",
+        ])
+        .expect("simulate with file, depth -1, seed, aril parses");
+        assert!(with_file.ignored.is_empty(), "{:?}", with_file.ignored);
+        let sim = with_file.simulate.expect("simulation");
+        assert_eq!(sim.traces, 3);
+        assert_eq!(sim.depth, runner::Simulate::UNBOUNDED_DEPTH);
+        assert!(sim.unbounded_depth);
+        assert_eq!(sim.aril, 42);
+        assert!(
+            sim.file.as_ref().is_some_and(|p| p.ends_with("sim_out")),
+            "{:?}",
+            sim.file
+        );
+        assert_ne!(sim.rng_seed(), sim.seed.bits());
+        // TLC ignores -aril without -seed and treats negative aril as 0
+        let aril_no_seed = parsed(&["-simulate", "num=1", "-aril", "7", "S"]).expect("parses");
+        assert_eq!(aril_no_seed.simulate.expect("sim").aril, 0);
+        let neg_aril =
+            parsed(&["-simulate", "num=1", "-seed", "9", "-aril", "-5", "S"]).expect("parses");
+        assert_eq!(neg_aril.simulate.expect("sim").aril, 0);
 
         let inv = parsed(&["-depth", "5", "-seed", "-1", "-dfid", "6", "S"]).expect("parses");
         assert_eq!(inv.dfid, NonZeroU32::new(6));
@@ -2927,10 +3055,10 @@ mod tests {
                 },
             ),
             (
-                &["-simulate", "file=t,num=3", "S"],
+                &["-simulate", "unknown=t,num=3", "S"],
                 ArgError::Unsupported {
-                    flag: "-simulate file=t".into(),
-                    why: "warpspec's -simulate takes only num=N",
+                    flag: "-simulate unknown=t".into(),
+                    why: "warpspec's -simulate takes only num=N and file=PREFIX",
                 },
             ),
             (&["-workers"], ArgError::MissingValue("-workers".into())),
@@ -3191,6 +3319,48 @@ mod tests {
             format!(
                 "Finished computing initial states: 1 state generated, with 0 of them distinct at {ts}."
             )
+        );
+    }
+
+    #[test]
+    fn coverage_emits_code_2777_after_five_minutes() {
+        let mut draft = Draft::new(None);
+        draft.diagnostics.coverage = Some(outcome::Coverage {
+            actions: vec![outcome::ActionCoverage {
+                action: "Init".into(),
+                distinct: 1,
+                generated: 1,
+            }],
+            constraint_pruned: 0,
+        });
+
+        let short_clock = Clock {
+            started: SystemTime::UNIX_EPOCH,
+            finished: SystemTime::UNIX_EPOCH + Duration::from_secs(299),
+        };
+        let mut short_out = Lines(Vec::new());
+        coverage(&mut short_out, &draft, &short_clock);
+        let short_last = short_out.0.last().expect("closing message");
+        assert!(
+            matches!(short_last, Line::Msg(m) if m.code == 2202 && m.text == "End of statistics."),
+            "{short_last:?}"
+        );
+
+        let long_clock = Clock {
+            started: SystemTime::UNIX_EPOCH,
+            finished: SystemTime::UNIX_EPOCH + Duration::from_secs(300),
+        };
+        let mut long_out = Lines(Vec::new());
+        coverage(&mut long_out, &draft, &long_clock);
+        let long_last = long_out.0.last().expect("closing message");
+        assert!(
+            matches!(
+                long_last,
+                Line::Msg(m)
+                    if m.code == 2777
+                        && m.text.contains("End of statistics (please note that for performance reasons")
+            ),
+            "{long_last:?}"
         );
     }
 }

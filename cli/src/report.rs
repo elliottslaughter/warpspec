@@ -178,6 +178,8 @@ pub struct Draft {
     /// Set for a `--simulate` check once its options parsed, from before it runs
     pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
+    /// Stale PlusCal translation warnings detected in loaded `.tla` files
+    pub pcal_warnings: Vec<String>,
     /// What Print and PrintT printed, in the order TLC prints it, one line each: the ASSUMEs'
     /// and constant definitions' lines, then the search's
     pub prints: Vec<String>,
@@ -264,6 +266,7 @@ impl Draft {
             mode: Mode::Exhaustive,
             simulation: None,
             notes: Vec::new(),
+            pcal_warnings: Vec::new(),
             prints: Vec::new(),
             gpu_ineligible: None,
             model_summary: None,
@@ -512,7 +515,12 @@ impl Report {
             "trace": self.draft.trace,
             "lasso_trace": self.draft.lasso_trace,
             "error": error,
-            "notes": self.draft.notes,
+            "notes": self
+                .draft
+                .notes
+                .iter()
+                .chain(&self.draft.pcal_warnings)
+                .collect::<Vec<_>>(),
             "prints": self.draft.prints,
             "gpu_ineligible": self.draft.gpu_ineligible,
             "model": self.draft.model_summary,
@@ -626,6 +634,9 @@ impl Report {
                 "warpspec {}: {verb} {spec} with {cfg} {on}",
                 env!("CARGO_PKG_VERSION")
             );
+        }
+        for w in &self.draft.pcal_warnings {
+            println!("Warning: {w}");
         }
         // TLC prints these as it evaluates the ASSUMEs and constants and explores states,
         // before its result
@@ -987,14 +998,19 @@ fn print_simulation(sim: &Simulation) {
 /// The seed a simulation ran with and how to repeat it, once the runner walked its behaviors
 fn print_seed(sim: &Simulation) {
     let seed = sim.plan.seed;
+    let aril = if sim.plan.aril != 0 {
+        format!(" --aril {}", sim.plan.aril)
+    } else {
+        String::new()
+    };
     let Some(run) = &sim.run else { return };
     match run.failing_trace {
         Some(i) => println!(
-            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it, or add --replay {i} to walk that behavior alone.",
+            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed}{aril} to reproduce it, or add --replay {i} to walk that behavior alone.",
             run.traces_completed, run.states_generated
         ),
         None => println!(
-            "Simulation seed: {seed} (rerun with --seed {seed} to repeat these behaviors)."
+            "Simulation seed: {seed} (rerun with --seed {seed}{aril} to repeat these behaviors)."
         ),
     }
 }

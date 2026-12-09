@@ -393,6 +393,10 @@ mod tests {
             traces: 2000,
             depth: 30,
             seed: SimSeed::Own(7),
+            aril: 0,
+            file: None,
+            unbounded_depth: false,
+            workers: 1,
             num: Some(2000),
         }
     }
