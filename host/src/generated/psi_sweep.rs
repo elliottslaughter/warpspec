@@ -314,6 +314,9 @@ struct Buckets {
     /// How the workers write their chunks (`Sink::flush_bytes`, `Sink::sort_chunks`)
     flush_bytes: usize,
     sort_chunks: bool,
+    /// `WS_SWEEP_STATS`: each chunk's header also names the slice that wrote it, an i64, and the
+    /// run records where the cross-slice edges go and how often the seeds repeat (`stats_of`)
+    stats: bool,
 }
 
 /// A chunk's header
@@ -327,7 +330,7 @@ impl Buckets {
     }
 
     /// Appends `n` states, `raw` as `Packer::into_bytes` gave them, to the file of (q, d)
-    fn append(&self, q: i64, d: u64, n: u64, raw: &[u8]) -> std::io::Result<()> {
+    fn append(&self, q: i64, d: u64, n: u64, raw: &[u8], src: i64) -> std::io::Result<()> {
         thread_local! {
             static Z: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> = const { std::cell::RefCell::new(None) };
         }
@@ -339,6 +342,9 @@ impl Buckets {
         chunk.extend_from_slice(&(n as u32).to_le_bytes());
         chunk.extend_from_slice(&(raw.len() as u32).to_le_bytes());
         chunk.extend_from_slice(&(z.len() as u32).to_le_bytes());
+        if self.stats {
+            chunk.extend_from_slice(&src.to_le_bytes());
+        }
         chunk.extend_from_slice(&z);
         let len = chunk.len() as u64;
         if self.live.load(Ordering::Relaxed) + len > self.hard_cap {
@@ -378,20 +384,37 @@ impl Buckets {
     }
 }
 
+/// The source slice of Init's states in a chunk header
+const INIT_SRC: i64 = i64::MIN;
+
+/// `WS_SWEEP_STATS`: a seed as read, by its fingerprint, the slice that sent it and its depth
+#[derive(Clone, Copy)]
+struct SeedKey {
+    fp: u64,
+    src: i64,
+    d: u64,
+}
+
+/// Most target-minus-source psi steps `WS_SWEEP_STATS` tells apart; larger ones count in the last
+const DELTAS: usize = 64;
+
 /// A bucket file being read, a chunk at a time, by the workers admitting its states
 struct SeedReader {
     f: Mutex<std::io::BufReader<std::fs::File>>,
     left: AtomicU64,
+    /// Whether the chunks' headers name the slice that wrote them (`Buckets::stats`)
+    stats: bool,
 }
 
 impl SeedReader {
-    fn open(p: &std::path::Path, bytes: u64) -> Result<Self> {
+    fn open(p: &std::path::Path, bytes: u64, stats: bool) -> Result<Self> {
         let f = std::fs::File::open(p).map_err(|e| eyre!("opening {}: {e}", p.display()))?;
-        Ok(Self { f: Mutex::new(std::io::BufReader::with_capacity(1 << 20, f)), left: AtomicU64::new(bytes) })
+        Ok(Self { f: Mutex::new(std::io::BufReader::with_capacity(1 << 20, f)), left: AtomicU64::new(bytes), stats })
     }
 
-    /// The next chunk's states and its bytes unpacked, or None at the file's end
-    fn next(&self, z: &mut Vec<u8>) -> Option<(u32, usize)> {
+    /// The next chunk's states, its bytes unpacked and the slice that wrote it (`INIT_SRC` for
+    /// Init, or when the headers do not say), or None at the file's end
+    fn next(&self, z: &mut Vec<u8>) -> Option<(u32, usize, i64)> {
         let mut f = self.f.lock().unwrap_or_else(|e| e.into_inner());
         if self.left.load(Ordering::Relaxed) == 0 {
             return None;
@@ -401,10 +424,16 @@ impl SeedReader {
         let n = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
         let raw = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
         let zl = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let mut src = INIT_SRC;
+        if self.stats {
+            let mut b = [0u8; 8];
+            f.read_exact(&mut b).expect("checker error: reading a bucket chunk's source failed");
+            src = i64::from_le_bytes(b);
+        }
         z.resize(zl, 0);
         f.read_exact(z).expect("checker error: reading a bucket chunk failed");
-        self.left.fetch_sub((CHUNK_HDR + zl) as u64, Ordering::Relaxed);
-        Some((n, raw))
+        self.left.fetch_sub((CHUNK_HDR + if self.stats { 8 } else { 0 } + zl) as u64, Ordering::Relaxed);
+        Some((n, raw, src))
     }
 }
 
@@ -444,6 +473,10 @@ struct Sink<'a, P: Spec> {
     checks: u64,
     bad: Option<String>,
     io: Option<std::io::Error>,
+    /// `WS_SWEEP_STATS`: cross-slice edges by target psi minus source psi (empty when off), and
+    /// the seeds read
+    delta_hist: Vec<u64>,
+    seed_keys: Vec<SeedKey>,
 }
 
 impl<'a, P: Spec> Sink<'a, P> {
@@ -452,6 +485,9 @@ impl<'a, P: Spec> Sink<'a, P> {
         let mut s = Self::new_(table, hot, psi, slice, out_depth, buckets, front, check_every);
         s.flush_bytes = buckets.flush_bytes;
         s.sort_chunks = buckets.sort_chunks;
+        if buckets.stats {
+            s.delta_hist = vec![0; DELTAS];
+        }
         s
     }
 
@@ -463,7 +499,7 @@ impl<'a, P: Spec> Sink<'a, P> {
         }
         Self {
             table, hot, probes: AUTO_PROBES, psi, slice, out_depth, buckets, next, cross: Vec::new(), flush_bytes: FLUSH_BYTES, sort_chunks: false, pending: Vec::new(), parent: None, parent_guarded: 0,
-            gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, mono: None, check_every, checks: 0, bad: None, io: None,
+            gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, mono: None, check_every, checks: 0, bad: None, io: None, delta_hist: Vec::new(), seed_keys: Vec::new(),
         }
     }
 
@@ -554,7 +590,7 @@ impl<'a, P: Spec> Sink<'a, P> {
             }
         }
         let bytes = p.into_bytes();
-        if let Err(e) = self.buckets.append(q, self.out_depth, n, &bytes) {
+        if let Err(e) = self.buckets.append(q, self.out_depth, n, &bytes, self.slice) {
             self.io.get_or_insert(e);
         }
         // the buffer is kept for the target's next states
@@ -587,6 +623,9 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
         if q == self.slice {
             self.admit(s);
         } else if q > self.slice {
+            if !self.delta_hist.is_empty() {
+                self.delta_hist[((q - self.slice) as usize).min(DELTAS - 1)] += 1;
+            }
             self.cross_push(q, s);
         } else if self.mono.is_none() {
             self.mono = Some((self.parent.expect("a successor without a parent"), *s));
@@ -618,11 +657,13 @@ struct Got<St> {
     checks: u64,
     bad: Option<String>,
     io: Option<std::io::Error>,
+    delta_hist: Vec<u64>,
+    seed_keys: Vec<SeedKey>,
 }
 
 impl<St> Default for Got<St> {
     fn default() -> Self {
-        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, next: Vec::new(), next_bytes: 0, pending: Vec::new(), mono: None, checks: 0, bad: None, io: None }
+        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, cross_n: 0, seeds_in: 0, next: Vec::new(), next_bytes: 0, pending: Vec::new(), mono: None, checks: 0, bad: None, io: None, delta_hist: Vec::new(), seed_keys: Vec::new() }
     }
 }
 
@@ -650,6 +691,13 @@ impl<St> Got<St> {
         self.next.extend(blocks);
         self.next_bytes += bytes;
         self.pending.extend(s.pending);
+        if self.delta_hist.len() < s.delta_hist.len() {
+            self.delta_hist.resize(s.delta_hist.len(), 0);
+        }
+        for (a, b) in self.delta_hist.iter_mut().zip(&s.delta_hist) {
+            *a += b;
+        }
+        self.seed_keys.extend(s.seed_keys);
     }
 }
 
@@ -738,6 +786,42 @@ impl Set {
     }
 }
 
+/// `WS_SWEEP_STATS`: a slice's seeds summed up. `distinct` fingerprints; and per source slice
+/// `[src, n, dist, impr, first]`: seeds it sent, the distinct ones among them, those that were the
+/// first or a strictly shallower copy of their fingerprint in the order the sources wrote them
+/// (sources in psi order, each a depth at a time), and the fingerprints it sent first
+fn stats_of(keys: &mut [SeedKey]) -> Value {
+    keys.sort_unstable_by(|a, b| (a.fp, a.src, a.d).cmp(&(b.fp, b.src, b.d)));
+    let mut per: BTreeMap<i64, [u64; 4]> = BTreeMap::new();
+    let mut distinct = 0u64;
+    let mut i = 0;
+    while i < keys.len() {
+        let fp = keys[i].fp;
+        let mut j = i;
+        while j < keys.len() && keys[j].fp == fp {
+            j += 1;
+        }
+        distinct += 1;
+        per.entry(keys[i].src).or_default()[3] += 1;
+        let (mut best, mut prev) = (u64::MAX, None);
+        for k in &keys[i..j] {
+            let e = per.entry(k.src).or_default();
+            e[0] += 1;
+            if prev != Some(k.src) {
+                e[1] += 1;
+                prev = Some(k.src);
+            }
+            if k.d < best {
+                e[2] += 1;
+                best = k.d;
+            }
+        }
+        i = j;
+    }
+    let by: Vec<Value> = per.into_iter().map(|(src, v)| json!([if src == INIT_SRC { Value::Null } else { json!(src) }, v[0], v[1], v[2], v[3]])).collect();
+    json!({"seeds_in": keys.len(), "distinct": distinct, "by_src": by})
+}
+
 /// The current resident set, from /proc/self/status
 fn rss_now() -> u64 {
     std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse::<u64>().ok())).unwrap_or(0) * 1024
@@ -804,7 +888,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
     if std::fs::read_dir(dir)?.next().is_some() {
         bail!("the bucket directory {} is not empty", dir.display());
     }
-    let buckets = Buckets { dir: dir.to_path_buf(), level, files: Mutex::new(BTreeMap::new()), live: AtomicU64::new(0), peak: AtomicU64::new(0), total: AtomicU64::new(0), states: AtomicU64::new(0), hard_cap: disk_cap + (disk_cap / 16).max(1 << 30), flush_bytes: env_u64("WS_SWEEP_CHUNK_BYTES", FLUSH_BYTES as u64) as usize, sort_chunks: std::env::var_os("WS_SWEEP_SORT").is_some() };
+    let buckets = Buckets { dir: dir.to_path_buf(), level, files: Mutex::new(BTreeMap::new()), live: AtomicU64::new(0), peak: AtomicU64::new(0), total: AtomicU64::new(0), states: AtomicU64::new(0), hard_cap: disk_cap + (disk_cap / 16).max(1 << 30), flush_bytes: env_u64("WS_SWEEP_CHUNK_BYTES", FLUSH_BYTES as u64) as usize, sort_chunks: std::env::var_os("WS_SWEEP_SORT").is_some(), stats: std::env::var_os("WS_SWEEP_STATS").is_some() };
     let start = Instant::now();
     // Init's states count in `generated_in_model` as the plain search's seed level emits them
     let mut tot = Totals { gen_all: m.init_generated, gen_in: P::init().len() as u64, ..Default::default() };
@@ -839,11 +923,14 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             *n.entry(q).or_default() += 1;
         }
         for (q, p) in by {
-            buckets.append(q, 0, n[&q], &p.into_bytes())?;
+            buckets.append(q, 0, n[&q], &p.into_bytes(), INIT_SRC)?;
         }
     }
 
     let mut slices: Vec<Value> = Vec::new();
+    // `WS_SWEEP_STATS`: cross-slice edges by psi step, and each slice's seeds
+    let mut delta_hist = vec![0u64; DELTAS];
+    let mut stats_targets: Vec<Value> = Vec::new();
     let mut stopped: Option<String> = None;
     let mut set_peak = 0u64;
     let mut keys_peak = 0u64;
@@ -861,6 +948,9 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
         let mut cur_next: Vec<Block> = Vec::new();
         let (mut s_gen, mut s_cross, mut s_seeds_in, mut s_seeds_new, mut s_widest, mut s_front, mut s_last) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, d);
         let mut s_levels = 0u64;
+        // `WS_SWEEP_STATS`: the slice's seeds as read, and its cross-slice edges by psi step
+        let mut slice_keys: Vec<SeedKey> = Vec::new();
+        let mut s_delta = vec![0u64; DELTAS];
         // seconds admitting seeds, expanding (the workers' passes), and growing the set
         let (mut t_seeds, mut t_expand, mut t_room) = (0f64, 0f64, 0f64);
         loop {
@@ -872,7 +962,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             if fi < files.len() && files[fi].0 == d {
                 let (_, bytes, states) = files[fi];
                 let t0 = Instant::now();
-                let reader = SeedReader::open(&buckets.path(q, d), bytes)?;
+                let reader = SeedReader::open(&buckets.path(q, d), bytes, buckets.stats)?;
                 let mut got = Got::<P::St>::default();
                 loop {
                     let trip = set.room::<P>(states.min(1 << 22), threads)?;
@@ -883,7 +973,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                         let bad_psi = AtomicU64::new(0);
                         let r = workers::<P>(threads, trip, || Sink::new(table, hot, psi, q, d + 1, buckets, front, check_every), |sink| {
                             let mut z = Vec::new();
-                            let Some((n, raw_len)) = reader.next(&mut z) else { return false };
+                            let Some((n, raw_len, src)) = reader.next(&mut z) else { return false };
                             let raw = zstd::bulk::decompress(&z, raw_len).expect("checker error: a bucket chunk did not unpack");
                             let mut buf = vec![0u64; P::W];
                             let mut k = 0u32;
@@ -894,6 +984,9 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                                     bad_psi.fetch_add(1, Ordering::Relaxed);
                                 }
                                 sink.seeds_in += 1;
+                                if buckets.stats {
+                                    sink.seed_keys.push(SeedKey { fp: P::fingerprint(&s), src, d });
+                                }
                                 sink.admit(&s);
                                 k += 1;
                             });
@@ -940,6 +1033,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
                 let new: u64 = got.next.iter().map(|b| b.n as u64).sum();
                 s_seeds_new += new;
                 found_at(&mut best, d, got.err, got.inv, q);
+                slice_keys.append(&mut got.seed_keys);
                 seeds = got.next;
             }
             let mut blocks = std::mem::take(&mut cur_next);
@@ -1050,6 +1144,10 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
             s_cross += got.cross_n;
             s_front = s_front.max(got.next_bytes);
             found_at(&mut best, d + 1, got.err, got.inv, q);
+            for (k, n) in got.delta_hist.iter().enumerate() {
+                delta_hist[k] += n;
+                s_delta[k] += n;
+            }
             cur_next = got.next;
             d += 1;
             let live = buckets.live.load(Ordering::Relaxed);
@@ -1084,6 +1182,18 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
         cross_total += s_cross;
         seeds_total += s_seeds_in;
         widest = widest.max(s_widest);
+        if buckets.stats {
+            let (fb, fs) = files.iter().fold((0u64, 0u64), |a, f| (a.0 + f.1, a.1 + f.2));
+            let mut st = stats_of(&mut slice_keys);
+            st["t"] = json!(q);
+            st["bytes"] = json!(fb);
+            st["states_written"] = json!(fs);
+            st["seeds_new"] = json!(s_seeds_new);
+            st["cross_out"] = json!(s_cross);
+            st["delta_out"] = json!(s_delta);
+            stats_targets.push(st);
+            slice_keys = Vec::new();
+        }
         let rec = json!({
             "psi": q, "distinct": set.keys, "seeds_in": s_seeds_in, "seeds_new": s_seeds_new, "depth_first": d_first, "depth_last": s_last, "levels": s_levels,
             "widest_level": s_widest, "peak_frontier_bytes": s_front, "set_peak_bytes": set.peak_bytes, "set_keys_in_compact": set.hot.as_ref().map_or(0, Shards::len),
@@ -1106,6 +1216,7 @@ fn run_in<P: Spec>(inline: bool, threads: usize, deadlock: bool, compact_slots: 
         "disk_peak_bytes": buckets.peak.load(Ordering::Relaxed), "disk_total_bytes": buckets.total.load(Ordering::Relaxed), "disk_states_written": buckets.states.load(Ordering::Relaxed),
         "cross_edges": cross_total, "seeds_read": seeds_total, "pending_states_left": pending,
         "stopped": stopped, "error_level": best.map(|b| b.level), "zstd_level": level, "check_every": check_every, "chunk_bytes": buckets.flush_bytes, "sort_chunks": buckets.sort_chunks,
+        "stats": if buckets.stats { json!({"delta_hist": delta_hist, "targets": stats_targets}) } else { Value::Null },
     });
     let extra = json!({"threads": threads, "inline": inline, "peak_rss": peak_rss(), "sweep": sweep});
     tot.widest = widest;
