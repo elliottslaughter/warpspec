@@ -21,6 +21,8 @@ pub(crate) struct Globals<'a> {
     pub consts: &'a HashMap<String, Value>,
     /// The cfg's `X <- Y` replacements
     pub replace: &'a HashMap<String, String>,
+    /// Names whose cfg `X <- literal/const` replacement was folded into `consts`
+    pub replaced_consts: &'a std::collections::HashSet<String>,
     pub ops: &'a HashMap<String, OpId>,
     /// Each operator's parameter arities
     pub op_params: &'a [Vec<u32>],
@@ -114,6 +116,8 @@ pub(crate) struct Compiler<'a> {
     /// Inside an ENABLED, WF or SF an instance states: the variables it primes apart, which
     /// the code being compiled reads as such
     fresh: Option<Scope>,
+    /// Whether compilation resolved any cfg `CONSTANT X <- Y` operator replacement
+    hit_replace: std::cell::Cell<bool>,
 }
 
 fn unsupported(why: impl Into<String>) -> Expr {
@@ -206,6 +210,9 @@ pub(crate) fn java_override(module: &str, name: &str) -> Option<(Bi, &'static [u
         ("SequencesExt", "SelectLastInSeq") => (Bi::SelectLastInSeq, &[0, 1]),
         ("SequencesExt", "SelectLastInSubSeq") => (Bi::SelectLastInSubSeq, &[0, 0, 0, 1]),
         ("SequencesExt", "RemoveFirstMatch") => (Bi::RemoveFirstMatch, &[0, 1]),
+        ("BagsExt", "FoldBag") => (Bi::FoldBag, &[2, 0, 0]),
+        ("TLCExt", "TLCGetAndSet") => (Bi::TlcGetAndSet, &[0, 2, 0, 0]),
+        ("GraphViz", "DotDiGraph") => (Bi::DotDiGraph, &[0, 1, 1]),
         _ => return None,
     })
 }
@@ -227,6 +234,7 @@ impl<'a> Compiler<'a> {
             g,
             frames: Vec::new(),
             fresh: None,
+            hit_replace: std::cell::Cell::new(false),
         }
     }
 
@@ -236,7 +244,13 @@ impl<'a> Compiler<'a> {
             g,
             frames: Vec::new(),
             fresh: Some(fresh),
+            hit_replace: std::cell::Cell::new(false),
         }
+    }
+
+    /// Whether compiling through this compiler followed any cfg operator replacement
+    pub fn used_replace(&self) -> bool {
+        self.hit_replace.get()
     }
 
     /// The operator global operator `id` is read as here: inside an ENABLED that primes
@@ -345,7 +359,10 @@ impl<'a> Compiler<'a> {
                 return Err(unsupported(why.clone()));
             }
             match self.g.replace.get(n) {
-                Some(r) => n = r,
+                Some(r) => {
+                    self.hit_replace.set(true);
+                    n = r;
+                }
                 None => break,
             }
         }
@@ -392,6 +409,9 @@ impl<'a> Compiler<'a> {
             return Expr::Var(i);
         }
         if let Some(v) = self.g.consts.get(name) {
+            if self.g.replaced_consts.contains(name) {
+                self.hit_replace.set(true);
+            }
             return Expr::Lit(v.clone());
         }
         let target = match self.target(name) {
@@ -442,6 +462,11 @@ impl<'a> Compiler<'a> {
             Ast::Ident(n) => {
                 if let Some((slot, _)) = self.lookup(n) {
                     return Expr::Local(slot);
+                }
+                if self.g.consts.contains_key(n) {
+                    return unsupported(format!(
+                        "the operator constant {n}, which the cfg gives a value"
+                    ));
                 }
                 match self.global_op(n) {
                     Ok(Some(id)) => {
@@ -509,6 +534,19 @@ impl<'a> Compiler<'a> {
         if let Some((bi, arities)) = self.g.natives.get(&target)
             && arities.len() == args.len()
         {
+            if *bi == Bi::Java(Java::TlcCache) && args.len() == 2 {
+                let prev = self.hit_replace.replace(false);
+                let e0 = self.arg(&args[0], arities[0]);
+                let e0_replaced = self.hit_replace.get();
+                self.hit_replace.set(prev || e0_replaced);
+                if e0_replaced {
+                    return unsupported(
+                        "TLCExt!TLCCache over an expression referencing a cfg-replaced operator, whose pre-replacement SANY level differs",
+                    );
+                }
+                let e1 = self.arg(&args[1], arities[1]);
+                return Expr::Builtin(*bi, vec![e0, e1]);
+            }
             let args = args
                 .iter()
                 .zip(arities)
@@ -562,6 +600,11 @@ impl<'a> Compiler<'a> {
                 if self.lookup(n).is_none() {
                     match self.global_op(n) {
                         Ok(Some(id)) if !self.g.op_params[id as usize].is_empty() => {
+                            if self.g.consts.contains_key(n) {
+                                return unsupported(format!(
+                                    "the operator constant {n}, which the cfg gives a value"
+                                ));
+                            }
                             return match self.op_here(id, n) {
                                 Ok(h) => Expr::OpRef(h),
                                 Err(refused) => refused,
@@ -796,12 +839,16 @@ impl<'a> Compiler<'a> {
         let group: Vec<LetDef> = defs
             .iter()
             .map(|d| {
+                let prev = self.hit_replace.replace(false);
                 let body = self.def(d);
+                let def_replaced = self.hit_replace.get();
+                self.hit_replace.set(prev || def_replaced);
                 LetDef {
                     name: d.name.clone(),
                     params: d.op_arity.iter().map(|&a| a as u32).collect(),
                     body,
                     memo: false,
+                    uses_cfg_replace: def_replaced,
                 }
             })
             .collect();
@@ -910,7 +957,13 @@ fn reads_beyond_values(e: &Expr, depth: u32) -> bool {
         | Expr::AngleAct(..)
         | Expr::Temporal(..)
         | Expr::Builtin(
-            Bi::TlcGet | Bi::TlcSet | Bi::RandomElement | Bi::Print | Bi::PrintT | Bi::JavaTime,
+            Bi::TlcGet
+            | Bi::TlcSet
+            | Bi::TlcGetAndSet
+            | Bi::RandomElement
+            | Bi::Print
+            | Bi::PrintT
+            | Bi::JavaTime,
             _,
         ) => true,
         Expr::Builtin(Bi::Java(op), _) if op.reach() != Reach::Pure => true,

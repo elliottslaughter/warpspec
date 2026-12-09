@@ -104,6 +104,22 @@ pub enum Java {
     /// SequencesExt's LongestCommonPrefix, which TLC's Java computes over the set as it
     /// normalizes it, where its definition CHOOSEs among every common prefix
     LongestCommonPrefix,
+    IsABag,
+    AssertError,
+    TlcDefer,
+    TlcCache,
+    TlcFp,
+    PickSuccessor,
+    TlcTrace,
+    CounterExample,
+    ToTrace,
+    IoSerialize,
+    IoDeserialize,
+    RandomSubset,
+    RandomSetOfSubsets,
+    TestRandomSetOfSubsets,
+    RandomSubsetSet,
+    RandomSetOfSubsetsSet,
 }
 
 /// What evaluating an operator does beyond computing its value
@@ -170,6 +186,37 @@ const TABLE: &[(&str, &str, Java, usize)] = &[
         1,
     ),
     ("VectorClocks", "CausalOrder", Java::CausalOrder, 4),
+    ("Bags", "IsABag", Java::IsABag, 1),
+    ("TLCExt", "AssertError", Java::AssertError, 2),
+    ("TLCExt", "TLCDefer", Java::TlcDefer, 1),
+    ("TLCExt", "TLCCache", Java::TlcCache, 2),
+    ("TLCExt", "TLCFP", Java::TlcFp, 1),
+    ("TLCExt", "PickSuccessor", Java::PickSuccessor, 1),
+    ("TLCExt", "Trace", Java::TlcTrace, 0),
+    ("TLCExt", "CounterExample", Java::CounterExample, 0),
+    ("TLCExt", "ToTrace", Java::ToTrace, 1),
+    ("IOUtils", "IOSerialize", Java::IoSerialize, 3),
+    ("IOUtils", "IODeserialize", Java::IoDeserialize, 2),
+    ("Randomization", "RandomSubset", Java::RandomSubset, 2),
+    (
+        "Randomization",
+        "RandomSetOfSubsets",
+        Java::RandomSetOfSubsets,
+        3,
+    ),
+    (
+        "Randomization",
+        "TestRandomSetOfSubsets",
+        Java::TestRandomSetOfSubsets,
+        3,
+    ),
+    ("Randomization", "RandomSubsetSet", Java::RandomSubsetSet, 3),
+    (
+        "Randomization",
+        "RandomSetOfSubsetsSet",
+        Java::RandomSetOfSubsetsSet,
+        4,
+    ),
 ];
 
 impl Java {
@@ -210,15 +257,41 @@ impl Java {
         use Java::*;
         match self {
             Atoi | ToCbor | ChiSquare | SetToSeq | SetToSeqs | NodeOfRingNetwork | PointOnLine
-            | DyadicReduce | ConnectedComponents | LongestCommonPrefix => true,
+            | DyadicReduce | ConnectedComponents | LongestCommonPrefix | IsABag | TlcDefer => true,
             // these build strings the check may not have interned yet, or apply operators
-            // that may
+            // that may, or depend on `-fp` / search state
             ToJson | ToJsonArray | ToJsonObject | FromCbor | SvgElemToString | TlcModelValue
-            | CausalOrder => false,
-            IoEnv | IoEnvField | IoEnvHas | IoExec | IoEnvExec | IoExecTemplate
-            | IoEnvExecTemplate | Serialize | Deserialize | CsvWrite | CsvWriteRecord | CsvRead
-            | CsvRecords | JsonSerialize | JsonDeserialize | NdJsonSerialize
-            | NdJsonDeserialize | CborSerialize | CborDeserialize | TlcGetOrDefault => false,
+            | CausalOrder | AssertError | TlcFp | CounterExample | ToTrace => false,
+            IoEnv
+            | IoEnvField
+            | IoEnvHas
+            | IoExec
+            | IoEnvExec
+            | IoExecTemplate
+            | IoEnvExecTemplate
+            | Serialize
+            | Deserialize
+            | CsvWrite
+            | CsvWriteRecord
+            | CsvRead
+            | CsvRecords
+            | JsonSerialize
+            | JsonDeserialize
+            | NdJsonSerialize
+            | NdJsonDeserialize
+            | CborSerialize
+            | CborDeserialize
+            | TlcGetOrDefault
+            | TlcCache
+            | PickSuccessor
+            | TlcTrace
+            | IoSerialize
+            | IoDeserialize
+            | RandomSubset
+            | RandomSetOfSubsets
+            | TestRandomSetOfSubsets
+            | RandomSubsetSet
+            | RandomSetOfSubsetsSet => false,
         }
     }
 
@@ -227,15 +300,24 @@ impl Java {
         use Java::*;
         match self {
             IoEnv | IoEnvField | IoEnvHas | Deserialize | CsvRead | CsvRecords
-            | JsonDeserialize | NdJsonDeserialize | CborDeserialize => Reach::Reads,
+            | JsonDeserialize | NdJsonDeserialize | CborDeserialize | IoDeserialize => Reach::Reads,
             Serialize | CsvWrite | CsvWriteRecord | JsonSerialize | NdJsonSerialize
-            | CborSerialize => Reach::Writes,
+            | CborSerialize | IoSerialize => Reach::Writes,
             IoExec | IoEnvExec | IoExecTemplate | IoEnvExecTemplate => Reach::Runs,
             TlcModelValue => Reach::Names,
-            TlcGetOrDefault => Reach::Registers,
+            TlcGetOrDefault
+            | TlcCache
+            | PickSuccessor
+            | TlcTrace
+            | RandomSubset
+            | RandomSetOfSubsets
+            | TestRandomSetOfSubsets
+            | RandomSubsetSet
+            | RandomSetOfSubsetsSet => Reach::Registers,
             Atoi | ToJson | ToJsonArray | ToJsonObject | ToCbor | FromCbor | SvgElemToString
             | NodeOfRingNetwork | PointOnLine | ChiSquare | SetToSeq | SetToSeqs | DyadicReduce
-            | ConnectedComponents | CausalOrder | LongestCommonPrefix => Reach::Pure,
+            | ConnectedComponents | CausalOrder | LongestCommonPrefix | IsABag | AssertError
+            | TlcDefer | TlcFp | CounterExample | ToTrace => Reach::Pure,
         }
     }
 }
@@ -429,13 +511,18 @@ impl<'p> Machine<'p> {
         if taken == Taken::Whole && op.gives_result_record() {
             self.result_order(op)?;
         }
-        // the Java of these turns its arguments' errors into its result record, and reads
-        // its options first
+        // the Java of these turns its arguments' errors into its result record, reads
+        // its options first, or controls argument evaluation directly
         match op {
             Java::Serialize => return self.serialize(args, env, cx),
             Java::Deserialize => return self.deserialize(args, env, cx),
             // its last three arguments are operators, which it applies
             Java::CausalOrder => return self.causal_order(args, env, cx),
+            Java::AssertError => return self.assert_error(args, env, cx),
+            Java::TlcDefer => return Ok(Value::TRUE),
+            Java::TlcCache => return self.tlc_cache(args, env, cx),
+            Java::PickSuccessor => return self.pick_successor(args, env, cx),
+            Java::ToTrace => return self.to_trace_arg(args, env, cx),
             _ => {}
         }
         let vals = args
@@ -607,7 +694,11 @@ impl<'p> Machine<'p> {
                 formats::chi_square(e, a, alpha.as_str(), budget)
             }
             (Java::TlcModelValue, [Value::Str(m)]) => {
-                self.made_models.borrow_mut().insert(m.as_str().to_string());
+                if self.made_models.borrow_mut().insert(m.as_str().to_string()) {
+                    self.made_models_order
+                        .borrow_mut()
+                        .push(m.as_str().to_string());
+                }
                 Ok(Value::Model(m.clone()))
             }
             (Java::TlcModelValue, [v]) => {
@@ -635,6 +726,82 @@ impl<'p> Machine<'p> {
             }
             (Java::SetToSeqs, [s]) => self.set_to_seqs(s),
             (Java::LongestCommonPrefix, [s]) => self.longest_common_prefix(s),
+            (Java::IsABag, [v]) => Ok(Value::Bool(is_a_bag(v))),
+            (Java::TlcFp, [v]) => {
+                if self.prog.fp.is_none() {
+                    self.drew.set(true);
+                }
+                let fp64 = crate::fp64::ValueFp64::new(usize::from(self.prog.fp.unwrap_or(0)));
+                let fp = fp64.fingerprint(v, budget)?;
+                Ok(Value::Int(i64::from(fp as i32)))
+            }
+            (Java::TlcTrace, []) => {
+                if let Some(prefix) = self.trace_prefix.borrow().clone() {
+                    return Ok(Value::tuple(budget.items(prefix)?));
+                }
+                // Inside Init once all state variables are assigned, TLC exposes the 1-state
+                // prefix `<<[v1 |-> ..., ...]>>`.
+                let current_vals: Option<Vec<Value>> = match cx.cur {
+                    crate::eval::St::Full(s) => Some(s.to_vec()),
+                    crate::eval::St::Partial(p)
+                        if p.len() >= self.prog.vars.len()
+                            && p[..self.prog.vars.len()].iter().all(Option::is_some) =>
+                    {
+                        Some(
+                            p[..self.prog.vars.len()]
+                                .iter()
+                                .map(|o| o.clone().expect("checked all Some"))
+                                .collect(),
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(vals) = current_vals {
+                    let rec = self.state_record(&vals)?;
+                    return Ok(Value::tuple(budget.items(vec![rec])?));
+                }
+                Err(Fault::eval(
+                    "Trace cannot be evaluated without a current state",
+                ))
+            }
+            (Java::CounterExample, []) => Value::rec(
+                vec![
+                    (i.atom("state"), Value::empty_set()),
+                    (i.atom("action"), Value::empty_set()),
+                ],
+                budget,
+            ),
+            (Java::ToTrace, _) => unreachable!("handled above"),
+            (Java::IoSerialize, [val, Value::Str(path), Value::Bool(compress)]) => {
+                let mv_idx = |name: &str| self.model_index(name);
+                let bytes = crate::tlc_bin::encode(val, &mv_idx, *compress, budget)?;
+                self.write_file(Java::IoSerialize, path.as_str(), &bytes, false, true)?;
+                Ok(Value::TRUE)
+            }
+            (Java::IoDeserialize, [Value::Str(path), Value::Bool(compressed)]) => {
+                let p = self.path(path.as_str(), "IODeserialize")?;
+                let bytes =
+                    self.bytes_of(&p, self.read_was(&p, "IODeserialize")?, "IODeserialize")?;
+                let models = self.all_models();
+                crate::tlc_bin::decode(&bytes, *compressed, i, &models, budget)
+            }
+            (Java::RandomSubset, [k, s]) => self.random_subset(k, s),
+            (Java::RandomSetOfSubsets, [k, n, s]) => {
+                self.random_set_of_subsets("RandomSetOfSubsets", k, n, s)
+            }
+            (Java::TestRandomSetOfSubsets, [k, n, s]) => {
+                let mut counts = Vec::with_capacity(5);
+                for _ in 0..5 {
+                    let drawn = self.random_set_of_subsets("TestRandomSetOfSubsets", k, n, s)?;
+                    let c = drawn.members(budget)?.len() as i64;
+                    counts.push(Value::Int(c));
+                }
+                Ok(Value::tuple(budget.items(counts)?))
+            }
+            (Java::RandomSubsetSet, [k, p, s]) => self.random_subset_set(k, p, s),
+            (Java::RandomSetOfSubsetsSet, [k, n, s, _t]) => {
+                self.random_set_of_subsets("RandomSetOfSubsetsSet", k, n, s)
+            }
             (
                 Java::JsonSerialize
                 | Java::NdJsonSerialize
@@ -646,7 +813,9 @@ impl<'p> Machine<'p> {
                 | Java::CsvRecords
                 | Java::CborSerialize
                 | Java::CborDeserialize
-                | Java::ChiSquare,
+                | Java::ChiSquare
+                | Java::IoSerialize
+                | Java::IoDeserialize,
                 _,
             ) => Err(typed()),
             _ => Err(Fault::unsupported(format!(
@@ -2044,6 +2213,319 @@ impl<'p> Machine<'p> {
     /// [`Self::java`], where an operator that reads or acts outside the spec may run: not in
     /// a trace label's arguments, which TLC never evaluates, nor among the entries of a
     /// function built in full, which TLC evaluates only at the entries it applies
+    /// `TLCExt!AssertError(err, exp)`: TLC requires `err` to be a string literal at the call
+    /// site (rejecting computed strings before evaluating `exp`), and returns `TRUE` iff
+    /// evaluating `exp` raises a TLC evaluation/module/assert error whose message equals `err`.
+    fn assert_error(&self, args: &'p [Expr], env: &Env<'p>, cx: &Ctx) -> R<Value> {
+        let want = match &args[0] {
+            Expr::Lit(Value::Str(s)) => s,
+            _ => {
+                return Err(Fault::eval(
+                    "In computing AssertError, a non-string literal expression was used as the err of an AssertError(err, exp).",
+                ));
+            }
+        };
+        match self.eval(&args[1], env, cx) {
+            Ok(_) => Ok(Value::FALSE),
+            Err(
+                Fault::Eval(m)
+                | Fault::Sourced(m)
+                | Fault::Module(m)
+                | Fault::Overflow(m)
+                | Fault::Assert(m),
+            ) => Ok(Value::Bool(m == want.as_str())),
+            Err(u) => Err(u),
+        }
+    }
+
+    /// `TLCExt!TLCCache(expr, delay)`: dispatches on the SANY lexical level of `expr` as TLC does:
+    /// - action/temporal level: evaluates `expr` directly without evaluating `delay` or caching;
+    /// - constant level: evaluates `delay` in the caller's full context `cx` and caches across
+    ///   states, admitting and charging map growth against the memory gate;
+    /// - state level: evaluates `delay` against the current state only (rejecting `x'`), then
+    ///   evaluates `expr` twice without caching, matching default BFS TLC (`TLCStateMut.setCached`
+    ///   returns `null`, causing `Tool.java` to fall back to `TLCCache(e, d) == e`).
+    fn tlc_cache(&self, args: &'p [Expr], env: &Env<'p>, cx: &Ctx) -> R<Value> {
+        if expr_reaches_cfg_replace(&args[0], env, &self.prog.ops) {
+            return Err(Fault::unsupported(
+                "TLCExt!TLCCache over an expression referencing a cfg-replaced operator, whose pre-replacement SANY level differs",
+            ));
+        }
+        let expr_lvl = {
+            let mut cached = self.tlc_cache_levels.borrow_mut();
+            let (levels, weights) =
+                cached.get_or_insert_with(|| sany_op_levels_and_weights(&self.prog.ops));
+            let mut seen_lets = std::collections::HashSet::new();
+            let mut let_memo = HashMap::new();
+            let mut hit_cycle = false;
+            expr_semantic_level(
+                &args[0],
+                env,
+                &[],
+                levels,
+                weights,
+                &mut [],
+                &mut seen_lets,
+                &mut let_memo,
+                &mut hit_cycle,
+            )
+        };
+        if expr_lvl >= 2 {
+            return self.eval(&args[0], env, cx);
+        }
+        let key_expr = std::ptr::from_ref(&args[0]) as usize;
+        if expr_lvl == 0 {
+            let closure = self.eval(&args[1], env, cx)?.normalized(self.budget())?;
+            let cache_key = (key_expr, closure);
+            if let Some(hit) = self.cache.borrow().get(&cache_key) {
+                return Ok(hit.clone());
+            }
+            let val = self.eval(&args[0], env, cx)?;
+            let mut cache = self.cache.borrow_mut();
+            let next_len = cache.len() + 1;
+            admit_hashmap_insert(&mut cache, cache_key, val.clone(), &self.memory, || {
+                format!("TLCCache holding {next_len} constant entries")
+            })?;
+            return Ok(val);
+        }
+        // State-level: TLC evaluates the closure against the current state only (no next state),
+        // then calls `s0.setCached(key, tool.eval(expr, ...))` which returns `null` on default
+        // BFS `TLCStateMut`, causing `Tool.java` to fall back and evaluate `expr` a second time.
+        let state_cx = Ctx {
+            cur: cx.cur,
+            next: crate::eval::St::None,
+            primed: false,
+            enabled: cx.enabled,
+        };
+        let _closure = self
+            .eval(&args[1], env, &state_cx)?
+            .normalized(self.budget())?;
+        let _first = self.eval(&args[0], env, cx)?;
+        self.eval(&args[0], env, cx)
+    }
+
+    /// `TLCExt!PickSuccessor(exp)`: mirrors `TLCExt.pickSuccessor`:
+    /// - inside `ENABLED`, TLC's `TLCStateFun.fingerPrint()` fails before evaluating `exp`;
+    /// - with any unassigned variable in `s1` (when `vars` is non-empty), `TLCStateMut.fingerPrint()`
+    ///   fails before evaluating `exp`;
+    /// - for a complete successor `s1`, fingerprints `s1` (marking lazy filters listed) and
+    ///   returns `TRUE` immediately if already seen; otherwise evaluates `exp` and returns
+    ///   `TRUE` if `exp` holds or refuses interactive prompting if `FALSE`.
+    fn pick_successor(&self, args: &'p [Expr], env: &Env<'p>, cx: &Ctx) -> R<Value> {
+        if matches!(cx.cur, crate::eval::St::None) {
+            return Err(Fault::eval(
+                "PickSuccessor cannot be evaluated outside a state",
+            ));
+        }
+        if cx.enabled {
+            return Err(Fault::eval(
+                "TLCStateFun.fingerPrint: PickSuccessor cannot fingerprint an ENABLED witness state",
+            ));
+        }
+        let next_vals: Vec<Value> = if self.prog.vars.is_empty() {
+            Vec::new()
+        } else {
+            match cx.next {
+                crate::eval::St::Full(s) => s.to_vec(),
+                crate::eval::St::Partial(p)
+                    if p.len() >= self.prog.vars.len()
+                        && p[..self.prog.vars.len()].iter().all(Option::is_some) =>
+                {
+                    p[..self.prog.vars.len()]
+                        .iter()
+                        .map(|o| o.clone().expect("checked all Some"))
+                        .collect()
+                }
+                crate::eval::St::None | crate::eval::St::Partial(_) => {
+                    return Err(Fault::eval(
+                        "PickSuccessor: successor state is not completely specified",
+                    ));
+                }
+            }
+        };
+        if self.prog.view.is_some() || self.prog.symmetry.is_some() {
+            return Err(Fault::unsupported(
+                "TLCExt!PickSuccessor with VIEW or SYMMETRY",
+            ));
+        }
+        // TLC calls `s1.fingerPrint()` before checking `theFPSet.contains(...)`, which
+        // caches lazy filter enumerations inside `s1` only when PickSuccessor actually runs.
+        for v in &next_vals {
+            crate::value::fingerprinted(v);
+        }
+        if self.seen_states.borrow().contains(&next_vals) {
+            return Ok(Value::TRUE);
+        }
+        let guard = self.bool(&args[0], env, cx)?;
+        if guard {
+            return Ok(Value::TRUE);
+        }
+        Err(Fault::unsupported(
+            "PickSuccessor with a FALSE guard requires interactive successor selection",
+        ))
+    }
+
+    /// `TLCExt!ToTrace(CE)`: TLC accepts only a native `CounterExample` value (returning `<<>>`
+    /// during startup/search when no counterexample exists) and rejects ordinary records. When
+    /// the argument evaluates to the empty counterexample shape `[state |-> {}, action |-> {}]`
+    /// via an expression whose origin cannot be proven (e.g. `Head(<<CounterExample>>)`), refuse
+    /// cleanly instead of falsely accepting or rejecting.
+    fn to_trace_arg(&self, args: &'p [Expr], env: &Env<'p>, cx: &Ctx) -> R<Value> {
+        let is_ce = self.resolve(&args[0], env.clone(), 0).is_some_and(
+            |(e, _)| matches!(e, Expr::Builtin(Bi::Java(Java::CounterExample), a) if a.is_empty()),
+        );
+        let ce = self.eval(&args[0], env, cx)?;
+        if is_ce {
+            return Ok(Value::empty_seq());
+        }
+        let i = &self.prog.interner;
+        let is_empty_ce_shape = if let Value::Rec(fs) = &ce {
+            fs.len() == 2
+                && i.get("state").is_some_and(|sa| {
+                    fs.iter()
+                        .any(|(k, v)| *k == sa && matches!(v, Value::Set(xs) if xs.is_empty()))
+                })
+                && i.get("action").is_some_and(|aa| {
+                    fs.iter()
+                        .any(|(k, v)| *k == aa && matches!(v, Value::Set(xs) if xs.is_empty()))
+                })
+        } else {
+            false
+        };
+        if is_empty_ce_shape {
+            return Err(Fault::unsupported(
+                "ToTrace of a record whose runtime origin (native CounterExample vs ordinary record) is not tracked",
+            ));
+        }
+        Err(Fault::eval(format!(
+            "ToTrace: {ce} is not a TLC CounterExample"
+        )))
+    }
+
+    /// Ensures Randomization draws only run at startup without `-seed`, matching
+    /// `Bi::RandomElement`'s soundness contract (seeded or per-state BFS draws depend on TLC's
+    /// Java RandomGenerator and predecessor-fingerprint reseeding).
+    fn check_randomization_allowed(&self, op: &str) -> R<()> {
+        if self.stage.get() != Stage::Startup || self.prog.seed.is_some() {
+            return Err(Fault::unsupported(format!(
+                "{op}, which TLC computes from its Java RandomGenerator (seeded or per-state)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `Randomization!RandomSubset(k, S)`: draws `k` elements of finite set `S` without
+    /// replacement (or all of `S` if `k >= Cardinality(S)`).
+    fn random_subset(&self, k: &Value, s: &Value) -> R<Value> {
+        self.check_randomization_allowed("Randomization!RandomSubset")?;
+        let Value::Int(k) = k else {
+            return Err(Fault::eval(format!(
+                "RandomSubset of {k}, which is no integer"
+            )));
+        };
+        if *k < 0 {
+            return Err(Fault::eval(format!("RandomSubset of {k} elements")));
+        }
+        let budget = self.budget();
+        let mut xs: Vec<Value> = s.members(budget)?.iter().cloned().collect();
+        let take = (*k as usize).min(xs.len());
+        for i in 0..take {
+            budget.tick()?;
+            let j = i + self.draw_below((xs.len() - i) as u64) as usize;
+            xs.swap(i, j);
+        }
+        xs.truncate(take);
+        Value::set(xs, budget, false)
+    }
+
+    /// `Randomization!RandomSetOfSubsets(k, n, S)`: draws `k` subsets of `S`, each including
+    /// every element independently with probability `n / Cardinality(S)`.
+    fn random_set_of_subsets(&self, op: &str, k: &Value, n: &Value, s: &Value) -> R<Value> {
+        self.check_randomization_allowed(&format!("Randomization!{op}"))?;
+        let (Value::Int(k), Value::Int(n)) = (k, n) else {
+            return Err(Fault::eval(format!(
+                "{op} of {k} and {n}, which are not integers"
+            )));
+        };
+        if *k < 0 || *n < 0 {
+            return Err(Fault::eval(format!(
+                "{op} of {k} and {n}, which are not natural"
+            )));
+        }
+        let budget = self.budget();
+        let xs = s.members(budget)?;
+        if xs.len() < 63 && (*k as u128) > (1u128 << xs.len()) {
+            return Err(Fault::eval(format!(
+                "{op} of {k} picks from the {} subsets of {s}",
+                1u128 << xs.len()
+            )));
+        }
+        if (*n as usize) > xs.len() {
+            return Err(Fault::eval(format!(
+                "{op} of {n} out of {} elements",
+                xs.len()
+            )));
+        }
+        let mut out = Vec::with_capacity((*k as usize).min(1024));
+        let len = xs.len() as u64;
+        for _ in 0..*k {
+            budget.tick()?;
+            let mut sub = Vec::new();
+            for x in xs.iter() {
+                if len > 0 && self.draw_below(len) < (*n as u64) {
+                    sub.push(x.clone());
+                }
+            }
+            budget.push(&mut out, Value::set(sub, budget, false)?)?;
+        }
+        Value::set(out, budget, false)
+    }
+
+    /// `Randomization!RandomSubsetSet(k, p, S)`: draws `k` subsets of `S`, each including
+    /// every element independently with probability `p` (a string double in `[0, 1]`).
+    fn random_subset_set(&self, k: &Value, p: &Value, s: &Value) -> R<Value> {
+        self.check_randomization_allowed("Randomization!RandomSubsetSet")?;
+        let Value::Int(k) = k else {
+            return Err(Fault::eval(format!(
+                "RandomSubsetSet of {k}, which is no integer"
+            )));
+        };
+        if *k < 0 {
+            return Err(Fault::eval(format!("RandomSubsetSet of {k} subsets")));
+        }
+        let Value::Str(ps) = p else {
+            return Err(Fault::eval(format!(
+                "RandomSubsetSet probability {p} is not a string"
+            )));
+        };
+        let prob: f64 = ps.as_str().trim().parse().map_err(|_| {
+            Fault::eval(format!(
+                "RandomSubsetSet probability \"{}\" is not a number",
+                ps.as_str()
+            ))
+        })?;
+        if !(0.0..=1.0).contains(&prob) {
+            return Err(Fault::eval(format!(
+                "RandomSubsetSet probability {prob} is outside [0, 1]"
+            )));
+        }
+        let budget = self.budget();
+        let xs = s.members(budget)?;
+        let mut out = Vec::with_capacity((*k as usize).min(1024));
+        for _ in 0..*k {
+            budget.tick()?;
+            let mut sub = Vec::new();
+            for x in xs.iter() {
+                if self.draw_f64() < prob {
+                    sub.push(x.clone());
+                }
+            }
+            budget.push(&mut out, Value::set(sub, budget, false)?)?;
+        }
+        Value::set(out, budget, false)
+    }
+
+    /// The greatest common divisor helper is below; keep `Machine::java_gated` clean.
     pub(crate) fn java_gated(
         &self,
         op: Java,
@@ -2068,6 +2550,679 @@ impl<'p> Machine<'p> {
             }
         }
         self.java(op, args, env, cx, taken)
+    }
+}
+
+/// Inserts `(key, val)` into `map`, admitting worst-case hashbrown bucket-table resize growth
+/// through `memory` before calling fallible `try_reserve(1)`, and recording actual growth.
+fn admit_hashmap_insert<K, V>(
+    map: &mut HashMap<K, V>,
+    key: K,
+    val: V,
+    memory: &crate::memory::Gate,
+    what: impl FnOnce() -> String,
+) -> R<()>
+where
+    K: Eq + std::hash::Hash,
+{
+    let old_cap = map.capacity();
+    let entry_bytes = std::mem::size_of::<(K, V)>() + 8;
+    if map.len() >= old_cap {
+        // hashbrown capacities follow `2^k - 1` (0, 3, 7, 15, ...), so growing past `old_cap`
+        // adds `old_cap + 1` slots (at least 4 from empty).
+        let worst_delta = old_cap.saturating_add(1).max(4);
+        let delta = worst_delta.saturating_mul(entry_bytes) as u64;
+        memory.admit(delta, what)?;
+    }
+    map.try_reserve(1)
+        .map_err(|_| Fault::unsupported("TLCCache allocation failed"))?;
+    let new_cap = map.capacity();
+    if new_cap > old_cap {
+        let actual_delta = (new_cap - old_cap).saturating_mul(entry_bytes) as u64;
+        memory.record_growth(actual_delta);
+    }
+    map.insert(key, val);
+    Ok(())
+}
+
+/// Whether `e` transitively references any global or local LET operator whose body resolved
+/// a cfg replacement/override (so TLC's pre-replacement SANY level can differ).
+fn expr_reaches_cfg_replace<'p>(e: &'p Expr, env: &Env<'p>, ops: &[crate::ir::OpDef]) -> bool {
+    let any_op = ops.iter().any(|op| op.uses_cfg_replace);
+    if !any_op && env.is_none() {
+        return false;
+    }
+    let mut op_hit: Vec<bool> = ops.iter().map(|op| op.uses_cfg_replace).collect();
+    if any_op {
+        loop {
+            let mut changed = false;
+            for (i, op) in ops.iter().enumerate() {
+                if !op_hit[i] && expr_mentions_op(&op.body, &op_hit) {
+                    op_hit[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    let mut seen_lets = std::collections::HashSet::new();
+    let mut memo = HashMap::new();
+    let mut hit_cycle = false;
+    expr_mentions_op_with_env(
+        e,
+        env,
+        0,
+        &op_hit,
+        &mut seen_lets,
+        &mut memo,
+        &mut hit_cycle,
+    )
+}
+
+fn expr_mentions_op(e: &Expr, op_hit: &[bool]) -> bool {
+    match e {
+        Expr::Call(id, args) => {
+            op_hit[*id as usize] || args.iter().any(|a| expr_mentions_op(a, op_hit))
+        }
+        Expr::OpRef(id) => op_hit[*id as usize],
+        _ => {
+            let mut hit = false;
+            e.each_child(&mut |c| {
+                if !hit && expr_mentions_op(c, op_hit) {
+                    hit = true;
+                }
+            });
+            hit
+        }
+    }
+}
+
+fn expr_mentions_op_with_env<'p>(
+    e: &'p Expr,
+    env: &Env<'p>,
+    inner: u32,
+    op_hit: &[bool],
+    seen_lets: &mut std::collections::HashSet<*const crate::ir::LetDef>,
+    memo: &mut HashMap<(*const crate::ir::LetDef, usize), bool>,
+    hit_cycle: &mut bool,
+) -> bool {
+    match e {
+        Expr::Call(id, args) => {
+            op_hit[*id as usize]
+                || args.iter().any(|a| {
+                    expr_mentions_op_with_env(a, env, inner, op_hit, seen_lets, memo, hit_cycle)
+                })
+        }
+        Expr::OpRef(id) => op_hit[*id as usize],
+        Expr::Local(s) | Expr::CallLocal(s, _) => {
+            let mut hit = false;
+            if s.depth >= inner {
+                let outer = crate::ir::Slot {
+                    depth: s.depth - inner,
+                    idx: s.idx,
+                };
+                let (b, frame) = lookup(env, outer);
+                if let Binding::Let(d, ..) = b {
+                    if d.uses_cfg_replace {
+                        hit = true;
+                    } else {
+                        let ptr = std::ptr::from_ref(*d);
+                        let key = (ptr, std::rc::Rc::as_ptr(frame) as usize);
+                        if let Some(&cached) = memo.get(&key) {
+                            hit = cached;
+                        } else if seen_lets.insert(ptr) {
+                            let ps = u32::from(!d.params.is_empty());
+                            let mut local_cycle = false;
+                            hit = expr_mentions_op_with_env(
+                                &d.body,
+                                &Some(frame.clone()),
+                                ps,
+                                op_hit,
+                                seen_lets,
+                                memo,
+                                &mut local_cycle,
+                            );
+                            seen_lets.remove(&ptr);
+                            if local_cycle {
+                                *hit_cycle = true;
+                            } else {
+                                memo.insert(key, hit);
+                            }
+                        } else {
+                            *hit_cycle = true;
+                        }
+                    }
+                }
+            }
+            if !hit && let Expr::CallLocal(_, args) = e {
+                hit = args.iter().any(|a| {
+                    expr_mentions_op_with_env(a, env, inner, op_hit, seen_lets, memo, hit_cycle)
+                });
+            }
+            hit
+        }
+        Expr::Let(g, body) => {
+            g.defs.iter().any(|d| {
+                d.uses_cfg_replace
+                    || expr_mentions_op_with_env(
+                        &d.body,
+                        env,
+                        inner + 1 + u32::from(!d.params.is_empty()),
+                        op_hit,
+                        seen_lets,
+                        memo,
+                        hit_cycle,
+                    )
+            }) || expr_mentions_op_with_env(
+                body,
+                env,
+                inner + 1,
+                op_hit,
+                seen_lets,
+                memo,
+                hit_cycle,
+            )
+        }
+        Expr::Lambda(lam) => expr_mentions_op_with_env(
+            &lam.body,
+            env,
+            inner + 1,
+            op_hit,
+            seen_lets,
+            memo,
+            hit_cycle,
+        ),
+        Expr::Quant(_, bs, body) | Expr::FuncCons(bs, body) | Expr::SetMap(body, bs) => {
+            bs.iter().any(|b| {
+                expr_mentions_op_with_env(&b.set, env, inner, op_hit, seen_lets, memo, hit_cycle)
+            }) || expr_mentions_op_with_env(
+                body,
+                env,
+                inner + bs.len() as u32,
+                op_hit,
+                seen_lets,
+                memo,
+                hit_cycle,
+            )
+        }
+        Expr::Choose(b, body) | Expr::SetFilter(b, body) => {
+            expr_mentions_op_with_env(&b.set, env, inner, op_hit, seen_lets, memo, hit_cycle)
+                || expr_mentions_op_with_env(
+                    body,
+                    env,
+                    inner + 1,
+                    op_hit,
+                    seen_lets,
+                    memo,
+                    hit_cycle,
+                )
+        }
+        Expr::Except(g, ups) => {
+            expr_mentions_op_with_env(g, env, inner, op_hit, seen_lets, memo, hit_cycle)
+                || ups.iter().any(|(path, x)| {
+                    path.iter().any(|el| match el {
+                        PathEl::Idx(ix) => ix.iter().any(|i| {
+                            expr_mentions_op_with_env(
+                                i, env, inner, op_hit, seen_lets, memo, hit_cycle,
+                            )
+                        }),
+                        PathEl::Field(_) => false,
+                    }) || expr_mentions_op_with_env(
+                        x,
+                        env,
+                        inner + 1,
+                        op_hit,
+                        seen_lets,
+                        memo,
+                        hit_cycle,
+                    )
+                })
+        }
+        _ => {
+            let mut hit = false;
+            e.each_child(&mut |c| {
+                if !hit
+                    && expr_mentions_op_with_env(c, env, inner, op_hit, seen_lets, memo, hit_cycle)
+                {
+                    hit = true;
+                }
+            });
+            hit
+        }
+    }
+}
+
+/// Memoized result of analyzing one `LetDef` in a fixed lexical environment:
+/// `(body_level, param_weights, referenced_outer_track_bits)` so exponential DAG chains of
+/// `LET` definitions are analyzed in linear O(AST) time.
+type LetMemoEntry = (u8, Option<Vec<bool>>, Vec<(usize, Vec<bool>)>);
+type LetMemo = HashMap<(*const crate::ir::LetDef, usize), LetMemoEntry>;
+
+/// Computes SANY lexical operator levels and per-parameter level weights (ignoring unused `LET`
+/// definitions and zero-weight formal parameters such as `Ignore(a) == 0`), matching TLC's
+/// `expr.getLevel()`.
+fn sany_op_levels_and_weights(ops: &[crate::ir::OpDef]) -> (Vec<u8>, Vec<Vec<bool>>) {
+    let mut levels: Vec<u8> = ops.iter().map(|op| op.least_level).collect();
+    let mut weights: Vec<Vec<bool>> = ops.iter().map(|op| vec![false; op.params.len()]).collect();
+    let mut seen_lets = std::collections::HashSet::new();
+    let mut let_memo: LetMemo = HashMap::new();
+    loop {
+        let mut changed = false;
+        for (i, op) in ops.iter().enumerate() {
+            let locals: &[Option<&[crate::ir::LetDef]>] =
+                if op.params.is_empty() { &[] } else { &[None] };
+            let mut used = vec![false; op.params.len()];
+            seen_lets.clear();
+            let_memo.clear();
+            let mut hit_cycle = false;
+            let l = if op.params.is_empty() {
+                expr_semantic_level(
+                    &op.body,
+                    &None,
+                    locals,
+                    &levels,
+                    &weights,
+                    &mut [],
+                    &mut seen_lets,
+                    &mut let_memo,
+                    &mut hit_cycle,
+                )
+            } else {
+                let mut tr = [(0usize, used.as_mut_slice())];
+                expr_semantic_level(
+                    &op.body,
+                    &None,
+                    locals,
+                    &levels,
+                    &weights,
+                    &mut tr,
+                    &mut seen_lets,
+                    &mut let_memo,
+                    &mut hit_cycle,
+                )
+            };
+            if l > levels[i] {
+                levels[i] = l;
+                changed = true;
+            }
+            for (w, u) in weights[i].iter_mut().zip(used) {
+                if u && !*w {
+                    *w = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return (levels, weights);
+        }
+    }
+}
+
+/// SANY lexical level of an IR expression (0 = constant, 1 = state, 2 = action, 3 = temporal).
+/// Formal operator/value parameters and bound variables have lexical level 0; local `LET`
+/// definitions inherit the lexical level of their bodies (and unused `LET` definitions and
+/// zero-weight operator arguments do not raise the level). Cycle-safe via `seen_lets` and
+/// linear on DAGs via `let_memo`.
+#[allow(clippy::too_many_arguments)]
+fn expr_semantic_level<'p>(
+    e: &'p Expr,
+    env: &Env<'p>,
+    local_frames: &[Option<&'p [crate::ir::LetDef]>],
+    op_levels: &[u8],
+    op_weights: &[Vec<bool>],
+    tracks: &mut [(usize, &mut [bool])],
+    seen_lets: &mut std::collections::HashSet<*const crate::ir::LetDef>,
+    let_memo: &mut LetMemo,
+    hit_cycle: &mut bool,
+) -> u8 {
+    let resolve_let_def = |s: crate::ir::Slot,
+                           trs: &mut [(usize, &mut [bool])],
+                           seen: &mut std::collections::HashSet<*const crate::ir::LetDef>,
+                           memo: &mut LetMemo,
+                           cycled: &mut bool|
+     -> (u8, Option<Vec<bool>>) {
+        let depth = s.depth as usize;
+        if depth < local_frames.len() {
+            let frame_idx = local_frames.len() - 1 - depth;
+            return match local_frames[frame_idx] {
+                None => {
+                    for (ti, bits) in trs.iter_mut() {
+                        if frame_idx == *ti
+                            && let Some(slot) = bits.get_mut(s.idx as usize)
+                        {
+                            *slot = true;
+                        }
+                    }
+                    (0, None)
+                }
+                Some(defs) => {
+                    let Some(d) = defs.get(s.idx as usize) else {
+                        return (0, None);
+                    };
+                    let ptr = std::ptr::from_ref(d);
+                    let env_key = env.as_ref().map_or(0, |r| std::rc::Rc::as_ptr(r) as usize);
+                    if let Some((lvl, pw, outer_bits)) = memo.get(&(ptr, env_key)) {
+                        for (ti, cached_bits) in outer_bits {
+                            if let Some((_, dst)) = trs.iter_mut().find(|(k, _)| k == ti) {
+                                for (a, &b) in dst.iter_mut().zip(cached_bits) {
+                                    *a |= b;
+                                }
+                            }
+                        }
+                        return (*lvl, pw.clone());
+                    }
+                    if !seen.insert(ptr) {
+                        *cycled = true;
+                        return (0, None);
+                    }
+                    // Only tracks for frames still in scope (`*ti <= frame_idx`) survive frame
+                    // truncation; tracks for sibling/inner frames (`*ti > frame_idx`) are dropped
+                    // so sibling LET parameter frames never alias one another.
+                    let mut outer_bufs: Vec<(usize, Vec<bool>)> = trs
+                        .iter()
+                        .filter(|(ti, _)| *ti <= frame_idx)
+                        .map(|(ti, b)| (*ti, vec![false; b.len()]))
+                        .collect();
+                    let mut prefix = local_frames[..=frame_idx].to_vec();
+                    let mut local_cycle = false;
+                    let (l, pw) = if d.params.is_empty() {
+                        let mut next_trs: Vec<(usize, &mut [bool])> = outer_bufs
+                            .iter_mut()
+                            .map(|(ti, b)| (*ti, b.as_mut_slice()))
+                            .collect();
+                        let l = expr_semantic_level(
+                            &d.body,
+                            env,
+                            &prefix,
+                            op_levels,
+                            op_weights,
+                            &mut next_trs,
+                            seen,
+                            memo,
+                            &mut local_cycle,
+                        );
+                        (l, None)
+                    } else {
+                        let param_frame = prefix.len();
+                        prefix.push(None);
+                        let mut d_used = vec![false; d.params.len()];
+                        let mut next_trs: Vec<(usize, &mut [bool])> =
+                            Vec::with_capacity(outer_bufs.len() + 1);
+                        for (ti, b) in outer_bufs.iter_mut() {
+                            next_trs.push((*ti, b.as_mut_slice()));
+                        }
+                        next_trs.push((param_frame, d_used.as_mut_slice()));
+                        let l = expr_semantic_level(
+                            &d.body,
+                            env,
+                            &prefix,
+                            op_levels,
+                            op_weights,
+                            &mut next_trs,
+                            seen,
+                            memo,
+                            &mut local_cycle,
+                        );
+                        (l, Some(d_used))
+                    };
+                    seen.remove(&ptr);
+                    for (ti, local_bits) in &outer_bufs {
+                        if let Some((_, dst)) = trs.iter_mut().find(|(k, _)| k == ti) {
+                            for (a, &b) in dst.iter_mut().zip(local_bits) {
+                                *a |= b;
+                            }
+                        }
+                    }
+                    if local_cycle {
+                        *cycled = true;
+                    } else {
+                        memo.insert((ptr, env_key), (l, pw.clone(), outer_bufs));
+                    }
+                    (l, pw)
+                }
+            };
+        }
+        let outer = crate::ir::Slot {
+            depth: (depth - local_frames.len()) as u32,
+            idx: s.idx,
+        };
+        let (b, frame) = lookup(env, outer);
+        match b {
+            // SANY assigns formal value and higher-order operator parameters lexical level 0
+            // (constant), regardless of the caller's actual argument.
+            Binding::Val(_) | Binding::Thunk(..) | Binding::Arg(..) | Binding::Op(..) => (0, None),
+            Binding::Let(d, ..) => {
+                let ptr = std::ptr::from_ref(*d);
+                let env_key = std::rc::Rc::as_ptr(frame) as usize;
+                if let Some((lvl, pw, _)) = memo.get(&(ptr, env_key)) {
+                    return (*lvl, pw.clone());
+                }
+                if !seen.insert(ptr) {
+                    *cycled = true;
+                    return (0, None);
+                }
+                let mut local_cycle = false;
+                let (l, pw) = if d.params.is_empty() {
+                    let l = expr_semantic_level(
+                        &d.body,
+                        &Some(frame.clone()),
+                        &[],
+                        op_levels,
+                        op_weights,
+                        &mut [],
+                        seen,
+                        memo,
+                        &mut local_cycle,
+                    );
+                    (l, None)
+                } else {
+                    let mut d_used = vec![false; d.params.len()];
+                    let mut tr = [(0usize, d_used.as_mut_slice())];
+                    let l = expr_semantic_level(
+                        &d.body,
+                        &Some(frame.clone()),
+                        &[None],
+                        op_levels,
+                        op_weights,
+                        &mut tr,
+                        seen,
+                        memo,
+                        &mut local_cycle,
+                    );
+                    (l, Some(d_used))
+                };
+                seen.remove(&ptr);
+                if local_cycle {
+                    *cycled = true;
+                } else {
+                    memo.insert((ptr, env_key), (l, pw.clone(), Vec::new()));
+                }
+                (l, pw)
+            }
+        }
+    };
+    let with_local = |extra: Option<&'p [crate::ir::LetDef]>, count: usize| {
+        let mut next = Vec::with_capacity(local_frames.len() + count);
+        next.extend_from_slice(local_frames);
+        for _ in 0..count {
+            next.push(extra);
+        }
+        next
+    };
+    match e {
+        Expr::Var(_) | Expr::Fresh(_) | Expr::Enabled(_) => 1,
+        Expr::Builtin(Bi::Java(j), _) if j.reach() == Reach::Runs => 1,
+        Expr::Primed(_)
+        | Expr::Prime(_)
+        | Expr::Unchanged(_)
+        | Expr::SquareAct(..)
+        | Expr::AngleAct(..) => 2,
+        Expr::Temporal(..) => 3,
+        Expr::Local(s) => resolve_let_def(*s, tracks, seen_lets, let_memo, hit_cycle).0,
+        Expr::CallLocal(s, args) => {
+            let (mut l, param_weights) =
+                resolve_let_def(*s, tracks, seen_lets, let_memo, hit_cycle);
+            for (idx, a) in args.iter().enumerate() {
+                if param_weights
+                    .as_ref()
+                    .is_none_or(|w| w.get(idx).copied().unwrap_or(true))
+                {
+                    l = l.max(expr_semantic_level(
+                        a,
+                        env,
+                        local_frames,
+                        op_levels,
+                        op_weights,
+                        tracks,
+                        seen_lets,
+                        let_memo,
+                        hit_cycle,
+                    ));
+                }
+            }
+            l
+        }
+        Expr::Call(id, args) => {
+            let mut l = op_levels[*id as usize];
+            let w = &op_weights[*id as usize];
+            for (idx, a) in args.iter().enumerate() {
+                if w.get(idx).copied().unwrap_or(true) {
+                    l = l.max(expr_semantic_level(
+                        a,
+                        env,
+                        local_frames,
+                        op_levels,
+                        op_weights,
+                        tracks,
+                        seen_lets,
+                        let_memo,
+                        hit_cycle,
+                    ));
+                }
+            }
+            l
+        }
+        Expr::OpRef(id) => op_levels[*id as usize],
+        // SANY defines a LET's level solely by its body while resolving referenced LET defs.
+        Expr::Let(g, body) => {
+            let next = with_local(Some(&g.defs), 1);
+            expr_semantic_level(
+                body, env, &next, op_levels, op_weights, tracks, seen_lets, let_memo, hit_cycle,
+            )
+        }
+        Expr::Lambda(lam) => {
+            let next = with_local(None, 1);
+            expr_semantic_level(
+                &lam.body, env, &next, op_levels, op_weights, tracks, seen_lets, let_memo,
+                hit_cycle,
+            )
+        }
+        Expr::Quant(_, bs, body) | Expr::FuncCons(bs, body) | Expr::SetMap(body, bs) => {
+            let next = with_local(None, bs.len());
+            let mut l = expr_semantic_level(
+                body, env, &next, op_levels, op_weights, tracks, seen_lets, let_memo, hit_cycle,
+            );
+            for b in bs {
+                l = l.max(expr_semantic_level(
+                    &b.set,
+                    env,
+                    local_frames,
+                    op_levels,
+                    op_weights,
+                    tracks,
+                    seen_lets,
+                    let_memo,
+                    hit_cycle,
+                ));
+            }
+            l
+        }
+        Expr::Choose(b, body) | Expr::SetFilter(b, body) => {
+            let next = with_local(None, 1);
+            let l1 = expr_semantic_level(
+                &b.set,
+                env,
+                local_frames,
+                op_levels,
+                op_weights,
+                tracks,
+                seen_lets,
+                let_memo,
+                hit_cycle,
+            );
+            let l2 = expr_semantic_level(
+                body, env, &next, op_levels, op_weights, tracks, seen_lets, let_memo, hit_cycle,
+            );
+            l1.max(l2)
+        }
+        Expr::Except(g, ups) => {
+            let mut l = expr_semantic_level(
+                g,
+                env,
+                local_frames,
+                op_levels,
+                op_weights,
+                tracks,
+                seen_lets,
+                let_memo,
+                hit_cycle,
+            );
+            let next = with_local(None, 1);
+            for (path, x) in ups {
+                for el in path {
+                    if let PathEl::Idx(ix) = el {
+                        for i in ix {
+                            l = l.max(expr_semantic_level(
+                                i,
+                                env,
+                                local_frames,
+                                op_levels,
+                                op_weights,
+                                tracks,
+                                seen_lets,
+                                let_memo,
+                                hit_cycle,
+                            ));
+                        }
+                    }
+                }
+                l = l.max(expr_semantic_level(
+                    x, env, &next, op_levels, op_weights, tracks, seen_lets, let_memo, hit_cycle,
+                ));
+            }
+            l
+        }
+        _ => {
+            let mut l = 0;
+            e.each_child(&mut |c| {
+                l = l.max(expr_semantic_level(
+                    c,
+                    env,
+                    local_frames,
+                    op_levels,
+                    op_weights,
+                    tracks,
+                    seen_lets,
+                    let_memo,
+                    hit_cycle,
+                ));
+            });
+            l
+        }
+    }
+}
+
+/// `Bags!IsABag(v)`: `TRUE` iff `v` is a function (sequence, record, or general function)
+/// whose every image value is a positive integer (`n > 0`), and `FALSE` for any other value.
+fn is_a_bag(v: &Value) -> bool {
+    let pos_int = |x: &Value| matches!(x, Value::Int(n) if *n > 0);
+    match v {
+        Value::Seq(xs, _) => xs.iter().all(pos_int),
+        Value::Rec(fs) => fs.iter().all(|(_, x)| pos_int(x)),
+        Value::Fun(kv, _) => kv.iter().all(|(_, x)| pos_int(x)),
+        _ => false,
     }
 }
 

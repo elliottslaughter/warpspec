@@ -89,6 +89,9 @@ pub enum Bi {
     SelectLastInSeq,
     SelectLastInSubSeq,
     RemoveFirstMatch,
+    FoldBag,
+    TlcGetAndSet,
+    DotDiGraph,
     /// An operator TLC computes in Java, as the Java does
     Java(crate::java::Java),
 }
@@ -118,6 +121,8 @@ pub struct LetDef {
     /// Whether a zero-argument definition's value may be kept once computed: it reads no
     /// primed variable, so it means one thing wherever its frame is
     pub memo: bool,
+    /// Whether compiling this LET definition's body resolved any cfg replacement/override
+    pub uses_cfg_replace: bool,
 }
 
 /// `LAMBDA x, y : e`, or an operator symbol passed as an argument
@@ -154,8 +159,13 @@ pub struct OpDef {
     pub least_level: u8,
     /// What an INSTANCE substitution's pure, state-level definition keeps between uses
     pub(crate) subst: Option<crate::eval::SubstMemo>,
+    /// What a pure state-level 0-arg definition reading a subset of state variables keeps
+    /// between calls with identical values of those variables
+    pub(crate) state_memo: Option<crate::eval::StateMemo>,
     /// For each parameter, whether evaluating the body reads it at most once
     pub read_once: Vec<bool>,
+    /// Whether compiling this operator's body resolved any cfg `CONSTANT X <- Y` replacement
+    pub uses_cfg_replace: bool,
 }
 
 /// A variable of an instantiated module that an `ENABLED` the module states primes as a

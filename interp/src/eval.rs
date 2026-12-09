@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use crate::check::MemoryLimit;
 use crate::error::{Fault, R};
-use crate::ir::{Bind, Expr, Lambda, LetDef, LetGroup, OpId, PathEl, Slot};
+use crate::ir::{Bi, Bind, Expr, Lambda, LetDef, LetGroup, OpId, PathEl, Slot};
 use crate::load::Program;
 use crate::memory::Gate;
-use crate::value::{self, Cutoff, Dom, Items, Lazy, Listed, Origin, Value};
+use crate::value::{self, Atom, Cutoff, Dom, Items, Lazy, Listed, Origin, Value};
 
 /// The frames of local names, innermost first
 pub(crate) type Env<'p> = Option<Rc<Frame<'p>>>;
@@ -180,6 +180,67 @@ impl SubstMemo {
     }
 }
 
+/// One-entry cache for a pure, state-level 0-arg operator keyed solely by the subset of
+/// state variables it actually reads (e.g. `totalOpOrder` reading only `opQ` while `opOrder'`
+/// ranges over `SUBSET(opId' \X opId')`).
+pub(crate) struct StateMemo {
+    vars: Vec<u32>,
+    last: RefCell<Option<(Vec<Value>, Value)>>,
+}
+
+impl std::fmt::Debug for StateMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StateMemo")
+    }
+}
+
+impl StateMemo {
+    pub(crate) fn new(vars: Vec<u32>) -> Self {
+        Self {
+            vars,
+            last: RefCell::new(None),
+        }
+    }
+
+    fn get(&self, cx: &Ctx) -> Option<Value> {
+        let borrow = self.last.borrow();
+        let (keys, val) = borrow.as_ref()?;
+        for (&v, k) in self.vars.iter().zip(keys.iter()) {
+            let cur = match cx.cur {
+                St::None => return None,
+                St::Full(s) => s.get(v as usize)?,
+                St::Partial(s) => s.get(v as usize)?.as_ref()?,
+            };
+            if !cur.identical(k) {
+                return None;
+            }
+        }
+        Some(val.clone())
+    }
+
+    fn put(&self, cx: &Ctx, val: &Value) {
+        if value::holds_unsorted(val) {
+            return;
+        }
+        let mut keys = Vec::with_capacity(self.vars.len());
+        for &v in &self.vars {
+            let cur = match cx.cur {
+                St::None => return,
+                St::Full(s) => match s.get(v as usize) {
+                    Some(x) => x,
+                    None => return,
+                },
+                St::Partial(s) => match s.get(v as usize).and_then(Option::as_ref) {
+                    Some(x) => x,
+                    None => return,
+                },
+            };
+            keys.push(cur.clone());
+        }
+        *self.last.borrow_mut() = Some((keys, val.clone()));
+    }
+}
+
 /// How a LET's frame was entered, which decides whether TLC keeps the values of its
 /// zero-argument definitions
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +358,12 @@ fn stack_here() -> usize {
     std::ptr::addr_of!(probe) as usize
 }
 
+/// Cache key for `TLCExt!TLCCache` constant-level entries: `(expr_site, closure_val)`.
+pub(crate) type TlcCacheKey = (usize, Value);
+
+/// Cached SANY lexical operator levels and per-parameter level weights for `TLCExt!TLCCache`.
+pub(crate) type SanyLevels = (Vec<u8>, Vec<Vec<bool>>);
+
 /// Evaluates a program's expressions
 pub(crate) struct Machine<'p> {
     pub prog: &'p Program,
@@ -334,16 +401,30 @@ pub(crate) struct Machine<'p> {
     pub stage: Cell<Stage>,
     /// The model values `TLCModelValue` made, which CBOR's decoder reads back
     pub made_models: RefCell<std::collections::HashSet<String>>,
+    /// The model values `TLCModelValue` made, in creation order (for TLCFP / IOSerialize)
+    pub made_models_order: RefCell<Vec<String>>,
+    /// `TLCExt!TLCCache` constant-level memo table keyed by `(expr_site, closure_val)`
+    #[allow(clippy::mutable_key_type)]
+    pub cache: RefCell<HashMap<TlcCacheKey, Value>>,
+    /// Lazily computed `(sany_op_levels, sany_param_weights)` for `TLCExt!TLCCache`
+    pub tlc_cache_levels: RefCell<Option<SanyLevels>>,
+    /// Admitted states tracked for `TLCExt!PickSuccessor` (populated only when
+    /// `prog.uses_pick_successor` is true so TLC's fingerprint-set shortcut runs lazily
+    /// only when `PickSuccessor` itself is evaluated, in both `Next` and `ACTION_CONSTRAINT`).
+    #[allow(clippy::mutable_key_type)]
+    pub seen_states: RefCell<std::collections::HashSet<Vec<Value>>>,
+    /// The current behavior prefix of state records for `TLCExt!Trace` (`None` outside a state)
+    pub trace_prefix: RefCell<Option<Vec<Value>>>,
     /// Whether evaluation read a variable where it has no state since this was last cleared,
     /// which tells a formula that short-circuits before reading one from one that reads one
     pub read_stateless: Cell<bool>,
     /// Whether the check wrote a file or started a process, which an evaluation after it
     /// would read past
     pub changed_world: Cell<bool>,
-    /// The state of the generator `RandomElement` draws from at startup, seeded at random as
-    /// TLC seeds its own without `-seed`
+    /// The state of the generator `RandomElement` / `Randomization` draws from, seeded from
+    /// `-seed` when configured or at random otherwise
     rng: Cell<u64>,
-    /// Whether this check drew from `rng` (an unseeded `RandomElement` at startup)
+    /// Whether this check drew from an unseeded RNG or unspecified `-fp` polynomial
     pub(crate) drew: Cell<bool>,
 }
 
@@ -456,29 +537,82 @@ impl<'p> Machine<'p> {
             startup_at: Cell::new(None),
             stage: Cell::new(Stage::Startup),
             made_models: RefCell::new(std::collections::HashSet::new()),
+            made_models_order: RefCell::new(Vec::new()),
+            cache: RefCell::new(HashMap::new()),
+            tlc_cache_levels: RefCell::new(None),
+            seen_states: RefCell::new(std::collections::HashSet::new()),
+            trace_prefix: RefCell::new(None),
             read_stateless: Cell::new(false),
             changed_world: Cell::new(false),
-            rng: Cell::new({
+            rng: Cell::new(prog.seed.unwrap_or_else(|| {
                 use std::hash::{BuildHasher, Hasher};
                 std::collections::hash_map::RandomState::new()
                     .build_hasher()
                     .finish()
-            }),
+            })),
             drew: Cell::new(false),
         }
     }
 
-    /// A number drawn uniformly below `n`, which is not zero, from the startup generator
-    pub(crate) fn draw_below(&self, n: u64) -> u64 {
-        self.drew.set(true);
-        // SplitMix64, as simulation draws; the modulo bias is below 2^-32 for any set of
-        // fewer than 2^32 members, which is all tier 0 lists
+    /// Next raw 64-bit pseudo-random word from `rng`, recording `drew` when unseeded
+    pub(crate) fn draw_u64(&self) -> u64 {
+        if self.prog.seed.is_none() {
+            self.drew.set(true);
+        }
+        // SplitMix64, as simulation draws
         let s = self.rng.get().wrapping_add(0x9e37_79b9_7f4a_7c15);
         self.rng.set(s);
         let mut z = s;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (z ^ (z >> 31)) % n
+        z ^ (z >> 31)
+    }
+
+    /// A number drawn uniformly below `n`, which is not zero, from `rng`
+    pub(crate) fn draw_below(&self, n: u64) -> u64 {
+        // the modulo bias is below 2^-32 for any set of fewer than 2^32 members
+        self.draw_u64() % n
+    }
+
+    /// A uniform double in `[0.0, 1.0)` drawn from `rng`
+    pub(crate) fn draw_f64(&self) -> f64 {
+        ((self.draw_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    /// The 0-based index of model value `name` in TLC's model value table
+    pub(crate) fn model_index(&self, name: &str) -> usize {
+        if let Some(pos) = self.prog.model_order.iter().position(|m| m == name) {
+            return pos;
+        }
+        let made = self.made_models_order.borrow();
+        if let Some(pos) = made.iter().position(|m| m == name) {
+            return self.prog.model_order.len() + pos;
+        }
+        drop(made);
+        let mut made = self.made_models_order.borrow_mut();
+        let idx = self.prog.model_order.len() + made.len();
+        made.push(name.to_string());
+        idx
+    }
+
+    /// All known model value names in 0-based TLC model index order
+    pub(crate) fn all_models(&self) -> Vec<String> {
+        let mut all = self.prog.model_order.clone();
+        all.extend(self.made_models_order.borrow().iter().cloned());
+        all
+    }
+
+    /// Builds a state record `[v1 |-> s[0], ...]` for `TLCExt!Trace`
+    pub(crate) fn state_record(&self, vals: &[Value]) -> R<Value> {
+        let i = &self.prog.interner;
+        let fields: Vec<(Atom, Value)> = self
+            .prog
+            .vars
+            .iter()
+            .zip(vals)
+            .map(|(name, v)| (i.atom(name), v.clone()))
+            .collect();
+        Value::rec(fields, self.budget())
     }
 
     /// Time, set-size and memory limits for this machine
@@ -495,6 +629,11 @@ impl<'p> Machine<'p> {
     /// Whether evaluation gave up at the deadline, rather than for what the spec needs
     pub fn expired(&self) -> bool {
         self.expired.get()
+    }
+
+    /// The current deadline, if any (forwarded to parallel BFS workers)
+    pub(crate) fn deadline(&self) -> Option<std::time::Instant> {
+        self.cutoff.deadline.get()
     }
 
     /// Runs `f` with no time limit, which holds again once it returns; cancellation still holds
@@ -701,7 +840,7 @@ impl<'p> Machine<'p> {
                 let members = Members::normalized(&set, budget)?;
                 for i in 0..members.len() {
                     budget.tick()?;
-                    let x = members.get(i);
+                    let x = members.get(i, budget)?;
                     let env2 = push(env, bind_slots(b, &x)?);
                     if self.bool(body, &env2, cx)? {
                         return Ok(x);
@@ -940,20 +1079,51 @@ impl<'p> Machine<'p> {
         cx: &Ctx,
     ) -> R<Value> {
         let budget = self.budget();
+        // Exact set-theoretic equivalence for filters of a powerset by a pointwise universal
+        // predicate: `{E \in SUBSET S : \A e \in E : P(e)} == SUBSET {e \in S : P(e)}` when
+        // `P` is pure, independent of `E`, and Boolean on every member of `S`. This preserves
+        // exact membership, cardinality, and TLC's SubsetValue enumeration order without
+        // walking 2^|S| subsets (e.g. SpanTreeTest5Nodes's 2^32 powerset).
+        if let Some(reduced) = self.subset_forall_filter((b, body), &set, env, cx)? {
+            return Ok(reduced);
+        }
         // TLC lists the members of a set enumeration or interval that pass into a
         // ValueVec, which -maxSetSize bounds, and keeps a filter of any other set as
         // a lazy SetPredValue
         let reducible = value::is_reducible(&set);
         // the interpreter lists a filter TLC keeps lazy, and a base it cannot list
         // (SUBSET of a set whose members do not compare) TLC may never list: TLC
-        // tests a member against the base and P alone, a rule the interpreter lacks
-        let members = match Members::of(&set, budget) {
-            Err(Fault::MaybeEval(why)) if !reducible => {
-                return Err(Fault::unsupported(format!(
-                    "a filter TLC keeps lazy over a set it lists only where it must: {why}"
-                )));
+        // tests a member against the base and P alone, a rule the interpreter lacks.
+        // A fresh `UNION` (built right here or by a non-memoized operator) has never been
+        // converted in place in TLC, so TLC's `UnionValue.elements()` always walks `xs` as built.
+        let fresh_union = match &b.set {
+            Expr::Builtin(Bi::BigUnion, _) => true,
+            Expr::Call(id, args) if args.is_empty() => {
+                let op = &self.prog.ops[*id as usize];
+                !op.kept && matches!(op.body, Expr::Builtin(Bi::BigUnion, _))
             }
-            r => r?,
+            _ => false,
+        };
+        let members = match (&set, fresh_union) {
+            (Value::Lazy(l), true)
+                if matches!(
+                    &**l,
+                    Lazy::Unreduced(_, value::Walk::Elements, Origin::Union(_))
+                ) =>
+            {
+                let Lazy::Unreduced(xs, _, _) = &**l else {
+                    unreachable!()
+                };
+                Members::Walk(xs.clone())
+            }
+            _ => match Members::of(&set, budget) {
+                Err(Fault::MaybeEval(why)) if !reducible => {
+                    return Err(Fault::unsupported(format!(
+                        "a filter TLC keeps lazy over a set it lists only where it must: {why}"
+                    )));
+                }
+                r => r?,
+            },
         };
         let mut out = Vec::new();
         // an outer label or build keeps its own, stricter mode
@@ -971,9 +1141,120 @@ impl<'p> Machine<'p> {
         members.unreduced(out, Origin::Filter(set, Listed::default()), budget)
     }
 
+    /// Reduces `{E \in SUBSET S : \A e \in E : P(e)}` (and pure conjunctions of such
+    /// universal quantifiers over `E`) to `SUBSET {e \in S : P(e)}` when `P` is pure,
+    /// independent of `E`, and evaluates to a Boolean on every member of `S`. Returns `None`
+    /// to fall back to general filtering whenever any precondition does not hold.
+    fn subset_forall_filter(
+        &self,
+        (b, body): (&'p Bind, &'p Expr),
+        set: &Value,
+        env: &Env<'p>,
+        cx: &Ctx,
+    ) -> R<Option<Value>> {
+        if b.tuple {
+            return Ok(None);
+        }
+        let Value::Lazy(l) = set else {
+            return Ok(None);
+        };
+        let Lazy::Subset(inner_s) = &**l else {
+            return Ok(None);
+        };
+        let mut preds: Vec<(&'p Bind, &'p Expr)> = Vec::new();
+        if !collect_subset_forall_preds(body, &mut preds) || preds.is_empty() {
+            return Ok(None);
+        }
+        if preds
+            .iter()
+            .any(|(_, p)| references_slot(p, 1, 0) || expr_has_effects(p))
+        {
+            return Ok(None);
+        }
+        let budget = self.budget();
+        let Ok(base_members) = Members::of(inner_s, budget) else {
+            return Ok(None);
+        };
+        // Only run the reduction when the inner base `S` itself is small enough to scan cleanly.
+        if base_members.len() > value::LIST_LIMIT as u128 {
+            return Ok(None);
+        }
+        // Dummy frame for `E` (unreferenced by `P`), so `P`'s local slots resolve directly.
+        let e_env = push(env, vec![Binding::Val(Value::FALSE)]);
+        let was = self.effects.get();
+        if was == Effects::Run {
+            self.effects
+                .set(Effects::Deferred(Deferral::FilterPredicate));
+        }
+        let mut good = Vec::new();
+        let mut aborted = false;
+        for i in 0..base_members.len() {
+            budget.tick()?;
+            let elem = base_members.get(i, budget)?;
+            let mut keep = true;
+            for &(qb, qp) in &preds {
+                let Ok(slots) = bind_slots(qb, &elem) else {
+                    aborted = true;
+                    break;
+                };
+                let qenv = push(&e_env, slots);
+                match self.eval(qp, &qenv, cx) {
+                    Ok(Value::Bool(true)) => {}
+                    Ok(Value::Bool(false)) => {
+                        keep = false;
+                        break;
+                    }
+                    // If `P` fails or is non-Boolean on any `e \in S`, fall back so we never
+                    // raise an error on an element TLC's enumeration order would not reach.
+                    Ok(_)
+                    | Err(
+                        Fault::Eval(_)
+                        | Fault::Sourced(_)
+                        | Fault::Module(_)
+                        | Fault::Overflow(_)
+                        | Fault::Assert(_),
+                    ) => {
+                        aborted = true;
+                        break;
+                    }
+                    Err(u) => {
+                        self.effects.set(was);
+                        return Err(u);
+                    }
+                }
+            }
+            if aborted {
+                break;
+            }
+            if keep {
+                budget.push(&mut good, elem)?;
+            }
+        }
+        self.effects.set(was);
+        if aborted {
+            return Ok(None);
+        }
+        let good_set = base_members.subset(good, budget)?;
+        let good_items = good_set.members_for_enum(budget)?;
+        if good_items.len() < 63 && (1u64 << good_items.len()) <= value::LIST_LIMIT {
+            let n = 1usize << good_items.len();
+            let mut out = budget.vec(n)?;
+            for i in 0..n {
+                budget.tick()?;
+                out.push(value::subset_at(&good_items, i as u64));
+            }
+            return Ok(Some(Value::unreduced_walk(
+                budget.items(out)?,
+                true,
+                Origin::Filter(set.clone(), Listed::default()),
+            )));
+        }
+        Ok(Some(Value::Lazy(Rc::new(Lazy::Subset(good_set)))))
+    }
+
     /// The filter `{x \in S : P}` that `set` builds afresh at this use, written there or as
-    /// the body of a definition of no arguments TLC does not keep, with the environment and
-    /// context its body evaluates in
+    /// the body of a definition of no arguments TLC does not keep (or has not yet listed),
+    /// with the environment and context its body evaluates in
     fn fresh_filter<'e>(
         &self,
         set: &'p Expr,
@@ -984,7 +1265,9 @@ impl<'p> Machine<'p> {
             Expr::Call(id, args) if args.is_empty() => {
                 let op = &self.prog.ops[*id as usize];
                 match &op.body {
-                    Expr::SetFilter(b, body) if op.params.is_empty() && !op.kept => {
+                    Expr::SetFilter(b, body)
+                        if op.params.is_empty() && (!op.kept || op.memo.borrow().is_none()) =>
+                    {
                         Some(((b, body), None))
                     }
                     _ => None,
@@ -1005,6 +1288,30 @@ impl<'p> Machine<'p> {
         env: &Env<'p>,
         cx: &Ctx,
     ) -> R<bool> {
+        // Nested filter or lazy set operation (e.g. `{B \in Break : IsSolution(B)}`): test
+        // membership in the base recursively without eagerly materializing it.
+        if self.fresh_filter(&b.set, env).is_some()
+            || matches!(
+                &b.set,
+                Expr::Builtin(Bi::SetMinus | Bi::Intersect | Bi::BigUnion, _)
+            )
+        {
+            if !self
+                .member_of(x, &b.set, env, cx)
+                .map_err(Fault::demote_module)?
+            {
+                return Ok(false);
+            }
+            let env2 = push(env, bind_slots(b, x)?);
+            let was = self.effects.get();
+            if was == Effects::Run {
+                self.effects
+                    .set(Effects::Deferred(Deferral::FilterPredicate));
+            }
+            let holds = self.bool(body, &env2, cx);
+            self.effects.set(was);
+            return lazily(holds, "{x \\in S : P}'s P");
+        }
         let set = self.eval(&b.set, env, cx)?;
         if value::is_reducible(&set) {
             let built = self.filter((b, body), set, env, cx)?;
@@ -1040,6 +1347,52 @@ impl<'p> Machine<'p> {
             return self.filter_member(x, filter, fenv.unwrap_or(&none), cx);
         }
         let budget = self.budget();
+        // TLC keeps `A \ B` (when `A` is not Reducible), `A \cap B` (when neither is
+        // Reducible), and `UNION S` (when `S` is not a set enumeration of set enumerations)
+        // lazy, testing membership directly against their operands without materializing
+        // potentially millions of elements.
+        match set {
+            Expr::Builtin(Bi::SetMinus, args) if args.len() == 2 => {
+                let a = self.eval(&args[0], env, cx)?;
+                let b = self.eval(&args[1], env, cx)?;
+                if !value::is_reducible(&a) && value::unsorted_enum(&a).is_none() {
+                    let in_a = value::member(x, &a, budget).map_err(Fault::demote_module)?;
+                    return Ok(in_a && !value::member(x, &b, budget).map_err(Fault::demote_module)?);
+                }
+                let s = self.builtin_set_minus_vals(a, b)?;
+                return value::member(x, &s, budget);
+            }
+            Expr::Builtin(Bi::Intersect, args) if args.len() == 2 => {
+                let a = self.eval(&args[0], env, cx)?;
+                let b = self.eval(&args[1], env, cx)?;
+                let red = |v: &Value| value::is_reducible(v) || value::unsorted_enum(v).is_some();
+                if !red(&a) && !red(&b) {
+                    let in_a = value::member(x, &a, budget).map_err(Fault::demote_module)?;
+                    return Ok(in_a && value::member(x, &b, budget).map_err(Fault::demote_module)?);
+                }
+                let s = self.builtin_intersect_vals(a, b)?;
+                return value::member(x, &s, budget);
+            }
+            Expr::Builtin(Bi::BigUnion, args) if args.len() == 1 => {
+                let s = self.eval(&args[0], env, cx)?;
+                let combine =
+                    matches!(&s, Value::Set(xs) if xs.iter().all(|m| matches!(m, Value::Set(_))));
+                if !combine {
+                    let ms = Members::of(&s, budget)?;
+                    for i in 0..ms.len() {
+                        budget.tick()?;
+                        let m = ms.get(i, budget)?;
+                        if value::member(x, &m, budget).map_err(Fault::demote_module)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
+                }
+                let u = self.builtin_big_union_val(s)?;
+                return value::member(x, &u, budget);
+            }
+            _ => {}
+        }
         let Some(written) = self.written_set(set, env, cx, budget) else {
             let s = self.eval(set, env, cx)?;
             return value::member(x, &s, budget);
@@ -1400,6 +1753,14 @@ impl<'p> Machine<'p> {
                 memo.put(cx, &v);
                 return Ok(v);
             }
+            if let Some(memo) = &op.state_memo {
+                if let Some(v) = memo.get(cx) {
+                    return Ok(v);
+                }
+                let v = self.eval(&op.body, &None, cx)?;
+                memo.put(cx, &v);
+                return Ok(v);
+            }
             return self.eval(&op.body, &None, cx);
         }
         if args.len() != op.params.len() {
@@ -1442,7 +1803,7 @@ impl<'p> Machine<'p> {
         for i in 0..mb.len() {
             budget.tick()?;
             // values TLC cannot compare are never one member met twice
-            if value::member(&mb.get(i), a, budget).unwrap_or(false) {
+            if value::member(&mb.get(i, budget)?, a, budget).unwrap_or(false) {
                 return Ok(true);
             }
         }
@@ -1573,7 +1934,7 @@ impl<'p> Machine<'p> {
         let budget = self.budget();
         for i in 0..members.len() {
             budget.tick()?;
-            let x = members.get(i);
+            let x = members.get(i, budget)?;
             let env2 = push(env, bind_slots(b, &x)?);
             if lazily(self.bool(body, &env2, cx), "{x \\in S : P}'s P")? {
                 budget.push(out, x)?;
@@ -1604,12 +1965,13 @@ impl<'p> Machine<'p> {
         if dims.iter().any(|d| d.len() == 0) {
             return Ok(true);
         }
-        let mut at = vec![0; dims.len()];
+        let mut at = vec![0u128; dims.len()];
         loop {
             budget.tick()?;
             let mut inner = env.clone();
             for ((b, d), &i) in binds.iter().zip(&dims).zip(&at) {
-                inner = push(&inner, bind_slots(b, &d.get(i))?);
+                let x = d.get(i, budget)?;
+                inner = push(&inner, bind_slots(b, &x)?);
             }
             if !f(&inner)? {
                 return Ok(false);
@@ -1654,20 +2016,11 @@ impl<'p> Machine<'p> {
                 Ok(more)
             };
         let budget = self.budget();
-        if let Value::Lazy(l) = set
-            && let Lazy::Interval(a, z) = &**l
-        {
-            for i in *a..=*z {
-                budget.tick()?;
-                if !go(&Value::Int(i), keys, f)? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
-        }
-        for x in set.members(budget)?.iter() {
+        let members = Members::normalized(set, budget)?;
+        for i in 0..members.len() {
             budget.tick()?;
-            if !go(x, keys, f)? {
+            let x = members.get(i, budget)?;
+            if !go(&x, keys, f)? {
                 return Ok(false);
             }
         }
@@ -1832,10 +2185,34 @@ impl<'p> Machine<'p> {
 /// walks; [`Members::normalized`] is TLC's `Ordering.NORMALIZED`, which `CHOOSE` and every
 /// bounded quantifier walk
 pub(crate) enum Members {
-    Interval(i64, usize),
+    Interval(i64, u128),
     /// `SUBSET` of a listed set, each subset made when it is reached, so a search that stops
     /// at a limit never lists them all
-    Subset(Items<Value>, usize),
+    Subset(Items<Value>, u128),
+    /// `[D -> R]` with non-empty sorted `dom` and non-empty `rng`, enumerated lazily without
+    /// materializing all `|R|^|D|` functions (last domain key changes fastest). Preserves
+    /// repeats and element order when `rng` is an unreduced union (`!rng.sorted()`).
+    FunSet {
+        dom: Items<Value>,
+        dom_form: Dom,
+        rng: Box<Members>,
+        len: u128,
+    },
+    /// `[f1 : S1, ...]` with fields sorted by `Atom`, enumerated lazily without materializing
+    /// all records (last field changes fastest). Preserves repeats when any field set is
+    /// unsorted (`!s.sorted()`).
+    RecSet {
+        fields: Vec<Atom>,
+        sets: Vec<Members>,
+        len: u128,
+    },
+    /// `S1 \X S2 \X ...` enumerated lazily without materializing all tuples (last factor
+    /// changes fastest). Preserves raw repeats and order when any factor is unsorted
+    /// (`!s.sorted()`), and computes raw length in O(k) time before `-maxSetSize` checks.
+    Product {
+        sets: Vec<Members>,
+        len: u128,
+    },
     /// A lazy union `a \cup b` whose sides are enumerated in order without deduplicating, as
     /// TLC's `SetCupValue.Enumerator` does
     Pair(Box<Members>, Box<Members>),
@@ -1845,22 +2222,122 @@ pub(crate) enum Members {
     Walk(Items<Value>),
 }
 
+/// Mirrors TLC's `Value.isEmpty()` (`Value.java:150-245`): checks factors left-to-right
+/// (so `1 \X {}` raises an error on `1` while `Nat \X [f : {}]` and `{} \X Nat` return `true`
+/// without enumerating `Nat`).
+fn value_is_empty(v: &Value, budget: value::Budget<'_>) -> R<bool> {
+    match v {
+        Value::Set(xs) => Ok(xs.is_empty()),
+        Value::Lazy(l) => match &**l {
+            Lazy::Interval(a, b) => Ok(b < a),
+            Lazy::Nat | Lazy::Int | Lazy::Strings | Lazy::Seq(_) | Lazy::Subset(_) => Ok(false),
+            Lazy::FunSet(d, r) => Ok(!value_is_empty(d, budget)? && value_is_empty(r, budget)?),
+            Lazy::RecSet(fs) => {
+                // TLC's `SetOfRcdsValue` sorts fields by `UniqueString` intern order (`Atom::rank`)
+                // on construction, so `isEmpty()` inspects fields in interned order, not written order.
+                let mut order: Vec<usize> = (0..fs.len()).collect();
+                order.sort_by_key(|&i| fs[i].0.rank());
+                for i in order {
+                    if value_is_empty(&fs[i].1, budget)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Lazy::Product(ss) => {
+                for s in ss {
+                    if value_is_empty(s, budget)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Lazy::Unreduced(xs, ..) | Lazy::Held(xs, _) => Ok(xs.is_empty()),
+            Lazy::Cup(a, b) => {
+                Ok(Members::of(a, budget)?.len() == 0 && Members::of(b, budget)?.len() == 0)
+            }
+            Lazy::Diff(..) => Ok(v.members_for_enum(budget)?.is_empty()),
+        },
+        _ => Err(Fault::eval(format!(
+            "Attempted to enumerate {} {v}, which is not a set",
+            v.describe()
+        ))),
+    }
+}
+
 impl Members {
     /// The members in TLC's `elements()` order: a lazy union's sides one after the other,
-    /// a member of both met twice
+    /// a member of both met twice, and huge `SUBSET` / `[D -> R]` / `[f : S]` / `S \X T`
+    /// walked lazily without materializing all members
     pub(crate) fn of(set: &Value, budget: value::Budget<'_>) -> R<Self> {
         if let Value::Lazy(l) = set {
             match &**l {
                 Lazy::Interval(a, z) => {
-                    let len = if z < a { 0 } else { (z - a) as usize + 1 };
+                    let len = if z < a {
+                        0
+                    } else {
+                        (*z as i128 - *a as i128 + 1) as u128
+                    };
                     return Ok(Self::Interval(*a, len));
                 }
                 Lazy::Subset(s) => {
                     let base = s.members_for_enum(budget)?;
-                    // a larger one is refused as listing it would be
-                    if base.len() < 63 && 1u64 << base.len() <= value::LIST_LIMIT {
-                        let len = 1usize << base.len();
+                    if base.len() < 63 {
+                        let len = 1u128 << base.len();
                         return Ok(Self::Subset(base, len));
+                    }
+                }
+                Lazy::FunSet(d, r) => {
+                    // Check empty range without listing an infinite/unlisted domain (`[Nat -> {}]`).
+                    if value::is_empty_reducible(r) {
+                        let known_nonempty = match d {
+                            Value::Set(xs) => !xs.is_empty(),
+                            Value::Lazy(dl) => match &**dl {
+                                Lazy::Nat | Lazy::Int | Lazy::Strings | Lazy::Seq(_) => true,
+                                Lazy::Interval(a, b) => a <= b,
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if known_nonempty {
+                            return Ok(Self::Listed(Items::small(Vec::new())));
+                        }
+                    }
+                    let dom = d.members_for_enum(budget)?;
+                    if dom.is_empty() {
+                        return Ok(Self::Listed(Items::small(vec![Value::empty_seq()])));
+                    }
+                    let rng = Self::of(r, budget)?;
+                    if rng.len() == 0 {
+                        return Ok(Self::Listed(Items::small(Vec::new())));
+                    }
+                    if let Ok(exp) = u32::try_from(dom.len())
+                        && let Some(len) = rng.len().checked_pow(exp)
+                    {
+                        return Ok(Self::FunSet {
+                            dom,
+                            dom_form: Dom::of(d),
+                            rng: Box::new(rng),
+                            len,
+                        });
+                    }
+                }
+                Lazy::RecSet(fs) => {
+                    let mut pairs: Vec<(Atom, Members)> = Vec::with_capacity(fs.len());
+                    for (a, s) in fs {
+                        let m = Self::of(s, budget)?;
+                        if m.len() == 0 {
+                            return Ok(Self::Listed(Items::small(Vec::new())));
+                        }
+                        pairs.push((a.clone(), m));
+                    }
+                    pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    let len = pairs
+                        .iter()
+                        .try_fold(1u128, |acc, (_, s)| acc.checked_mul(s.len()));
+                    if let Some(len) = len {
+                        let (fields, sets) = pairs.into_iter().unzip();
+                        return Ok(Self::RecSet { fields, sets, len });
                     }
                 }
                 Lazy::Cup(a, b) => {
@@ -1868,17 +2345,27 @@ impl Members {
                     let mb = Self::of(b, budget)?;
                     return Ok(Self::Pair(Box::new(ma), Box::new(mb)));
                 }
-                // `SetOfTuplesValue`'s enumerator walks each factor's `elements()`, so a
-                // factor's repeats repeat its tuples; a factor that fails to walk fails the
-                // listing below as it fails TLC's
+                // `SetOfTuplesValue.elements()` first calls `this.isEmpty()` (checking factors
+                // left-to-right so `1 \X {}` errors on `1` while `{} \X Nat` and `Nat \X [f : {}]`
+                // return empty without enumerating `Nat`), then lazily walks each factor's
+                // `elements()` preserving raw repeats and order.
                 Lazy::Product(ss) => {
-                    if let Ok(ms) = ss
+                    if value_is_empty(set, budget)? {
+                        return Ok(Self::Listed(Items::small(Vec::new())));
+                    }
+                    let mut factors = Vec::with_capacity(ss.len());
+                    for s in ss {
+                        let m = Self::of(s, budget)?;
+                        if m.len() == 0 {
+                            return Ok(Self::Listed(Items::small(Vec::new())));
+                        }
+                        factors.push(m);
+                    }
+                    if let Some(len) = factors
                         .iter()
-                        .map(|s| Self::of(s, budget))
-                        .collect::<R<Vec<_>>>()
-                        && !ms.iter().all(Self::sorted)
+                        .try_fold(1u128, |acc, f| acc.checked_mul(f.len()))
                     {
-                        return Ok(Self::Walk(Self::tuples(&ms, budget)?));
+                        return Ok(Self::Product { sets: factors, len });
                     }
                 }
                 // TLC sorts an unsorted set enumeration to walk it
@@ -1900,10 +2387,24 @@ impl Members {
     /// subsets in that order and an interval is in it already; any other set it lists with
     /// `toSetEnum`, whose `ValueVec` enforces `-maxSetSize`
     pub(crate) fn normalized(set: &Value, budget: value::Budget<'_>) -> R<Self> {
-        if let Value::Lazy(l) = set
-            && matches!(&**l, Lazy::Interval(..) | Lazy::Subset(_))
-        {
-            return Self::of(set, budget);
+        if let Value::Lazy(l) = set {
+            match &**l {
+                Lazy::Interval(..) | Lazy::Subset(_) => return Self::of(set, budget),
+                Lazy::FunSet(..) | Lazy::RecSet(..) | Lazy::Product(..) => {
+                    // TLC's `toSetEnum` appends raw elements into a `ValueVec` before sorting
+                    // and deduplicating, so `-maxSetSize` bounds the raw element count (`m.len()`),
+                    // not only the deduplicated `lazy_len`.
+                    if let Some(n) = value::lazy_len(l, budget)? {
+                        budget.check_set_size(n)?;
+                        let m = Self::of(set, budget)?;
+                        budget.check_set_size(m.len().min(u64::MAX as u128) as u64)?;
+                        if m.sorted() {
+                            return Ok(m);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(Self::Listed(set.members(budget)?))
     }
@@ -1932,60 +2433,178 @@ impl Members {
         ))
     }
 
-    /// The tuples of `factors` in the order TLC's `SetOfTuplesValue` enumerator walks them,
-    /// the last factor fastest
-    fn tuples(factors: &[Self], budget: value::Budget<'_>) -> R<Items<Value>> {
-        let mut out = Vec::new();
-        if factors.iter().any(|m| m.len() == 0) {
-            return budget.items(out);
-        }
-        let mut idx = vec![0usize; factors.len()];
-        loop {
-            budget.tick()?;
-            let tuple = Value::tuple(
-                budget.items_from(idx.len(), idx.iter().zip(factors).map(|(&i, m)| m.get(i)))?,
-            );
-            budget.push(&mut out, tuple)?;
-            let mut j = factors.len();
-            loop {
-                if j == 0 {
-                    return budget.items(out);
-                }
-                j -= 1;
-                idx[j] += 1;
-                if idx[j] < factors[j].len() {
-                    break;
-                }
-                idx[j] = 0;
-            }
-        }
-    }
-
     /// Whether the members are in TLC's order without repeats
     fn sorted(&self) -> bool {
         match self {
             Self::Interval(..) | Self::Subset(..) | Self::Listed(_) => true,
+            Self::FunSet { rng, .. } => rng.sorted(),
+            Self::RecSet { sets, .. } | Self::Product { sets, .. } => sets.iter().all(Self::sorted),
             Self::Pair(..) | Self::Walk(_) => false,
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> u128 {
         match self {
-            Self::Interval(_, n) | Self::Subset(_, n) => *n,
+            Self::Interval(_, n)
+            | Self::Subset(_, n)
+            | Self::FunSet { len: n, .. }
+            | Self::RecSet { len: n, .. }
+            | Self::Product { len: n, .. } => *n,
             Self::Pair(a, b) => a.len().saturating_add(b.len()),
-            Self::Listed(xs) | Self::Walk(xs) => xs.len(),
+            Self::Listed(xs) | Self::Walk(xs) => xs.len() as u128,
         }
     }
 
-    pub(crate) fn get(&self, i: usize) -> Value {
-        match self {
+    pub(crate) fn get(&self, i: u128, budget: value::Budget<'_>) -> R<Value> {
+        Ok(match self {
             Self::Interval(a, _) => Value::Int(a + i as i64),
             Self::Subset(base, _) => value::subset_at(base, i as u64),
+            Self::FunSet {
+                dom, dom_form, rng, ..
+            } => {
+                let dlen = dom.len();
+                let rlen = rng.len();
+                let mut rem = i;
+                let mut indices = vec![0u128; dlen];
+                for j in (0..dlen).rev() {
+                    indices[j] = rem % rlen;
+                    rem /= rlen;
+                }
+                let mut kv = budget.vec(dlen)?;
+                for (k, ri) in dom.iter().zip(indices) {
+                    let v = rng.get(ri, budget)?.normalized(budget)?;
+                    kv.push((k.clone(), v));
+                }
+                value::fun_sorted(kv, *dom_form, budget)?
+            }
+            Self::RecSet { fields, sets, .. } => {
+                let flen = fields.len();
+                let mut rem = i;
+                let mut indices = vec![0u128; flen];
+                for j in (0..flen).rev() {
+                    let slen = sets[j].len();
+                    indices[j] = rem % slen;
+                    rem /= slen;
+                }
+                let mut rec = budget.vec(flen)?;
+                for ((a, s), si) in fields.iter().zip(sets).zip(indices) {
+                    let v = s.get(si, budget)?.normalized(budget)?;
+                    rec.push((a.clone(), v));
+                }
+                Value::Rec(budget.items(rec)?)
+            }
+            Self::Product { sets, .. } => {
+                let plen = sets.len();
+                let mut rem = i;
+                let mut indices = vec![0u128; plen];
+                for j in (0..plen).rev() {
+                    let slen = sets[j].len();
+                    indices[j] = rem % slen;
+                    rem /= slen;
+                }
+                let mut vals = budget.vec(plen)?;
+                for (s, si) in sets.iter().zip(indices) {
+                    let v = s.get(si, budget)?.normalized(budget)?;
+                    vals.push(v);
+                }
+                Value::tuple(budget.items(vals)?)
+            }
             Self::Pair(a, b) => {
                 let n = a.len();
-                if i < n { a.get(i) } else { b.get(i - n) }
+                if i < n {
+                    a.get(i, budget)?
+                } else {
+                    b.get(i - n, budget)?
+                }
             }
-            Self::Listed(xs) | Self::Walk(xs) => xs[i].clone(),
+            Self::Listed(xs) | Self::Walk(xs) => xs[i as usize].clone(),
+        })
+    }
+}
+
+/// Collects pointwise universal predicates `\A e \in E : P(e)` from a filter body over `E`
+/// (which is at `Slot { depth: 0, idx: 0 }`). Returns `false` if any conjunct has another form.
+fn collect_subset_forall_preds<'p>(e: &'p Expr, out: &mut Vec<(&'p Bind, &'p Expr)>) -> bool {
+    match e {
+        Expr::And(xs) => xs.iter().all(|x| collect_subset_forall_preds(x, out)),
+        Expr::Quant(true, binds, body)
+            if binds.len() == 1
+                && matches!(binds[0].set, Expr::Local(Slot { depth: 0, idx: 0 })) =>
+        {
+            out.push((&binds[0], body));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` references the local slot at `(target_depth, target_idx)`.
+fn references_slot(e: &Expr, target_depth: u32, target_idx: u32) -> bool {
+    match e {
+        Expr::Local(s) => s.depth == target_depth && s.idx == target_idx,
+        Expr::CallLocal(s, args) => {
+            (s.depth == target_depth && s.idx == target_idx)
+                || args
+                    .iter()
+                    .any(|a| references_slot(a, target_depth, target_idx))
+        }
+        Expr::Let(g, body) => {
+            g.defs.iter().any(|d| {
+                let extra = 1 + u32::from(!d.params.is_empty());
+                references_slot(&d.body, target_depth + extra, target_idx)
+            }) || references_slot(body, target_depth + 1, target_idx)
+        }
+        Expr::Lambda(l) => references_slot(&l.body, target_depth + 1, target_idx),
+        Expr::Quant(_, bs, body) | Expr::FuncCons(bs, body) | Expr::SetMap(body, bs) => {
+            bs.iter()
+                .any(|b| references_slot(&b.set, target_depth, target_idx))
+                || references_slot(body, target_depth + bs.len() as u32, target_idx)
+        }
+        Expr::Choose(b, body) | Expr::SetFilter(b, body) => {
+            references_slot(&b.set, target_depth, target_idx)
+                || references_slot(body, target_depth + 1, target_idx)
+        }
+        Expr::Except(g, ups) => {
+            references_slot(g, target_depth, target_idx)
+                || ups.iter().any(|(path, x)| {
+                    path.iter().any(|el| match el {
+                        PathEl::Idx(ix) => ix
+                            .iter()
+                            .any(|i| references_slot(i, target_depth, target_idx)),
+                        PathEl::Field(_) => false,
+                    }) || references_slot(x, target_depth + 1, target_idx)
+                })
+        }
+        _ => {
+            let mut found = false;
+            e.each_child(&mut |c| {
+                if !found && references_slot(c, target_depth, target_idx) {
+                    found = true;
+                }
+            });
+            found
+        }
+    }
+}
+
+/// Whether `e` directly invokes an effectful or non-deterministic builtin (does not follow
+/// global calls; `Machine::effects` stays set to `Deferred(FilterPredicate)` so any effect
+/// inside a called operator still refuses cleanly).
+fn expr_has_effects(e: &Expr) -> bool {
+    match e {
+        Expr::Builtin(
+            Bi::Print | Bi::PrintT | Bi::TlcSet | Bi::TlcGet | Bi::RandomElement | Bi::JavaTime,
+            _,
+        ) => true,
+        Expr::Builtin(Bi::Java(j), _) if j.reach() != crate::java::Reach::Pure => true,
+        _ => {
+            let mut found = false;
+            e.each_child(&mut |c| {
+                if !found && expr_has_effects(c) {
+                    found = true;
+                }
+            });
+            found
         }
     }
 }
