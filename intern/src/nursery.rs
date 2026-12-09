@@ -96,8 +96,35 @@ thread_local! {
     static IN_CHUNK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Every nursery any thread made, for the measurements
+/// Every live thread's nursery, for the measurements
 static ALL: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// The counters of the nurseries of threads that have exited
+static GONE: std::sync::Mutex<(u64, u64, u64, u64)> = std::sync::Mutex::new((0, 0, 0, 0));
+
+/// Frees this thread's nursery when the thread exits (search workers come and go every level)
+struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let n = CUR.with(|c| c.replace(std::ptr::null_mut()));
+        if n.is_null() {
+            return;
+        }
+        ALL.lock().unwrap_or_else(|e| e.into_inner()).retain(|&p| p != n as usize);
+        // SAFETY: this thread's nursery, from `Box::into_raw` in `enter`, no longer reachable
+        let n = unsafe { Box::from_raw(n) };
+        let mut g = GONE.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 = g.0.max(u64::from(n.peak));
+        g.1 += n.made;
+        g.2 += n.promoted;
+        g.3 += n.resets;
+    }
+}
+
+thread_local! {
+    static GUARD: Guard = const { Guard };
+}
 
 fn cur() -> *mut Nursery {
     CUR.with(Cell::get)
@@ -120,6 +147,8 @@ pub fn enter(arena: &InternArena) {
         }));
         ALL.lock().unwrap_or_else(|e| e.into_inner()).push(n as usize);
         CUR.with(|c| c.set(n));
+        // registers the destructor that frees it
+        GUARD.with(|_| {});
     }
     // SAFETY: this thread's nursery, only this thread touches it
     let nn = unsafe { &mut *n };
@@ -180,16 +209,18 @@ pub fn reset() {
     n.resets += 1;
 }
 
-/// What every nursery holds and has done, summed: (entries now, peak entries, values made,
-/// values promoted, resets, bytes allocated for entries and indexes)
+/// What the nurseries hold and have done: (entries now, the largest peak of one, values made,
+/// values promoted, resets, bytes the live ones allocated for entries and indexes)
 pub fn totals() -> (u64, u64, u64, u64, u64, u64) {
     let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut t = (0, 0, 0, 0, 0, 0);
+    let g = *GONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = (0, g.0, g.1, g.2, g.3, 0);
     for &p in all.iter() {
-        // SAFETY: nurseries are never freed; the counters are read racily, for a report
+        // SAFETY: a nursery in ALL is alive while ALL is locked; its counters are read racily,
+        // for a report, between levels
         let n = unsafe { &*(p as *const Nursery) };
         t.0 += u64::from(n.len);
-        t.1 += u64::from(n.peak);
+        t.1 = t.1.max(u64::from(n.peak));
         t.2 += n.made;
         t.3 += n.promoted;
         t.4 += n.resets;
