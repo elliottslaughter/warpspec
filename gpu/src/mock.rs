@@ -28,8 +28,9 @@ use crate::abi::{
     STOP_DONE, STOP_PAUSE, WALK_DONE, WALK_FAILED, fair_bit, flag_words, inv_key,
 };
 use crate::bfs::{
-    BfsControl, BfsDevice, BfsStats, MAX_SLOTS, Next, PlainConfig, first_fit, front_at, grow_at,
-    grown_frontier, grown_slots, growth_sizes, next, run_plain,
+    BfsControl, BfsDevice, BfsStats, MAX_SLOTS, Next, PlainConfig, SymCommitResult,
+    SymExpandResult, first_fit, front_at, grow_at, grown_frontier, grown_slots, growth_sizes, next,
+    run_plain,
 };
 use crate::compact::{
     CompactDevice, DeviceCompactConfig, HostCompactOutcome, run_device_compact, run_host_compact,
@@ -177,6 +178,11 @@ struct MockBfsState {
     refilling: bool,
     /// Counts how many `grow_table` calls occurred
     used_words: u64,
+    /// Staging buffers for deterministic SYMMETRY span expansion
+    sym_cand: Vec<u64>,
+    sym_cand_fp: Vec<u64>,
+    sym_cand_key: Vec<u64>,
+    sym_cand_cap: u64,
 }
 
 impl MockBfsState {
@@ -226,6 +232,10 @@ impl BfsDevice for MockBfsModel {
             },
             refilling: false,
             used_words: need,
+            sym_cand: Vec::new(),
+            sym_cand_fp: Vec::new(),
+            sym_cand_key: Vec::new(),
+            sym_cand_cap: frontier.max(crate::bfs::MIN_SYM_CANDS),
         }))
     }
 
@@ -398,6 +408,7 @@ impl BfsDevice for MockBfsModel {
         };
         st.used_words = st.used_words - 2 * cur_f + 2 * new_f;
         st.frontier_cap = new_f;
+        st.sym_cand_cap = new_f.max(crate::bfs::MIN_SYM_CANDS);
         Ok(Some(new_f))
     }
 
@@ -423,6 +434,109 @@ impl BfsDevice for MockBfsModel {
             init.iter().map(|&s| (self.fp)(s)).collect(),
             init.iter().map(|&s| (self.inv)(s)).collect(),
         ))
+    }
+
+    fn sym_cand_cap(&self, state: &Self::State) -> u64 {
+        state.borrow().sym_cand_cap
+    }
+
+    fn sym_expand_span(
+        &self,
+        state: &mut Self::State,
+        cur: usize,
+        offset: u64,
+        n: u64,
+    ) -> Result<SymExpandResult, SearchError> {
+        let mut st = state.borrow_mut();
+        st.sym_cand.clear();
+        st.sym_cand_fp.clear();
+        st.sym_cand_key.clear();
+        let cap = st.sym_cand_cap;
+        let parents: Vec<u64> = st.front[cur][offset as usize..(offset + n) as usize].to_vec();
+        let mut res = SymExpandResult::default();
+        // Deliberately expand parents in REVERSE order to simulate worst-case GPU warp races!
+        for local_i in (0..parents.len()).rev() {
+            let s = parents[local_i];
+            let succs = (self.succ)(s);
+            if succs.is_empty() && self.deadlock {
+                res.err |= ERR_DEADLOCK;
+            }
+            res.gen_all += succs.len() as u64;
+            res.gen_in += succs.len() as u64;
+            let mut ord = 0u32;
+            for t in succs {
+                let fp = (self.fp)(t);
+                if st.table.contains(&fp) {
+                    continue;
+                }
+                let my_ord = ord;
+                ord = ord.saturating_add(1);
+                res.n_cand += 1;
+                if (st.sym_cand.len() as u64) < cap {
+                    st.sym_cand.push(t);
+                    st.sym_cand_fp.push(fp);
+                    st.sym_cand_key
+                        .push(crate::symmetry::pack_key(local_i as u32, my_ord));
+                } else {
+                    res.err |= ERR_FRONTIER_FULL;
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    fn sym_read_candidates(
+        &self,
+        state: &Self::State,
+        n_cand: u64,
+    ) -> Result<(Vec<u64>, Vec<u64>), SearchError> {
+        let st = state.borrow();
+        let n = n_cand as usize;
+        Ok((st.sym_cand_fp[..n].to_vec(), st.sym_cand_key[..n].to_vec()))
+    }
+
+    fn sym_commit_winners(
+        &self,
+        state: &mut Self::State,
+        next: usize,
+        base_out: u64,
+        winners: &[u32],
+    ) -> Result<SymCommitResult, SearchError> {
+        let mut st = state.borrow_mut();
+        let cap = st.frontier_cap;
+        let need_len = ((base_out + winners.len() as u64).min(cap)) as usize;
+        if base_out == 0 {
+            st.front[next].clear();
+        }
+        if st.front[next].len() < need_len {
+            st.front[next].resize(need_len, 0);
+        }
+        let mut res = SymCommitResult::default();
+        for (tid, &src) in winners.iter().enumerate() {
+            let s = st.sym_cand[src as usize];
+            let fp = st.sym_cand_fp[src as usize];
+            if st.table.contains(&fp) {
+                continue;
+            }
+            if (st.table.len() as u64) >= st.slots {
+                res.err |= ERR_TABLE_FULL;
+                continue;
+            }
+            st.table.insert(fp);
+            res.added += 1;
+            let c = (self.inv)(s);
+            if c != 0 {
+                res.err |= ERR_INVARIANT;
+                res.inv = if res.inv == 0 { c } else { res.inv.min(c) };
+            }
+            let dst = base_out + tid as u64;
+            if dst < cap {
+                st.front[next][dst as usize] = s;
+            } else {
+                res.err |= ERR_FRONTIER_FULL;
+            }
+        }
+        Ok(res)
     }
 }
 
@@ -767,6 +881,8 @@ struct MockDeviceCompact {
     table: HashSet<u64>,
     cur: Vec<u64>,
     cand: Vec<u64>,
+    cand_fp: Vec<u64>,
+    cand_key: Vec<u64>,
     next: Vec<u64>,
     n_cand: u64,
     stats: [u64; 5],
@@ -794,6 +910,8 @@ impl MockDeviceCompact {
             table: HashSet::new(),
             cur: Vec::new(),
             cand: Vec::new(),
+            cand_fp: Vec::new(),
+            cand_key: Vec::new(),
             next: Vec::new(),
             n_cand: 0,
             stats: [0; 5],
@@ -940,6 +1058,69 @@ impl CompactDevice for MockDeviceCompact {
             init.iter().map(|&s| (self.inv)(s)).collect(),
         ))
     }
+
+    fn sym_seed_to_next(&mut self, n_cand: u64) -> Result<(), SearchError> {
+        self.next = self.cand[..n_cand as usize].to_vec();
+        Ok(())
+    }
+
+    fn sym_expand(&mut self, n: u64) -> Result<(), SearchError> {
+        self.cand.clear();
+        self.cand_fp.clear();
+        self.cand_key.clear();
+        self.n_cand = 0;
+        let inputs: Vec<u64> = self.cur[..n as usize].to_vec();
+        // Deliberately expand in REVERSE parent order to simulate GPU warp races.
+        for parent_i in (0..inputs.len()).rev() {
+            let s = inputs[parent_i];
+            let succs = (self.succ)(s);
+            if succs.is_empty() {
+                self.stats[3] |= ERR_DEADLOCK;
+            }
+            self.stats[0] += succs.len() as u64;
+            self.stats[1] += succs.len() as u64;
+            let mut ord = 0u32;
+            for t in succs {
+                let fp = (self.fp)(t);
+                if self.set.contains(&fp) {
+                    continue;
+                }
+                let my_ord = ord;
+                ord = ord.saturating_add(1);
+                self.n_cand += 1;
+                if self.cand.len() < self.cands_cap {
+                    self.cand.push(t);
+                    self.cand_fp.push(fp);
+                    self.cand_key
+                        .push(crate::symmetry::pack_key(parent_i as u32, my_ord));
+                } else {
+                    self.stats[3] |= ERR_FRONTIER_FULL;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sym_read_candidates(&self, n_cand: u64) -> Result<(Vec<u64>, Vec<u64>), SearchError> {
+        let n = n_cand as usize;
+        Ok((self.cand_fp[..n].to_vec(), self.cand_key[..n].to_vec()))
+    }
+
+    fn sym_gather_and_check(&mut self, winners: &[u32]) -> Result<(), SearchError> {
+        self.checked_calls += 1;
+        self.next.clear();
+        for &src in winners {
+            let s = self.cand[src as usize];
+            let c = (self.inv)(s);
+            if c != 0 {
+                self.stats[3] |= ERR_INVARIANT;
+                let k = u64::from(inv_key(c));
+                self.stats[4] = self.stats[4].max(k);
+            }
+            self.next.push(s);
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -981,23 +1162,22 @@ fn device_compact_counts_and_set_full_and_symmetry_skip() {
         "{err}"
     );
 
-    // Under SYMMETRY, an overflow skips filter+check so dropped-orbit copies are never checked
+    // Under SYMMETRY, a candidate overflow skips gather+check so dropped-orbit copies are never checked
     let mut sym_dev = MockDeviceCompact::new(
         |s| if s == 0 { vec![1, 2, 3, 4] } else { vec![s] },
         |s| s + 1,
-        |_| 1,
+        |s| if s == 0 { 0 } else { 1 },
         100,
-        2, // forces ERR_TABLE_FULL at level 1
         100,
+        2, // forces ERR_FRONTIER_FULL (candidate overflow) at level 1
     );
     let mut sym_meta = base_meta(vec![0], vec!["Inv"]);
     sym_meta.symmetry = true;
-    // Level 0 passes (state 0 has inv 1 -> make state 0 pass, successors fail)
-    sym_dev.inv = |s| if s == 0 { 0 } else { 1 };
-    let out = run_device_compact(&mut sym_dev, &sym_meta, &cfg, Instant::now()).unwrap();
-    let stop = out.stop.expect("stops on ERR_TABLE_FULL");
-    assert_eq!(stop.err, ERR_TABLE_FULL);
-    // Only checked level 0 (init), NOT level 1 where table overflowed!
+    let sym_cfg = DeviceCompactConfig { cands: 2, ..cfg };
+    let out = run_device_compact(&mut sym_dev, &sym_meta, &sym_cfg, Instant::now()).unwrap();
+    let stop = out.stop.expect("stops on ERR_FRONTIER_FULL");
+    assert_eq!(stop.err, ERR_FRONTIER_FULL);
+    // Only checked level 0 (init), NOT level 1 where candidates overflowed!
     assert_eq!(sym_dev.checked_calls, 1);
 
     // Candidate or frontier overflow beside a deadlock preserves ERR_FRONTIER_FULL in stop.err
@@ -1028,8 +1208,15 @@ fn device_compact_counts_and_set_full_and_symmetry_skip() {
         };
         let out = run_device_compact(&mut dl_dev, &m, &tight_cfg, Instant::now()).unwrap();
         let stop = out.stop.expect("stops at level 2");
-        assert_ne!(stop.err & ERR_DEADLOCK, 0, "sym={sym}: {stop:?}");
         assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "sym={sym}: {stop:?}");
+        if sym {
+            // Under SYMMETRY, an overflowing level skips candidate invariant checks, so
+            // run_device_compact reports the capacity stop alone without a later deadlock.
+            assert_eq!(stop.err & ERR_DEADLOCK, 0, "sym={sym}: {stop:?}");
+            assert_eq!(stop.inv, 0, "sym={sym}: {stop:?}");
+        } else {
+            assert_ne!(stop.err & ERR_DEADLOCK, 0, "sym={sym}: {stop:?}");
+        }
     }
 
     // Even if `filter` exceeds `cfg.frontier` without setting fstats[3], run_device_compact
@@ -1060,6 +1247,269 @@ fn device_compact_counts_and_set_full_and_symmetry_skip() {
     let stop = out.stop.expect("stops at level 2");
     assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
     assert_ne!(stop.err & ERR_FRONTIER_FULL, 0, "{stop:?}");
+}
+
+#[test]
+fn plain_and_compact_symmetry_c2c_tie_breaking_and_asymmetric_inv() {
+    // C2c-like model with reverse-order GPU parent expansion:
+    // State encoding: (x << 16) | y, where x in {0=a, 1=b, 2=c, 3=d}, y in 1..=64.
+    // Init: (c, 1..=64) followed by (d, 1..=64) -> 128 states.
+    // Next:
+    //   c -> (a, y) and Stay
+    //   d -> (b, y) and Stay
+    //   a -> Stay (1 succ)
+    //   b -> Stay and Extra (2 succs)
+    // Perms({a, b}): fp((a, y)) == fp((b, y)).
+    // 1-worker TLC order keeps (a, y) for every y ->
+    //   Init: 128 distinct, 128 generated
+    //   Depth 1: 128*2 = 256 generated, 64 distinct ((a, y))
+    //   Depth 2: 64*1 = 64 generated (if (b, y) won, it would be 128!)
+    //   Total: 448 generated, 192 distinct, depth 2.
+    fn c2c_succ(s: u64) -> Vec<u64> {
+        let (x, y) = (s >> 16, s & 0xffff);
+        match x {
+            2 => vec![y, s],             // c -> (a, y), Stay
+            3 => vec![(1 << 16) | y, s], // d -> (b, y), Stay
+            0 => vec![s],                // a -> Stay
+            1 => vec![s, s],             // b -> Stay, Extra
+            _ => unreachable!(),
+        }
+    }
+    fn c2c_fp(s: u64) -> u64 {
+        let (x, y) = (s >> 16, s & 0xffff);
+        let canon_x = if x == 1 { 0 } else { x };
+        ((canon_x << 16) | y) + 1
+    }
+    // Asymmetric invariant: x != b (holds for (a, y), fails for (b, y)!).
+    // Since (c, y) precedes (d, y), 1-worker TLC only visits (a, y) and NEVER fails Inv.
+    fn asym_inv(s: u64) -> u32 {
+        if (s >> 16) == 1 { 1 } else { 0 }
+    }
+
+    let mut init = Vec::with_capacity(128);
+    for y in 1..=64u64 {
+        init.push((2 << 16) | y); // (c, y)
+    }
+    for y in 1..=64u64 {
+        init.push((3 << 16) | y); // (d, y)
+    }
+    let mut meta = base_meta(init, vec!["AsymInv"]);
+    meta.symmetry = true;
+
+    // 1. Plain BFS with small table + small candidate staging (triggers table growth + span halving!)
+    let dev = MockBfsModel {
+        succ: c2c_succ,
+        fp: c2c_fp,
+        inv: asym_inv,
+        deadlock: true,
+        mem_words: 0,
+    };
+    let cfg = PlainConfig {
+        slots: 64,
+        max_slots: 1024,
+        frontier: 128,
+        max_frontier: 512,
+        batch: 4,
+        grow_load: 0.5,
+        fourfold_below: 1 << 26,
+        max_in_flight: 1,
+        progress_every: Duration::ZERO,
+        levels: false,
+        progress: None,
+        log2_grows: false,
+        log_post_level: false,
+    };
+    let out = run_plain(&dev, &meta, &cfg, Instant::now()).unwrap();
+    assert_eq!(
+        out.stop, None,
+        "asymmetric invariant must hold when (a, y) wins"
+    );
+    assert_eq!(out.totals.distinct, 192);
+    assert_eq!(out.totals.gen_all, 448);
+    assert_eq!(out.totals.depth, 2);
+
+    // 2. Device-resident compact BFS with reverse parent expansion
+    let mut cdev = MockDeviceCompact::new(c2c_succ, c2c_fp, asym_inv, 512, 512, 512);
+    let ccfg = DeviceCompactConfig {
+        slots: 512,
+        frontier: 512,
+        cands: 512,
+        buckets: cset::MIN_NB,
+        levels: false,
+        progress: None,
+    };
+    let cout = run_device_compact(&mut cdev, &meta, &ccfg, Instant::now()).unwrap();
+    assert_eq!(cout.stop, None);
+    assert_eq!(cout.totals.distinct, 192);
+    assert_eq!(cout.totals.gen_all, 448);
+    assert_eq!(cout.totals.depth, 2);
+
+    // 3. Reversing Init order puts (d, y) before (c, y) -> (b, y) wins -> AsymInv MUST fail!
+    let mut rev_init = Vec::with_capacity(128);
+    for y in 1..=64u64 {
+        rev_init.push((3 << 16) | y); // (d, y) first
+    }
+    for y in 1..=64u64 {
+        rev_init.push((2 << 16) | y); // (c, y) second
+    }
+    let mut rev_meta = base_meta(rev_init, vec!["AsymInv"]);
+    rev_meta.symmetry = true;
+    let out_fail = run_plain(&dev, &rev_meta, &cfg, Instant::now()).unwrap();
+    let stop = out_fail
+        .stop
+        .expect("when (b, y) comes first, AsymInv must fail");
+    assert_eq!((stop.err, stop.inv), (ERR_INVARIANT, 1));
+}
+
+#[test]
+fn device_compact_symmetry_overflow_never_reports_later_parent_deadlock() {
+    // Parent 0 (state 10) emits 3 candidates in 2 orbits, with the first violating Inv;
+    // Parent 1 (state 20) deadlocks. With cands = 2, raw candidates overflow before dedup:
+    // the search must stop with ERR_FRONTIER_FULL (capacity), NEVER ERR_DEADLOCK!
+    let mut dev = MockDeviceCompact::new(
+        |s| match s {
+            10 => vec![100, 101, 200],
+            20 => vec![],
+            _ => vec![s],
+        },
+        |s| match s {
+            100 | 101 => 1000,
+            _ => s + 1,
+        },
+        |s| if s == 100 { 1 } else { 0 },
+        64,
+        64,
+        2,
+    );
+    let mut meta = base_meta(vec![10, 20], vec!["Inv"]);
+    meta.symmetry = true;
+    let cfg = DeviceCompactConfig {
+        slots: 64,
+        frontier: 2,
+        cands: 2,
+        buckets: cset::MIN_NB,
+        levels: false,
+        progress: None,
+    };
+    let out = run_device_compact(&mut dev, &meta, &cfg, Instant::now()).unwrap();
+    let stop = out.stop.expect("must stop on candidate overflow");
+    assert_eq!(
+        stop.err, ERR_FRONTIER_FULL,
+        "must not mask overflow with deadlock: {stop:?}"
+    );
+    assert_eq!(stop.inv, 0);
+}
+
+#[test]
+fn plain_symmetry_fixed_frontier_one_handles_duplicate_orbit_from_single_parent() {
+    // Fixed --frontier 1: single parent 0 emits two members (10 and 11) of the SAME new orbit.
+    // The deduplicated next frontier has size 1 (fits in --frontier 1!), so it must succeed.
+    let dev = MockBfsModel {
+        succ: |s| if s == 0 { vec![10, 11] } else { vec![s] },
+        fp: |s| if s == 0 { 1 } else { 2 },
+        inv: |_| 0,
+        deadlock: true,
+        mem_words: 0,
+    };
+    let mut meta = base_meta(vec![0], vec![]);
+    meta.symmetry = true;
+    let cfg = PlainConfig {
+        slots: 16,
+        max_slots: 16,
+        frontier: 1,
+        max_frontier: 1,
+        batch: 4,
+        grow_load: 0.5,
+        fourfold_below: 1 << 26,
+        max_in_flight: 1,
+        progress_every: Duration::ZERO,
+        levels: false,
+        progress: None,
+        log2_grows: false,
+        log_post_level: false,
+    };
+    let out = run_plain(&dev, &meta, &cfg, Instant::now()).unwrap();
+    assert_eq!(out.stop, None);
+    assert_eq!(out.totals.distinct, 2);
+    assert_eq!(out.totals.gen_all, 4); // 1 init + 2 from 0 + 1 self-loop from 10
+    assert_eq!(out.totals.depth, 2); // depth 1 = Init (state 0), depth 2 = state 10
+}
+
+#[test]
+fn plain_symmetry_terminal_table_full_never_masks_with_later_parent_deadlock() {
+    // Fixed table of 2 slots holds Init {10, 20} (2 distinct states, 0 slots left).
+    // At level 1: Parent 0 (state 10) emits winner 100 (violates Inv, dropped by ERR_TABLE_FULL);
+    // Parent 1 (state 20) deadlocks. Because Parent 0's winner could not be checked, the search
+    // must report ERR_TABLE_FULL alone, NEVER ERR_DEADLOCK!
+    let dev = MockBfsModel {
+        succ: |s| match s {
+            10 => vec![100],
+            20 => vec![],
+            _ => vec![s],
+        },
+        fp: |s| s + 1,
+        inv: |s| if s == 100 { 1 } else { 0 },
+        deadlock: true,
+        mem_words: 0,
+    };
+    let mut meta = base_meta(vec![10, 20], vec!["Inv"]);
+    meta.symmetry = true;
+    let cfg = PlainConfig {
+        slots: 2,
+        max_slots: 2,
+        frontier: 8,
+        max_frontier: 8,
+        batch: 4,
+        grow_load: 0.5,
+        fourfold_below: 1 << 26,
+        max_in_flight: 1,
+        progress_every: Duration::ZERO,
+        levels: false,
+        progress: None,
+        log2_grows: false,
+        log_post_level: false,
+    };
+    let out = run_plain(&dev, &meta, &cfg, Instant::now()).unwrap();
+    let stop = out
+        .stop
+        .expect("fixed 2-slot table stops on ERR_TABLE_FULL");
+    assert_eq!(
+        stop.err, ERR_TABLE_FULL,
+        "must report capacity alone, not later parent's deadlock: {stop:?}"
+    );
+    assert_eq!(stop.inv, 0);
+
+    // Reverse mixed case: fixed 4-slot table holds 3 Init states (1 slot left).
+    // Parent 0 (state 10) deadlocks; Parent 1 (state 20) emits 2 distinct states both violating
+    // Inv (1 fits, 1 hits ERR_TABLE_FULL). Must report ERR_TABLE_FULL alone, never hiding
+    // Parent 0's deadlock behind Parent 1's partial commit invariant failure!
+    let dev2 = MockBfsModel {
+        succ: |s| match s {
+            10 => vec![],
+            20 => vec![100, 101],
+            _ => vec![s],
+        },
+        fp: |s| s + 1,
+        inv: |s| if s >= 100 { 1 } else { 0 },
+        deadlock: true,
+        mem_words: 0,
+    };
+    let mut meta2 = base_meta(vec![10, 20, 30], vec!["Inv"]);
+    meta2.symmetry = true;
+    let cfg2 = PlainConfig {
+        slots: 4,
+        max_slots: 4,
+        ..cfg
+    };
+    let out2 = run_plain(&dev2, &meta2, &cfg2, Instant::now()).unwrap();
+    let stop2 = out2
+        .stop
+        .expect("mixed deadlock + partial commit overflow stops on capacity");
+    assert_eq!(
+        stop2.err, ERR_TABLE_FULL,
+        "must report capacity alone, not partial-commit invariant over earlier deadlock: {stop2:?}"
+    );
+    assert_eq!(stop2.inv, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,9 +1956,9 @@ fn spill_and_host_compact_overflow_symmetry_and_blind_invariants() {
             ram: 0,
         };
         for sym in [false, true] {
-            for (cap, level_slots, want_bit) in [
-                (2u64, 1 << 16, ERR_FRONTIER_FULL),
-                (16u64, 2u64, ERR_TABLE_FULL),
+            for (cap, level_slots, want_bit, want_full) in [
+                (2u64, 1 << 16, ERR_FRONTIER_FULL, Full::Candidates),
+                (16u64, 2u64, ERR_TABLE_FULL, Full::LevelTable),
             ] {
                 let mut meta = base_meta(vec![1 << 8, 2 << 8], vec!["Inv"]);
                 meta.symmetry = sym;
@@ -1517,29 +1967,45 @@ fn spill_and_host_compact_overflow_symmetry_and_blind_invariants() {
                 m1.chunk_size = 1;
                 m1.level_slots = level_slots;
                 let mut a1 = SpillAdapter::new(m1);
-                let out1 = run_host_compact(&mut a1, &meta, 1, false).unwrap();
-                let HostCompactOutcome::Stopped { stop } = out1 else {
-                    panic!("expected Stopped for host compact (sym={sym}, want={want_bit})");
-                };
-                assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
-                assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+                if sym {
+                    // Under SYMMETRY, once an overflowing single-state span drops orbits
+                    // unchecked, later parents are skipped so the capacity limit stops cleanly.
+                    let err = run_host_compact(&mut a1, &meta, 1, false)
+                        .err()
+                        .expect("expected capacity limit for sym host compact");
+                    assert_eq!(err.downcast_ref::<Limit>(), Some(&Limit::Span(want_full)));
+                } else {
+                    let out1 = run_host_compact(&mut a1, &meta, 1, false).unwrap();
+                    let HostCompactOutcome::Stopped { stop } = out1 else {
+                        panic!("expected Stopped for host compact (sym={sym}, want={want_bit})");
+                    };
+                    assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+                    assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+                }
 
                 let mut m2 = MockSpill::new(overflow_and_deadlock, cap);
                 m2.chunk_size = 1;
                 m2.level_slots = level_slots;
                 let mut a2 = SpillAdapter::new(m2);
                 let out2 = run_spill(&mut a2, &meta, &cfg, 1, false).unwrap();
-                let SpillOutcome::Stopped(stop) = out2 else {
-                    panic!("expected Stopped for spill (sym={sym}, want={want_bit})");
-                };
-                assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
-                assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+                if sym {
+                    assert!(
+                        matches!(out2, SpillOutcome::SpanLimit(Limit::Span(f)) if f == want_full),
+                        "expected SpanLimit({want_full:?}) for sym spill"
+                    );
+                } else {
+                    let SpillOutcome::Stopped(stop) = out2 else {
+                        panic!("expected Stopped for spill (sym={sym}, want={want_bit})");
+                    };
+                    assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
+                    assert_ne!(stop.err & want_bit, 0, "{stop:?}");
+                }
             }
         }
     }
 
-    // 10. Under SYMMETRY, a full compact set (Limit::SetFull) beside a deadlock preserves
-    //     ERR_SET_FULL in HostCompactOutcome::Stopped so the CLI settles the incomplete level.
+    // 10. Under SYMMETRY, a full compact set (Limit::SetFull) beside a deadlock never lets the
+    //     deadlock mask the capacity stop in run_host_compact.
     {
         const BATCH: usize = 4 * MIN_BATCH;
         fn fill_set_then_deadlock(s: u64) -> Range<u64> {
@@ -1554,12 +2020,92 @@ fn spill_and_host_compact_overflow_symmetry_and_blind_invariants() {
         mock.chunk_size = 1;
         mock.room = BATCH - 1;
         let mut adapter = SpillAdapter::new(mock);
-        let out = run_host_compact(&mut adapter, &meta, 1, false).unwrap();
-        let HostCompactOutcome::Stopped { stop } = out else {
-            panic!("expected Stopped with ERR_SET_FULL | ERR_DEADLOCK");
+        let err = run_host_compact(&mut adapter, &meta, 1, false)
+            .err()
+            .expect("expected SetFull capacity stop, not later deadlock");
+        assert!(
+            matches!(err.downcast_ref::<Limit>(), Some(Limit::SetFull { .. })),
+            "expected Limit::SetFull, got {err:?}"
+        );
+    }
+
+    // 11. Under SYMMETRY, once an overflowing single-state span drops candidates unchecked,
+    //     a later parent's deadlock must NEVER mask the capacity stop in host-compact or --spill
+    {
+        fn overflow_then_deadlock(s: u64) -> Range<u64> {
+            match s >> 8 {
+                1 => 0..10, // overflows cap=2 (would fail Inv if checked)
+                _ => 0..0,  // later parent deadlocks
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut meta = base_meta(vec![1 << 8 | 1, 2 << 8], vec!["Inv"]);
+        meta.symmetry = true;
+        let cfg = SpillConfig {
+            dir: dir.path().to_path_buf(),
+            ram: 0,
         };
-        assert_ne!(stop.err & ERR_DEADLOCK, 0, "{stop:?}");
-        assert_ne!(stop.err & ERR_SET_FULL, 0, "{stop:?}");
+
+        let mut mock1 = MockSpill::new(overflow_then_deadlock, 2);
+        mock1.chunk_size = 1;
+        let mut a1 = SpillAdapter::new(mock1);
+        let err = run_host_compact(&mut a1, &meta, 1, false)
+            .err()
+            .expect("host-compact must stop with capacity limit, not later deadlock");
+        assert_eq!(
+            err.downcast_ref::<Limit>(),
+            Some(&Limit::Span(Full::Candidates))
+        );
+
+        let mut mock2 = MockSpill::new(overflow_then_deadlock, 2);
+        mock2.chunk_size = 1;
+        let mut a2 = SpillAdapter::new(mock2);
+        let out = run_spill(&mut a2, &meta, &cfg, 1, false).unwrap();
+        assert!(
+            matches!(out, SpillOutcome::SpanLimit(Limit::Span(Full::Candidates))),
+            "spill must stop with SpanLimit, not later deadlock"
+        );
+    }
+
+    // 10. Under SYMMETRY, if parent A emits an unchecked invariant-violating successor,
+    //     parent B deadlocks, and parent C overflows before the pending batch is checked,
+    //     both host-compact and --spill must return capacity (SpanLimit) rather than
+    //     reporting B's deadlock while A's violation went unchecked
+    {
+        fn inv_then_deadlock_then_overflow(s: u64) -> Range<u64> {
+            match s >> 8 {
+                1 => 0..1,  // emits 1 successor failing Inv (stays unchecked in `out`)
+                2 => 0..0,  // deadlocks
+                _ => 0..10, // overflows cap=2
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut meta = base_meta(vec![1 << 8 | 1, 2 << 8, 3 << 8], vec!["Inv"]);
+        meta.symmetry = true;
+        let cfg = SpillConfig {
+            dir: dir.path().to_path_buf(),
+            ram: 0,
+        };
+
+        let mut mock1 = MockSpill::new(inv_then_deadlock_then_overflow, 2);
+        mock1.chunk_size = 1;
+        let mut a1 = SpillAdapter::new(mock1);
+        let err = run_host_compact(&mut a1, &meta, 1, false)
+            .err()
+            .expect("host-compact must return capacity when unchecked misses precede deadlock");
+        assert_eq!(
+            err.downcast_ref::<Limit>(),
+            Some(&Limit::Span(Full::Candidates))
+        );
+
+        let mut mock2 = MockSpill::new(inv_then_deadlock_then_overflow, 2);
+        mock2.chunk_size = 1;
+        let mut a2 = SpillAdapter::new(mock2);
+        let out = run_spill(&mut a2, &meta, &cfg, 1, false).unwrap();
+        assert!(
+            matches!(out, SpillOutcome::SpanLimit(Limit::Span(Full::Candidates))),
+            "spill must return SpanLimit, not deadlock from B while A's misses went unchecked"
+        );
     }
 }
 
