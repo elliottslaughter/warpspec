@@ -2073,7 +2073,11 @@ fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep:
                 break;
             }
             let block = level.take(k);
+            // a block is a chunk of one level, whose interned temporaries the model keeps in
+            // this thread's nursery until it ends
+            warpspec_intern::nursery::chunk_begin();
             block.each(P::W, &mut buf, |w| work(&mut sink, &P::load(w)));
+            warpspec_intern::nursery::chunk_end();
             drop(block);
 
             let d = sink.added - sink.told;

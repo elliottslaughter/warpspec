@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::error::{Rt, RtError};
-use crate::table::{Full, Table};
+use crate::nursery;
+use crate::table::{Entry, Full, Table};
 use crate::value::{ArenaVal, DynVal, Handle, Key, ModelId, StrId};
 
 /// How an arena's value table is sharded
@@ -97,6 +98,17 @@ pub struct InternArena {
     /// The rank the next name the order does not know gets; strings and model values share
     /// it, as they share TLC's table of names
     pub(crate) next_rank: AtomicU32,
+}
+
+/// Whether a key names a nursery handle
+fn key_has_tag(key: &Key<'_>) -> bool {
+    let t = |h: &Handle| h.0 & nursery::TAG != 0;
+    match key {
+        Key::Set(xs) | Key::Seq(xs) => xs.iter().any(t),
+        Key::Record(fs) => fs.iter().any(|(_, x)| t(x)),
+        Key::Func(kv) => kv.iter().any(|(k, x)| t(k) || t(x)),
+        _ => false,
+    }
 }
 
 const K: u64 = 0x517c_c1b7_2722_0a95;
@@ -262,23 +274,36 @@ impl InternArena {
     ///
     /// When the handle is not one of this arena's
     pub fn get(&self, h: Handle) -> &ArenaVal {
-        &self.vals.get(h.0).value.val
+        &self.entry(h).value.val
+    }
+
+    /// The entry a handle names: in this thread's nursery when it is tagged
+    #[inline]
+    pub(crate) fn entry(&self, h: Handle) -> &Entry<Node> {
+        if h.0 & nursery::TAG != 0 {
+            nursery::entry(h.0)
+        } else {
+            self.vals.get(h.0)
+        }
     }
 
     /// The value a handle names, or none when the arena never handed it out
     pub fn try_get(&self, h: Handle) -> Option<&ArenaVal> {
+        if h.0 & nursery::TAG != 0 {
+            return nursery::try_entry(h.0).map(|e| &e.value.val);
+        }
         self.vals.try_get(h.0).map(|e| &e.value.val)
     }
 
     pub(crate) fn node(&self, h: Handle) -> &Node {
-        &self.vals.get(h.0).value
+        &self.entry(h).value
     }
 
     /// A 64-bit hash of the value's content, the same in every run and on every platform
     /// whatever the handle ids are: a content address for checkpoints or fingerprints
     /// that must agree across runs. Unlike handles it is not collision-free
     pub fn content_hash(&self, h: Handle) -> u64 {
-        self.vals.get(h.0).hash
+        self.entry(h).hash
     }
 
     /// The string an id names
@@ -345,15 +370,22 @@ impl InternArena {
 
     pub(crate) fn intern_key(&self, key: Key<'_>) -> Rt<Handle> {
         let (hash, has_model) = self.hash_key(key);
+        if nursery::active(self) {
+            return self.nursery_intern(hash, has_model, key);
+        }
         let (id, _) = self
             .vals
             .intern(
                 hash,
                 &key,
                 |n, k| n.val.key() == *k,
-                || Node {
-                    val: key.to_val(),
-                    has_model,
+                || {
+                    // shared values never point into a nursery
+                    assert!(!key_has_tag(&key), "a shared value made of nursery handles");
+                    Node {
+                        val: key.to_val(),
+                        has_model,
+                    }
                 },
             )
             .map_err(full("value"))?;
@@ -363,7 +395,7 @@ impl InternArena {
     /// A value's content hash, from its children's, and whether it holds a model value
     pub(crate) fn hash_key(&self, key: Key<'_>) -> (u64, bool) {
         self.hash_parts(key, &mut |h: Handle| {
-            let e = self.vals.get(h.0);
+            let e = self.entry(h);
             (e.hash, e.value.has_model)
         })
     }
