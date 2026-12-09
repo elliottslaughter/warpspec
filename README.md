@@ -36,7 +36,7 @@ npm i -g warpspec
 npx warpspec check Spec.tla
 ```
 
-CPU checks need nothing else installed. Apple silicon GPUs need macOS 15 or newer, and NVIDIA GPUs need only the NVIDIA driver. Source builds need Rust 1.97 or newer. Run `warpspec doctor` to check what your machine supports.
+No Java, Rust, or CUDA toolkit needed. Apple silicon GPUs require macOS 15+. Run `warpspec doctor` to check what your machine supports.
 
 For CI, use the [GitHub Action](docs/github-action.md) at `praveenperera/warpspec@v0.3.1`. `install.sh --skill-dir DIR` installs the [agent skill](skills/warpspec/SKILL.md).
 
