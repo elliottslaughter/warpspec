@@ -1743,15 +1743,26 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
     /// Runs `f` with `unch`, the `UNCHANGED v` of an `ENABLED <<A>>_v` subscript in scope
     /// `env`, as the subscript the search's branches compare (`enabled_changed`)
     pub fn with_enabled_sub<T>(&self, unch: &'a Ast, env: &Env<'a>, f: impl FnOnce() -> T) -> T {
-        // SAFETY: the entry is replaced back below, before this call returns, so nothing reads
-        // it after what it borrows may be gone; `enabled_changed` gives it back its lifetime
+        struct Reset<'s> {
+            slot: &'s std::cell::RefCell<Option<SubErased>>,
+            saved: Option<SubErased>,
+        }
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.slot.replace(self.saved.take());
+            }
+        }
+        // SAFETY: `_reset` restores `saved` on return or unwind, so nothing reads `erased`
+        // after what it borrows may be gone; `enabled_changed` gives it back its lifetime
         // only within that extent
         let erased =
             unsafe { std::mem::transmute::<(&'a Ast, Env<'a>), SubErased>((unch, env.clone())) };
         let saved = self.enabled_sub.replace(Some(erased));
-        let out = f();
-        self.enabled_sub.replace(saved);
-        out
+        let _reset = Reset {
+            slot: &self.enabled_sub,
+            saved,
+        };
+        f()
     }
 
     /// Compares the subscript of the `ENABLED <<A>>_v` being searched on branch `b`, a

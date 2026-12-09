@@ -342,6 +342,14 @@ impl Image {
             .map(|i| i.address(hosts))
             .collect::<Result<Vec<_>, _>>()?;
         let at = self.imports_at as usize;
+        let end = addrs.len().checked_mul(8).and_then(|n| at.checked_add(n));
+        if (!addrs.is_empty() && !at.is_multiple_of(8)) || end.is_none_or(|e| e > self.bytes.len())
+        {
+            return Err(Error::new(
+                "module",
+                "the import table lies outside the code",
+            ));
+        }
         let mem = ExecMem::new(&self.bytes, |dst| {
             for (k, a) in addrs.iter().enumerate() {
                 dst[at + 8 * k..at + 8 * k + 8].copy_from_slice(&(*a as u64).to_le_bytes());
@@ -409,8 +417,11 @@ impl Image {
             .map(|&c| Import::from_code(c).ok_or_else(|| format!("unknown import {c}")))
             .collect::<Result<Vec<_>, _>>()?;
         let imports_at = r.u32()?;
-        let end = (imports_at as usize).checked_add(imports.len() * 8);
-        if imports_at % 8 != 0 || end.is_none_or(|e| e > bytes.len()) {
+        let end = imports
+            .len()
+            .checked_mul(8)
+            .and_then(|n| (imports_at as usize).checked_add(n));
+        if !imports_at.is_multiple_of(8) || end.is_none_or(|e| e > bytes.len()) {
             return Err("an import table outside the code".into());
         }
         Ok(Image {
@@ -620,5 +631,29 @@ impl<'a> Reader<'a> {
     pub(crate) fn bytes(&mut self) -> Result<&'a [u8], String> {
         let n = self.u32()? as usize;
         self.take(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_rejects_out_of_range_import_table() {
+        let hosts = Hosts::default();
+        for (bytes_len, imports_at) in [(8, 8), (8, 4), (8, u32::MAX)] {
+            let img = Image {
+                bytes: vec![0; bytes_len],
+                funcs: Vec::new(),
+                imports: vec![Import::I128],
+                imports_at,
+            };
+            let err = img
+                .load(&hosts)
+                .err()
+                .expect("out-of-range import table must fail load");
+            assert_eq!(err.item, "module");
+            assert!(err.reason.contains("import table"), "{err}");
+        }
     }
 }

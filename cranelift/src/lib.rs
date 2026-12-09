@@ -321,6 +321,7 @@ impl StateBuf {
         self.sink.overflow = 0;
         self.sink.overflow_at = 0;
         self.sink.fast_gen = 0;
+        self.forward = None;
         self.has_events = false;
         self.synced_gen = 0;
         self.events.clear();
@@ -401,13 +402,21 @@ impl StateBuf {
             // SAFETY: the caller's contract
             unsafe { (*ctx.cast::<F>())(x) }
         }
+        struct ResetForward<'a>(&'a mut StateBuf);
+        impl Drop for ResetForward<'_> {
+            fn drop(&mut self) {
+                self.0.forward = None;
+            }
+        }
         self.clear();
         self.forward = Some(Forward {
             ctx: std::ptr::from_mut(each).cast(),
             each: call::<F>,
         });
-        run(self.sink());
-        self.forward = None;
+        {
+            let guard = ResetForward(self);
+            run(guard.0.sink());
+        }
         debug_assert!(self.sink.len <= self.sink.cap);
         // not `finish`, which would record the trailing constrained states as events this
         // call never reads and count them as handed on
@@ -1241,5 +1250,63 @@ mod tests {
             generated(s);
         });
         assert_eq!(between, [Some(1), None, Some(3), None]);
+    }
+
+    #[test]
+    fn forward_clears_callback_on_unwind_and_clear() {
+        let mut buf = StateBuf::new(1);
+        let mut seen = 0usize;
+        let unwind = {
+            let mut each = |x: Forwarded<'_>| {
+                if matches!(x, Forwarded::Overflow) {
+                    seen += 1;
+                }
+            };
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: the closure drives `sink` per the sink contract, then unwinds
+                unsafe {
+                    buf.forward(&mut each, |sink| {
+                        generated(sink);
+                        ((*sink).on_overflow)(sink);
+                        panic!("boom");
+                    });
+                }
+            }))
+        };
+        assert!(unwind.is_err());
+        assert_eq!(seen, 1);
+        assert!(buf.forward.is_none());
+
+        // Reusing the buffer immediately after an unwind must not reach the dropped callback
+        let sink = buf.sink();
+        // SAFETY: `sink` belongs to `buf`, and `forward` was cleared on unwind
+        unsafe {
+            generated(sink);
+            ((*sink).on_overflow)(sink);
+        }
+        assert_eq!(seen, 1);
+        assert_eq!(buf.overflow_count(), 2);
+
+        // `clear()` must also drop any installed forwarding callback
+        let mut dummy = |_: Forwarded<'_>| panic!("cleared callback must not run");
+        unsafe fn call_dummy(ctx: *mut std::ffi::c_void, x: Forwarded<'_>) {
+            // SAFETY: only reachable if `clear()` failed to reset `forward`
+            unsafe { (*ctx.cast::<&mut dyn FnMut(Forwarded<'_>)>())(x) }
+        }
+        let mut cb: &mut dyn FnMut(Forwarded<'_>) = &mut dummy;
+        buf.forward = Some(super::Forward {
+            ctx: std::ptr::from_mut(&mut cb).cast(),
+            each: call_dummy,
+        });
+        buf.clear();
+        assert!(buf.forward.is_none());
+        let sink = buf.sink();
+        // SAFETY: `sink` belongs to `buf` and `forward` is `None`
+        unsafe {
+            generated(sink);
+            ((*sink).on_overflow)(sink);
+        }
+        assert_eq!(buf.overflow_count(), 1);
+        assert_eq!(buf.events(), &[super::SinkEvent::Overflow]);
     }
 }

@@ -951,8 +951,9 @@ impl Frontier {
 }
 
 /// Sorts `v` across `threads`: one pass scatters it into 1,024 buckets by the top bits of
-/// `top`, then each bucket is sorted on its own. Fingerprints are uniform, so the buckets are
-/// even
+/// `top`, then each bucket is sorted on its own. `top` must be monotonic with `T::Ord` and
+/// return the same key on both passes (otherwise the scatter pass panics). Fingerprints are
+/// uniform, so the buckets are even
 pub fn par_sort<T: Copy + Ord + Send + Sync + Default>(v: &mut Vec<T>, top: impl Fn(&T) -> u64 + Sync, threads: usize) {
     const BITS: u32 = 10;
     const B: usize = 1 << BITS;
@@ -981,32 +982,50 @@ pub fn par_sort<T: Copy + Ord + Send + Sync + Default>(v: &mut Vec<T>, top: impl
     });
 
     // each part writes its bucket b items after those of bucket b of the parts before it
-    let mut starts = vec![vec![0usize; B]; parts.len()];
+    let mut ranges = vec![vec![(0usize, 0usize); B]; parts.len()];
     let mut sizes = vec![0usize; B];
     let mut at = 0;
     for b in 0..B {
         for (t, h) in hists.iter().enumerate() {
-            starts[t][b] = at;
-            at += h[b];
+            let end = at + h[b];
+            ranges[t][b] = (at, end);
+            at = end;
             sizes[b] += h[b];
         }
     }
+    assert_eq!(at, n);
 
     let mut out = vec![T::default(); n];
     let dst = SyncPtr(out.as_mut_ptr());
     std::thread::scope(|sc| {
-        for (p, s) in parts.iter().zip(starts) {
-            let (bucket, dst) = (&bucket, &dst);
-            sc.spawn(move || {
-                let mut pos = s;
-                for x in *p {
-                    let b = bucket(x);
-                    // SAFETY: the starts give every part and bucket its own range of `out`, of
-                    // the size the histogram counted, so each index is written once, in bounds
-                    unsafe { dst.get().add(pos[b]).write(*x) };
-                    pos[b] += 1;
-                }
-            });
+        let hs: Vec<_> = parts
+            .iter()
+            .zip(ranges)
+            .map(|(p, mut range)| {
+                let (bucket, dst) = (&bucket, &dst);
+                sc.spawn(move || {
+                    for x in *p {
+                        let b = bucket(x);
+                        let (pos, end) = &mut range[b];
+                        assert!(*pos < *end, "par_sort key changed between passes");
+                        // SAFETY: `ranges` partitions `0..n` into disjoint `[start, end)` slices per
+                        // `(part, bucket)`, and the check above keeps each write inside its slice
+                        unsafe { dst.get().add(*pos).write(*x) };
+                        *pos += 1;
+                    }
+                })
+            })
+            .collect();
+        let mut panicked = None;
+        for h in hs {
+            if let Err(e) = h.join()
+                && panicked.is_none()
+            {
+                panicked = Some(e);
+            }
+        }
+        if let Some(e) = panicked {
+            std::panic::resume_unwind(e);
         }
     });
 
@@ -2076,6 +2095,42 @@ mod tests {
         want.sort_unstable();
         par_sort(&mut v, |p| p.0, 8);
         assert_eq!(v, want);
+    }
+
+    #[test]
+    #[should_panic(expected = "par_sort key changed between passes")]
+    fn par_sort_panics_when_key_changes_past_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = 1 << 16;
+        let mut v = vec![0u8; n];
+        let calls = AtomicUsize::new(0);
+        par_sort(
+            &mut v,
+            |_| if calls.fetch_add(1, Ordering::Relaxed) < n { 0 } else { u64::MAX },
+            2,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "par_sort key changed between passes")]
+    fn par_sort_panics_when_key_crosses_into_another_workers_bucket() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = 1 << 16;
+        let mut v = vec![1u8; n];
+        v[0] = 0;
+        v[n / 2] = 0;
+        let calls = AtomicUsize::new(0);
+        par_sort(
+            &mut v,
+            |x| {
+                if calls.fetch_add(1, Ordering::Relaxed) < n && *x != 0 {
+                    1 << 54
+                } else {
+                    0
+                }
+            },
+            2,
+        );
     }
 
     /// Runs in memory and in files, merged and looked up, against a set that holds the same

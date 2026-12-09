@@ -4122,3 +4122,77 @@ fn listed_subseq_and_append_edge_cases_never_overflow_or_emit_empty_univ() {
             .is_none()
     );
 }
+
+#[test]
+fn with_enabled_sub_restores_slot_on_unwind() {
+    use crate::cv::CV;
+    use crate::frontend::Uses;
+    use crate::stage::{Cx, V};
+    use crate::{CfgValues, cfg, const_eval, new_gen, stage};
+    use std::collections::HashMap;
+    use warpspec_syntax::lower::Ast;
+
+    let modules = Vec::new();
+    let mut uses = Uses::default();
+    let cfg = cfg::Base {
+        spec: None,
+        init: None,
+        next: None,
+        constants: Vec::new(),
+        substitutions: Vec::new(),
+        scoped_substitutions: Vec::new(),
+        tables: Vec::new(),
+        invariants: Vec::new(),
+        properties: Vec::new(),
+        constraints: Vec::new(),
+        action_constraints: Vec::new(),
+        symmetry: None,
+        view: None,
+        alias: None,
+        postconditions: Vec::new(),
+        possible: Vec::new(),
+        check_deadlock: true,
+    };
+    let g = new_gen(
+        &modules,
+        &mut uses,
+        &cfg,
+        CfgValues {
+            scoped: &[],
+            tables: &[],
+            java_methods: HashMap::new(),
+            skipped_defs: HashMap::new(),
+        },
+        true,
+        stage::TlcOrder::default(),
+        const_eval::EffectBuiltins::default(),
+    );
+
+    // Top-level unwind with a shorter-lived AST node must restore `None` before the node drops
+    {
+        let local_unch = Ast::Bool(false);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            g.with_enabled_sub(&local_unch, &None, || panic!("boom"));
+        }));
+        assert!(err.is_err());
+    }
+    assert!(g.enabled_sub.borrow().is_none());
+    assert!(g.enabled_changed(&mut Cx::default()).is_err());
+
+    // Nested unwind must restore the outer subscript rather than leaving the dropped inner one
+    let outer_unch = Ast::Bool(false);
+    g.with_enabled_sub(&outer_unch, &None, || {
+        {
+            let inner_unch = Ast::Bool(true);
+            let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                g.with_enabled_sub(&inner_unch, &None, || panic!("inner boom"));
+            }));
+            assert!(err.is_err());
+        }
+        let changed = g
+            .enabled_changed(&mut Cx::default())
+            .expect("outer subscript remains active");
+        assert!(matches!(changed, Some(V::C(CV::Bool(true)))));
+    });
+    assert!(g.enabled_sub.borrow().is_none());
+}
