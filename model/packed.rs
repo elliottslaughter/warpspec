@@ -65,9 +65,14 @@ fn mask_bytes(w: usize, lo: usize) -> usize {
 /// `out`, and `unpack` puts in `out` the `len` bytes they packed or fails the search. Each
 /// replaces what `out` held, and may grow it, which the caller keeps for the next block
 pub(crate) struct Codec {
-    pub pack: Box<dyn Fn(&[u8], &mut Vec<u8>) + Send + Sync>,
-    pub unpack: Box<dyn Fn(&[u8], usize, &mut Vec<u8>) + Send + Sync>,
+    pub pack: Box<Pack>,
+    pub unpack: Box<Unpack>,
 }
+
+/// A codec's `pack`: a block's bytes in, packed into `out`
+pub(crate) type Pack = dyn Fn(&[u8], &mut Vec<u8>) + Send + Sync;
+/// A codec's `unpack`: packed bytes and the length they unpack to in, unpacked into `out`
+pub(crate) type Unpack = dyn Fn(&[u8], usize, &mut Vec<u8>) + Send + Sync;
 
 impl Codec {
     /// A codec that lives as long as the process does, as the blocks it packs refer to it
