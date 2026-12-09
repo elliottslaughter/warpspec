@@ -27,6 +27,7 @@ use crate::check::{Lasso, show_state};
 use crate::error::{Fault, R};
 use crate::eval::Machine;
 use crate::list::List;
+use crate::memory::{BudgetedVec, Gate};
 use crate::value::Value;
 
 use formula::Check;
@@ -38,7 +39,7 @@ use product::{Stems, view_refusal};
 /// numbered once met
 pub(crate) trait Replay {
     /// The number of state `s`, which it is given if it has none yet
-    fn number(&self, s: &List<Value>) -> u32;
+    fn number(&self, s: &List<Value>) -> R<u32>;
     /// The state numbered `n`
     fn state(&self, n: u32) -> List<Value>;
     /// The number of the first state Init generates in initial node `node`'s view, as TLC
@@ -92,7 +93,12 @@ fn replay_views(
     out: product::Outcome,
 ) -> R<Lasso> {
     let property = &c.property;
-    let r = Replayed { g, rp, property };
+    let r = Replayed {
+        g,
+        rp,
+        property,
+        gate: &m.memory,
+    };
     let bounds = Bounds::of(g, c, g.plan.fair.len());
     let entries = r.stems(&out.stems, &out.comp_states)?;
     let mut walk = Walk::default();
@@ -155,11 +161,12 @@ struct Replayed<'a, 'g, 'p> {
     g: &'a Recorder<'p>,
     rp: &'a dyn Replay,
     property: &'g str,
+    gate: &'a Gate,
 }
 
 impl Replayed<'_, '_, '_> {
     /// The number of the state node `s` stands for
-    fn own(&self, s: u32) -> u32 {
+    fn own(&self, s: u32) -> R<u32> {
         self.rp.number(&self.g.states[s as usize])
     }
 
@@ -220,7 +227,7 @@ impl Replayed<'_, '_, '_> {
         let mut entries: Vec<(u32, u32)> = Vec::new();
         for v in &stems.targets {
             let Some((s, cs)) = at.get(v) else { continue };
-            let own = self.own(*s);
+            let own = self.own(*s)?;
             for &c in cs {
                 if c != own {
                     for e in g.edges(*s) {
@@ -273,42 +280,70 @@ impl Walk {
             ))
         };
         // each view's other views in the component, and whether every edge to one reaches
-        // the state it stands for
-        let mut adj: Vec<Vec<(u32, bool)>> = Vec::with_capacity(comp_states.len());
+        // the state it stands for (budgeted through `r.gate`)
+        let gate = r.gate;
+        let why = || {
+            format!(
+                "the VIEW liveness replay graph of {} component views",
+                comp_states.len()
+            )
+        };
+        let mut adj: BudgetedVec<Vec<(u32, bool)>> =
+            BudgetedVec::with_capacity(comp_states.len(), Some(gate), why)?;
         let mut has_alias = false;
+        let mut raw: BudgetedVec<(u32, bool)> = BudgetedVec::new();
         for &s in comp_states {
-            let mut raw: Vec<(u32, bool)> = g
-                .edges(s)
-                .filter(|&e| g.dst[e] != s && in_comp(g.dst[e]))
-                .map(|e| (g.dst[e], g.reaches_own(e)))
-                .collect();
-            raw.sort_by_key(|&(t, _)| t);
-            let mut out: Vec<(u32, bool)> = Vec::new();
-            for (t, own) in raw {
+            raw.clear();
+            for e in g.edges(s) {
+                let dst = g.dst[e];
+                if dst != s && in_comp(dst) {
+                    raw.push((dst, g.reaches_own(e)), Some(gate), why)?;
+                }
+            }
+            raw.sort_unstable();
+            let mut out: BudgetedVec<(u32, bool)> = BudgetedVec::new();
+            for &(t, own) in &raw {
                 match out.last_mut() {
                     Some((u, all)) if *u == t => *all &= own,
-                    _ => out.push((t, own)),
+                    _ => out.push((t, own), Some(gate), why)?,
                 }
             }
             has_alias |= out.iter().any(|&(_, own)| !own);
-            adj.push(out);
+            adj.push_within_capacity(out.into_inner());
         }
-        let own: Vec<u32> = comp_states.iter().map(|&s| r.own(s)).collect();
-        let seeds: Vec<(u32, u32)> = match entries {
-            Some(es) => es.iter().copied().filter(|&(s, _)| in_comp(s)).collect(),
-            None => comp_states
-                .iter()
-                .copied()
-                .zip(own.iter().copied())
-                .collect(),
-        };
+        // Fast path before numbering component states: a complete graph with no view-colliding
+        // edges and no entry seeds needs no replay walk.
+        let complete = rp.complete();
+        if complete && !has_alias && entries.is_none() {
+            return Ok(());
+        }
+        let mut own: BudgetedVec<u32> =
+            BudgetedVec::with_capacity(comp_states.len(), Some(gate), why)?;
+        for &s in comp_states {
+            own.push_within_capacity(r.own(s)?);
+        }
+        let mut seeds: BudgetedVec<(u32, u32)> = BudgetedVec::new();
+        match entries {
+            Some(es) => {
+                for &(s, c) in es {
+                    if in_comp(s) {
+                        seeds.push((s, c), Some(gate), why)?;
+                    }
+                }
+            }
+            None => {
+                seeds.reserve(comp_states.len(), Some(gate), why)?;
+                for (&s, &c) in comp_states.iter().zip(own.iter()) {
+                    seeds.push_within_capacity((s, c));
+                }
+            }
+        }
         let place = |s: u32| {
             comp_states
                 .binary_search(&s)
                 .expect("the walk holds only the component's views")
         };
         // a graph some successors were pruned from says nothing of where a replay steps
-        let complete = rp.complete();
         if complete && !has_alias && seeds.iter().all(|&(s, c)| c == own[place(s)]) {
             return Ok(());
         }
