@@ -34,7 +34,7 @@ cargo binstall warpspec
 cargo install --locked warpspec
 ```
 
-A source build needs stable Rust 1.97 or newer (for Cranelift) and no C compiler. It's the same binary as a release except that `WARPSPEC_CUDA_BACKEND=oxide` isn't available. The cuda-oxide kernel crate isn't published, so only a build from a checkout of this repository has it. The default NVIDIA path, which writes PTX, works either way.
+A source build needs stable Rust 1.97 or newer and no C compiler.
 
 `install.sh` takes `--to DIR` to pick the install directory and `--skill-dir DIR` (such as `~/.claude/skills`) to install the [agent skill](skills/warpspec/SKILL.md). `install.ps1` takes `-To` and `-SkillDir`.
 
@@ -50,7 +50,7 @@ The repository is also a GitHub Action that installs the release binaries, check
 
 | Check | Needs |
 |---|---|
-| CPU | Nothing else. Small models run on the in-process tier-0 interpreter and larger ones on the Cranelift JIT, liveness included |
+| CPU | Nothing else. Small models run on the built-in interpreter and larger ones on the Cranelift JIT, liveness included |
 | Apple silicon GPU | macOS 15 or later. No Rust toolchain or Xcode |
 | NVIDIA GPU | The NVIDIA driver. Older GPUs and models the PTX emitter refuses use NVRTC, which `warpspec install-nvrtc` downloads |
 | `--cpu-backend rustc` | A stable Rust toolchain from [rustup.rs](https://rustup.rs), plus the Visual Studio C++ build tools on Windows |
