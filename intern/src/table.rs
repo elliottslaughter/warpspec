@@ -44,6 +44,9 @@ impl Slots {
 struct Writer {
     len: u32,
     retired: Vec<Retired>,
+    /// proto-arena-stats: the phase (`stats::PH_*`) that inserted each entry, kept only while
+    /// `stats::on()`
+    tags: Vec<u8>,
 }
 
 /// An index replaced by a larger one, freed with the table
@@ -116,6 +119,7 @@ impl<T> Shard<T> {
             writer: Mutex::new(Writer {
                 len: 0,
                 retired: Vec::new(),
+                tags: Vec::new(),
             }),
             index: AtomicPtr::new(Slots::new(64)),
             buckets: std::array::from_fn(|_| OnceLock::new()),
@@ -290,6 +294,9 @@ impl<T> Table<T> {
             Ordering::Release,
         );
         w.len = i + 1;
+        if crate::stats::on() {
+            crate::stats::push_tag(&mut w.tags, i);
+        }
         if (w.len as usize) * 4 > slots.0.len() * 3 {
             grow(shard, &mut w, slots);
         }
@@ -316,6 +323,58 @@ impl<T> Table<T> {
             sh.try_entry(i)
                 .expect("an entry below a frozen length is written")
         })
+    }
+}
+
+/// proto-arena-stats: what one shard holds and allocates, read with every shard locked
+pub(crate) struct ShardMem<'a> {
+    pub(crate) len: u32,
+    /// Slots of the live index
+    pub(crate) slots: usize,
+    /// Slots of the indexes it replaced, still allocated
+    pub(crate) retired: usize,
+    /// Entries the shard's allocated buckets have room for
+    pub(crate) bucket_cap: usize,
+    /// Bytes of the tag vector's allocation
+    pub(crate) tags_cap: usize,
+    pub(crate) tags: &'a [u8],
+}
+
+impl<T> Table<T> {
+    /// proto-arena-stats: calls `f` with every shard's [`ShardMem`], every shard locked, so no
+    /// entry is added meanwhile (and `f` must add none to this table)
+    pub(crate) fn with_mem<R>(&self, f: impl FnOnce(&[ShardMem<'_>]) -> R) -> R {
+        let guards: Vec<MutexGuard<'_, Writer>> = self.shards.iter().map(|s| lock(&s.writer)).collect();
+        let mems: Vec<ShardMem<'_>> = self
+            .shards
+            .iter()
+            .zip(&guards)
+            .map(|(sh, g)| ShardMem {
+                len: g.len,
+                slots: sh.slots().0.len(),
+                // SAFETY: a retired index stays allocated until the table drops
+                retired: g.retired.iter().map(|r| unsafe { &*r.0 }.0.len()).sum(),
+                bucket_cap: (0..BUCKETS)
+                    .filter(|&b| sh.buckets[b].get().is_some())
+                    .map(|b| 1usize << (b as u32 + FIRST_BITS))
+                    .sum(),
+                tags_cap: g.tags.capacity(),
+                tags: &g.tags,
+            })
+            .collect();
+        f(&mems)
+    }
+
+    /// proto-arena-stats: the entry at index `i` of `shard`, which must be written
+    pub(crate) fn entry_at(&self, shard: usize, i: u32) -> &Entry<T> {
+        self.shards[shard]
+            .try_entry(i)
+            .expect("an entry below a shard's length is written")
+    }
+
+    /// proto-arena-stats: the id of index `i` of `shard`
+    pub(crate) fn id_at(&self, shard: usize, i: u32) -> u32 {
+        self.id(shard, i)
     }
 }
 

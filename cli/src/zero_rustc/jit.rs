@@ -269,6 +269,11 @@ fn compile_live(
 /// Lowers and compiles the generated model at `model_rs`, described by the generator's
 /// `description`, and installs it as the model the drivers run
 pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
+    // proto-arena-stats: on before the arena first interns anything
+    let stats_on = std::env::var_os("WARPSPEC_ARENA_STATS").is_some_and(|p| !p.is_empty());
+    if stats_on {
+        warpspec_intern::stats::enable();
+    }
     let src = std::fs::read_to_string(model_rs)
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
@@ -335,16 +340,17 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         hosts,
         pruned_trace,
     }));
+    let stats = stats_on && jit.hosts.arena.is_some() && stats_glue::setup(jit);
     let vt: &'static ModelVTable = Box::leak(Box::new(ModelVTable {
         abi_version: ABI_VERSION,
         meta: abi_meta,
         ctx: std::ptr::from_ref(jit).cast_mut().cast(),
         init: Some(init),
-        successors: Some(successors),
+        successors: Some(if stats { stats_glue::successors as SuccessorsAbi } else { successors }),
         traced_successors: Some(traced_successors),
-        invariants_hold: Some(invariants_hold),
+        invariants_hold: Some(if stats { stats_glue::invariants_hold as InvariantsAbi } else { invariants_hold }),
         decode_var: Some(decode_var),
-        fingerprint: Some(fingerprint),
+        fingerprint: Some(if stats { stats_glue::fingerprint as FingerprintAbi } else { fingerprint }),
         canonicalize: None,
         live_state: jit.live.is_some().then_some(live_state as LiveStateAbi),
         live_step: jit.live.is_some().then_some(live_step as LiveStepAbi),
@@ -1023,4 +1029,251 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         cached: false,
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+type SuccessorsAbi = unsafe extern "C" fn(*mut c_void, *const u64, EmitSuccessor, *mut c_void) -> u32;
+type InvariantsAbi = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
+type FingerprintAbi = unsafe extern "C" fn(*mut c_void, *const u64) -> u64;
+
+/// proto-arena-stats, not for upstream: under `WARPSPEC_ARENA_STATS=<file>` the table's
+/// successors, fingerprint and invariants are wrapped to tag the arena's inserts with the phase
+/// that made them and to mark what each generated successor holds, and the plain CPU search
+/// writes one JSON line a level to the file (`warpspec_intern::stats::level`).
+/// `WARPSPEC_ARENA_STATS_MAXDEPTH` ends the run after that depth's report, and
+/// `WARPSPEC_ARENA_STATS_SAMPLE` caps the states a report serializes (default 131072)
+mod stats_glue {
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+
+    use tla_gpu_host::arena_stats::{HOOK, LevelCtx, zstd_size};
+    use tla_gpu_host::model_abi::{EmitSuccessor, SUCC_KEPT};
+    use warpspec_intern::stats;
+    use warpspec_intern::InternArena;
+    use warpspec_trace::Val;
+    use warpspec_trace::layout::{Lay, Ty};
+
+    use super::JitModel;
+
+    struct Glue {
+        jit: &'static JitModel,
+        /// (word, bit offset) of each handle in a state, and its variable
+        pos: Vec<(usize, u32)>,
+        vars: Vec<String>,
+        out: Mutex<std::fs::File>,
+        max_depth: u64,
+        sample: u64,
+    }
+
+    static GLUE: OnceLock<Glue> = OnceLock::new();
+
+    fn arena(g: &Glue) -> &InternArena {
+        g.jit.hosts.arena.as_deref().expect("arena stats only with an arena").get()
+    }
+
+    fn ty_has(t: &Ty) -> bool {
+        match t {
+            Ty::Handle => true,
+            Ty::Seq { elem, .. } => ty_has(elem),
+            Ty::Var { fields, .. } => fields.iter().any(|f| ty_has(&f.ty)),
+            Ty::Map(m) => lay_items(m).iter().any(|f| ty_has(&f.ty)),
+            Ty::Dom(d) => ty_has(&d.val.ty),
+            _ => false,
+        }
+    }
+
+    fn lay_items<T>(m: &warpspec_trace::layout::Map<T>) -> Vec<&T> {
+        use warpspec_trace::layout::Map;
+        match m {
+            Map::Seq(xs) => xs.iter().collect(),
+            Map::Rec(xs) => xs.iter().map(|(_, x)| x).collect(),
+            Map::Fun(xs) => xs.iter().map(|(_, x)| x).collect(),
+        }
+    }
+
+    fn lay_has(l: &Lay) -> bool {
+        match l {
+            Lay::Leaf { ty, .. } | Lay::Wide { ty, .. } | Lay::Sparse { ty, .. } => ty_has(ty),
+            Lay::Set { .. } => false,
+            Lay::Map(m) => lay_items(m).iter().any(|x| lay_has(x)),
+            Lay::Dom { dom, .. } => ty_has(&dom.val),
+        }
+    }
+
+    /// Arms the instrumentation for `jit`'s arena; whether it is on
+    pub(super) fn setup(jit: &'static JitModel) -> bool {
+        let mut pos = Vec::new();
+        let mut vars = Vec::new();
+        for v in jit.layout.vars() {
+            match &v.lay {
+                Lay::Leaf { at, ty: Ty::Handle } if at.width == 32 => {
+                    pos.push((at.word, at.off));
+                    vars.push(v.name.clone());
+                }
+                l if lay_has(l) => eprintln!("arena stats: the handles inside {} are not tracked", v.name),
+                _ => {}
+            }
+        }
+        let path = std::env::var_os("WARPSPEC_ARENA_STATS").expect("set");
+        let out = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("arena stats: open {}: {e}", path.to_string_lossy());
+                return false;
+            }
+        };
+        let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        let a = jit.hosts.arena.as_deref().expect("checked");
+        let prev = stats::set_phase(stats::PH_SEED);
+        let seeded = a.get();
+        stats::set_phase(prev);
+        stats::note_seed(seeded);
+        eprintln!(
+            "arena stats: handles {vars:?} at {pos:?}, seed {} values, {} strings; writing {}",
+            seeded.len(),
+            seeded.str_count(),
+            path.to_string_lossy()
+        );
+        if GLUE
+            .set(Glue {
+                jit,
+                pos,
+                vars,
+                out: Mutex::new(out),
+                max_depth: num("WARPSPEC_ARENA_STATS_MAXDEPTH", u64::MAX),
+                sample: num("WARPSPEC_ARENA_STATS_SAMPLE", 131072),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        HOOK.set(level).is_ok()
+    }
+
+    fn handles(g: &Glue, s: &[u64], out: &mut [u32; 16]) -> usize {
+        for (j, &(w, off)) in g.pos.iter().enumerate().take(16) {
+            out[j] = (s[w] >> off) as u32;
+        }
+        g.pos.len().min(16)
+    }
+
+    struct Wrap {
+        emit: EmitSuccessor,
+        user: *mut c_void,
+        parent: *const u64,
+    }
+
+    unsafe extern "C" fn emit(user: *mut c_void, kind: u32, t: *const u64) {
+        // SAFETY: `user` is the Wrap `successors` below passes, alive for its call
+        let w = unsafe { &*(user as *const Wrap) };
+        if kind == SUCC_KEPT
+            && !t.is_null()
+            && let Some(g) = GLUE.get()
+        {
+            // SAFETY: the parent and the successor are states of the model
+            let (ps, cs) = unsafe {
+                (std::slice::from_raw_parts(w.parent, g.jit.words), std::slice::from_raw_parts(t, g.jit.words))
+            };
+            let (mut hp, mut hc) = ([0u32; 16], [0u32; 16]);
+            let n = handles(g, ps, &mut hp);
+            handles(g, cs, &mut hc);
+            stats::on_successor(arena(g), &hp[..n], &hc[..n]);
+        }
+        // SAFETY: the host's emit, with the arguments it was given
+        unsafe { (w.emit)(w.user, kind, t) }
+    }
+
+    pub(super) unsafe extern "C" fn successors(
+        ctx: *mut c_void,
+        s: *const u64,
+        e: EmitSuccessor,
+        user: *mut c_void,
+    ) -> u32 {
+        let w = Wrap { emit: e, user, parent: s };
+        let prev = stats::set_phase(stats::PH_SUCC);
+        // SAFETY: the ABI's contract, passed on, with our emit around the host's
+        let r = unsafe { super::successors(ctx, s, emit, (&w as *const Wrap).cast_mut().cast()) };
+        stats::set_phase(prev);
+        r
+    }
+
+    pub(super) unsafe extern "C" fn fingerprint(ctx: *mut c_void, s: *const u64) -> u64 {
+        let prev = stats::set_phase(stats::PH_FP);
+        // SAFETY: passed on
+        let r = unsafe { super::fingerprint(ctx, s) };
+        stats::set_phase(prev);
+        r
+    }
+
+    pub(super) unsafe extern "C" fn invariants_hold(ctx: *mut c_void, s: *const u64) -> u32 {
+        let prev = stats::set_phase(stats::PH_INV);
+        // SAFETY: passed on
+        let r = unsafe { super::invariants_hold(ctx, s) };
+        stats::set_phase(prev);
+        r
+    }
+
+    fn level(ctx: &LevelCtx<'_>) {
+        let Some(g) = GLUE.get() else { return };
+        let a = arena(g);
+        let pos = &g.pos;
+        if ctx.depth == 1 {
+            // the handles' places against the layout's own decoder, on the first level
+            let (mut ok, mut bad) = (0u64, 0u64);
+            (ctx.each_state)(&mut |_, s| {
+                let seen = RefCell::new(Vec::new());
+                let n = g.jit.layout.vars().len();
+                for i in 0..n {
+                    g.jit.layout.decode_var_with(s, i, &|h| {
+                        seen.borrow_mut().push(h);
+                        Val::Bool(false)
+                    });
+                }
+                let mut want = seen.into_inner();
+                let mut got: Vec<u32> = pos.iter().map(|&(w, off)| (s[w] >> off) as u32).collect();
+                want.sort_unstable();
+                got.sort_unstable();
+                if want == got { ok += 1 } else { bad += 1 }
+            });
+            eprintln!("arena stats: handle places checked on {ok} initial states, {bad} disagree");
+        }
+        let each = |f: &mut dyn FnMut(usize, &[u32], &[u64])| {
+            let mut hs: Vec<u32> = Vec::with_capacity(pos.len());
+            (ctx.each_state)(&mut |b, s| {
+                hs.clear();
+                hs.extend(pos.iter().map(|&(w, off)| (s[w] >> off) as u32));
+                f(b, &hs, s);
+            });
+        };
+        let line = stats::level(
+            a,
+            &stats::LevelIn {
+                depth: ctx.depth,
+                distinct: ctx.distinct,
+                generated: ctx.generated,
+                width: ctx.width,
+                table_bytes: ctx.table_bytes,
+                hot_bytes: ctx.hot_bytes,
+                frontier_bytes: ctx.frontier_bytes,
+                threads: ctx.threads,
+                words: g.jit.words,
+                vars: &g.vars,
+                handle_pos: pos,
+                each: &each,
+                zstd: &zstd_size,
+                sample_states: g.sample,
+            },
+        );
+        {
+            let mut f = g.out.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+        }
+        eprintln!("arena stats: depth {} reported", ctx.depth);
+        if ctx.depth >= g.max_depth {
+            eprintln!("arena stats: stopping after depth {}", ctx.depth);
+            std::process::exit(0);
+        }
+    }
 }

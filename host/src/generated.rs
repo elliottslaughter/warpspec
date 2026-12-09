@@ -2495,6 +2495,27 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
             crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width);
+            // proto-arena-stats: the arena's report on this level, when the runner asked
+            if let Some(hook) = crate::arena_stats::HOOK.get() {
+                let each = |f: &mut dyn FnMut(usize, &[u64])| {
+                    let mut buf = vec![0u64; P::W];
+                    for (k, b) in cur.blocks.iter().enumerate() {
+                        let b = b.lock().unwrap_or_else(|e| e.into_inner());
+                        b.each(P::W, &mut buf, |s| f(k, s));
+                    }
+                };
+                hook(&crate::arena_stats::LevelCtx {
+                    depth: tot.depth,
+                    distinct: tot.distinct,
+                    generated: tot.gen_all,
+                    width,
+                    table_bytes: table.0.len() as u64 * 8,
+                    hot_bytes: hot.as_ref().map_or(0, Shards::bytes),
+                    frontier_bytes: cur.bytes_from(0),
+                    threads,
+                    each_state: &each,
+                });
+            }
         }
         crate::rt::set_level(tot.depth);
 

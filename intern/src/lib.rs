@@ -31,6 +31,7 @@ pub mod gm;
 mod ops;
 mod order;
 mod snapshot;
+pub mod stats;
 mod symmetry;
 mod table;
 mod value;

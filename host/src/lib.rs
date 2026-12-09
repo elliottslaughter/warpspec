@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 #[path = "../../model/ewd998.rs"]
 mod ewd998;
+pub mod arena_stats;
 
 use ewd998::{Params, Sink};
 
