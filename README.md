@@ -8,7 +8,7 @@
 
 An explicit-state model checker for TLA+ that runs on every CPU core, Apple silicon GPUs, and NVIDIA GPUs. Small specs run on a built-in interpreter for fast startup; larger ones run on a Cranelift JIT or the GPU.
 
-`warpspec` matches TLC's distinct states, generated states, depth, traces, and exit codes. Across the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 174 match TLC within 120 s on 4 CPU threads with zero wrong verdicts. On `PaxosCommit`, with ~1.36 billion distinct states, search drops from 4 h 40 min in TLC to 74.9 s on a 24-core CPU and 3.65 s on an RTX 5090. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
+`warpspec` matches TLC's distinct states, generated states, depth, traces, and exit codes. On `PaxosCommit`, with ~1.36 billion distinct states, search drops from 4 h 40 min in TLC to 74.9 s on a 24-core CPU and 3.65 s on an RTX 5090. See [docs/benchmarks.md](docs/benchmarks.md) for benchmarks and TLC parity results.
 
 Early alpha. The CLI and supported TLA+ subset are still changing.
 
