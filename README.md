@@ -25,13 +25,15 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 ```
 
 ```bash
+# Cargo
+cargo binstall warpspec           # prebuilt binary
+cargo install --locked warpspec   # build from source
+```
+
+```bash
 # npm
 npm i -g warpspec
 npx warpspec check Spec.tla
-
-# cargo
-cargo binstall warpspec
-cargo install --locked warpspec
 ```
 
 CPU checks need nothing else installed. Apple silicon GPUs need macOS 15 or newer, and NVIDIA GPUs need only the NVIDIA driver. Source builds need Rust 1.97 or newer. Run `warpspec doctor` to check what your machine supports.
