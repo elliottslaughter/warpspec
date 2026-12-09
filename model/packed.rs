@@ -357,7 +357,10 @@ mod tests {
 
     /// A spool in memory that checks no extent is read once released, or released twice
     #[derive(Default)]
-    struct MemSpool(Mutex<(Vec<u8>, Vec<(u64, usize)>)>);
+    struct MemSpool(Mutex<Spooled>);
+
+    /// The bytes put in a `MemSpool`, end to end, and the extents released
+    type Spooled = (Vec<u8>, Vec<(u64, usize)>);
 
     impl Spool for MemSpool {
         fn put(&self, data: &[u8]) -> std::io::Result<u64> {
