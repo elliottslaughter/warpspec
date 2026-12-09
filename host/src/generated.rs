@@ -2499,6 +2499,15 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
             crate::progress::level(tot.depth, tot.gen_all, tot.distinct, width);
+            crate::meas::level(&crate::meas::Level {
+                depth: tot.depth,
+                distinct: tot.distinct,
+                generated: tot.gen_all,
+                width,
+                table_bytes: table.0.len() as u64 * 8,
+                hot_bytes: hot.as_ref().map_or(0, Shards::bytes),
+                frontier_bytes: cur.bytes_from(0),
+            });
         }
         crate::rt::set_level(tot.depth);
 
