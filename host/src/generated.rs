@@ -2005,6 +2005,24 @@ impl<St> Part<St> {
     }
 }
 
+/// Gives the pages of the heap's free chunks back to the system (`malloc_trim`, on glibc), and
+/// counts the call and its seconds in `trims`; elsewhere there is no such call, and nothing is
+/// counted
+fn give_back_free_memory(trims: &mut (u32, f64)) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let t = Instant::now();
+        // SAFETY: malloc_trim only returns free memory to the system
+        unsafe {
+            libc::malloc_trim(0);
+        }
+        trims.0 += 1;
+        trims.1 += t.elapsed().as_secs_f64();
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let _ = trims;
+}
+
 /// Runs `work` on the states of `level.blocks[from..]` across `threads` workers inserting into
 /// `table`, each block taken out of the level, and so freed, by the worker that expands it. Once the
 /// states the workers add reach `trip`, the bytes they pack reach `trip_bytes`, or an insert
@@ -2361,7 +2379,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let st_bytes = std::mem::size_of::<P::St>() as u64;
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
-    let extra = |table: &FpTable, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64, dense: Option<(usize, u64)>| {
+    let extra = |table: &FpTable, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64, dense: Option<(usize, u64)>, trims: (u32, f64)| {
         let mut x = json!({"threads": threads, "slots": table.0.len(), "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
@@ -2377,6 +2395,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     x["auto"]["frontier_codec"]["dense_dict_bytes"] = json!(dict);
                     x["auto"]["frontier_codec"]["dense_saved_bytes"] = json!(saved);
                 }
+                x["auto"]["frontier_codec"]["trims"] = json!(trims.0);
+                x["auto"]["frontier_codec"]["trim_s"] = json!(trims.1);
             }
         }
         x
@@ -2391,6 +2411,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let mut repacked = 0u64;
     // the compact set's bytes when the search last reported them
     let mut told_hot = 0u64;
+    // the times the frontier's freed memory went back to the system (`give_back_free_memory`),
+    // and the seconds that took
+    let mut trims = (0u32, 0.0f64);
 
     // Init is level 0, put through the emit site, unless the search resumes from a checkpoint
     // with the next level to expand. A level is kept packed in blocks (`packed`), each the
@@ -2446,6 +2469,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         crate::rt::set_level(tot.depth);
 
         let nblocks = cur.blocks.len();
+        // the level's packed bytes left when the freed memory last went back to the system (or
+        // the level began); its workers free a block at a time as they expand it
+        let mut trim_mark = cur.bytes_from(0);
         let mut part = Part::<P::St>::default();
         // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC
         if seed {
@@ -2490,6 +2516,14 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 // the states waiting for room
                 let frontier = cur.bytes_from(from) + part.next_bytes + part.pending.len() as u64 * st_bytes;
                 peak_front = peak_front.max(frontier);
+                // a level's blocks freed since its freed memory last went back to the system: past
+                // a sixteenth of the budget, the memory goes back now, while the workers wait, so
+                // what the budget does not see stays bounded within a level that takes hours
+                let left = cur.bytes_from(from);
+                if hot.is_some() && trim_mark.saturating_sub(left) >= a.ram / 16 {
+                    give_back_free_memory(&mut trims);
+                    trim_mark = left;
+                }
                 let hot_bytes = hot.as_ref().map_or(0, Shards::bytes);
                 let held = tot.distinct + part.added;
                 // the states in the table; the rest are in the compact set
@@ -2575,6 +2609,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         part.next_bytes -= in_next;
                         repacked += in_next + in_cur;
                         if in_next + in_cur > 0 {
+                            // each block repacked freed its old bytes where another worker had
+                            // allocated them, leaving holes in every worker's heap
+                            give_back_free_memory(&mut trims);
+                            trim_mark = cur.bytes_from(from);
                             continue;
                         }
                     }
@@ -2645,7 +2683,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     eprintln!("{why} at depth {} with {held} states; moving to the compact set and spilling to {}", tot.depth, a.dir.display());
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
                     let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, acc, deadlock, held: 0 };
-                    let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked)));
+                    let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked)), trims);
                     x["auto"]["spilled"] = json!(true);
                     x["auto"]["spill_depth"] = json!(r.tot.depth);
                     x["auto"]["spill_states"] = json!(held);
@@ -2710,10 +2748,21 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         tot.distinct += part.added;
         cur = packed::Level::new(part.next);
         seed = false;
+        // the compressed blocks of the level just expanded were freed one at a time, in no order
+        // and into the heaps of the workers that sealed them, between the next level's: glibc
+        // keeps the pages of the holes they left, which the budget does not count. They go back
+        // once a thirty-second of the budget or more has been freed since they last did (a call
+        // took up to 13 s at 200 GiB resident, timed through gdb, its attach included)
+        if let Some(a) = auto
+            && hot.is_some()
+            && trim_mark >= a.ram / 32
+        {
+            give_back_free_memory(&mut trims);
+        }
     }
 
     let secs = start.elapsed().as_secs_f64();
-    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked))));
+    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked)), trims));
     Ok(checkpoint::reported(ck, out, paused))
 }
 
