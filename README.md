@@ -6,60 +6,39 @@
   </picture>
 </p>
 
-An explicit-state model checker for TLA+. `warpspec` compiles a spec and its TLC config into a native model and searches every reachable state on all CPU cores, an Apple silicon GPU through Metal, or an NVIDIA GPU. It reports TLC's distinct states, generated states and search depth, and exits with TLC's exit codes. It's in early alpha (v0.3.1), so the CLI, generated code and supported TLA+ subset are still changing.
+An explicit-state model checker for TLA+ that runs on every CPU core, Apple silicon GPUs, and NVIDIA GPUs. Small specs run on a built-in interpreter for fast startup; larger ones run on a Cranelift JIT or the GPU.
+
+`warpspec` matches TLC's distinct states, generated states, depth, traces, and exit codes. Across the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 174 match TLC within 120 s on 4 CPU threads with zero wrong verdicts. On `PaxosCommit`, with ~1.36 billion distinct states, search drops from 4 h 40 min in TLC to 74.9 s on a 24-core CPU and 3.65 s on an RTX 5090. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
+
+Early alpha. The CLI and supported TLA+ subset are still changing.
 
 ## Install
 
-Prebuilt `warpspec` binaries ship for Linux x86_64 and aarch64 (glibc 2.28 or newer), macOS on Apple silicon and Intel, and Windows x64.
-
 ```bash
-# Linux and macOS: installs warpspec into ~/.local/bin
+# Linux and macOS
 curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh
 ```
 
 ```powershell
-# Windows x64 (PowerShell): installs warpspec into ~\.local\bin
+# Windows x64
 & ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))
 ```
 
 ```bash
-# npm (Node 18 or newer)
+# npm
 npm i -g warpspec
-npx warpspec check Spec.tla        # or run it without installing
+npx warpspec check Spec.tla
 
-# the release binary, through cargo-binstall
+# cargo
 cargo binstall warpspec
-
-# from source on crates.io
 cargo install --locked warpspec
 ```
 
-A source build needs stable Rust 1.97 or newer and no C compiler.
+CPU checks need nothing else installed. Apple silicon GPUs need macOS 15 or newer; NVIDIA GPUs need the NVIDIA driver, plus `warpspec install-nvrtc` if a spec falls back to NVRTC. Source builds need Rust 1.97 or newer. Run `warpspec doctor` to check what your machine supports.
 
-`install.sh` takes `--to DIR` to pick the install directory and `--skill-dir DIR` (such as `~/.claude/skills`) to install the [agent skill](skills/warpspec/SKILL.md). `install.ps1` takes `-To` and `-SkillDir`.
-
-The repository is also a GitHub Action that installs the release binaries, checks their SHA-256 and puts `warpspec` on `PATH` ([docs/github-action.md](docs/github-action.md)):
-
-```yaml
-- uses: praveenperera/warpspec@v0.3.1
-  with:
-    args: check specs/Spec.tla --cpu
-```
-
-### What a check needs
-
-| Check | Needs |
-|---|---|
-| CPU | Nothing else. Small models run on the built-in interpreter and larger ones on the Cranelift JIT, liveness included |
-| Apple silicon GPU | macOS 15 or later. No Rust toolchain or Xcode |
-| NVIDIA GPU | The NVIDIA driver. Older GPUs and models the PTX emitter refuses use NVRTC, which `warpspec install-nvrtc` downloads |
-| `--cpu-backend rustc` | A stable Rust toolchain from [rustup.rs](https://rustup.rs), plus the Visual Studio C++ build tools on Windows |
-
-`warpspec doctor` reports what this machine has and prints a hint for each problem it finds.
+For CI, use the [GitHub Action](docs/github-action.md) at `praveenperera/warpspec@v0.3.1`. `install.sh --skill-dir DIR` installs the [agent skill](skills/warpspec/SKILL.md).
 
 ## Quickstart
-
-From a checkout of this repository, check the agent skill's example lock across three processes:
 
 ```bash
 warpspec check skills/warpspec/examples/Lock.tla
@@ -72,55 +51,31 @@ Model checking completed. No error has been found.
 The depth of the complete state graph search is 5.
 ```
 
-The cfg defaults to the `.cfg` beside the spec. `CommunityModules`, `TLCExt` and `Randomization` are built in, and `--lib DIR` adds more. `--json` prints one object matching [the JSON Schema](docs/schema/check-v1.json). Coding agents can use [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md). Without `--cpu` or `--gpu`, a check uses the GPU when the model can run there and says why when it can't. Violations print a shortest counterexample, liveness included, and `VIEW` and `SYMMETRY` work. [docs/cli.md](docs/cli.md) has every option and exit code.
+`warpspec check` picks up a matching `.cfg` beside the spec, runs on the GPU when the model fits, and falls back to the CPU otherwise. `CommunityModules`, `TLCExt`, and `Randomization` are built in.
 
 ## Commands
 
-`warpspec tlc` takes TLC's options, prints TLC's messages and exits with TLC's codes, so scripts written for `java tlc2.TLC` can call it instead:
-
 ```bash
-warpspec tlc -workers auto -config MC.cfg MySpec.tla
+warpspec check Spec.tla                              # check a spec
+warpspec tlc -workers auto -config MC.cfg Spec.tla   # TLC-compatible CLI
+warpspec sany Spec.tla                               # parse and check without Java
+warpspec pcal -wf Spec.tla                           # translate PlusCal without Java
+warpspec conform Spec.tla Spec.cfg run.jsonl         # check a JSONL trace against a spec
+warpspec java -cp tla2tools.jar tlc2.TLC Spec.tla    # drop-in shim for java TLA+ scripts
+warpspec cache status                                # inspect or clean the model cache
+warpspec upgrade                                     # update to the latest release
 ```
 
-`warpspec sany` parses and checks specs as SANY does, with no Java, and `warpspec java` stands in for `java` when a script or editor runs the TLA+ tools:
+See [docs/cli.md](docs/cli.md) for all flags, exit codes, and cache controls, plus [docs/pcal.md](docs/pcal.md) and [docs/conform.md](docs/conform.md).
 
-```bash
-warpspec sany --lib modules/ MySpec.tla
-warpspec java -cp tla2tools.jar tlc2.TLC -config MC.cfg MySpec.tla
-```
+## Limits
 
-`warpspec pcal` is a Rust port of pcal.trans that writes the same translation byte for byte ([docs/pcal.md](docs/pcal.md)). `warpspec conform` checks that a JSON Lines log from a real system is a behavior of the spec ([docs/conform.md](docs/conform.md)):
+Every variable needs a finite type, either from a `TypeOK`-style invariant or inferred from `Init` and `Next`. Anything outside the supported subset stops with an error instead of returning a wrong result. Checkpointing, coverage, and TLC runtime operators run on the CPU.
 
-```bash
-warpspec pcal -wf -termination Spec.tla
-warpspec conform Spec.tla Spec.cfg run.jsonl
-```
+## Docs
 
-`warpspec cache status`, `clean` and `prune` report and trim the cache of generated models, compiled code and GPU kernels. The cache is kept to 128 MiB by default via `WARPSPEC_CACHE_MAX` and trimmed when a check that wrote to it finishes. That check never evicts the cargo build directory a rustc check just compiled in, downloaded `nvrtc/` or what releases before 0.3 wrote. See [docs/cli.md](docs/cli.md) for all of these.
-
-## Benchmarks
-
-Search time on an NVIDIA RTX 5090 and a 24-core Intel Core Ultra 7 270K Plus, without compile time. These numbers come from the earlier rustc-compiled CPU runner and Rust-compiled GPU kernels, and state counts match TLC's wherever TLC has them.
-
-| Model | Distinct states | TLC (24 workers) | CPU (24 threads) | GPU (RTX 5090) |
-|---|---:|---:|---:|---:|
-| EWD998, N = 4 | 248,006,200 | 401.5 s | 5.93 s | 0.121 s |
-| LamportMutex, N = 4, maxClock = 5 | 561,679,480 | 1,824 s | 16.55 s | 0.473 s |
-| PaxosCommit, RM = 3, 3 acceptors | 1,357,590,081 | 4 h 40 min | 74.9 s | 3.65 s |
-| KeyValueStore `MCKVSSafetyLarge` (SYMMETRY) | 594,616,815 | not run | not run | 3.93 s |
-| EWD998, N = 4, pending ≤ 5, compact visited set | 2,127,805,446 | not run | not run | 3.91 s |
-
-Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 174 check with TLC's verdict and counts on 4 CPU threads within 120 s, and none gives a different count or verdict from TLC. That covers 122/122 of the ≤ 5 s models and 161/161 of the ≤ 60 s models, including `EWD998ChanTrace` via `warpspec tlc -fp 0` and `MCDieHardest` under `--threads 1`. [docs/benchmarks.md](docs/benchmarks.md) has the methodology, Metal and liveness numbers, and the per-model breakdown.
-
-## Limitations
-
-- Each variable needs a finite type, from a `TypeOK`-style invariant or inferred from `Init` and `Next`. A value outside that type stops the run instead of being checked wrongly.
-- Unsupported constructs stop at generation and name the construct.
-- The GPU runs breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, liveness under a `VIEW` and TLC's runtime operators run on the CPU, and some liveness models fall back to the CPU.
-- TLC's state counters while states are explored, such as `TLCGet("distinct")`, are refused.
-
-More in [docs/](docs): [cli.md](docs/cli.md), [architecture.md](docs/architecture.md), [benchmarks.md](docs/benchmarks.md), [syntax.md](docs/syntax.md), [pcal.md](docs/pcal.md), [conform.md](docs/conform.md), [github-action.md](docs/github-action.md) and [releasing.md](docs/releasing.md).
+[CLI reference](docs/cli.md) · [Benchmarks and TLC parity](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [TLA+ syntax](docs/syntax.md) · [PlusCal](docs/pcal.md) · [Trace conformance](docs/conform.md) · [GitHub Action](docs/github-action.md) · [Releasing](docs/releasing.md)
 
 ## License
 
-Copyright 2026 Praveen Perera. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled TLA+ modules (`gen/modules/`), the SANY port, copied `tlaplus/Examples` specs and the committed PTX keep their own licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Copyright 2026 Praveen Perera. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled TLA+ modules, the SANY port, and third-party specs keep their own licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

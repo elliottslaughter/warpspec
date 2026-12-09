@@ -2,10 +2,10 @@
 
 ## [0.3.1] - 2026-12-08
 
-- warpspec is on crates.io. `cargo install --locked warpspec` builds from source, and `cargo binstall warpspec` installs the release binary. Crates.io builds embed the same runtime sources as releases, so rustc-runner checks work. The cuda-oxide kernels aren't published, so `WARPSPEC_CUDA_BACKEND=oxide` needs a build from the repository, and `warpspec doctor` reports whether this build has them. `warpspec upgrade` and `install.sh` print a crates.io `cargo install` command for cargo installs instead of a git one; `warpspec upgrade --version` with a tag from before 0.3.1 still installs from that git tag, along with `tla-gpu-gen` for a tag from before 0.3.0.
-- Checks now remove cache entries written directly in the cache directory by warpspec 0.2 and earlier once nothing under an entry has changed for 7 days ([#201](https://github.com/praveenperera/warpspec/issues/201)). A check that wrote to the cache sweeps them after its trim when no older warpspec holds one of its build or install locks. A held lock or failed removal leaves them for a later check and never changes the check's result. `warpspec cache status` shows how much has expired and when the rest will, and `warpspec cache clean --legacy` still removes them at once.
-- Shorter `--help` text for every command. `conform --cpu-backend` now says that `interp` means `auto` there, and `--cache-dir` names its real default.
-- `cargo xtask fuzz diff` no longer excuses a deadlock reported beside a deeper invariant violation. warpspec now matches TLC's verdict there, so any such disagreement is a mismatch.
+- Published to crates.io: `cargo install --locked warpspec` builds from source with embedded runtime sources, and `cargo binstall warpspec` installs the prebuilt release binary. `warpspec upgrade` and `install.sh` now point cargo installs to crates.io, while `warpspec upgrade --version` still falls back to git tags for releases before 0.3.1.
+- Automatic legacy cache cleanup ([#201](https://github.com/praveenperera/warpspec/issues/201)): checks that write to the cache sweep pre-0.3 entries once nothing under an entry has changed for 7 days, skipping while an older `warpspec` holds a lock. `warpspec cache status` shows expired legacy bytes and expiry times, and `warpspec cache clean --legacy` still deletes them immediately.
+- Shorter `--help` text for every command, plus fixes for `conform --cpu-backend` and `--cache-dir` default labels.
+- `cargo xtask fuzz diff` no longer excuses a deadlock reported beside a deeper invariant violation, since `warpspec` now matches TLC's verdict there.
 
 ## [0.3.0] - 2026-12-08
 
