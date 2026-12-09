@@ -38,26 +38,22 @@ const GEN: &str = "tla-gpu-gen";
 
 #[derive(Args)]
 pub struct UpgradeArgs {
-    /// Only report whether a newer release exists; nothing is downloaded or replaced
+    /// Check for a newer release without downloading or replacing anything
     #[arg(long)]
     check: bool,
-    /// Install this release tag, such as v0.3.0, instead of the latest; an older one is
-    /// installed too
+    /// Install a specific release tag, e.g. v0.3.0
     #[arg(long = "version", value_name = "TAG")]
     tag: Option<String>,
-    /// Remove a tla-gpu-gen left beside warpspec by an older release once the new release no
-    /// longer ships one; without it a terminal asks, and anything else keeps it
+    /// Remove a leftover pre-v0.3 tla-gpu-gen binary beside warpspec
     #[arg(long)]
     remove_legacy_gen: bool,
-    /// Do not ask before replacing the binaries. Never removes tla-gpu-gen by itself
+    /// Skip confirmation prompts before replacing warpspec
     #[arg(long, short = 'y')]
     yes: bool,
-    /// Replace a binary under cargo's bin directory anyway, which leaves cargo's own record of
-    /// the install stale. Homebrew and npm installs are never replaced
+    /// Replace a binary in cargo's bin directory anyway, leaving cargo's install record stale
     #[arg(long)]
     force: bool,
-    /// Print whether this warpspec runs a tla-gpu-gen beside it or has the generator built in,
-    /// which an older warpspec reads before it lets an upgrade drop tla-gpu-gen
+    /// Print whether this build uses a built-in or companion generator
     #[arg(long, hide = true)]
     print_generator: bool,
 }
@@ -170,7 +166,22 @@ struct Version {
     text: String,
 }
 
+/// The first release published to crates.io; `cargo install` builds older ones from their tag
+const FIRST_ON_CRATES_IO: (u64, u64, u64) = (0, 3, 1);
+
 impl Version {
+    /// Whether crates.io has this release: every release from [`FIRST_ON_CRATES_IO`] on, which
+    /// a prerelease of that version comes before
+    fn on_crates_io(&self) -> bool {
+        self.core > FIRST_ON_CRATES_IO || (self.core == FIRST_ON_CRATES_IO && self.pre.is_empty())
+    }
+
+    /// Whether this release builds its generator into warpspec, as every release from 0.3.0
+    /// on does; older ones run a tla-gpu-gen binary beside it
+    fn builtin_generator(&self) -> bool {
+        self.core >= GenProbe::VERSION_FLAG_SINCE
+    }
+
     /// Parses `v?MAJOR.MINOR.PATCH(-PRERELEASE)?` strictly: numbers without leading zeros and
     /// prerelease identifiers of `[0-9A-Za-z-]`. Build metadata is refused, as dropping it
     /// would fetch another release than the tag named
@@ -405,13 +416,23 @@ impl Owner {
             Self::Nix => "the Nix profile or configuration that installed it".to_owned(),
             // --root names this install, as CARGO_INSTALL_ROOT or install.root could send a
             // bare `cargo install` elsewhere
+            // from crates.io, where every release from FIRST_ON_CRATES_IO on is published (a
+            // version without an operator installs exactly that version), else from the tag
             Self::Cargo { root } => {
-                let tag = match wanted {
+                let source = match wanted {
                     Wanted::Latest => String::new(),
-                    Wanted::Tag(v) => format!(" --tag {}", v.tag()),
+                    Wanted::Tag(v) if v.on_crates_io() => format!(" --version {v}"),
+                    Wanted::Tag(v) => format!(" --git https://github.com/{REPO} --tag {}", v.tag()),
+                };
+                // a release with no built-in generator runs the tla-gpu-gen package beside it.
+                // cargo installs packages in the order named, so tla-gpu-gen goes first: a
+                // failure partway leaves the working warpspec, which ignores a stray generator
+                let packages = match wanted {
+                    Wanted::Tag(v) if !v.builtin_generator() => format!("{GEN} warpspec"),
+                    _ => "warpspec".to_owned(),
                 };
                 format!(
-                    "cargo install --locked --force --root {} --git https://github.com/{REPO}{tag} warpspec",
+                    "cargo install --locked --force --root {}{source} {packages}",
                     quote(root)
                 )
             }
@@ -1561,7 +1582,7 @@ fn upgrade(args: &UpgradeArgs, prompt: &mut impl download::Prompt) -> Result<(),
         return Err(msg);
     }
     let target = Target::current().ok_or_else(|| {
-        "no release binary is built for this platform; build with: cargo install --locked --git https://github.com/praveenperera/warpspec warpspec".to_owned()
+        "no release binary is built for this platform; build with: cargo install --locked warpspec".to_owned()
     })?;
 
     let source = Source::from_env();
@@ -2531,8 +2552,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn upgrade_commands_name_the_install() {
-        let git = "--git https://github.com/praveenperera/warpspec";
         let pkg = "warpspec";
+        // releases before crates.io build from their tag
+        let git = "--git https://github.com/praveenperera/warpspec";
         let rc = Version::parse("v0.3.0-rc.1").unwrap();
         let cases = [
             (
@@ -2554,7 +2576,7 @@ mod tests {
                 Owner::Cargo {
                     root: PathBuf::from("/home/u/.cargo"),
                 },
-                format!("cargo install --locked --force --root /home/u/.cargo {git} {pkg}"),
+                format!("cargo install --locked --force --root /home/u/.cargo {pkg}"),
                 format!(
                     "cargo install --locked --force --root /home/u/.cargo {git} --tag v0.3.0-rc.1 {pkg}"
                 ),
@@ -2563,9 +2585,7 @@ mod tests {
                 Owner::Cargo {
                     root: PathBuf::from("/opt/my tools/it's"),
                 },
-                format!(
-                    "cargo install --locked --force --root '/opt/my tools/it'\\''s' {git} {pkg}"
-                ),
+                format!("cargo install --locked --force --root '/opt/my tools/it'\\''s' {pkg}"),
                 format!(
                     "cargo install --locked --force --root '/opt/my tools/it'\\''s' {git} --tag v0.3.0-rc.1 {pkg}"
                 ),
@@ -2604,6 +2624,26 @@ mod tests {
         for (owner, latest, tagged) in cases {
             assert_eq!(owner.upgrade_command(Wanted::Latest), latest, "{owner:?}");
             assert_eq!(owner.upgrade_command(Wanted::Tag(&rc)), tagged, "{owner:?}");
+        }
+        let cargo = Owner::Cargo {
+            root: PathBuf::from("/home/u/.cargo"),
+        };
+        // releases before 0.3.0 run the tla-gpu-gen package beside warpspec
+        let with_gen = "tla-gpu-gen warpspec";
+        for (tag, source, packages) in [
+            ("v0.2.0", format!("{git} --tag v0.2.0"), with_gen),
+            ("v0.2.1", format!("{git} --tag v0.2.1"), with_gen),
+            ("v0.3.0", format!("{git} --tag v0.3.0"), pkg),
+            ("v0.3.1-rc.1", format!("{git} --tag v0.3.1-rc.1"), pkg),
+            ("v0.3.1", "--version 0.3.1".to_owned(), pkg),
+            ("v0.4.0-rc.1", "--version 0.4.0-rc.1".to_owned(), pkg),
+        ] {
+            let v = Version::parse(tag).unwrap();
+            assert_eq!(
+                cargo.upgrade_command(Wanted::Tag(&v)),
+                format!("cargo install --locked --force --root /home/u/.cargo {source} {packages}"),
+                "{tag}"
+            );
         }
         assert_eq!(Owner::Nix.replace(), Replace::Never);
         assert_eq!(

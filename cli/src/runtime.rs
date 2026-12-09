@@ -1,5 +1,6 @@
-//! The host driver, shared model and kernel sources embedded at build time (build.rs),
-//! written out under the cache so `warpspec` needs no repository checkout to compile a runner
+//! The host driver, its storage and arena crates and the kernel sources embedded at build time
+//! (build.rs), written out under the cache so `warpspec` needs no repository checkout to
+//! compile a runner
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -19,14 +20,30 @@ pub fn hash() -> &'static str {
     HASH
 }
 
-/// Why this build cannot check specs: a packaged crate built outside the repository embeds no
-/// runtime sources
-pub const NOT_EMBEDDED: &str = "this warpspec was built from a packaged crate without the runtime sources; install a release binary (https://github.com/praveenperera/warpspec/releases) or build from the repository";
+/// Why this build cannot check specs: its build found no runtime sources to embed, as when a
+/// packaged dependency lost the manifest it was written with
+pub const NOT_EMBEDDED: &str = "this warpspec was built without the runtime sources, as its build script warned; install a release binary (https://github.com/praveenperera/warpspec/releases) or reinstall it with `cargo install warpspec`";
 
 /// Whether this build embedded the runtime sources every check writes into the cache, or why
 /// not; `check` and `doctor` both ask this
 pub fn embedded() -> Result<(), &'static str> {
     if EMBEDDED { Ok(()) } else { Err(NOT_EMBEDDED) }
+}
+
+/// Why this build cannot build cuda-oxide GPU runners: the kernel crate is never published, so
+/// a build from crates.io has none to embed
+pub const NO_CUDA_OXIDE_KERNELS: &str =
+    "this warpspec was built from crates.io, which carries no cuda-oxide kernel crate";
+
+/// Whether this build embedded the cuda-oxide kernel crate `WARPSPEC_CUDA_BACKEND=oxide`
+/// builds each GPU runner from, or why not. The direct PTX and NVRTC GPU paths and every CPU
+/// backend need no kernel crate
+pub fn cuda_oxide_kernels() -> Result<(), &'static str> {
+    if CUDA_OXIDE_KERNELS {
+        Ok(())
+    } else {
+        Err(NO_CUDA_OXIDE_KERNELS)
+    }
 }
 
 /// A directory holding the embedded files in the repository's layout
@@ -104,7 +121,7 @@ pub fn shared_host_dir(cache: &Cache) -> PathBuf {
 /// Which tree warpspec writes under a cache directory with a `warpspec-tree-v1` manifest
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeKind {
-    /// `runtime/<hash>/`: embedded host, intern, model and bundled module sources
+    /// `runtime/<hash>/`: embedded host, intern, store and bundled module sources
     Runtime,
     /// `bundled/<hash>/`: the generator's bundled `.tla` modules alone
     Bundled,
@@ -199,16 +216,16 @@ fn runtime_manifest_rel_ok(rel: &str) -> bool {
     let Some((head, rest)) = rel.split_once('/') else {
         return false;
     };
+    let source = |rest: &str| rest.starts_with("src/") && rest.ends_with(".rs");
     match head {
-        "host" => {
-            matches!(rest, "Cargo.toml" | "Cargo.lock")
-                || (rest.starts_with("src/") && rest.ends_with(".rs"))
-        }
+        "host" => matches!(rest, "Cargo.toml" | "Cargo.lock" | "build.rs") || source(rest),
         "intern" => {
-            rest == "Cargo.toml"
+            matches!(rest, "Cargo.toml" | "build.rs")
                 || ((rest.starts_with("src/") || rest.starts_with("benches/"))
                     && rest.ends_with(".rs"))
         }
+        "store" => matches!(rest, "Cargo.toml" | "build.rs") || source(rest),
+        // the shared model files trees before warpspec-store held at the root
         "model" => rest.ends_with(".rs"),
         "gen" => rest
             .strip_prefix("modules/")
@@ -607,6 +624,45 @@ pub(crate) fn is_owned_tree(
     }
 }
 
+/// Every file 0.2.0 and 0.2.1 wrote into a `models/<key>/gpu-src/` tree besides its PTX: the
+/// runtime sources their `cli/build.rs` embedded. Frozen here, as this release embeds other
+/// sources at other paths (and a crates.io build embeds no `kernels/`)
+const GPU_SRC_02_FILES: &[&str] = &[
+    "gen/modules/Bags.tla",
+    "host/Cargo.lock",
+    "host/Cargo.toml",
+    "host/src/checkpoint.rs",
+    "host/src/continue_check.rs",
+    "host/src/coverage.rs",
+    "host/src/dfid.rs",
+    "host/src/dump.rs",
+    "host/src/explore.rs",
+    "host/src/fair.rs",
+    "host/src/generated.rs",
+    "host/src/lamport.rs",
+    "host/src/lib.rs",
+    "host/src/liveness.rs",
+    "host/src/main.rs",
+    "host/src/memory.rs",
+    "host/src/model_abi.rs",
+    "host/src/rt.rs",
+    "host/src/simulate.rs",
+    "host/src/spill.rs",
+    "host/src/spill/cpu.rs",
+    "host/src/spill/gpu.rs",
+    "host/src/trace.rs",
+    "kernels/Cargo.lock",
+    "kernels/Cargo.toml",
+    "kernels/rust-toolchain.toml",
+    "kernels/src/lib.rs",
+    "kernels/src/models.rs",
+    "model/cset.rs",
+    "model/ewd998.rs",
+    "model/fair.rs",
+    "model/lamport.rs",
+    "model/spill.rs",
+];
+
 /// Whether `dir` is provably a `models/<key>/gpu-src/` tree warpspec wrote, with no unexpected
 /// files, user edits or symlinks. Used by both `gpu_build::tree` and cache maintenance
 pub(crate) fn is_owned_gpu_src_tree(dir: &Path, stamped: bool) -> bool {
@@ -619,12 +675,9 @@ pub(crate) fn is_owned_gpu_src_tree(dir: &Path, stamped: bool) -> bool {
     if stamped {
         return false;
     }
-    // pre-`v1/` legacy `gpu-src/` had no manifest: accept only paths matching embedded `FILES`
-    // plus `kernels/ptx/*.ptx`, rejecting any extra `.rs` files such as `experiment.rs`
-    if !EMBEDDED {
-        return false;
-    }
-    let allowed_files: BTreeSet<&str> = FILES.iter().map(|(rel, _)| *rel).collect();
+    // pre-`v1/` legacy `gpu-src/` had no manifest: accept only the paths 0.2 wrote plus
+    // `kernels/ptx/*.ptx`, rejecting any extra `.rs` files such as `experiment.rs`
+    let allowed_files: BTreeSet<&str> = GPU_SRC_02_FILES.iter().copied().collect();
     let mut allowed_dirs: BTreeSet<String> = BTreeSet::new();
     for rel in &allowed_files {
         let mut cur = *rel;
@@ -1189,9 +1242,9 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        BUNDLED_FILES, FILES, Step, TreeKind, bundled, bundled_file, embedded_tree_manifest, hash,
-        install, is_complete, is_owned_gpu_src_tree, is_owned_tree, render_tree_manifest, shared,
-        shared_file, write_files, write_gpu_src_manifest, write_into,
+        BUNDLED_FILES, FILES, GPU_SRC_02_FILES, Step, TreeKind, bundled, bundled_file,
+        embedded_tree_manifest, hash, install, is_complete, is_owned_gpu_src_tree, is_owned_tree,
+        render_tree_manifest, shared, shared_file, write_files, write_gpu_src_manifest, write_into,
     };
     use crate::cache::{Cache, Provenance};
 
@@ -1580,6 +1633,21 @@ mod tests {
             &stale,
             Provenance::Layout
         ));
+
+        // a 0.2 gpu-src, with no manifest, holds 0.2's sources, kernels/ included, and its PTX
+        let legacy = dir.path().join("legacy-gpu-src");
+        for rel in GPU_SRC_02_FILES
+            .iter()
+            .chain(&["kernels/ptx/tla_gpu.sm_120.ptx"])
+        {
+            let path = legacy.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "// 0.2\n").unwrap();
+        }
+        assert!(is_owned_gpu_src_tree(&legacy, false));
+        assert!(!is_owned_gpu_src_tree(&legacy, true));
+        std::fs::write(legacy.join("model/experiment.rs"), "pub fn keep() {}\n").unwrap();
+        assert!(!is_owned_gpu_src_tree(&legacy, false));
 
         // gpu-src with manifest rejects unexpected experiment.rs
         let gpu_src = dir.path().join("gpu-src");

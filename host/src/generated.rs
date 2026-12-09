@@ -2,7 +2,7 @@
 //! BFS and a GPU BFS, both the same design as the hand-compiled LamportMutex driver
 //! (src/lamport.rs), written once over the `Spec` trait that each generated module
 //! implements through `models!`. With `--compact` both keep the visited set in the
-//! compact table of model/cset.rs and run each level in three phases: expand into a
+//! compact table of store/src/cset.rs and run each level in three phases: expand into a
 //! level-only 8-byte table, filter out what the compact set holds, insert the rest
 
 use std::collections::{HashMap, HashSet};
@@ -2235,7 +2235,11 @@ macro_rules! models {
             fn with<F: $crate::generated::WithModel>(name: &str, f: F) -> $crate::ModelResult<F::Out> {
                 match name {
                     $(stringify!($name) => Ok(f.run::<$name::Params>()),)*
-                    other => Err($crate::generated::unknown_model(other, Self::NAMES)),
+                    other => {
+                        // a registry with no models (`models! {}`) never runs `f`
+                        ::core::mem::drop(f);
+                        Err($crate::generated::unknown_model(other, Self::NAMES))
+                    }
                 }
             }
         }
@@ -2260,7 +2264,8 @@ macro_rules! __runtime_meta {
     };
 }
 
-#[cfg(not(feature = "sweep"))]
+// the repository's own models, which build.rs finds beside this package only in a checkout
+#[cfg(warpspec_repo_models)]
 models! {
     ewd998_n3 => "../../model/gen/ewd998_n3.rs",
     ewd998_n4 => "../../model/gen/ewd998_n4.rs",
@@ -2351,6 +2356,10 @@ models! {
     sym_wide_seq => "../../model/gen/sym_wide_seq.rs",
     sym_wide_split => "../../model/gen/sym_wide_split.rs",
 }
+
+// a build outside the repository without the sweep feature has no models of its own
+#[cfg(all(not(feature = "sweep"), not(warpspec_repo_models)))]
+models! {}
 
 // with the sweep feature the runner binary lists its models instead (src/main.rs)
 
@@ -2535,7 +2544,7 @@ impl FpTable {
     }
 }
 
-/// The compact visited set (model/cset.rs) in host memory
+/// The compact visited set (store/src/cset.rs) in host memory
 pub(crate) struct CSet {
     pub(crate) g: cset::Geo,
     pub(crate) w: Box<[AtomicU64]>,
@@ -4256,7 +4265,7 @@ impl WithModel for GpuLiveness<'_> {
 }
 
 /// `gen-cpu-bfs` once a model library, if the run names one, is installed
-#[cfg_attr(not(all(test, feature = "dynamic", not(feature = "sweep"))), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
+#[cfg_attr(not(all(test, feature = "dynamic", warpspec_repo_models)), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
 pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
     let diag = crate::explore::DiagArgs::default();
     with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), live_dir: None, ck, diag: &diag })?
@@ -4806,7 +4815,8 @@ pub mod gpu {
     use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
     use cudarc::nvrtc::Ptx;
 
-    const PTX: &str = include_str!("../../kernels/ptx/tla_gpu.sm_120.ptx");
+    // the cuda-oxide kernels' PTX beside this crate, which build.rs finds
+    const PTX: &str = include_str!(env!("WARPSPEC_KERNELS_PTX"));
     const BLOCK: u32 = 256;
 
     /// The PTX the generated kernels load from: the file `TLAGPU_PTX` names (a shard that
@@ -5134,6 +5144,29 @@ pub mod gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the registry a build with no models of its own lists, as the packaged crate's default
+    // build does, under the release build's `-D warnings`, beside a caller's own `drop`
+    mod empty_registry {
+        #![deny(warnings)]
+        pub fn drop(_: ()) {}
+        crate::models! {}
+    }
+
+    #[test]
+    fn an_empty_registry_names_no_model_and_refuses_every_name() {
+        struct Never;
+        impl WithModel for Never {
+            type Out = ();
+            fn run<P: Spec>(self) {
+                unreachable!("an empty registry runs no model")
+            }
+        }
+        empty_registry::drop(());
+        assert!(<empty_registry::Models as Registry>::NAMES.is_empty());
+        let e = <empty_registry::Models as Registry>::with("ewd998_n3", Never).unwrap_err();
+        assert_eq!(e.to_string(), "unknown generated model ewd998_n3; have ");
+    }
 
     #[test]
     fn a_failure_past_the_replay_limit_stops_without_totals() {
