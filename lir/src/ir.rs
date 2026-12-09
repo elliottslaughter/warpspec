@@ -535,13 +535,16 @@ pub enum ArenaFn {
     RecOfVec,
     /// `fun_of_vec(v: u64) -> (u32, bool)`: the function of the buffer's (key, value) pairs
     FunOfVec,
+    /// `content_hash(x: u32, k: u64) -> u64`: half `k` of the 128-bit content hash of `x`'s
+    /// value, which a content fingerprint reads
+    ContentHash,
 }
 
 impl ArenaFn {
     /// Where a packed result holds its success flag
     pub const OK_BIT: u32 = 32;
 
-    pub const ALL: [ArenaFn; 41] = [
+    pub const ALL: [ArenaFn; 42] = [
         ArenaFn::Boolean,
         ArenaFn::Int,
         ArenaFn::Interval,
@@ -583,6 +586,7 @@ impl ArenaFn {
         ArenaFn::SeqOfVec,
         ArenaFn::RecOfVec,
         ArenaFn::FunOfVec,
+        ArenaFn::ContentHash,
     ];
 
     /// Its name after `gm::`: the generated model's own for the operations it calls by name,
@@ -630,6 +634,7 @@ impl ArenaFn {
             ArenaFn::SeqOfVec => "seq_of_vec",
             ArenaFn::RecOfVec => "rec_of_vec",
             ArenaFn::FunOfVec => "fun_of_vec",
+            ArenaFn::ContentHash => "content_hash",
         }
     }
 
@@ -678,6 +683,7 @@ impl ArenaFn {
             ArenaFn::SetOfVec | ArenaFn::SeqOfVec | ArenaFn::RecOfVec | ArenaFn::FunOfVec => {
                 (vec![u], ok(h))
             }
+            ArenaFn::ContentHash => (vec![h, u.clone()], u),
         }
     }
 

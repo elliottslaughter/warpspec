@@ -50,10 +50,7 @@ impl Name {
     }
 
     fn named(&self) -> Named {
-        Named {
-            text: self.text.as_str().into(),
-            rank: self.rank,
-        }
+        Named::new(&self.text, self.rank)
     }
 }
 
@@ -75,7 +72,7 @@ fn bad(m: impl Into<String>) -> SnapshotError {
 
 /// Each snapshot value's content hash and whether it holds a model value: `None` before it
 /// is visited, `Some(None)` while its children are
-type Hashes = Vec<Vec<Option<Option<(u64, bool)>>>>;
+type Hashes = Vec<Vec<Option<Option<crate::arena::Hashed>>>>;
 
 const MAGIC: &[u8; 8] = b"WSARENA\0";
 const VERSION: u32 = 2;
@@ -185,16 +182,14 @@ impl InternArena {
         }
         for (s, shard) in snap.vals.iter().enumerate() {
             for (i, v) in shard.iter().enumerate() {
-                let (hash, has_model) = done[s][i].flatten().expect("hashed above");
+                let hd = done[s][i].flatten().expect("hashed above");
+                let hash = hd.hash;
                 let key = v.key();
                 let made = a.vals.intern(
                     hash,
                     &key,
                     |n, k| n.val.key() == *k,
-                    || crate::arena::Node {
-                        val: v.clone(),
-                        has_model,
-                    },
+                    || crate::arena::Node::new(v.clone(), hd),
                 );
                 let want = ((i as u32) << bits) | s as u32;
                 match made {
@@ -292,7 +287,7 @@ fn hash_of(
     at: &dyn Fn(Handle) -> Option<(usize, usize)>,
     done: &mut Hashes,
     h: Handle,
-) -> Result<(u64, bool), SnapshotError> {
+) -> Result<crate::arena::Hashed, SnapshotError> {
     let (s, i) = at(h).ok_or_else(|| bad(format!("{h} refers to no value")))?;
     match done[s][i] {
         Some(Some(r)) => return Ok(r),
@@ -328,7 +323,7 @@ fn hash_of(
         done[s][i].flatten().expect("hashed above")
     };
     let r = a.hash_parts(v.key(), &mut child);
-    if a.vals.shard_of(r.0) != s {
+    if a.vals.shard_of(r.hash) != s {
         return Err(bad(format!(
             "{h} is not in the shard its content hashes to"
         )));

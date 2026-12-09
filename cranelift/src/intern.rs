@@ -171,6 +171,7 @@ fn tramp(f: ArenaFn) -> Tramp {
         ArenaFn::SeqOfVec => seq_of_vec,
         ArenaFn::RecOfVec => rec_of_vec,
         ArenaFn::FunOfVec => fun_of_vec,
+        ArenaFn::ContentHash => content_hash,
     }
 }
 
@@ -275,6 +276,7 @@ tramps! {
     seq_of_vec |ar, a, x, y, z| Bufs::consume(x, |b| pack_h(gm::seq_of(a, &b.one)));
     rec_of_vec |ar, a, x, y, z| Bufs::consume(x, |b| pack_h(gm::rec_of(a, &b.two)));
     fun_of_vec |ar, a, x, y, z| Bufs::consume(x, |b| pack_h(gm::fun_of(a, &b.two)));
+    content_hash |ar, a, x, y, z| gm::content_hash(a, x as u32, y);
 }
 
 /// Member or element `i` of the set or sequence `s`, 0 past its end: the slices `members` and
