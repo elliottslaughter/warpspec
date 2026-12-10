@@ -404,11 +404,15 @@ pub struct RtConstraint {
 /// The most members of a universe a print lists by value, one guarded text each
 const MAX_LISTED: usize = 4096;
 
-/// The TLC register a `TLCGet` reads, or the counter
+/// The TLC register a `TLCGet` reads, the counter, or a constant the TLC module's builtins
+/// answer
 enum Key {
     Level,
     Counter(String),
     Reg(i64),
+    /// A key evaluated to a constant that names no register or counter, such as `"config"`
+    /// or one TLC refuses, which the builtins answer without evaluating it again
+    Const(CV),
 }
 
 impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::stage::GenCore<'a>>>
@@ -447,6 +451,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                          the count depends on the order TLC explores states in"
                     )),
                     Key::Reg(i) => self.reg_get(cx, i),
+                    Key::Const(c) => self.const_get(cx, c),
                 })
             }
             // TLCSet("exit", ..) and other named settings are not registers
@@ -502,8 +507,17 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
             Ast::Num(i) => Some(Key::Reg(*i)),
             _ => match self.ev(cx, env, k)? {
                 V::C(CV::Int(i)) => Some(Key::Reg(i)),
-                V::C(CV::Str(s)) => named(&s),
-                V::C(_) => None,
+                V::C(c) => match &c {
+                    CV::Str(s) => named(s),
+                    _ => None,
+                }
+                .or(Some(Key::Const(c))),
+                // a key that is never an integer or a string is TLC's error on any state
+                v if !crate::stage::may_be_get_key(&v) => {
+                    return Err(crate::const_eval::invalid_get_key(
+                        crate::stage::NEVER_GET_KEY,
+                    ));
+                }
                 v => {
                     return Err(format!(
                         "TLCGet of a register known only at run time ({v:?}) is not supported"
@@ -511,6 +525,21 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 }
             },
         })
+    }
+
+    /// `TLCGet` of the constant `c` its argument evaluated to, which the TLC module's builtins
+    /// answer: evaluating the argument again would run its effects, such as a `Print`, twice
+    fn const_get(&self, cx: &mut Cx, c: CV) -> R<V> {
+        // a string or a value TLC refuses holds no function the result could share
+        cx.fn_origins = Default::default();
+        let args = [c];
+        let answer = self
+            .with_effects(|b| b.tlc("TLCGet", &args, &[]))
+            .unwrap_or_else(|| self.read_builtins(|b| b.tlc_pure("TLCGet", &args, &[])));
+        match answer {
+            Some(r) => r.map(V::C),
+            None => unreachable!("the TLC module's builtins answer TLCGet of any constant"),
+        }
     }
 
     /// Marks the value staged as one a named operator's memo must not keep, as it reads or
@@ -567,9 +596,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
     fn reg_get(&self, cx: &mut Cx, i: i64) -> R<V> {
         self.volatile();
         if i < 0 {
-            return Err(eval_error(format!(
-                "The argument of TLCGet should be a nonnegative integer, but instead it is:\n{i}"
-            )));
+            return Err(crate::const_eval::invalid_get_key(i));
         }
         self.rt.reads.set(self.rt.reads.get() + 1);
         if let Some(v) = self.rt.opaque.borrow().get(&i) {
