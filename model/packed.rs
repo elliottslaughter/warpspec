@@ -187,22 +187,7 @@ impl Block {
             }
             None => stored,
         };
-        let mut at = 0;
-        for _ in 0..self.n {
-            let mut len = 0usize;
-            let mut sh = 0;
-            loop {
-                let b = d[at];
-                at += 1;
-                len |= usize::from(b & 0x7f) << sh;
-                sh += 7;
-                if b & 0x80 == 0 {
-                    break;
-                }
-            }
-            f(&d[at..at + len]);
-            at += len;
-        }
+        let at = each_rec_of(d, self.n, &mut f);
         debug_assert_eq!(at, d.len());
         UNPACKED.set(raw);
     }
@@ -310,6 +295,57 @@ fn decode(d: &[u8], n: u32, w: usize, buf: &mut [u64], mut f: impl FnMut(&[u64])
         f(buf);
     }
     at
+}
+
+/// Calls `f` with each of the `n` records `d` holds, each a LEB128 length and its bytes; the
+/// bytes of `d` they took
+fn each_rec_of(d: &[u8], n: u32, f: &mut impl FnMut(&[u8])) -> usize {
+    let mut at = 0;
+    for _ in 0..n {
+        let mut len = 0usize;
+        let mut sh = 0;
+        loop {
+            let b = d[at];
+            at += 1;
+            len |= usize::from(b & 0x7f) << sh;
+            sh += 7;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        f(&d[at..at + len]);
+        at += len;
+    }
+    at
+}
+
+/// Bytes a record block's header takes in a buffer of record blocks (`Packer::into_rec_bytes`):
+/// its record count, its stored length and its length unpacked (0 when stored as it is), each
+/// a little-endian u32
+pub(crate) const REC_HEADER: usize = 12;
+
+/// Calls `f` with each record of a buffer of record blocks `Packer::into_rec_bytes` made,
+/// unpacking a packed block with `codec`
+pub(crate) fn each_rec_in(bytes: &[u8], codec: Option<&Codec>, mut f: impl FnMut(&[u8])) {
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut raw = UNPACKED.take();
+    let mut at = 0;
+    while at < bytes.len() {
+        let (n, len, ulen) = (u32_at(at), u32_at(at + 4) as usize, u32_at(at + 8) as usize);
+        at += REC_HEADER;
+        let stored = &bytes[at..at + len];
+        let d: &[u8] = if ulen == 0 {
+            stored
+        } else {
+            let c = codec.expect("a packed record block read with its codec");
+            (c.unpack)(stored, ulen, &mut raw);
+            &raw
+        };
+        let used = each_rec_of(d, n, &mut f);
+        debug_assert_eq!(used, d.len());
+        at += len;
+    }
+    UNPACKED.set(raw);
 }
 
 /// Bytes a block's header takes in a buffer of blocks (`Packer::into_bytes`): its state count
@@ -516,7 +552,7 @@ impl Packer {
     /// (`HEADER`) and then its bytes, unpacked if a codec packed them. Each block is freed once
     /// copied in
     pub fn into_bytes(mut self) -> Vec<u8> {
-        assert!(!self.var, "records go to the spill tier as states");
+        assert!(!self.var, "a packer of records gives its bytes through into_rec_bytes");
         self.seal();
         let mut out = Vec::with_capacity(self.bytes as usize + HEADER * self.blocks.len());
         for b in self.blocks {
@@ -524,6 +560,25 @@ impl Packer {
             out.extend_from_slice(&b.n.to_le_bytes());
             out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
             out.extend_from_slice(&raw);
+        }
+        out
+    }
+}
+
+impl Packer {
+    /// Every record packed, as one buffer of record blocks that `each_rec_in` reads: each block's
+    /// header (`REC_HEADER`) and then its bytes as they are stored, packed by the packer's codec
+    /// where that made them smaller. Each block is freed once copied in
+    pub fn into_rec_bytes(mut self) -> Vec<u8> {
+        assert!(self.var, "a packer of states gives its bytes through into_bytes");
+        self.seal();
+        let mut out = Vec::with_capacity(self.bytes as usize + REC_HEADER * self.blocks.len());
+        for b in self.blocks {
+            debug_assert!(b.spooled.is_none());
+            out.extend_from_slice(&b.n.to_le_bytes());
+            out.extend_from_slice(&(b.data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&b.z.map_or(0, |(_, len)| len).to_le_bytes());
+            out.extend_from_slice(&b.data);
         }
         out
     }

@@ -46,7 +46,7 @@ const PER_THREAD: usize = 4096;
 pub const MIN_PIECE: u64 = 1 << 16;
 /// Fewest misses in a batch: each batch reads the blocks of the file runs its queries hit, so
 /// tiny batches would read a page per query
-const MIN_BATCH: usize = 1 << 16;
+pub const MIN_BATCH: usize = 1 << 16;
 
 /// Positioned reads and writes, which take the offset with each call and so let the tier's
 /// threads share one file without a shared cursor. Unix has them in std; Windows has
@@ -206,11 +206,15 @@ pub enum Expanded {
     Overflow(Faults),
 }
 
-/// Candidates the hot tier lacks, packed W words a state, with their fingerprints
+/// Candidates the hot tier lacks, packed W words a state, with their fingerprints. In a search
+/// of records (`Records`) each is a self-contained record instead, miss `i` the bytes of `recs`
+/// up to `ends[i]`, and `words` stays empty
 #[derive(Default)]
 pub struct Misses {
     pub words: Vec<u64>,
     pub fps: Vec<u64>,
+    pub recs: Vec<u8>,
+    pub ends: Vec<usize>,
 }
 
 impl Misses {
@@ -218,7 +222,73 @@ impl Misses {
     pub fn truncate(&mut self, n: usize, w: usize) {
         self.words.truncate(n * w);
         self.fps.truncate(n);
+        if self.ends.len() > n {
+            self.recs.truncate(if n == 0 { 0 } else { self.ends[n - 1] });
+            self.ends.truncate(n);
+        }
     }
+
+    /// Drops every miss
+    pub fn clear(&mut self) {
+        self.words.clear();
+        self.fps.clear();
+        self.recs.clear();
+        self.ends.clear();
+    }
+
+    /// Record `i`, in a search of records
+    pub fn rec(&self, i: usize) -> &[u8] {
+        let a = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.recs[a..self.ends[i]]
+    }
+
+    /// Appends a record and its fingerprint
+    pub fn push_rec(&mut self, rec: &[u8], fp: u64) {
+        self.recs.extend_from_slice(rec);
+        self.ends.push(self.recs.len());
+        self.fps.push(fp);
+    }
+
+    /// Each record, in order
+    pub fn each_rec(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.ends.len()).map(|i| self.rec(i))
+    }
+
+    /// Appends every miss of `o`
+    pub fn append(&mut self, o: &Misses) {
+        self.words.extend_from_slice(&o.words);
+        let base = self.recs.len();
+        self.recs.extend_from_slice(&o.recs);
+        self.ends.extend(o.ends.iter().map(|e| e + base));
+        self.fps.extend_from_slice(&o.fps);
+    }
+
+    /// Keeps the records whose fingerprints `keep` takes, in a search of records
+    pub fn retain_recs(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        let mut out = Misses::default();
+        for i in 0..self.fps.len() {
+            if keep(self.fps[i]) {
+                out.push_rec(self.rec(i), self.fps[i]);
+            }
+        }
+        *self = out;
+    }
+
+    /// The bytes the misses take
+    pub fn bytes(&self) -> u64 {
+        (self.words.len() * 8 + self.recs.len() + self.ends.len() * 8 + self.fps.len() * 8) as u64
+    }
+}
+
+/// A search whose states are self-contained records (a model's states written out with the
+/// values they hold), not packed words: its frontier chunks are record blocks packed with
+/// `codec`, and its engine expands them through `Engine::expand_recs`
+#[derive(Clone, Copy)]
+pub struct Records {
+    pub codec: Option<&'static packed::Codec>,
+    /// The bytes a record takes unpacked, about: what a batch of misses and a chunk being
+    /// expanded take in memory are sized by it
+    pub bytes: u64,
 }
 
 /// The device side of the search: the hot tier, the level table and the kernels (or their CPU
@@ -233,6 +303,15 @@ pub trait Engine {
     /// `seed`), removes duplicates within the level and appends to `out` those the hot tier
     /// lacks, with their invariants checked unless the engine leaves that to `check_new`
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded>;
+    /// `expand` for a search of records: the states are `recs`, and the misses go out as
+    /// records
+    fn expand_recs(&mut self, _recs: &[&[u8]], _seed: bool, _out: &mut Misses) -> Result<Expanded> {
+        bail!("checker error: this engine expands no records")
+    }
+    /// `check_new` for a search of records: the faults of the new states `m` holds
+    fn check_new_recs(&mut self, _m: &Misses) -> Result<Faults> {
+        Ok(Faults::default())
+    }
     /// The faults of the new states `words` holds, misses no run holds, for an engine whose
     /// `expand` left their invariants unchecked. Under a SYMMETRY a miss may share its
     /// fingerprint with a visited state in a run, and break an invariant that state holds; TLC
@@ -308,6 +387,10 @@ pub trait Save {
 pub trait Put {
     /// Appends `words`
     fn put(&mut self, words: &[u64]) -> Result<()>;
+    /// Appends one record, into a frontier of records
+    fn put_rec(&mut self, _rec: &[u8]) -> Result<()> {
+        bail!("checker error: a record put where states go")
+    }
 }
 
 /// Counters a spilling run reports
@@ -451,6 +534,15 @@ impl Store {
             }
             Chunk::File { at, len, states } => Ok((read_chunk(file, at, len)?, states)),
         }
+    }
+
+    /// A chunk's bytes as stored (a buffer of record blocks, for a frontier of records), its
+    /// host memory given back
+    fn take_chunk_bytes(&mut self, c: Chunk, file: &Option<(File, u64)>) -> Result<Vec<u8>> {
+        if let Chunk::File { len, .. } = c {
+            self.stats.bytes_read += len as u64;
+        }
+        Ok(self.chunk_bytes(c, file)?.0)
     }
 
     /// A chunk's states, `w` words each, as the engine expands them
@@ -877,6 +969,8 @@ fn unpack(bytes: &[u8], states: usize, w: usize) -> Vec<u64> {
 struct Frontier {
     w: usize,
     chunk: usize,
+    /// For a frontier of records, the codec its blocks are packed with
+    recs: Option<Records>,
     /// The chunk being filled, and its states
     open: Packer,
     open_states: usize,
@@ -887,8 +981,36 @@ struct Frontier {
 }
 
 impl Frontier {
-    fn new(w: usize, chunk: usize) -> Self {
-        Self { w, chunk, open: Packer::new(w), open_states: 0, sealed: VecDeque::new(), file: None, states: 0 }
+    fn new(w: usize, chunk: usize, recs: Option<Records>) -> Self {
+        Self { w, chunk, recs, open: Self::packer(w, recs), open_states: 0, sealed: VecDeque::new(), file: None, states: 0 }
+    }
+
+    fn packer(w: usize, recs: Option<Records>) -> Packer {
+        match recs {
+            Some(r) => Packer::with(w, r.codec).records(),
+            None => Packer::new(w),
+        }
+    }
+
+    /// Appends one record, to a frontier of records
+    fn push_rec(&mut self, st: &mut Store, rec: &[u8]) -> Result<()> {
+        debug_assert!(self.recs.is_some());
+        self.states += 1;
+        self.open.push_rec(rec);
+        self.open_states += 1;
+        if self.open_states == self.chunk {
+            self.seal(st)?;
+        }
+        Ok(())
+    }
+
+    /// The next chunk of a frontier of records: its records' bytes and where each ends
+    fn pop_recs(&mut self, st: &mut Store) -> Result<Option<Misses>> {
+        let Some(c) = self.sealed.pop_front() else { return Ok(None) };
+        let bytes = st.take_chunk_bytes(c, &self.file)?;
+        let mut m = Misses::default();
+        packed::each_rec_in(&bytes, self.recs.and_then(|r| r.codec), |r| m.push_rec(r, 0));
+        Ok(Some(m))
     }
 
     /// Appends the states `words` holds
@@ -908,8 +1030,9 @@ impl Frontier {
     /// Stores the chunk being filled
     fn seal(&mut self, st: &mut Store) -> Result<()> {
         if self.open_states > 0 {
-            let open = std::mem::replace(&mut self.open, Packer::new(self.w));
-            let c = st.put_chunk(open.into_bytes(), self.open_states, &mut self.file)?;
+            let open = std::mem::replace(&mut self.open, Self::packer(self.w, self.recs));
+            let bytes = if self.recs.is_some() { open.into_rec_bytes() } else { open.into_bytes() };
+            let c = st.put_chunk(bytes, self.open_states, &mut self.file)?;
             self.open_states = 0;
             self.sealed.push_back(c);
         }
@@ -923,6 +1046,9 @@ impl Frontier {
 
     /// Saves the level's states, in order, as a checkpoint's frontier
     fn save(&self, st: &mut dyn Save) -> Result<()> {
+        if self.recs.is_some() {
+            bail!("checker error: a frontier of records cannot be checkpointed");
+        }
         let w = self.w;
         st.frontier(w, &mut |out| {
             for c in &self.sealed {
@@ -1101,6 +1227,8 @@ struct Search<'e, E: Engine + ?Sized> {
     /// states in the visited set, after which the level can no longer tell a new state from
     /// a copy, so it reports the failures it found before
     blind: Option<Report>,
+    /// A search of records, which a hand-over sets
+    recs: Option<Records>,
 }
 
 /// Writes states into a frontier: a `Handover`'s states, put once
@@ -1125,6 +1253,9 @@ pub struct Handover<'a> {
     pub acc: Counts,
     /// Keys the engine's hot tier holds already
     pub held: u64,
+    /// The search goes on as a search of records: `cur` and `next` put records, and `pending`
+    /// holds records
+    pub recs: Option<Records>,
 }
 
 /// Puts states into a frontier
@@ -1136,6 +1267,10 @@ struct Filling<'a> {
 impl Put for Filling<'_> {
     fn put(&mut self, words: &[u64]) -> Result<()> {
         self.f.push(self.store, words)
+    }
+
+    fn put_rec(&mut self, rec: &[u8]) -> Result<()> {
+        self.f.push_rec(self.store, rec)
     }
 }
 
@@ -1150,17 +1285,17 @@ pub fn search<E: Engine + ?Sized>(eng: &mut E, shape: &Shape, cfg: &Config, thre
         Some(l) => {
             // the hot tier starts empty, with every saved key in runs
             s.store.restore_runs(&*l, s.piece)?;
-            let mut cur = Frontier::new(w, s.chunk);
+            let mut cur = Frontier::new(w, s.chunk, None);
             l.read_frontier(w, &mut |words| cur.push(&mut s.store, words))?;
             cur.seal(&mut s.store)?;
             (l.totals(), cur)
         }
         None => {
             let mut tot = SpillTotals::default();
-            let mut cur = Frontier::new(w, s.chunk);
+            let mut cur = Frontier::new(w, s.chunk, None);
             cur.push(&mut s.store, shape.init)?;
             cur.seal(&mut s.store)?;
-            let next = Frontier::new(w, s.chunk);
+            let next = Frontier::new(w, s.chunk, None);
             let (c, cur) = s.level(cur, next, Misses::default(), Counts::default(), true, 0)?;
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC
             tot.gen_all += shape.init_generated;
@@ -1179,13 +1314,18 @@ pub fn resume<E: Engine + ?Sized>(eng: &mut E, shape: &Shape, store: Store, ram:
     let w = shape.w;
     let mut s = Search::new(eng, shape, store, ram, threads);
     s.held = h.held;
+    s.recs = h.recs;
+    if let Some(r) = h.recs {
+        // a batch of misses takes a quarter of the budget, as states' words do
+        s.batch = s.chunk.max(MIN_BATCH).max((ram / 4 / (r.bytes + 32)) as usize);
+    }
     let mut tot = h.tot;
-    let mut cur = Frontier::new(w, s.chunk);
+    let mut cur = Frontier::new(w, s.chunk, h.recs);
     (h.cur)(&mut Filling { f: &mut cur, store: &mut s.store })?;
     cur.seal(&mut s.store)?;
     // the next level's states found so far are visited, so a run holds each and a later copy
     // is dropped as a duplicate
-    let mut next = Frontier::new(w, s.chunk);
+    let mut next = Frontier::new(w, s.chunk, h.recs);
     (h.next)(&mut Filling { f: &mut next, store: &mut s.store })?;
     // the waiting successors are misses of the empty hot tier
     let (c, cur) = s.level(cur, next, h.pending, h.acc, h.seed, tot.depth)?;
@@ -1222,6 +1362,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             threads: threads.max(1),
             levels: None,
             blind: None,
+            recs: None,
             eng,
         }
     }
@@ -1246,7 +1387,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             tot.depth += 1;
             tot.widest = tot.widest.max(cur.states);
             self.eng.progress(tot.depth, tot.gen_all, tot.distinct, cur.states);
-            let next = Frontier::new(self.w, self.chunk);
+            let next = Frontier::new(self.w, self.chunk, self.recs);
             let (c, next) = self.level(cur, next, Misses::default(), Counts::default(), false, tot.depth)?;
             tot.gen_all += c.gen_all;
             tot.gen_in += c.gen_in;
@@ -1279,8 +1420,14 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             acc.expand.add(self.init_faults);
         }
         let mut full = false;
-        while let Some(words) = cur.pop(&mut self.store)? {
-            self.expand(&words, seed, &mut misses, &mut acc, &mut next, &mut full)?;
+        if self.recs.is_some() {
+            while let Some(chunk) = cur.pop_recs(&mut self.store)? {
+                self.expand_recs(&chunk, seed, &mut misses, &mut acc, &mut next, &mut full)?;
+            }
+        } else {
+            while let Some(words) = cur.pop(&mut self.store)? {
+                self.expand(&words, seed, &mut misses, &mut acc, &mut next, &mut full)?;
+            }
         }
 
         // the level's errors together, so a deadlock or a failed invariant outranks an overflow
@@ -1316,14 +1463,25 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
     /// level already stops the run, when they are dropped. Sets `full` when a single state's
     /// successors overflow the engine, which stops the run once the level is done
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses, acc: &mut Counts, next: &mut Frontier, full: &mut bool) -> Result<()> {
-        const GROW_AFTER: u32 = 16;
         let w = self.w;
-        let n = words.len() / w;
+        self.spans(words.len() / w, out, acc, next, full, |eng, r, out| eng.expand(&words[r.start * w..r.end * w], seed, out))
+    }
+
+    /// `expand` for a search of records: the chunk's records in spans
+    fn expand_recs(&mut self, chunk: &Misses, seed: bool, out: &mut Misses, acc: &mut Counts, next: &mut Frontier, full: &mut bool) -> Result<()> {
+        let recs: Vec<&[u8]> = chunk.each_rec().collect();
+        self.spans(recs.len(), out, acc, next, full, |eng, r, out| eng.expand_recs(&recs[r], seed, out))
+    }
+
+    /// `expand`'s loop over the spans of a chunk of `n` states, `run` expanding the states in
+    /// a range of them on the engine
+    fn spans(&mut self, n: usize, out: &mut Misses, acc: &mut Counts, next: &mut Frontier, full: &mut bool, mut run: impl FnMut(&mut E, std::ops::Range<usize>, &mut Misses) -> Result<Expanded>) -> Result<()> {
+        const GROW_AFTER: u32 = 16;
         let mut a = 0;
         while a < n {
             let b = (a + self.span).min(n);
             let kept = out.fps.len();
-            match self.eng.expand(&words[a * w..b * w], seed, out)? {
+            match run(&mut *self.eng, a..b, out)? {
                 Expanded::Done(c) => {
                     acc.add(c);
                     a = b;
@@ -1336,7 +1494,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
                 }
                 Expanded::Overflow(_) if b - a == 1 && self.eng.grow_level()? => {
                     // the state runs again whole, its successors' faults found again
-                    out.truncate(kept, w);
+                    out.truncate(kept, self.w);
                     self.store.stats.reruns += 1;
                     self.streak = 0;
                 }
@@ -1350,7 +1508,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
                     self.spanned(out, acc, next, *full)?;
                 }
                 Expanded::Overflow(_) => {
-                    out.truncate(kept, w);
+                    out.truncate(kept, self.w);
                     self.store.stats.reruns += 1;
                     self.span = (b - a) / 2;
                     self.streak = 0;
@@ -1368,8 +1526,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
         if self.settled(acc, full) {
             // the level ends the run, so nothing more goes to the store, where a failing write
             // could take the place of the failure
-            out.words.clear();
-            out.fps.clear();
+            out.clear();
         } else if out.fps.len() >= self.batch {
             self.drain(out, acc, next, full)?;
         }
@@ -1455,21 +1612,35 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
 
         let w = self.w;
         let fresh = keep.iter().filter(|&&k| k).count();
-        let mut out = Misses { words: Vec::with_capacity(fresh * w), fps: Vec::with_capacity(fresh) };
+        let mut out = Misses { fps: Vec::with_capacity(fresh), ..Default::default() };
+        if self.recs.is_some() {
+            for (i, _) in keep.iter().enumerate().filter(|(_, k)| **k) {
+                out.push_rec(m.rec(i), m.fps[i]);
+            }
+            m.clear();
+            acc.reached.add(self.eng.check_new_recs(&out)?);
+            return Ok(out);
+        }
+        out.words.reserve(fresh * w);
         for (i, _) in keep.iter().enumerate().filter(|(_, k)| **k) {
             out.words.extend_from_slice(&m.words[i * w..(i + 1) * w]);
             out.fps.push(m.fps[i]);
         }
 
-        m.words.clear();
-        m.fps.clear();
+        m.clear();
         acc.reached.add(self.eng.check_new(&out.words)?);
         Ok(out)
     }
 
     /// Appends new states to `next` and adds them to the hot tier
     fn commit(&mut self, fresh: Misses, next: &mut Frontier) -> Result<()> {
-        next.push(&mut self.store, &fresh.words)?;
+        if self.recs.is_some() {
+            for r in fresh.each_rec() {
+                next.push_rec(&mut self.store, r)?;
+            }
+        } else {
+            next.push(&mut self.store, &fresh.words)?;
+        }
         self.insert(&fresh.words, &fresh.fps)
     }
 
@@ -1486,7 +1657,9 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             loop {
                 let was = self.held;
                 self.held += take as u64;
-                if self.eng.insert(&words[i * w..(i + take) * w], &fps[i..i + take])? == 0 {
+                // a search of records gives the hot tier fingerprints alone
+                let ws = if words.is_empty() { &[][..] } else { &words[i * w..(i + take) * w] };
+                if self.eng.insert(ws, &fps[i..i + take])? == 0 {
                     break;
                 }
 
@@ -1857,6 +2030,240 @@ mod tests {
         }
     }
 
+    /// States `0..MOD` over one word, state x's successors 7x + 1 and 7x + 3 modulo `MOD`, so
+    /// most are copies, and the widest levels pass a batch; as records each state is its value as
+    /// a varint and two to five zero bytes, a record's length varying with it. A span of more
+    /// than `SPAN_FITS` states overflows the level table after its first state's successors,
+    /// so the loop runs it again in halves, as a chunk of `chunk()` states, several blocks,
+    /// always does at first
+    struct Mod7 {
+        hot: HashSet<u64>,
+        recs: bool,
+    }
+
+    const MOD: u64 = 500_000;
+    const SPAN_FITS: usize = 2000;
+
+    fn mod7_fp(x: u64) -> u64 {
+        x.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
+    }
+
+    fn varint(x: u64, out: &mut Vec<u8>) {
+        let mut v = x;
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        out.extend(std::iter::repeat_n(0, 2 + (x % 4) as usize));
+    }
+
+    fn unvarint(r: &[u8]) -> u64 {
+        let mut x = 0;
+        for (i, &b) in r.iter().enumerate() {
+            x |= u64::from(b & 0x7f) << (7 * i);
+            if b & 0x80 == 0 {
+                assert!(r[i + 1..].iter().all(|&z| z == 0) && r.len() - i - 1 == 2 + (x % 4) as usize);
+                return x;
+            }
+        }
+        panic!("a record ends inside its varint");
+    }
+
+    /// A codec that writes each run of zeros as a zero and its length
+    fn zero_runs() -> &'static packed::Codec {
+        packed::Codec::leak(
+            |b, out| {
+                out.clear();
+                let mut i = 0;
+                while i < b.len() {
+                    let mut j = i;
+                    while j < b.len() && b[j] == 0 && j - i < 255 {
+                        j += 1;
+                    }
+                    if j > i {
+                        out.extend([0, (j - i) as u8]);
+                        i = j;
+                    } else {
+                        out.push(b[i]);
+                        i += 1;
+                    }
+                }
+            },
+            |z, len, out| {
+                out.clear();
+                let mut i = 0;
+                while i < z.len() {
+                    if z[i] == 0 {
+                        out.extend(std::iter::repeat_n(0, z[i + 1] as usize));
+                        i += 2;
+                    } else {
+                        out.push(z[i]);
+                        i += 1;
+                    }
+                }
+                assert_eq!(out.len(), len);
+            },
+        )
+    }
+
+    impl Mod7 {
+        /// The successors of `xs` the hot tier lacks, each through `push`
+        fn succ(&self, xs: impl Iterator<Item = u64>, seed: bool, mut push: impl FnMut(u64, u64)) -> Counts {
+            let mut c = Counts::default();
+            let mut seen = HashSet::new();
+            for x in xs {
+                let next: Vec<u64> = if seed { vec![x] } else { vec![(7 * x + 1) % MOD, (7 * x + 3) % MOD] };
+                for y in next {
+                    c.gen_all += u64::from(!seed);
+                    c.gen_in += u64::from(!seed);
+                    if seen.insert(y) && !self.hot.contains(&mod7_fp(y)) {
+                        push(y, mod7_fp(y));
+                    }
+                }
+            }
+            c
+        }
+    }
+
+    impl Engine for Mod7 {
+        fn chunk(&self) -> usize {
+            3 * packed::BLOCK
+        }
+
+        fn geo(&self) -> cset::Geo {
+            cset::Geo::new(cset::MIN_NB)
+        }
+
+        fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded> {
+            assert!(!self.recs, "a search of records expands records");
+            let n = if words.len() > SPAN_FITS { 1 } else { words.len() };
+            let c = self.succ(words[..n].iter().copied(), seed, |y, fp| {
+                out.words.push(y);
+                out.fps.push(fp);
+            });
+            Ok(if n < words.len() { Expanded::Overflow(Faults::default()) } else { Expanded::Done(c) })
+        }
+
+        fn expand_recs(&mut self, recs: &[&[u8]], seed: bool, out: &mut Misses) -> Result<Expanded> {
+            assert!(self.recs, "a search of states expands states");
+            let n = if recs.len() > SPAN_FITS { 1 } else { recs.len() };
+            let mut r = Vec::new();
+            let c = self.succ(recs[..n].iter().map(|r| unvarint(r)), seed, |y, fp| {
+                r.clear();
+                varint(y, &mut r);
+                out.push_rec(&r, fp);
+            });
+            Ok(if n < recs.len() { Expanded::Overflow(Faults::default()) } else { Expanded::Done(c) })
+        }
+
+        fn check_new(&mut self, words: &[u64]) -> Result<Faults> {
+            assert!(words.iter().all(|&x| x < MOD));
+            Ok(Faults::default())
+        }
+
+        fn check_new_recs(&mut self, m: &Misses) -> Result<Faults> {
+            assert!(m.each_rec().all(|r| unvarint(r) < MOD) && m.words.is_empty());
+            Ok(Faults::default())
+        }
+
+        fn checks_new(&self) -> bool {
+            true
+        }
+
+        fn end_level(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn insert(&mut self, words: &[u64], fps: &[u64]) -> Result<u64> {
+            // a search of records gives the hot tier fingerprints alone
+            assert_eq!(words.is_empty(), self.recs);
+            self.hot.extend(fps);
+            Ok(0)
+        }
+
+        fn flush_hot(&mut self, _piece: u64, f: &mut dyn FnMut(Vec<u64>) -> Result<()>) -> Result<()> {
+            f(self.hot.drain().collect())
+        }
+    }
+
+    /// A search handed over as records keeps the counts of one handed over as states: the
+    /// frontier's chunks hold several blocks of records, packed or not and in memory or in
+    /// files, the misses carry records through the runs and the batches that drain mid-level,
+    /// a span the table overflows drops its records and runs again, and the waiting successors
+    /// go in as records too
+    #[test]
+    fn a_search_of_records_keeps_the_counts_of_a_search_of_states() {
+        let check = |_: u64, _: u32| -> Result<()> { Ok(()) };
+        let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default(), orbits: false };
+        let run = |name: &str, recs: Option<Records>, ram: u64| -> (SpillTotals, Value) {
+            let cfg = Config { dir: dir(name), ram };
+            let _ = std::fs::remove_dir_all(&cfg.dir);
+            std::fs::create_dir_all(&cfg.dir).unwrap();
+            let mut eng = Mod7 { hot: HashSet::new(), recs: recs.is_some() };
+            // state 0 is Init's and visited; its successors 1 and 3 are the next level's, 3
+            // found so far and 1 waiting for room
+            let mut hot = HashSet::new();
+            hot.insert(mod7_fp(0));
+            hot.insert(mod7_fp(3));
+            eng.hot = hot;
+            let mut pending = Misses::default();
+            let one = |x: u64| {
+                let mut r = Vec::new();
+                varint(x, &mut r);
+                r
+            };
+            match recs {
+                Some(_) => pending.push_rec(&one(1), mod7_fp(1)),
+                None => {
+                    pending.words.push(1);
+                    pending.fps.push(mod7_fp(1));
+                }
+            }
+            let put = move |out: &mut dyn Put, x: u64| match recs {
+                Some(_) => out.put_rec(&one(x)),
+                None => out.put(&[x]),
+            };
+            let h = Handover {
+                tot: SpillTotals { distinct: 1, depth: 1, widest: 1, ..Default::default() },
+                seed: false,
+                cur: Box::new(|_| Ok(())),
+                next: Box::new(move |out| put(out, 3)),
+                pending,
+                acc: Counts { gen_all: 2, gen_in: 2, ..Default::default() },
+                held: 2,
+                recs,
+            };
+            let store = Store::new(&cfg, 2).unwrap();
+            let (t, report) = resume(&mut eng, &shape, store, cfg.ram, 2, h).unwrap();
+            assert_eq!(std::fs::read_dir(&cfg.dir).unwrap().count(), 0, "{name}: files left");
+            // each chunk's first span overflows; a budget of nothing keeps the batches at their
+            // least, so the widest levels drain mid-level
+            assert!(report["reruns"].as_u64().unwrap() > 0, "{name}: {report}");
+            if ram == 0 {
+                assert!(report["batches"].as_u64().unwrap() > t.depth, "{name}: {report}");
+            }
+            (t, report)
+        };
+        let (want, _) = run("mod7-states", None, 1 << 30);
+        assert!(want.distinct > MOD / 2 && 2 * want.widest > MIN_BATCH as u64, "{want:?}");
+        let mut written = Vec::new();
+        for (name, codec, ram) in [("mod7-recs", None, 1 << 30), ("mod7-recs-files", None, 0), ("mod7-recs-packed", Some(zero_runs()), 0)] {
+            let (got, report) = run(name, Some(Records { codec, bytes: 7 }), ram);
+            assert_eq!((got.distinct, got.gen_all, got.depth, got.widest), (want.distinct, want.gen_all, want.depth, want.widest), "{name}");
+            if ram == 0 {
+                assert!(report["file_chunks"].as_u64().unwrap() > 0, "{name}: {report}");
+                written.push(report["bytes_written"].as_u64().unwrap());
+            }
+        }
+        // the codec packs the records' zero runs
+        assert!(written[1] < written[0], "{written:?}");
+    }
+
     /// A level that fails from its first batch on still drops a later copy of any state it
     /// reached, however many it reached, so a copy that would fail another invariant is never
     /// checked, as TLC never checks it; the states it reached go to runs past the hot tier,
@@ -1873,10 +2280,10 @@ mod tests {
         };
         let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default(), orbits: false };
         let mut s = Search::new(&mut eng, &shape, Store::new(&cfg, 1).unwrap(), cfg.ram, 1);
-        let mut cur = Frontier::new(1, s.chunk);
+        let mut cur = Frontier::new(1, s.chunk, None);
         cur.push(&mut s.store, &(1..=40).collect::<Vec<u64>>()).unwrap();
         cur.seal(&mut s.store).unwrap();
-        let Err(err) = s.level(cur, Frontier::new(1, s.chunk), Misses::default(), Counts::default(), false, 1) else {
+        let Err(err) = s.level(cur, Frontier::new(1, s.chunk, None), Misses::default(), Counts::default(), false, 1) else {
             panic!("the invariant fails");
         };
         assert_eq!(err.to_string(), "checker error: invariant 2 violated");
@@ -1998,10 +2405,10 @@ mod tests {
             let mut eng = OrbitDrop { hot: HashSet::new(), checked: Vec::new(), lose_on_overflow: lose.then(|| cfg.dir.clone()) };
             let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default(), orbits };
             let mut s = Search::new(&mut eng, &shape, Store::new(&cfg, 1).unwrap(), cfg.ram, 1);
-            let mut cur = Frontier::new(1, s.chunk);
+            let mut cur = Frontier::new(1, s.chunk, None);
             cur.push(&mut s.store, &states).unwrap();
             cur.seal(&mut s.store).unwrap();
-            let Err(err) = s.level(cur, Frontier::new(1, s.chunk), Misses::default(), Counts::default(), false, 1) else {
+            let Err(err) = s.level(cur, Frontier::new(1, s.chunk, None), Misses::default(), Counts::default(), false, 1) else {
                 panic!("{name}: the level stops");
             };
             assert_eq!(err.to_string(), want, "{name}");
@@ -2117,7 +2524,7 @@ mod tests {
         for (name, ram, in_files) in [("frontier-0", 0, sizes.len()), ("frontier-3", sizes[..3].iter().sum(), sizes.len() - 3), ("frontier-all", 1 << 30, 0)] {
             let cfg = Config { dir: dir(name), ram };
             let mut st = Store::new(&cfg, 2).unwrap();
-            let mut f = Frontier::new(3, 128);
+            let mut f = Frontier::new(3, 128, None);
             f.push(&mut st, &words[..3 * 50]).unwrap();
             f.push(&mut st, &words[3 * 50..]).unwrap();
             f.seal(&mut st).unwrap();

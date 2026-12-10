@@ -3,8 +3,9 @@
 //! give the plain CPU search a [`StateSerial`]: the search then keeps each level as records
 //! (`packed::Packer::records`), each a state written out with its values, and a worker reads a
 //! block's states back into its nursery, expands them there, and writes the new successors out
-//! again, so the shared arena holds only what the model seeded. `WARPSPEC_SER_FRONTIER=0` keeps
-//! the frontier as states of handles
+//! again, so the shared arena holds only what the model seeded. A search that reaches its
+//! budget hands the records to the spill tier, which keeps them as records too
+//! (`spill::Records`). `WARPSPEC_SER_FRONTIER=0` keeps the frontier as states of handles
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,10 +16,6 @@ pub trait StateSerial: Sync {
     fn encode(&self, s: &[u64], out: &mut Vec<u8>);
     /// Reads a state `encode` wrote into `s`, its values interned into this thread's nursery
     fn decode(&self, rec: &[u8], s: &mut [u64]);
-    /// [`StateSerial::decode`] into the shared arena
-    fn decode_shared(&self, rec: &[u8], s: &mut [u64]);
-    /// Rewrites the nursery handles in `s` to shared ones
-    fn promote(&self, s: &mut [u64]);
 }
 
 /// The model's, set by the runner that installs it
@@ -38,19 +35,28 @@ pub(crate) struct On;
 
 impl On {
     pub(crate) fn start(allowed: bool) -> On {
-        let want = allowed && SERIAL.get().is_some() && !std::env::var("WARPSPEC_SER_FRONTIER").is_ok_and(|v| v == "0");
-        ON.store(want, Ordering::Relaxed);
+        let has = SERIAL.get().is_some();
+        let off = std::env::var("WARPSPEC_SER_FRONTIER").is_ok_and(|v| v == "0");
+        ON.store(allowed && has && !off, Ordering::Relaxed);
+        path(match (has, allowed, off) {
+            (false, ..) => "plain search; the model has no serializer, so its frontier holds handles",
+            (_, false, _) => "plain search; a checkpointed search keeps its frontier as handles",
+            (_, _, true) => "plain search; WARPSPEC_SER_FRONTIER=0 keeps its frontier as handles",
+            _ => "plain search with a serialized frontier",
+        });
         On
-    }
-
-    /// The frontier stops being serialized, as the search hands it to the spill tier
-    pub(crate) fn stop(&self) {
-        ON.store(false, Ordering::Relaxed);
     }
 }
 
 impl Drop for On {
     fn drop(&mut self) {
         ON.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Under `WARPSPEC_ARENA_PATH`, a line saying how a search keeps the model's interned values
+pub(crate) fn path(what: &str) {
+    if std::env::var_os("WARPSPEC_ARENA_PATH").is_some_and(|v| !v.is_empty() && v != "0") {
+        eprintln!("arena path: {what}");
     }
 }

@@ -1174,13 +1174,14 @@ impl FpTable {
         self.insert_within::<P>(fp, MAX_PROBE)
     }
 
-    /// The first of `states` with each fingerprint the table lacks. States wait for room only
-    /// once the table is nearly full, where probing for each absent fingerprint could cross
-    /// most of the table, so one pass over its slots finds the fingerprints it holds instead
-    fn lacks<'s, P: Spec>(&self, states: &'s [P::St], threads: usize) -> Vec<&'s P::St> {
-        let mut first: HashMap<u64, &P::St> = HashMap::with_capacity(states.len());
-        for s in states {
-            first.entry(P::fingerprint(s)).or_insert(s);
+    /// The index of the first of `fps` with each fingerprint the table lacks. States wait for
+    /// room only once the table is nearly full, where probing for each absent fingerprint could
+    /// cross most of the table, so one pass over its slots finds the fingerprints it holds
+    /// instead
+    fn lacks(&self, fps: &[u64], threads: usize) -> Vec<usize> {
+        let mut first: HashMap<u64, usize> = HashMap::with_capacity(fps.len());
+        for (i, &fp) in fps.iter().enumerate() {
+            first.entry(fp).or_insert(i);
         }
         if first.is_empty() {
             return Vec::new();
@@ -1380,6 +1381,12 @@ pub(crate) struct LevelSink<'a, P: Spec> {
     /// Probes after which an insert finds the table full
     probes: u32,
     pub(crate) cand: Chunks<(P::St, u64, usize)>,
+    /// For a search of records (`records`), the model's serializer and the hot tier: a new
+    /// successor the tier lacks is written out to `misses` as it comes, in place of `cand`,
+    /// and `slots` holds every new successor's slot
+    recs: Option<(&'static dyn crate::serial::StateSerial, &'a CSet)>,
+    pub(crate) misses: crate::spill::Misses,
+    pub(crate) slots: Vec<usize>,
     pub(crate) gen_all: u64,
     pub(crate) gen_in: u64,
     pub(crate) err: u64,
@@ -1396,7 +1403,14 @@ impl<'a, P: Spec> LevelSink<'a, P> {
     /// fills its level table, and stopping at a few probes keeps that cheap, where linear
     /// probing near full load costs up to the table's size per insert
     pub(crate) fn bounded(table: &'a FpTable, probes: u32) -> Self {
-        Self { table, probes, cand: Chunks::new(), gen_all: 0, gen_in: 0, err: 0, inv: 0 }
+        Self { table, probes, cand: Chunks::new(), recs: None, misses: crate::spill::Misses::default(), slots: Vec::new(), gen_all: 0, gen_in: 0, err: 0, inv: 0 }
+    }
+
+    /// This sink, for a search of records: the states it is given hold the nursery's handles,
+    /// so a new successor is written out with `z` while they resolve, unless `hot` holds it
+    pub(crate) fn records(mut self, z: &'static dyn crate::serial::StateSerial, hot: &'a CSet) -> Self {
+        self.recs = Some((z, hot));
+        self
     }
 }
 
@@ -1416,7 +1430,18 @@ impl<P: Spec> GenSink<P::St> for LevelSink<'_, P> {
         let fp = P::fingerprint(s);
         match self.table.insert_within::<P>(fp, self.probes) {
             (0, _) => {}
-            (1, slot) => self.cand.push((*s, fp, slot)),
+            (1, slot) => match self.recs {
+                Some((z, hot)) => {
+                    self.slots.push(slot);
+                    if !hot.has(fp) {
+                        let m = &mut self.misses;
+                        z.encode(s.as_ref(), &mut m.recs);
+                        m.ends.push(m.recs.len());
+                        m.fps.push(fp);
+                    }
+                }
+                None => self.cand.push((*s, fp, slot)),
+            },
             _ => self.err |= ERR_TABLE_FULL,
         }
     }
@@ -1735,25 +1760,6 @@ fn front_of<P: Spec>(compact: bool, dense: Option<&'static packed::Codec>) -> Fr
     Front { codec: Some(dense.unwrap_or_else(frontier_codec)), sort: m.runtime.is_none() && !m.symmetry && !m.view, serial: None }
 }
 
-/// The blocks of a serialized frontier as blocks of states, their values interned into the
-/// shared arena, for the spill tier, which keeps states of handles
-fn unserial<P: Spec>(z: &'static dyn crate::serial::StateSerial, blocks: Vec<packed::Block>) -> Vec<packed::Block> {
-    let mut p = Packer::new(P::W);
-    let mut buf = vec![0u64; P::W];
-    for b in blocks {
-        let b = b.loaded();
-        if b.var {
-            b.each_rec(|r| {
-                z.decode_shared(r, &mut buf);
-                p.push(&buf);
-            });
-        } else {
-            b.each(P::W, &mut buf, |s| p.push(s));
-        }
-    }
-    p.finish().0
-}
-
 /// The frontier's dense codec at `level`, with a dictionary learnt from up to `DICT_BLOCKS` of
 /// its blocks in memory, and up to `DICT_SAMPLE_BYTES` of them, the next level's last first, and
 /// the dictionary's bytes; with none where zstd cannot learn one from them. The samples, and
@@ -1921,7 +1927,7 @@ struct CpuSink<'a, P: Spec> {
     keep: bool,
     /// The new states, packed in blocks as they come
     next: Packer,
-    pending: Vec<P::St>,
+    pending: Waiting<P::St>,
     gen_all: u64,
     gen_in: u64,
     added: u64,
@@ -1948,7 +1954,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
         } else if front.sort {
             next = next.sorted();
         }
-        Self { table, hot, probes, keep, next, pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, told_bytes: 0, err: 0, inv: 0, serial: front.serial, rec: Vec::new() }
+        Self { table, hot, probes, keep, next, pending: Waiting::default(), gen_all: 0, gen_in: 0, added: 0, told: 0, told_bytes: 0, err: 0, inv: 0, serial: front.serial, rec: Vec::new() }
     }
 
     /// Adds `s` to the table and, when it is new, to the next level
@@ -1986,7 +1992,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                     None => self.next.push(s.as_ref()),
                 }
             }
-            _ => self.full(s),
+            _ => self.full(s, fp),
         }
     }
 
@@ -2004,16 +2010,17 @@ impl<'a, P: Spec> CpuSink<'a, P> {
     }
 
     #[cold]
-    fn full(&mut self, s: &P::St) {
+    fn full(&mut self, s: &P::St, fp: u64) {
         if self.keep {
             match self.serial {
-                // a waiting state outlives its chunk's nursery, so its values go to the arena
+                // a waiting state outlives its chunk's nursery, so it waits written out
                 Some(z) => {
-                    let mut w = s.as_ref().to_vec();
-                    z.promote(&mut w);
-                    self.pending.push(P::load(&w));
+                    let m = &mut self.pending.recs;
+                    z.encode(s.as_ref(), &mut m.recs);
+                    m.ends.push(m.recs.len());
+                    m.fps.push(fp);
                 }
-                None => self.pending.push(*s),
+                None => self.pending.states.push(*s),
             }
         } else {
             self.err |= ERR_TABLE_FULL;
@@ -2056,12 +2063,85 @@ struct Part<St> {
     next: Vec<Block>,
     next_bytes: u64,
     /// Successors the table had no room for, not yet known to be new
-    pending: Vec<St>,
+    pending: Waiting<St>,
+}
+
+/// Successors waiting for room in the table: states, or for a serialized frontier records,
+/// each with its fingerprint
+pub(crate) struct Waiting<St> {
+    pub(crate) states: Vec<St>,
+    pub(crate) recs: crate::spill::Misses,
+}
+
+impl<St> Default for Waiting<St> {
+    fn default() -> Self {
+        Self { states: Vec::new(), recs: crate::spill::Misses::default() }
+    }
+}
+
+impl<St> Waiting<St> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.states.is_empty() && self.recs.fps.is_empty()
+    }
+
+    /// The bytes they take, a state `st_bytes`
+    pub(crate) fn bytes(&self, st_bytes: u64) -> u64 {
+        self.states.len() as u64 * st_bytes + self.recs.bytes()
+    }
+
+    fn extend(&mut self, o: Waiting<St>) {
+        self.states.extend(o.states);
+        self.recs.append(&o.recs);
+    }
+}
+
+impl<St: Copy + AsRef<[u64]>> Waiting<St> {
+    /// Each one's fingerprint, the states' first
+    fn fps<P: Spec<St = St>>(&self) -> Vec<u64> {
+        self.states.iter().map(P::fingerprint).chain(self.recs.fps.iter().copied()).collect()
+    }
+
+    /// The invariant code of the one at `i` in `fps`'s order, a record read back into this
+    /// thread's nursery
+    fn invariants<P: Spec<St = St>>(&self, i: usize) -> u32 {
+        if i < self.states.len() {
+            return P::invariants_hold(&self.states[i]);
+        }
+        let z = crate::serial::active().expect("records wait only for a serialized frontier");
+        let mut buf = vec![0u64; P::W];
+        warpspec_intern::nursery::chunk_begin_serial();
+        z.decode(self.recs.rec(i - self.states.len()), &mut buf);
+        let code = P::invariants_hold(&P::load(&buf));
+        warpspec_intern::nursery::chunk_end();
+        code
+    }
+}
+
+/// Admits the successors that waited for room into `sink`, as if their inserts had waited; a
+/// record is read back into this thread's nursery, a block's worth at a time
+fn readmit<P: Spec>(sink: &mut CpuSink<'_, P>, w: Waiting<P::St>) {
+    for s in &w.states {
+        sink.admit(s);
+    }
+    if w.recs.fps.is_empty() {
+        return;
+    }
+    let z = sink.serial.expect("records wait only for a serialized frontier");
+    let mut buf = vec![0u64; P::W];
+    for (i, r) in w.recs.each_rec().enumerate() {
+        if i % packed::BLOCK == 0 {
+            warpspec_intern::nursery::chunk_end();
+            warpspec_intern::nursery::chunk_begin_serial();
+        }
+        z.decode(r, &mut buf);
+        sink.admit(&P::load(&buf));
+    }
+    warpspec_intern::nursery::chunk_end();
 }
 
 impl<St> Default for Part<St> {
     fn default() -> Self {
-        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, next: Vec::new(), next_bytes: 0, pending: Vec::new() }
+        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, next: Vec::new(), next_bytes: 0, pending: Waiting::default() }
     }
 }
 
@@ -2276,6 +2356,9 @@ impl WithModel for CpuBfs<'_> {
                 bail!("the coloring liveness pass keeps its graph in memory; --spill without --compact spills the tarjan pass's (--liveness-engine tarjan)");
             }
 
+            if P::LIVE {
+                crate::serial::path("liveness search; its states hold handles into the shared arena");
+            }
             if let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS), &live) {
                 return traced::<P>(run, t, trace::PrunedChecks::Checked, threads);
             }
@@ -2460,7 +2543,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
 
     let mut ck = Session::open::<P>(ck, Mode::Plain, deadlock)?;
     // a checkpoint saves levels of states, so a checkpointed search keeps them that way
-    let ser = crate::serial::On::start(ck.is_none());
+    let _ser = crate::serial::On::start(ck.is_none());
     let t_alloc = Instant::now();
     let mut table = FpTable::new(slots);
     let alloc_s = t_alloc.elapsed().as_secs_f64();
@@ -2585,8 +2668,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             // level grows the table first if it needs to
             if from == nblocks && !ended {
                 ended = true;
-                for s in table.lacks::<P>(&part.pending, threads).into_iter().filter(|s| hot.as_ref().is_none_or(|h| !h.has(P::fingerprint(s)))) {
-                    let code = P::invariants_hold(s);
+                let fps = part.pending.fps::<P>();
+                for i in table.lacks(&fps, threads).into_iter().filter(|&i| hot.as_ref().is_none_or(|h| !h.has(fps[i]))) {
+                    let code = part.pending.invariants::<P>(i);
                     if code != 0 {
                         part.err |= ERR_INVARIANT;
                         part.inv = first_failure(part.inv, code);
@@ -2606,7 +2690,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let cap = table.0.len() as u64;
                 // the blocks of this level not yet expanded, the next level's blocks so far and
                 // the states waiting for room
-                let frontier = cur.bytes_from(from) + part.next_bytes + part.pending.len() as u64 * st_bytes;
+                let frontier = cur.bytes_from(from) + part.next_bytes + part.pending.bytes(st_bytes);
                 peak_front = peak_front.max(frontier);
                 // a level's blocks freed since its freed memory last went back to the system: past
                 // a sixteenth of the budget, the memory goes back now, while the workers wait, so
@@ -2661,9 +2745,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         hot = Some(h);
                         // the states that found no room go in now, as if their inserts had waited
                         let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
-                        for s in std::mem::take(&mut part.pending) {
-                            sink.admit(&s);
-                        }
+                        readmit(&mut sink, std::mem::take(&mut part.pending));
                         part.take(sink);
                         ended = false;
                         continue;
@@ -2773,9 +2855,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         eprintln!("the compact set folded its warm tier at the {} memory budget at depth {} with {held} states, before spilling: {} keys in {}, from {}", human_bytes(a.ram), tot.depth, h.len(), human_bytes(h.bytes()), human_bytes(hot_bytes));
                         // the states that found no room go in now, as after any pass
                         let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
-                        for s in std::mem::take(&mut part.pending) {
-                            sink.admit(&s);
-                        }
+                        readmit(&mut sink, std::mem::take(&mut part.pending));
                         part.take(sink);
                         ended = false;
                         continue;
@@ -2805,21 +2885,21 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     }
                     eprintln!("{why} at depth {} with {held} states; moving to the compact set and spilling to {}", tot.depth, a.dir.display());
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
-                    // the spill tier keeps states of handles: a serialized frontier is read back
-                    // into the shared arena, and the spill tier runs as without one
-                    let (rest, next) = match crate::serial::active() {
-                        Some(z) => {
-                            ser.stop();
-                            eprintln!("the serialized frontier goes to the spill tier as states, its values in the shared arena");
-                            (unserial::<P>(z, cur.into_rest(from)), unserial::<P>(z, part.next))
-                        }
-                        None => (cur.into_rest(from), part.next),
-                    };
-                    let r = crate::spill::Handed::<P> { tot, seed, cur: rest, next, pending: part.pending, acc, deadlock, held: 0 };
+                    // a serialized frontier stays records in the spill tier, its chunks packed as
+                    // the frontier's blocks are, so the shared arena still holds only the seed
+                    let serial = crate::serial::active().map(|z| (z, dense.map_or_else(frontier_codec, |d| d.0)));
+                    let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, acc, deadlock, held: 0, serial, rec_bytes: Default::default() };
+                    if r.serial.is_some() {
+                        eprintln!("the spill tier keeps the frontier's records, about {} bytes each unpacked", r.record_bytes());
+                    }
                     let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked)), trims);
                     x["auto"]["spilled"] = json!(true);
                     x["auto"]["spill_depth"] = json!(r.tot.depth);
                     x["auto"]["spill_states"] = json!(held);
+                    x["auto"]["spill_records"] = json!(r.serial.is_some());
+                    if r.serial.is_some() {
+                        x["auto"]["record_bytes"] = json!(r.record_bytes());
+                    }
                     return match hot {
                         Some(h) => crate::spill::cpu::resume_compact::<P>(inline, threads, table, h, r, a, start, x),
                         None => crate::spill::cpu::resume::<P>(inline, threads, table, r, a, start, x),
@@ -2835,9 +2915,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     eprintln!("fingerprint table grown to {} slots ({}) at depth {} with {held} states", pow2(cap), human_bytes(cap * 8), tot.depth);
                     // the states that found no room go in now, as if their inserts had waited
                     let mut sink = CpuSink::<P>::new(&table, None, keep, front_of::<P>(false, None));
-                    for s in std::mem::take(&mut part.pending) {
-                        sink.admit(&s);
-                    }
+                    readmit(&mut sink, std::mem::take(&mut part.pending));
                     part.take(sink);
                     ended = false;
                     continue;

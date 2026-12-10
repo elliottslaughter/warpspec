@@ -5574,6 +5574,136 @@ fn interned_models_keep_their_counts_and_traces_with_the_nursery_off() {
     }
 }
 
+/// An interned model's three ways of keeping its values give the same counts, in memory and
+/// past budgets small enough to spill: the serialized frontier (the default), whose spill tier
+/// keeps the records; states of handles (`WARPSPEC_SER_FRONTIER=0`); and Next outside a nursery
+/// (`WARPSPEC_NURSERY=0`), with no serializer. `WARPSPEC_ARENA_PATH` names the path taken.
+/// InternWide's widest level is two blocks, and its spill tier's spans more than a block of
+/// records, so its runs read records back on two workers' nurseries
+#[test]
+fn an_interned_model_keeps_its_counts_on_each_arena_path_and_past_the_budget() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let models = [
+        ("specs/regress/InternSym", (31, 86, 3), ["256", "1K"]),
+        ("cli/tests/specs/InternWide", (1422, 5881, 5), ["4K", "16K"]),
+    ];
+    for (spec, want, budgets) in models {
+        let name = Path::new(spec)
+            .file_name()
+            .expect("a name")
+            .to_str()
+            .expect("utf-8");
+        let model = dir.path().join(format!("{name}.rs"));
+        let lir = dir.path().join(format!("{name}.lir"));
+        let built = Command::new(generator())
+            .arg(repo().join(format!("{spec}.tla")))
+            .arg(repo().join(format!("{spec}.cfg")))
+            .arg(&model)
+            .arg("--emit-lir")
+            .arg(&lir)
+            .output()
+            .expect("run the generator");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let runner = |env: Option<(&str, &str)>, args: &[&str]| -> (Value, String) {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+            cmd.arg("__runner")
+                .arg("--model")
+                .arg(&model)
+                .arg("--description")
+                .arg(model.with_extension("json"))
+                .args([
+                    "--",
+                    "gen-cpu-bfs",
+                    "--installed",
+                    "--threads",
+                    "4",
+                    "--no-trace",
+                ])
+                .args(args)
+                .env("WARPSPEC_ARENA_PATH", "1")
+                .env_remove("WARPSPEC_NURSERY")
+                .env_remove("WARPSPEC_SER_FRONTIER");
+            if let Some((k, v)) = env {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("run the zero-rustc runner");
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{name}: {err}");
+            let v: Value = serde_json::from_str(stdout(&out).trim())
+                .unwrap_or_else(|e| panic!("{name}: {e}: {err}"));
+            (v, err)
+        };
+        let paths = [
+            (
+                None,
+                "Next in a nursery, content fingerprints, a serializer",
+                "plain search with a serialized frontier",
+            ),
+            (
+                Some(("WARPSPEC_SER_FRONTIER", "0")),
+                "Next in a nursery, content fingerprints, a serializer",
+                "WARPSPEC_SER_FRONTIER=0 keeps its frontier as handles",
+            ),
+            (
+                Some(("WARPSPEC_NURSERY", "0")),
+                "no nursery (WARPSPEC_NURSERY=0), content fingerprints, no serializer",
+                "the model has no serializer",
+            ),
+        ];
+        for (env, model_path, search_path) in paths {
+            let (v, err) = runner(env, &[]);
+            assert_eq!(runner_counts(&v), want, "{name} {env:?}: {v}");
+            assert!(
+                err.contains(&format!("arena path: {model_path}")),
+                "{name} {env:?}: {err}"
+            );
+            assert!(err.contains(search_path), "{name} {env:?}: {err}");
+            assert_eq!(
+                v["extra"]["serial_frontier"],
+                env.is_none(),
+                "{name} {env:?}: {v}"
+            );
+            let mut spilled = 0;
+            for ram in budgets {
+                let spill = dir.path().join(format!("spill-{name}-{ram}"));
+                std::fs::create_dir_all(&spill).expect("spill dir");
+                let (v, _) = runner(
+                    env,
+                    &[
+                        "--auto-start",
+                        "16",
+                        "--auto-ram",
+                        ram,
+                        "--auto-spill-dir",
+                        spill.to_str().expect("utf-8"),
+                    ],
+                );
+                assert_eq!(runner_counts(&v), want, "{name} {env:?} at {ram}: {v}");
+                let a = &v["extra"]["auto"];
+                if a["spilled"] == true {
+                    spilled += 1;
+                    // only the serialized frontier's spill tier keeps records
+                    assert_eq!(
+                        a["spill_records"],
+                        env.is_none(),
+                        "{name} {env:?} at {ram}: {v}"
+                    );
+                }
+                assert_eq!(
+                    std::fs::read_dir(&spill).expect("spill dir").count(),
+                    0,
+                    "{name} {env:?} at {ram}"
+                );
+            }
+            assert!(spilled > 0, "{name} {env:?}: no budget spilled");
+        }
+    }
+}
+
 /// A model with values no packed layout holds keeps them as handles into an interned arena:
 /// its counts match TLC's, its traces print the values, and a checkpoint saves the arena so a
 /// recovered search reads the same handles

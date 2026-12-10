@@ -254,6 +254,16 @@ pub fn in_serial_chunk() -> bool {
     SERIAL.with(Cell::get)
 }
 
+/// The values this thread's nursery holds now
+pub fn len() -> u32 {
+    let n = cur();
+    if n.is_null() {
+        return 0;
+    }
+    // SAFETY: this thread's nursery
+    unsafe { (*n).len }
+}
+
 /// The chunk is done: nothing holds a nursery handle, so the nursery is dropped
 pub fn chunk_end() {
     IN_CHUNK.with(|c| c.set(false));

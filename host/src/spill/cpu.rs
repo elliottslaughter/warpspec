@@ -8,11 +8,13 @@ use std::time::Instant;
 use color_eyre::eyre::Result;
 use serde_json::{Value, json};
 
-use super::{Config, Counts, Engine, Expanded, Faults, Handed, MIN_PIECE, Misses, Store, decode, par_sort, search};
+use super::{Config, Counts, Engine, Expanded, Faults, Handed, MIN_BATCH, MIN_PIECE, Misses, Store, decode, par_sort, search};
 use crate::checkpoint::{CheckpointArgs, Mode, Session};
 use crate::cset;
-use crate::generated::{Auto, CSet, FpTable, GenSink, LevelSink, Spec, par_over, peak_rss, summary};
+use crate::generated::{Auto, CSet, FpTable, GenSink, LevelSink, Spec, par_over, par_over_at, peak_rss, summary};
+use crate::serial::StateSerial;
 use crate::shards::Shards;
+use warpspec_intern::nursery;
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE};
 
 /// Probes after which a level-table insert overflows the span; linear probing at half load
@@ -33,7 +35,32 @@ pub(crate) struct Cpu<P: Spec> {
     hot_max: u64,
     /// Times the hot tier grew
     hot_grows: u32,
+    /// The model's serializer, for a search of records (`Engine::expand_recs`)
+    serial: Option<&'static dyn StateSerial>,
     _p: PhantomData<P>,
+}
+
+/// Records a worker reads back into its nursery before it drops the nursery's values: a
+/// frontier block's worth, as the plain search reads one
+const NURSERY_RUN: usize = 1024;
+
+/// Starts a fresh nursery run for the record at `i` of a worker's records when the worker has
+/// none yet or `NURSERY_RUN` divides `i`. Nothing holds a nursery handle between two records,
+/// as each new successor is written out as it comes, so a run may end at any of them
+fn nursery_run(begun: &mut bool, i: usize) {
+    if !*begun || i % NURSERY_RUN == 0 {
+        nursery::chunk_end();
+        nursery::chunk_begin_serial();
+        *begun = true;
+    }
+}
+
+/// A worker's state expanding records: its sink, a state's words and whether its nursery run
+/// has begun
+struct RecWorker<'a, P: Spec> {
+    sink: LevelSink<'a, P>,
+    buf: Vec<u64>,
+    begun: bool,
 }
 
 /// The filter's worker state: misses, packed, with their fingerprints
@@ -139,6 +166,80 @@ impl<P: Spec> Engine for Cpu<P> {
             }
         });
         Ok(faults.into_iter().fold(Faults::default(), |mut a, f| {
+            a.add(f);
+            a
+        }))
+    }
+
+    fn expand_recs(&mut self, recs: &[&[u8]], seed: bool, out: &mut Misses) -> Result<Expanded> {
+        let z = self.serial.expect("a search of records only with the model's serializer");
+        let probes = if recs.len() == 1 { MAX_PROBE } else { PROBES };
+        let (level, hot, inline) = (&self.level, &self.hot, self.inline);
+        let worker = || RecWorker { sink: LevelSink::<P>::bounded(level, probes).records(z, hot), buf: vec![0u64; P::W], begun: false };
+        // each record is read back into the worker's nursery, and each new successor the hot
+        // tier lacks written out as it comes
+        let sinks: Vec<LevelSink<P>> = if seed {
+            let mut w = worker();
+            for (i, r) in recs.iter().enumerate() {
+                nursery_run(&mut w.begun, i);
+                z.decode(r, &mut w.buf);
+                w.sink.emit(&P::load(&w.buf));
+            }
+            vec![w.sink]
+        } else {
+            let deadlock = P::meta().check_deadlock;
+            par_over_at(&[recs], self.threads, worker, |w, i, r| {
+                nursery_run(&mut w.begun, i);
+                z.decode(r, &mut w.buf);
+                if P::successors(&P::load(&w.buf), inline, &mut w.sink) == 0 && deadlock {
+                    w.sink.err |= ERR_DEADLOCK;
+                }
+            })
+            .into_iter()
+            .map(|w| w.sink)
+            .collect()
+        };
+        // a worker that ran on this thread leaves its last run open
+        nursery::chunk_end();
+
+        let mut c = Counts::default();
+        let mut full = false;
+        for s in &sinks {
+            full |= s.err & ERR_TABLE_FULL != 0;
+            c.gen_all += s.gen_all;
+            c.gen_in += s.gen_in;
+            c.expand.add(Faults { err: s.err, inv: s.inv });
+        }
+        // every key in the level table came from this span, so clearing their slots empties
+        // it, as `expand` does; the misses' invariants are checked once the runs show which
+        // are new, in `check_new_recs`
+        let slots: Vec<&[usize]> = sinks.iter().map(|s| &s.slots[..]).collect();
+        par_over(&slots, self.threads, || (), |_, &slot| level.0[slot].store(0, Ordering::Relaxed));
+        drop(slots);
+        for s in sinks {
+            out.append(&s.misses);
+        }
+
+        if full {
+            // a pruned successor is never a miss, so the invariant it failed rides along here
+            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.expand.inv }));
+        }
+        Ok(Expanded::Done(c))
+    }
+
+    fn check_new_recs(&mut self, m: &Misses) -> Result<Faults> {
+        let z = self.serial.expect("a search of records only with the model's serializer");
+        let recs: Vec<&[u8]> = m.each_rec().collect();
+        let faults = par_over_at(&[&recs[..]], self.threads, || (Faults::default(), vec![0u64; P::W], false), |(f, buf, begun), i, r| {
+            nursery_run(begun, i);
+            z.decode(r, buf);
+            let code = P::invariants_hold(&P::load(buf));
+            if code != 0 {
+                f.add(Faults { err: ERR_INVARIANT, inv: code });
+            }
+        });
+        nursery::chunk_end();
+        Ok(faults.into_iter().fold(Faults::default(), |mut a, (f, _, _)| {
             a.add(f);
             a
         }))
@@ -290,13 +391,13 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
     let sizing = a.ram / 4;
     // 8 bytes a slot
     let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
-    let chunk = slots / 8;
+    let chunk = chunk_of::<P>(slots, state_bytes(&r));
     let table_bytes = table.0.len() as u64 * 8;
     let keys: u64 = par_over(&[&table.0[..]], threads, || 0u64, |n, s| *n += u64::from(s.load(Ordering::Relaxed) != 0)).into_iter().sum();
     // the hot tier is allocated while the table still holds its keys, and leaves runs and
     // frontier chunks at least a quarter of the budget once the table is freed, as the frontier
     // grows level by level
-    let loop_ram = working(slots, 0, chunk, P::W, sizing);
+    let loop_ram = working(slots, 0, chunk, state_bytes(&r), sizing);
     let room = a.ram.saturating_sub(table_bytes + r.frontier_bytes() + loop_ram).min(a.ram.saturating_sub(sizing + loop_ram));
     let nb = (room / (cset::WORDS as u64 * 8)).min(1 << 32);
     let takes = nb >= cset::MIN_NB && keys as f64 <= (nb * cset::Geo::new(nb).per as u64) as f64 * HOT_TAKES_LOAD;
@@ -335,10 +436,10 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
 fn on_runs<P: Spec>(inline: bool, threads: usize, mut store: Store, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value, runs_s: f64) -> Result<Value> {
     let sizing = a.ram / 4;
     let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
-    let chunk = slots / 8;
+    let chunk = chunk_of::<P>(slots, state_bytes(&r));
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
-    store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, P::W, sizing)).max(sizing));
-    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: chunk as usize, grow: true, hot_max: 0, hot_grows: 0, _p: PhantomData };
+    store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, state_bytes(&r), sizing)).max(sizing));
+    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: chunk as usize, grow: true, hot_max: 0, hot_grows: 0, serial: r.serial.map(|(z, _)| z), _p: PhantomData };
     r.held = 0;
     let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
     extra["auto"]["table_to_runs_s"] = json!(runs_s);
@@ -360,7 +461,7 @@ pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTab
     // the level loop leaves them once it starts (`on_runs`): a run stays in memory once there
     let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
-    let after = a.ram.saturating_sub(working(slots, nb, slots / 8, P::W, sizing));
+    let after = a.ram.saturating_sub(working(slots, nb, chunk_of::<P>(slots, state_bytes(&r)), state_bytes(&r), sizing));
     let room = |left: u64| a.ram.saturating_sub(left + front).min(after).max(sizing);
     let mut store = Store::new(&Config { dir: a.dir.clone(), ram: room(left) }, threads)?;
     let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
@@ -408,7 +509,7 @@ pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTab
 #[allow(clippy::too_many_arguments)]
 fn resume_hot<P: Spec>(inline: bool, threads: usize, table: FpTable, keys: u64, room: u64, slots: u64, mut r: Handed<P>, a: &Auto, start: Instant, mut extra: Value) -> Result<Value> {
     let sizing = a.ram / 4;
-    let chunk = slots / 8;
+    let chunk = chunk_of::<P>(slots, state_bytes(&r));
     let t_hot = Instant::now();
     // the buckets that hold the keys at the starting load, within the room; random inserts
     // touch every page of the tier, so a tier sized to the room would hold all of it at once
@@ -429,7 +530,7 @@ fn resume_hot<P: Spec>(inline: bool, threads: usize, table: FpTable, keys: u64, 
     .concat();
     drop(table);
     // at least a quarter of the budget, as the room the hot tier may grow into left it
-    let cfg = Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(working(slots, room, chunk, P::W, sizing)) };
+    let cfg = Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(working(slots, room, chunk, state_bytes(&r), sizing)) };
     let mut store = Store::new(&cfg, threads)?;
     let mut lost = lost;
     let n_lost = lost.len() as u64;
@@ -437,10 +538,11 @@ fn resume_hot<P: Spec>(inline: bool, threads: usize, table: FpTable, keys: u64, 
     store.add_run(lost)?;
     // the successors kept aside are misses of the table, which the level loop sifts through
     // the runs only, so those the hot tier now holds are dropped here
-    r.pending.retain(|s| !hot.has(P::fingerprint(s)));
+    r.pending.states.retain(|s| !hot.has(P::fingerprint(s)));
+    r.pending.recs.retain_recs(|fp| !hot.has(fp));
     r.held = keys - n_lost;
     let hot_s = t_hot.elapsed().as_secs_f64();
-    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot, threads, inline, chunk: chunk as usize, grow: true, hot_max, hot_grows: 0, _p: PhantomData };
+    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot, threads, inline, chunk: chunk as usize, grow: true, hot_max, hot_grows: 0, serial: r.serial.map(|(z, _)| z), _p: PhantomData };
     let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
     extra["auto"]["table_to_hot_s"] = json!(hot_s);
     extra["auto"]["hot_keys"] = json!(keys - n_lost);
@@ -461,14 +563,34 @@ fn finish<P: Spec>(eng: &Cpu<P>, slots: u64, tot: crate::Totals, spill: Value, s
 }
 
 /// The host memory the spill tier's level loop takes beside its store, for a level table of
-/// `slots` slots, a hot tier of `nb` buckets, chunks of `chunk` states of `w` words, and a
-/// loop that sizes its batches and flush pieces from `sizing` bytes: the two tables, one chunk
-/// of whole states being expanded, a batch of misses with up to one more span's worth past it
-/// (their words and 16 bytes each to sort them), and one flush piece
-fn working(slots: u64, nb: u64, chunk: u64, w: usize, sizing: u64) -> u64 {
-    let per_miss = w as u64 * 8 + 16;
-    let batch = (chunk * per_miss).max(sizing / 4);
-    slots * 8 + nb * cset::WORDS as u64 * 8 + chunk * w as u64 * 8 + batch + chunk * per_miss + sizing / 4
+/// `slots` slots, a hot tier of `nb` buckets, chunks of `chunk` states of `st` bytes each
+/// (`state_bytes`), and a loop that sizes its batches and flush pieces from `sizing` bytes: the
+/// two tables, one chunk of whole states being expanded, a batch of misses with up to one more
+/// span's worth past it (their bytes and 16 each to sort them, and at least `MIN_BATCH` of
+/// them), and one flush piece
+fn working(slots: u64, nb: u64, chunk: u64, st: u64, sizing: u64) -> u64 {
+    let per_miss = st + 16;
+    let batch = (chunk * per_miss).max(sizing / 4).max(MIN_BATCH as u64 * per_miss);
+    slots * 8 + nb * cset::WORDS as u64 * 8 + chunk * st + batch + chunk * per_miss + sizing / 4
+}
+
+/// States a frontier chunk, and a span of the level loop, hold under a level table of `slots`
+/// slots: an eighth of them, or for a search of states of `st` bytes as many as take the bytes
+/// that many states' words would, at least a block's worth. A record is several times a
+/// state's words, and its span's successors are written out whole
+fn chunk_of<P: Spec>(slots: u64, st: u64) -> u64 {
+    let eighth = (slots / 8).max(1);
+    (eighth * (P::W as u64 * 8) / st.max(1)).clamp((crate::packed::BLOCK as u64).min(eighth), eighth)
+}
+
+/// The bytes a state of the search `r` hands over takes in the level loop's working memory: its
+/// words, or for a search of records a record unpacked, where it ends and its fingerprint, and
+/// the reference a worker reads it through
+fn state_bytes<P: Spec>(r: &Handed<P>) -> u64 {
+    match r.serial {
+        Some(_) => r.record_bytes() + 32,
+        None => P::W as u64 * 8,
+    }
 }
 
 /// `gen-cpu-bfs --compact <nb> --spill`: the hot tier holds `nb` buckets and the level table
@@ -476,7 +598,7 @@ fn working(slots: u64, nb: u64, chunk: u64, w: usize, sizing: u64) -> u64 {
 pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cfg: &Config, ck: &CheckpointArgs, deadlock: bool) -> Result<Value> {
     let mut ck = Session::open::<P>(ck, Mode::Spill, deadlock)?;
     let t_alloc = Instant::now();
-    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8).max(1) as usize, grow: false, hot_max: 0, hot_grows: 0, _p: PhantomData };
+    let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8).max(1) as usize, grow: false, hot_max: 0, hot_grows: 0, serial: None, _p: PhantomData };
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
     let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut(), deadlock, true)?;
@@ -499,7 +621,7 @@ mod tests {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/spill-tests").join(dir);
         std::fs::create_dir_all(&dir)?;
         let cfg = Config { dir, ram: 1 << 30 };
-        let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(1 << 16)?, threads: 4, inline: false, chunk: 1024, grow, hot_max: 0, hot_grows: 0, _p: PhantomData };
+        let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(1 << 16)?, threads: 4, inline: false, chunk: 1024, grow, hot_max: 0, hot_grows: 0, serial: None, _p: PhantomData };
         let (t, _, _) = search::<P, _>(&mut eng, &cfg, 4, false, None, P::meta().check_deadlock, true)?;
         Ok((t.distinct, t.gen_all, t.depth))
     }

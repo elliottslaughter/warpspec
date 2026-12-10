@@ -20,8 +20,8 @@ use serde_json::Value;
 use crate::Totals;
 use crate::checkpoint::{Kind, Loaded, Out, Session, Stage};
 use crate::generated::{Spec, check, init_error, init_pruned_inv, mask_deadlock};
-use tier::{Checkpoints, Handover, Put, Resume, Save, Shape};
-pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, MIN_PIECE, Misses, SpillTotals, Store, as_bytes, as_bytes_mut, decode, first_failure, par_sort};
+use tier::{Checkpoints, Handover, Put, Records, Resume, Save, Shape};
+pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, MIN_BATCH, MIN_PIECE, Misses, SpillTotals, Store, as_bytes, as_bytes_mut, decode, first_failure, par_sort};
 
 /// `--spill` and `--spill-ram`, as the command line gives them
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -112,7 +112,7 @@ pub(crate) struct Handed<P: Spec> {
     /// The next level's states found so far, all in the table, packed
     pub next: Vec<crate::packed::Block>,
     /// Successors found so far that the table had no room for, which may be new or not
-    pub pending: Vec<P::St>,
+    pub pending: crate::generated::Waiting<P::St>,
     /// What expanding this level's states before `cur` counted, its errors as expansion errors
     pub acc: Counts,
     /// Whether the run reports a state with no successor as a deadlock
@@ -120,6 +120,11 @@ pub(crate) struct Handed<P: Spec> {
     /// Keys the engine's hot tier holds already, the table's keys it took; the rest of the
     /// visited states are in the store's runs
     pub held: u64,
+    /// The model's serializer, when the plain search kept a serialized frontier: the spill tier
+    /// then keeps records too, and its frontier chunks are packed with `codec`
+    pub serial: Option<(&'static dyn crate::serial::StateSerial, &'static crate::packed::Codec)>,
+    /// `record_bytes`, once worked out
+    pub rec_bytes: std::cell::OnceCell<u64>,
 }
 
 impl<P: Spec> Handed<P> {
@@ -127,7 +132,37 @@ impl<P: Spec> Handed<P> {
     /// the successors kept aside
     pub fn frontier_bytes(&self) -> u64 {
         let packed: u64 = self.cur.iter().chain(&self.next).map(crate::packed::Block::bytes).sum();
-        packed + self.pending.len() as u64 * std::mem::size_of::<P::St>() as u64
+        packed + self.pending.bytes(std::mem::size_of::<P::St>() as u64)
+    }
+
+    /// The bytes a record takes unpacked, about, worked out once: the mean over the first block
+    /// of records handed over, in memory or spooled, else over a block of Init's states written
+    /// out, else over the waiting records; a state's words when there is no record to measure
+    pub fn record_bytes(&self) -> u64 {
+        *self.rec_bytes.get_or_init(|| {
+            let words = (P::W * 8) as u64;
+            let Some((z, _)) = self.serial else { return words };
+            let blocks = || self.cur.iter().chain(&self.next);
+            let (mut total, mut n) = (0u64, 0u64);
+            if let Some(b) = blocks().find(|b| b.var && b.n > 0) {
+                b.each_rec(|r| {
+                    total += r.len() as u64;
+                    n += 1;
+                });
+            } else if let Some(b) = blocks().find(|b| !b.var && b.n > 0) {
+                let (mut one, mut rec) = (vec![0u64; P::W], Vec::new());
+                b.each(P::W, &mut one, |st| {
+                    rec.clear();
+                    z.encode(st, &mut rec);
+                    total += rec.len() as u64;
+                    n += 1;
+                });
+            } else {
+                total = self.pending.recs.recs.len() as u64;
+                n = self.pending.recs.fps.len() as u64;
+            }
+            if n == 0 { words } else { (total / n).max(words) }
+        })
     }
 }
 
@@ -135,25 +170,30 @@ impl<P: Spec> Handed<P> {
 /// `r.held` keys) hold every state visited so far; the totals and the tier's report
 pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, threads: usize, r: Handed<P>) -> Result<(Totals, Value)> {
     // the waiting successors are misses of the hot tier (the engine dropped those it holds),
-    // whose invariants the tier checks once the runs show which are new
-    let mut pending = Misses::default();
-    for st in &r.pending {
+    // whose invariants the tier checks once the runs show which are new; those of a serialized
+    // frontier wait as records already
+    let recs = r.serial.map(|(_, codec)| Records { codec: Some(codec), bytes: r.record_bytes() });
+    let serial = r.serial.map(|(z, _)| z);
+    debug_assert!(serial.is_none() || r.pending.states.is_empty());
+    let mut pending = r.pending.recs;
+    for st in &r.pending.states {
         pending.words.extend_from_slice(st.as_ref());
         pending.fps.push(P::fingerprint(st));
     }
 
-    drop(r.pending);
+    drop(r.pending.states);
     let cur = r.cur;
     let next = r.next;
     let h = Handover {
         tot: spill_totals(&r.tot),
         seed: r.seed,
         // each block is freed once it is in the frontier
-        cur: Box::new(move |out| put_blocks::<P>(out, cur)),
-        next: Box::new(move |out| put_blocks::<P>(out, next)),
+        cur: Box::new(move |out| put_blocks::<P>(out, cur, serial)),
+        next: Box::new(move |out| put_blocks::<P>(out, next, serial)),
         pending,
         acc: r.acc,
         held: r.held,
+        recs,
     };
     let deadlock = r.deadlock;
     let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);
@@ -168,8 +208,35 @@ fn orbits<P: Spec>() -> bool {
     P::meta().symmetry || P::meta().view
 }
 
-/// Puts the states of `blocks` about 2^16 at a time, each block freed once its states are put
-fn put_blocks<P: Spec>(out: &mut dyn Put, blocks: Vec<crate::packed::Block>) -> Result<()> {
+/// Puts the states of `blocks` about 2^16 at a time, each block freed once its states are put;
+/// with `serial`, into a frontier of records: blocks of records as they are, blocks of states
+/// (Init's level, whose handles are the seed's) written out
+fn put_blocks<P: Spec>(out: &mut dyn Put, blocks: Vec<crate::packed::Block>, serial: Option<&'static dyn crate::serial::StateSerial>) -> Result<()> {
+    if let Some(z) = serial {
+        let mut rec = Vec::new();
+        let mut one = vec![0u64; P::W];
+        for b in blocks {
+            let b = b.loaded();
+            let mut err = Ok(());
+            if b.var {
+                b.each_rec(|r| {
+                    if err.is_ok() {
+                        err = out.put_rec(r);
+                    }
+                });
+            } else {
+                b.each(P::W, &mut one, |s| {
+                    if err.is_ok() {
+                        rec.clear();
+                        z.encode(s, &mut rec);
+                        err = out.put_rec(&rec);
+                    }
+                });
+            }
+            err?;
+        }
+        return Ok(());
+    }
     const PIECE: usize = 1 << 16;
     let mut words = Vec::with_capacity(PIECE * P::W);
     let mut one = vec![0u64; P::W];

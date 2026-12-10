@@ -327,7 +327,8 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     }));
     let nursery = nursery_sites(&desc.layout, hosts.arena.is_some(), meta.runtime.is_some());
     // the generator's content fingerprint (`gen/src/sym.rs`, `content_fp_src`)
-    let scratch = nursery.is_some() && src.contains("\nconst CFP_N: usize");
+    let content = src.contains("\nconst CFP_N: usize");
+    let scratch = nursery.is_some() && content;
     let pruned_checks = module.meta.pruned_checks;
     let init_error = leak_str(&module.meta.init_error);
     let init_codes = leak_u32s(&module.meta.init_pruned);
@@ -397,6 +398,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         },
     }));
     serial_setup(jit);
+    arena_path(jit, meta.runtime.is_some(), content);
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
     // the compile's temporaries are dropped, but glibc keeps the heap it grew to: for a large
@@ -727,14 +729,39 @@ impl tla_gpu_host::serial::StateSerial for JitSerial {
         self.read(rec, s);
         warpspec_intern::nursery::leave();
     }
+}
 
-    fn decode_shared(&self, rec: &[u8], s: &mut [u64]) {
-        self.read(rec, s);
+/// Under `WARPSPEC_ARENA_PATH`, a line saying how the model keeps its interned values: Next in
+/// a nursery or not (and why not), fingerprints of content or of handles, and whether the plain
+/// search may keep its frontier serialized
+fn arena_path(jit: &JitModel, runtime: bool, content: bool) {
+    if !std::env::var_os("WARPSPEC_ARENA_PATH").is_some_and(|v| !v.is_empty() && v != "0") {
+        return;
     }
-
-    fn promote(&self, s: &mut [u64]) {
-        promote_all(self.arena.get(), self.sites, self.words, s);
+    if jit.hosts.arena.is_none() {
+        eprintln!("arena path: the model interns no values");
+        return;
     }
+    let nursery = if jit.nursery.is_some() {
+        "Next in a nursery"
+    } else if runtime {
+        "no nursery (the model calls the checker's runtime)"
+    } else if std::env::var("WARPSPEC_NURSERY").is_ok_and(|v| v == "0") {
+        "no nursery (WARPSPEC_NURSERY=0)"
+    } else {
+        "no nursery (no handle in the state, or one the walk cannot place)"
+    };
+    let fp = if content {
+        "content fingerprints"
+    } else {
+        "fingerprints of handles"
+    };
+    let ser = if tla_gpu_host::serial::SERIAL.get().is_some() {
+        "a serializer the plain search may keep its frontier with"
+    } else {
+        "no serializer"
+    };
+    eprintln!("arena path: {nursery}, {fp}, {ser}");
 }
 
 /// Gives the plain search the model's serializer, for a model whose Next runs in a nursery and
@@ -1086,6 +1113,10 @@ unsafe extern "C" fn action_fault(ctx: *mut c_void, s: *const u64, t: *const u64
     live.step_fault(s, t)
 }
 
+/// Values a chunk's nursery holds past which its states' fingerprint images and invariant
+/// temporaries are dropped after each evaluation rather than kept for the chunk's later states
+const CHUNK_KEEPS: u32 = 1 << 16;
+
 /// `f`, its interned temporaries in a scratch nursery when the model's fingerprints read
 /// content hashes, so they never reach the shared arena
 fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
@@ -1100,8 +1131,11 @@ fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
         .get();
     // in a chunk of a serialized frontier the state holds the chunk nursery's handles, so the
     // fingerprint's images and the invariants' temporaries go in that nursery as Next's do, and
-    // the chunk's later states find them there
-    if warpspec_intern::nursery::in_serial_chunk() {
+    // the chunk's later states find them there, until the nursery holds `CHUNK_KEEPS` values:
+    // under a large SYMMETRY group each state's images would take far more than its own, so
+    // past that they go in a scratch nursery on top, which still finds the chunk's values
+    if warpspec_intern::nursery::in_serial_chunk() && warpspec_intern::nursery::len() < CHUNK_KEEPS
+    {
         warpspec_intern::nursery::enter(a);
         let r = f();
         warpspec_intern::nursery::leave();
@@ -1458,5 +1492,78 @@ mod tests {
         assert_eq!(sites(&one), Some(vec![(0, 0)]));
         assert_eq!(nursery_sites(&one, false, false), None);
         assert_eq!(nursery_sites(&one, true, true), None);
+    }
+
+    /// A state written out and read back on another thread, into its nursery: the bits outside
+    /// the handle sites as they were, each site's value the same again (by content, under the
+    /// reading nursery's own handle), and an absent site, zero bits as a sequence past its
+    /// length leaves it, zero again
+    #[test]
+    fn a_serialized_state_reads_back_its_nested_and_absent_sites() {
+        use tla_gpu_host::serial::StateSerial;
+        use warpspec_intern::{DynVal, Handle, nursery};
+
+        let arena: &'static std::sync::Arc<warpspec_cranelift::Arena> = Box::leak(Box::new(
+            warpspec_cranelift::Arena::new(&warpspec_lir::ir::Intern::default()),
+        ));
+        let a = arena.get();
+        // word 0: bits 0..32, then a handle; word 1: a 1-bit length, the handle of a sequence's
+        // one element when the length is 1, and a bit above it
+        let sites: &'static [(usize, u32)] = &[(0, 32), (1, 1)];
+        let keep = vec![0xffff_ffff, !(0xffff_ffffu64 << 1)];
+        let z = super::JitSerial {
+            arena,
+            sites,
+            words: 2,
+            keep,
+        };
+        nursery::enter(a);
+        let v = a
+            .intern(&DynVal::Set(vec![
+                DynVal::Str("x".into()),
+                DynVal::Str("y".into()),
+            ]))
+            .unwrap();
+        let w = a
+            .intern(&DynVal::Record(vec![
+                ("k".into(), DynVal::Bool(true)),
+                ("s".into(), DynVal::Seq(vec![DynVal::Int(-7)])),
+            ]))
+            .unwrap();
+        nursery::leave();
+        assert!(v.raw() & nursery::TAG != 0 && w.raw() & nursery::TAG != 0);
+        let (dv, dw) = (a.decode(v), a.decode(w));
+        let full = [
+            0x1234_5678 | u64::from(v.raw()) << 32,
+            1 | u64::from(w.raw()) << 1 | 1 << 40,
+        ];
+        let empty = [u64::from(v.raw()) << 32, 1 << 40];
+        let recs: Vec<Vec<u8>> = [full, empty]
+            .iter()
+            .map(|s| {
+                let mut r = Vec::new();
+                z.encode(s, &mut r);
+                r
+            })
+            .collect();
+        nursery::reset();
+        std::thread::spawn(move || {
+            nursery::chunk_begin_serial();
+            let site = |s: &[u64], k: usize| Handle::from_raw((s[sites[k].0] >> sites[k].1) as u32);
+            let mut s = [0u64; 2];
+            z.decode(&recs[0], &mut s);
+            assert_eq!(s[0] & 0xffff_ffff, 0x1234_5678);
+            assert_eq!(s[1] & !(0xffff_ffffu64 << 1), 1 | 1 << 40);
+            assert_eq!(a.decode(site(&s, 0)), dv);
+            assert_eq!(a.decode(site(&s, 1)), dw);
+            let mut e = [0u64; 2];
+            z.decode(&recs[1], &mut e);
+            assert_eq!(e[1], 1 << 40);
+            // the same value is the same handle within the reading nursery
+            assert_eq!(site(&e, 0), site(&s, 0));
+            nursery::chunk_end();
+        })
+        .join()
+        .expect("the reading thread");
     }
 }
