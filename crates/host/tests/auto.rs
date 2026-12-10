@@ -3,8 +3,9 @@
 //! one doubles it many times from a tiny start,
 //! and a run whose table outgrows a tiny `--auto-ram` moves to the compact set and the spill
 //! tier partway through the search. Past `--auto-compact-slots` the table's keys move into the
-//! sharded compact set instead of doubling it. Counts, verdicts and traces must match TLC's and
-//! the fixed-table search's, and the spill directory must be empty once the run ends
+//! sharded compact set instead of doubling it, and under a budget that set makes the frontier
+//! wait on disk before it spills. Counts, verdicts and traces must match TLC's and the
+//! fixed-table search's, and the spill directory must be empty once the run ends
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -237,6 +238,40 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 
     let r = gen_cpu("lm_c6", &["--auto-compact-slots", "1000"]);
     assert!(!r.ok && r.stderr.contains("--auto-compact-slots takes 0 or a power of two"), "{}", r.stderr);
+}
+
+#[test]
+fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
+    // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
+    // disk first, levels expand from it, and then the set's keys become runs and the search
+    // spills; on one worker too, which reads its blocks back one at a time
+    for (ram, threads) in [("12M", "4"), ("16M", "4"), ("12M", "1")] {
+        let dir = spill_dir(&format!("kvs-compact-{ram}-{threads}"));
+        let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+        assert!(r.ok, "{ram} {threads}: {}", r.stderr);
+        assert_eq!(counts(&r.json), KVS, "{ram} {threads}");
+        let x = &r.json["extra"];
+        assert_eq!(x["auto"]["spilled"].as_bool(), Some(true), "{ram} {threads}: {x}");
+        let at = x["auto"]["spill_states"].as_u64().unwrap();
+        assert!(at < KVS.0 && at > KVS.0 / 4, "{ram} {threads}: {x}");
+        assert!(x["auto"]["compact_set"]["keys"].as_u64().unwrap() > 0, "{ram} {threads}: {x}");
+        assert!(x["auto"]["frontier_spool"]["bytes_written"].as_u64().unwrap() > 0, "{ram} {threads}: {x}");
+        assert!(r.stderr.contains("the frontier is waiting on disk in "), "{ram} {threads}: {}", r.stderr);
+        assert!(r.stderr.contains("the compact set, the fingerprint table and the frontier reached the"), "{ram} {threads}: {}", r.stderr);
+        assert!(x["spill"]["found_in_runs"].as_u64().unwrap() > 0, "{ram} {threads}: {}", x["spill"]);
+        // the spool file is unlinked from the start, and the spill tier's files go as it ends
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{ram} {threads}: files left in {}", dir.display());
+    }
+}
+
+#[test]
+fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
+    // a reserve no disk has: the first spool finds no room, and the run stops at the budget
+    let dir = spill_dir("kvs-compact-reserve");
+    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "12M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
 }
 
 #[test]
