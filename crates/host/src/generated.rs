@@ -3549,6 +3549,8 @@ pub struct Auto {
     /// Slots past which the table's keys move into the compact set rather than double it; 0
     /// never
     pub compact_slots: u64,
+    /// Keys the compact set's cold tier holds before the keys of later passes stay warm
+    pub warm_from: u64,
     /// Bytes the table and the frontier may take before the search spills
     pub ram: u64,
     /// Where the spill tier keeps its files once it does
@@ -3580,11 +3582,15 @@ pub struct AutoArgs {
     /// --auto-max-slots and the budget as before
     #[arg(long, value_name = "SLOTS", default_value_t = AUTO_COMPACT_SLOTS, hide = true, conflicts_with_all = ["slots", "compact"])]
     pub auto_compact_slots: u64,
+    /// Keys the compact set's cold tier holds before the keys of later passes stay in its warm
+    /// tier, to fold into the cold one at a quarter of it, rather than fold in at every pass
+    #[arg(long, value_name = "KEYS", default_value_t = crate::shards::WARM_FROM, hide = true, conflicts_with_all = ["slots", "compact"])]
+    pub auto_warm_from: u64,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_warm_from: crate::shards::WARM_FROM }
     }
 }
 
@@ -3604,7 +3610,7 @@ impl AutoArgs {
 
         let ram = self.auto_ram.or_else(|| crate::memory::available().map(|a| a / 2)).unwrap_or(AUTO_RAM_FALLBACK);
         let start = self.auto_start.min(self.auto_max_slots);
-        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
+        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, warm_from: self.auto_warm_from, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
     }
 }
 
@@ -5315,7 +5321,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start_for(slot_bytes), "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
-                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "warm_keys": h.warm_len()});
+                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "budget_folds": h.budget_folds, "warm_keys": h.warm_len()});
             }
         }
         x
@@ -5534,7 +5540,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     let counts = Shards::counts(table.one_word_slots(), threads);
                     let mut h = match hot.take() {
                         Some(h) => h,
-                        None => Shards::new()?,
+                        None => Shards::new()?.warm_from(a.warm_from),
                     };
                     let (after, peak) = h.bytes_taking(&counts, threads);
                     if table.bytes().saturating_add(peak).saturating_add(frontier) <= a.ram {
@@ -5561,6 +5567,33 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                             hot = Some(h);
                         }
                         next = Room::Spill(why);
+                    }
+                }
+                // before the search spills its keys, the compact set folds its warm tier into the
+                // cold one: a warm key takes 6 to 7 bytes and a cold one about 4, so a warm tier of
+                // a sixty-fourth of the budget or more leaves room for more states in memory. It
+                // folds only if that takes the search back under the budget by a
+                // hundred-and-twenty-eighth, the table's keys folded in too, or it would spill
+                // straight after; the fold's peak may pass the budget by a thirty-second. Keys
+                // found since go warm again, so the search folds again each time they reach a
+                // sixty-fourth of the budget, until a fold no longer leaves that room
+                if let Room::Spill(_) = next
+                    && let Some(h) = hot.as_mut()
+                    && h.warm_bytes() >= a.ram / 64
+                {
+                    let counts = Shards::counts(table.one_word_slots(), threads);
+                    let (after, peak) = h.bytes_folding(&counts, threads);
+                    let beside = table.bytes().saturating_add(frontier);
+                    if beside.saturating_add(after).saturating_add(a.ram / 128) <= a.ram && beside.saturating_add(peak) <= a.ram + a.ram / 32 {
+                        let t = Instant::now();
+                        let was = h.bytes();
+                        h.take_folding(table.one_word_slots(), &counts, threads)?;
+                        table.clear_all(threads);
+                        grow_s += t.elapsed().as_secs_f64();
+                        eprintln!("the compact set folded its warm tier at the {} memory budget at depth {} with {held} states, before spilling: {} keys in {}, from {}", human_bytes(a.ram), tot.depth, h.len(), human_bytes(h.bytes()), human_bytes(was));
+                        // the states that found no room go in as after any pass
+                        moved = true;
+                        next = Room::Compact;
                     }
                 }
                 match next {
@@ -6584,7 +6617,7 @@ mod tests {
     fn a_resumed_table_takes_the_load_the_search_would_fill_it_to() {
         // a 16-slot table beside 72 bytes of frontier cannot double within 230 bytes, so the
         // search fills it to 13 states before it spills: a checkpoint of 9 resumes in it
-        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 230, dir: std::env::temp_dir() };
+        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, warm_from: crate::shards::WARM_FROM, ram: 230, dir: std::env::temp_dir() };
         let table = FpTable::<u64>::new(16).unwrap();
         assert!(matches!(Room::of(&a, &table, Beside::default(), 9, 72, false), Room::Fill { .. }));
         assert_eq!(recover_slots(&a, 8, 9, 72), Some(16));
@@ -6592,12 +6625,12 @@ mod tests {
         assert!(matches!(Room::of(&a, &table, Beside::default(), 14, 72, false), Room::Spill(_)));
         assert_eq!(recover_slots(&a, 8, 14, 72), None);
         // with room to double, a table holds states below half load
-        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir() };
+        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, warm_from: crate::shards::WARM_FROM, ram: 1 << 20, dir: std::env::temp_dir() };
         assert_eq!(recover_slots(&roomy, 8, 7, 72), Some(16));
         assert_eq!(recover_slots(&roomy, 8, 8, 72), Some(32));
         assert_eq!(recover_slots(&roomy, 8, 1000, 72), Some(2048));
         // a table capped at max_slots names its cap when full with memory to spare
-        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir() };
+        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, warm_from: crate::shards::WARM_FROM, ram: 1 << 20, dir: std::env::temp_dir() };
         match Room::of(&capped, &table, Beside::default(), 14, 72, false) {
             Room::Spill(why) => assert!(why.contains("full at its most slots"), "{why}"),
             _ => panic!("expected Room::Spill at max_slots"),
@@ -6909,7 +6942,7 @@ mod tests {
         let spill = std::env::temp_dir().join(format!("warpspec-pending-grow-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&spill);
         for ram in [420u64, 460, 480, 500, 520, 540, 560, 600, 640, 1024] {
-            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram, dir: spill.clone() };
+            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, warm_from: crate::shards::WARM_FROM, ram, dir: spill.clone() };
             let e = cpu_bfs_of::<FullTableMock<false, false, true, false>>(false, 1, &Sizing::Auto(a), &ck, true, Props::Off).unwrap_err();
             let stop = e.downcast_ref::<Stopped>().unwrap_or_else(|| panic!("ram={ram}: expected Stopped, got {e:#}"));
             assert_eq!(
@@ -7121,7 +7154,7 @@ mod tests {
     #[test]
     fn wide_keys_keep_apart_states_whose_64_bit_fingerprints_collide() {
         let ck = CheckpointArgs::default();
-        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 30, dir: std::env::temp_dir() });
+        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, warm_from: crate::shards::WARM_FROM, ram: 1 << 30, dir: std::env::temp_dir() });
         // a 64-bit run keeps one state of each colliding pair: the root and one child a level,
         // each generating two successors; 128 bits keep all 2^7 - 1 nodes of the tree
         let plain = (TREE_LEVELS + 1, 1 + 2 * TREE_LEVELS, TREE_LEVELS + 1);

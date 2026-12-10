@@ -38,7 +38,7 @@ const FOLD: u64 = 4;
 /// Cold keys below which every pass folds: rebuilding a set of under 16 million keys takes a
 /// fraction of a second, and a warm tier would take a page in every shard, which a budget of a
 /// few megabytes has no room for
-const WARM_FROM: u64 = 1 << 24;
+pub(crate) const WARM_FROM: u64 = 1 << 24;
 
 /// The compact visited set, sharded
 pub(crate) struct Shards {
@@ -50,7 +50,9 @@ pub(crate) struct Shards {
     pub(crate) passes: u64,
     pub(crate) pass_s: f64,
     pub(crate) folds: u64,
-    /// `WARM_FROM`, but for tests
+    /// The folds of those `take_folding` asked for, at the search's budget before it spilled
+    pub(crate) budget_folds: u64,
+    /// `WARM_FROM`, unless the search's `--auto-warm-from` or a test sets it
     warm_from: u64,
 }
 
@@ -68,7 +70,13 @@ fn low(fp: u64) -> u64 {
 
 impl Shards {
     pub(crate) fn new() -> Result<Self> {
-        Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0, warm_from: WARM_FROM })
+        Ok(Self { cold: (0..SHARDS).map(|_| Ef::empty(KBITS)).collect(), warm: Warm::new()?, rebuilt: 0, passes: 0, pass_s: 0.0, folds: 0, budget_folds: 0, warm_from: WARM_FROM })
+    }
+
+    /// The set, its cold tier taking every pass's keys until it holds `keys`
+    pub(crate) fn warm_from(mut self, keys: u64) -> Self {
+        self.warm_from = keys;
+        self
     }
 
     /// Whether the set holds `fp`; no pass may run concurrently. The warm shard is looked in
@@ -91,6 +99,11 @@ impl Shards {
     /// Keys in the warm tier
     pub(crate) fn warm_len(&self) -> u64 {
         self.warm.len()
+    }
+
+    /// Bytes the warm tier holds
+    pub(crate) fn warm_bytes(&self) -> u64 {
+        self.warm.bytes()
     }
 
     /// Bytes the shards take
@@ -164,11 +177,17 @@ impl Shards {
     /// `threads` cold shards built at a time beside their old copies and warm shards, and the
     /// keys gathered for them
     pub(crate) fn bytes_taking(&self, counts: &[u64], threads: usize) -> (u64, u64) {
-        let cold: u64 = self.cold.iter().map(Ef::bytes).sum();
         if !self.folds_with(counts.iter().sum()) {
+            let cold: u64 = self.cold.iter().map(Ef::bytes).sum();
             let (after, peak) = self.warm.bytes_taking(counts, threads);
             return (cold + after, cold + peak);
         }
+        self.bytes_folding(counts, threads)
+    }
+
+    /// `bytes_taking` for a pass that folds whatever the warm tier holds (`take_folding`)
+    pub(crate) fn bytes_folding(&self, counts: &[u64], threads: usize) -> (u64, u64) {
+        let cold: u64 = self.cold.iter().map(Ef::bytes).sum();
         let adds = self.fold_counts(counts);
         let news: Vec<u64> = self.cold.iter().zip(&adds).map(|(s, &c)| Ef::bytes_for(s.len() + c, KBITS)).collect();
         let after = news.iter().sum::<u64>();
@@ -214,6 +233,19 @@ impl Shards {
         } else {
             self.warm.take(slots, counts, threads)?;
         }
+        self.passes += 1;
+        self.pass_s += t.elapsed().as_secs_f64();
+        Ok(())
+    }
+
+    /// `take`, folding the warm tier into the cold one whatever it holds: the search does this
+    /// at its memory budget before it spills, as a cold key takes about 4 bytes and a warm one
+    /// 6 to 7
+    pub(crate) fn take_folding(&mut self, slots: &[AtomicU64], counts: &[u64], threads: usize) -> Result<()> {
+        let t = std::time::Instant::now();
+        self.fold(slots, counts, threads)?;
+        self.folds += 1;
+        self.budget_folds += 1;
         self.passes += 1;
         self.pass_s += t.elapsed().as_secs_f64();
         Ok(())
@@ -428,6 +460,42 @@ mod tests {
             }
         }
         t
+    }
+
+    #[test]
+    fn a_fold_asked_for_moves_every_warm_key_cold_in_fewer_bytes() {
+        let mut set = Shards::new().unwrap();
+        set.warm_from = 0;
+        let mut all = Vec::new();
+        let mut at = 1;
+        // a pass that folds, then passes the warm tier takes
+        for n in [400_000u64, 20_000, 20_000, 20_000] {
+            let t = table(at..at + n, mix);
+            let counts = Shards::counts(t.slots(), 8);
+            set.take(t.slots(), &counts, 8).unwrap();
+            all.extend((at..at + n).map(mix));
+            at += n;
+        }
+        assert_eq!((set.folds, set.warm_len()), (1, 60_000));
+        // a pass that would go warm folds when asked, the warm keys with the table's
+        let n = 20_000;
+        let t = table(at..at + n, mix);
+        let counts = Shards::counts(t.slots(), 8);
+        assert!(!set.folds_with(n));
+        let (regular, _) = set.bytes_taking(&counts, 8);
+        let (after, peak) = set.bytes_folding(&counts, 8);
+        assert!(after < regular, "{after} {regular}");
+        set.take_folding(t.slots(), &counts, 8).unwrap();
+        all.extend((at..at + n).map(mix));
+        at += n;
+        assert_eq!((set.folds, set.budget_folds, set.warm_len()), (2, 1, 0));
+        assert_eq!(set.bytes(), after);
+        assert!(peak >= after);
+        assert_eq!(set.len(), all.len() as u64);
+        for &k in &all {
+            assert!(set.has(k), "lost {k:#x}");
+        }
+        assert_eq!((at..at + 100_000).map(mix).filter(|k| set.has(*k)).count(), 0);
     }
 
     #[test]
