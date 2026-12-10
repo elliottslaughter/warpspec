@@ -244,8 +244,12 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
     // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
     // disk first, levels expand from it, and then the set's keys become runs and the search
-    // spills; on one worker too, which reads its blocks back one at a time
-    for (ram, threads) in [("12M", "4"), ("16M", "4"), ("12M", "1")] {
+    // spills. Compressed, KeyValueStore's frontier on four workers stays under the sixteenth of
+    // the budget below which the search spills rather than spools, at every budget the set's
+    // 8 MiB floor leaves room for; on one worker it reaches it at 9 and 10 MiB, so the spool runs
+    // there, a worker reading its blocks back one at a time. Several workers spooling a
+    // compressed frontier are not tested here
+    for (ram, threads) in [("9M", "1"), ("10M", "1")] {
         let dir = spill_dir(&format!("kvs-compact-{ram}-{threads}"));
         let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
         assert!(r.ok, "{ram} {threads}: {}", r.stderr);
@@ -268,7 +272,7 @@ fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc
 fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
     // a reserve no disk has: the first spool finds no room, and the run stops at the budget
     let dir = spill_dir("kvs-compact-reserve");
-    let r = gen_cpu("kvs_small", &["--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "12M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
+    let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", "1", "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "9M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
