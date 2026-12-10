@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- On Linux, the CPU search interleaves its memory over the machine's NUMA nodes, so the kernel's automatic NUMA balancing leaves the fingerprint table, the compact set and the frontier alone: every worker reads them at random, so no node suits a page, and the balancing's sampling faults and page moves only cost time. On a two-socket node Realm's MCDeepSwitch took 6.5 million hint faults instead of 59 million, moved 21 thousand pages instead of 3.8 million, and searched in 3% fewer cycles. `WARPSPEC_NUMA=default` keeps the system's memory policy.
 - Packed the plain CPU search's frontier (`crates/store/src/packed.rs`) and the spill tier's frontier chunks (in memory and on disk) as XOR-delta blocks of up to 1,024 states, cutting frontier memory and spill traffic by roughly an order of magnitude on large models.
 - Kept the spill tier's runs and frontier chunks in whatever host memory `--auto-ram` leaves beside its tables and working buffers, and exposed `warpspec check --auto-ram BYTES`.
 - Kept a full 2^32-slot auto-sized fingerprint table's keys in memory inside a growable compact hot tier (~6 bytes/state, releasing vacated Linux pages via `madvise`) whenever the budget leaves room, instead of spilling straight to sorted runs on disk.
