@@ -293,6 +293,97 @@ pub fn compile_direct(
     compile_direct_program(model, rs, Program::Search, arch, cache)
 }
 
+/// Direct PTX compilation of [`Program::Search`] directly from an [`warpspec_lir::ir::Module`]
+/// without re-parsing Rust source.
+pub fn compile_direct_from_module(
+    model: &Model,
+    lir: &warpspec_lir::ir::Module,
+    arch: &str,
+    cache: Option<&CacheDir>,
+) -> Result<Kernels, CompileError> {
+    compile_direct_program_from_module(model, lir, Program::Search, arch, cache)
+}
+
+/// Direct PTX compilation of `program` from an already-constructed [`warpspec_lir::ir::Module`],
+/// avoiding Rust-source re-parsing when `.lir` or direct IR is already available. The cache is
+/// keyed on a deterministic digest of `lir` in a dedicated IR namespace after validating that
+/// `lir.meta` agrees with `model.meta`.
+pub fn compile_direct_program_from_module(
+    model: &Model,
+    lir: &warpspec_lir::ir::Module,
+    program: Program,
+    arch: &str,
+    cache: Option<&CacheDir>,
+) -> Result<Kernels, CompileError> {
+    let start = Instant::now();
+    let target = target(arch)?;
+    // Validate the IR against the host metadata and pruned-check soundness rules before touching
+    // the cache so mismatched or unchecked modules can never receive cached kernels.
+    agrees(&lir.meta, &model.meta).map_err(CompileError::Direct)?;
+    if lir.meta.pruned_checks && !lir.meta.pruned_lowered {
+        return Err(CompileError::Direct(Blocker::pruned_checks(
+            warpspec_ptx::BACKEND,
+        )));
+    }
+    let ir_digest = warpspec_lir::wire::module_digest(lir)
+        .map_err(|why| CompileError::Direct(Blocker::construct(warpspec_ptx::BACKEND, why)))?;
+    let agreed = format!(
+        "words={} view={} init_error={} symmetry={} pruned={:?}",
+        model.meta.words,
+        model.meta.view,
+        model.meta.view_init_error,
+        model.meta.symmetry,
+        model.meta.pruned
+    );
+    let which = match program {
+        Program::Search => "search",
+        Program::Simulate => "simulate",
+    };
+    let key = {
+        let mut h = Sha256::new();
+        for part in [
+            "warpspec-ptx-ir",
+            warpspec_ptx::SOURCES,
+            which,
+            arch,
+            &agreed,
+            &ir_digest,
+        ] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        let d = h.finalize();
+        d.iter()
+            .take(10)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let kernels = |ptx: String, cached: bool, cache_written: bool| Kernels {
+        model: model.clone(),
+        program,
+        arch: arch.to_string(),
+        cubin: None,
+        ptx: Some(ptx),
+        key: key.clone(),
+        cached,
+        cache_written,
+        compile_s: start.elapsed().as_secs_f64(),
+        compiler: Compiler::DirectPtx,
+    };
+    if let Some(dir) = cache
+        && let Some((_, Some(ptx))) = read_cached(dir, &key)
+    {
+        return Ok(kernels(ptx, true, false));
+    }
+    let ptx = match program {
+        Program::Search => warpspec_ptx::emit(lir, target),
+        Program::Simulate => warpspec_ptx::emit_simulation(lir, target),
+    }
+    .map_err(CompileError::Direct)?;
+    let cache_written = cache.is_some_and(|dir| write_cached(dir, &key, None, Some(&ptx)).is_ok());
+    Ok(kernels(ptx, false, cache_written))
+}
+
 /// The kernels `program` names of `model` for `arch` written as PTX by warpspec-ptx from
 /// `rs`, the generator's Rust model, with no NVRTC; the driver compiles the PTX when the
 /// search or the simulator loads it. A model that checks the states its CONSTRAINT prunes is
@@ -314,8 +405,12 @@ pub fn compile_direct_program(
     let start = Instant::now();
     let target = target(arch)?;
     let agreed = format!(
-        "words={} view={} init_error={} symmetry={}",
-        model.meta.words, model.meta.view, model.meta.view_init_error, model.meta.symmetry
+        "words={} view={} init_error={} symmetry={} pruned={:?}",
+        model.meta.words,
+        model.meta.view,
+        model.meta.view_init_error,
+        model.meta.symmetry,
+        model.meta.pruned
     );
     let which = match program {
         Program::Search => "search",
@@ -396,6 +491,36 @@ fn agrees(
             warpspec_ptx::BACKEND,
             "the IR's SYMMETRY and its metadata's disagree",
         ));
+    }
+    match &meta.pruned {
+        warpspec_lir::meta::Pruned::None => {
+            if ir.pruned_checks {
+                return Err(Blocker::construct(
+                    warpspec_ptx::BACKEND,
+                    "the IR checks pruned states, but the metadata reports none",
+                ));
+            }
+        }
+        warpspec_lir::meta::Pruned::Skipped => {
+            return Err(Blocker::pruned_checks(warpspec_ptx::BACKEND));
+        }
+        warpspec_lir::meta::Pruned::Checked(codes) => {
+            if !ir.pruned_checks || !ir.pruned_lowered {
+                return Err(Blocker::construct(
+                    warpspec_ptx::BACKEND,
+                    "the metadata requires pruned-state checks, but the IR does not carry them",
+                ));
+            }
+            if ir.pruned_property != codes.property
+                || ir.pruned_truncated != codes.truncated
+                || ir.init_pruned != codes.init
+            {
+                return Err(Blocker::construct(
+                    warpspec_ptx::BACKEND,
+                    "the IR's pruned-state codes and its metadata's disagree",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -929,5 +1054,49 @@ mod tests {
             f.set_len(5u64 << 30).unwrap();
         }
         assert!(read_cached(&dir, key).is_none());
+    }
+
+    #[test]
+    fn direct_module_compile_rejects_mismatched_pruned_metadata() {
+        let pruned_rs = include_str!("../../../model/gen/trace_pruned.rs");
+        let ovf_rs = include_str!("../../../model/gen/trace_overflow.rs");
+        let pruned_low =
+            warpspec_lir::lower_model(pruned_rs, "trace_pruned", warpspec_lir::Dialect::Cuda)
+                .expect("trace_pruned lowers");
+        let ovf_ir = warpspec_ptx::lower_model(ovf_rs).expect("trace_overflow lowers");
+        let pruned_model = Model {
+            meta: pruned_low.meta,
+            cu: pruned_low.code,
+        };
+        let err = compile_direct_from_module(&pruned_model, &ovf_ir, "sm_89", None)
+            .expect_err("pruned metadata paired with non-pruned IR must be refused");
+        assert!(
+            matches!(err, CompileError::Direct(ref b) if b.reason.contains("pruned")),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn direct_module_compile_matches_rust_source_ptx() {
+        let rs = include_str!("../../../model/gen/trace_pruned.rs");
+        let low = warpspec_lir::lower_model(rs, "trace_pruned", warpspec_lir::Dialect::Cuda)
+            .expect("trace_pruned lowers");
+        let model = Model {
+            meta: low.meta,
+            cu: low.code,
+        };
+        let from_rs = compile_direct(&model, rs, "sm_89", None).expect("from Rust");
+        let from_ir =
+            compile_direct_from_module(&model, &low.module, "sm_89", None).expect("from IR");
+        assert_eq!(
+            from_rs.ptx(),
+            from_ir.ptx(),
+            "typed IR and Rust PTX must match byte-for-byte"
+        );
+        assert_ne!(
+            from_rs.key(),
+            from_ir.key(),
+            "typed IR cache namespace must stay distinct from Rust-source namespace"
+        );
     }
 }
