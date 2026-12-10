@@ -3533,7 +3533,7 @@ const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
 /// Slots past which an auto-sized table no longer doubles: its keys move into the sharded
-/// compact set (`shards`), at 6 to 7 bytes a key where the table takes 16 to 32 a key, and it
+/// compact set (`shards`), at 4 to 5 bytes a key where the table takes 16 to 32 a key, and it
 /// stays this size, holding the states found since its keys last moved
 pub const AUTO_COMPACT_SLOTS: u64 = 1 << 27;
 /// States a worker expands between checks of the table's load
@@ -4036,10 +4036,14 @@ impl<'a, P: Spec> CpuSink<'a, P> {
         }
         let (r, fp) = match self.hot {
             // the compact set takes no inserts while states expand, and shares no key with the
-            // table; only a table of 64-bit keys moves them there
+            // table; only a table of 64-bit keys moves them there. A state seen since the set's
+            // last pass is in the table, which is cheaper to look in, so the set is looked in
+            // only for a key the table lacks. Other workers insert as this one looks, so the
+            // look may miss a key being inserted: that costs a look in the set, and the insert
+            // below settles it
             Some(h) => {
                 let fp = P::fp(s);
-                if h.has(fp.lo()) {
+                if !self.table.table().contains_within::<P>(fp, self.probes) && h.has(fp.lo()) {
                     return;
                 }
                 (self.table.table().insert_within::<P>(fp, self.probes), Some(fp))
@@ -4069,7 +4073,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
 
     #[inline(always)]
     fn admit_fp_inner(&mut self, s: &P::St, fp: P::Fp, how: Admit) {
-        if self.hot.is_some_and(|h| h.has(fp.lo())) {
+        if self.hot.is_some_and(|h| !self.table.table().contains_within::<P>(fp, self.probes) && h.has(fp.lo())) {
             return;
         }
         let r = self.table.table().insert_within::<P>(fp, self.probes);
@@ -5311,7 +5315,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start_for(slot_bytes), "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
-                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows, "passes": h.passes, "pass_s": h.pass_s});
+                x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows(), "passes": h.passes, "pass_s": h.pass_s, "folds": h.folds, "warm_keys": h.warm_len()});
             }
         }
         x
@@ -5842,7 +5846,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                                     block_states.clear();
                                     cur.each_block(k, P::W, &mut buf, |w| block_states.push(P::load(w)));
                                     let mut sink = SymChunkSink::<P, _>::budgeted(
-                                        |fp| hot_set.is_some_and(|h| h.has(fp.lo())) || table.contains_within::<P>(fp, probes),
+                                        // the table first, where a state found since the set's last pass sits
+                                        |fp| table.contains_within::<P>(fp, probes) || hot_set.is_some_and(|h| h.has(fp.lo())),
                                         &mut seen,
                                         fixed_cap,
                                         per_block_cand_cap,
