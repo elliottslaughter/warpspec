@@ -244,14 +244,15 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
 fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc_counts() {
     // budgets well under the compact set KeyValueStore ends with (26 MB): the frontier waits on
     // disk first, levels expand from it, and then the set's keys become runs and the search
-    // spills. Compressed, KeyValueStore's frontier on four workers stays under the sixteenth of
-    // the budget below which the search spills rather than spools, at every budget the set's
-    // 8 MiB floor leaves room for; on one worker it reaches it at 9 and 10 MiB, so the spool runs
-    // there, a worker reading its blocks back one at a time. Several workers spooling a
-    // compressed frontier are not tested here
+    // spills. Compressed, and sorted on several workers, KeyValueStore's frontier on four workers
+    // stays under the sixteenth of the budget below which the search spills rather than spools,
+    // at every budget the set's 8 MiB floor leaves room for; one worker keeps its blocks' order
+    // and reaches it at 9 and 10 MiB, so the spool runs there, a worker reading its blocks back
+    // one at a time. Several workers spooling a compressed frontier are not tested here
     for (ram, threads) in [("9M", "1"), ("10M", "1")] {
         let dir = spill_dir(&format!("kvs-compact-{ram}-{threads}"));
-        let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+        // the frontier as it was packed, so that it goes to disk rather than packing denser
+        let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
         assert!(r.ok, "{ram} {threads}: {}", r.stderr);
         assert_eq!(counts(&r.json), KVS, "{ram} {threads}");
         let x = &r.json["extra"];
@@ -272,7 +273,7 @@ fn past_the_budget_the_compact_set_spools_the_frontier_then_spills_and_keeps_tlc
 fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
     // a reserve no disk has: the first spool finds no room, and the run stops at the budget
     let dir = spill_dir("kvs-compact-reserve");
-    let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", "1", "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "9M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap()]);
+    let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", "1", "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", "9M", "--auto-disk-reserve", "1000T", "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", "0"]);
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
@@ -469,4 +470,63 @@ fn zero_threads_run_one_and_keep_every_key_through_the_doublings() {
     assert_eq!(counts(&r.json), EWD);
     assert!(grows(&r.stderr) >= 10, "{}", r.stderr);
     assert_eq!(r.json["extra"]["threads"], 1, "{}", r.stdout);
+}
+
+#[test]
+fn under_a_symmetry_the_compact_search_keeps_its_frontiers_order() {
+    // which state of an orbit the search keeps follows the order a level's states are expanded
+    // in, so the frontier's blocks keep it; lm_c6 has no SYMMETRY, and sorts them on several
+    // workers, but not on one, which keeps TLC's order for the totals at a failure
+    for (model, threads, want, sorted) in [("german_cmp", "4", (1107, 3281, 19), false), ("lm_c6", "4", LM, true), ("lm_c6", "1", LM, false)] {
+        let r = host(&["gen-cpu-bfs", "--model", model, "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "256"]);
+        assert!(r.ok, "{model} {threads}: {}", r.stderr);
+        assert_eq!(counts(&r.json), want, "{model} {threads}");
+        assert!(r.json["extra"]["auto"]["compact_set"]["keys"].as_u64().unwrap() > 0, "{model} {threads}: {}", r.json);
+        assert_eq!(r.json["extra"]["auto"]["frontier_codec"]["sorted"].as_bool(), Some(sorted), "{model} {threads}: {}", r.json);
+    }
+}
+
+#[test]
+fn a_violation_past_the_compact_move_matches_the_fixed_table_on_one_worker_and_several() {
+    // past the move the frontier's blocks are packed with zstd, and sorted on several workers;
+    // one worker keeps TLC's order and replays the failing block in it, so the verdict, the
+    // totals and the trace are the fixed table's either way
+    for model in ["trace_diehard", "trace_mcdieharder", "trace_hanoi"] {
+        for threads in ["1", "4"] {
+            let fixed = host(&["gen-cpu-bfs", "--model", model, "--threads", threads, "--skip-liveness", "--slots", "1048576"]);
+            assert!(!fixed.ok, "{model} {threads} should stop");
+            // these one-word models would take the dense bitmap, which never moves
+            let r = host(&["gen-cpu-bfs", "--model", model, "--threads", threads, "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "16", "--no-dense-bitmap"]);
+            assert!(!r.ok, "{model} {threads} should stop");
+            assert!(r.stderr.contains("fingerprint table moved to the compact set"), "{model} {threads}: {}", r.stderr);
+            // the counterexample's JSON is all stdout holds, and it is the fixed table's
+            assert_eq!(r.stdout, fixed.stdout, "{model} {threads}");
+            assert!(r.stdout.contains("\"trace\"") || r.stdout.contains("\"steps\""), "{model} {threads}: {}", r.stdout);
+            let line = |s: &str| s.lines().find(|l| l.contains("checker error:")).map(str::to_string);
+            assert!(line(&r.stderr).is_some() && line(&r.stderr) == line(&fixed.stderr), "{model} {threads}: {}", r.stderr);
+        }
+    }
+}
+
+#[test]
+fn at_the_budget_the_frontier_packs_denser_before_it_waits_on_disk_and_keeps_tlc_counts() {
+    // under a budget the compact set reaches, the frontier is packed again at a dense zstd level
+    // with a dictionary learnt from its blocks, and new blocks are packed so from then on; it
+    // waits on disk only for what that does not free
+    for (ram, level) in [("9M", "19"), ("10M", "9")] {
+        let dir = spill_dir(&format!("kvs-dense-{ram}"));
+        // one worker, whose frontier reaches the budget there (see the spool test above)
+        let r = host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", "1", "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap(), "--auto-frontier-level", level]);
+        assert!(r.ok, "{ram}: {}", r.stderr);
+        assert_eq!(counts(&r.json), KVS, "{ram}");
+        let f = &r.json["extra"]["auto"]["frontier_codec"];
+        assert_eq!(f["dense_level"].as_i64(), Some(level.parse().unwrap()), "{ram}: {f}");
+        assert_eq!(f["sorted"].as_bool(), Some(false), "{ram}: {f}");
+        assert!(f["dense_saved_bytes"].as_u64().unwrap() > 0, "{ram}: {f}");
+        assert!(r.stderr.contains(&format!("the frontier packs at zstd level {level} from here")), "{ram}: {}", r.stderr);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{ram}: files left in {}", dir.display());
+    }
+
+    let r = gen_cpu("lm_c6", &["--auto-frontier-level", "23"]);
+    assert!(!r.ok && r.stderr.contains("--auto-frontier-level takes 0, or a zstd level from 1 to 22"), "{}", r.stderr);
 }

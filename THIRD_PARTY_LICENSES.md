@@ -172,14 +172,14 @@ The toolchain's `share/doc/rust/COPYRIGHT-library.html` lists every component of
 
 `warpspec` statically links the crates.io crates below. The list is the normal (non-dev, non-build) dependency closure of the package in the workspace `Cargo.lock`, over the five release targets (Linux x86_64 and arm64, macOS x86_64 and arm64, Windows x86_64), leaving out the repository's own crates and procedural-macro crates, which run only at compile time. The Targets column names the release targets that link a crate. A crate's copyright notice is quoted from its license files, or, where those carry none, its authors are taken from its `Cargo.toml`.
 
-License expressions found: `MIT OR Apache-2.0` (written `Apache-2.0 OR MIT`, `MIT/Apache-2.0` or `Apache-2.0 / MIT` by some crates), `MIT`, `Apache-2.0 WITH LLVM-exception`, `Zlib OR Apache-2.0 OR MIT`, `MIT OR Zlib OR Apache-2.0`, `BSD-2-Clause OR MIT OR Apache-2.0`, `0BSD OR MIT OR Apache-2.0`, `Unlicense OR MIT`, `ISC`, `Zlib` and `(MIT OR Apache-2.0) AND Unicode-3.0`.
+License expressions found: `MIT OR Apache-2.0` (written `Apache-2.0 OR MIT`, `MIT/Apache-2.0` or `Apache-2.0 / MIT` by some crates), `MIT`, `Apache-2.0 WITH LLVM-exception`, `Zlib OR Apache-2.0 OR MIT`, `MIT OR Zlib OR Apache-2.0`, `BSD-2-Clause OR MIT OR Apache-2.0`, `0BSD OR MIT OR Apache-2.0`, `Unlicense OR MIT`, `ISC`, `Zlib`, `BSD-3-Clause` and `(MIT OR Apache-2.0) AND Unicode-3.0`.
 
-Every crate that offers a choice of licenses offers MIT among them, and these binaries use each such crate under MIT. The licenses that apply are therefore MIT, Apache-2.0 with the LLVM exception, ISC, Zlib and Unicode-3.0 (for `unicode-ident`, together with MIT); their full texts follow the table. The Cranelift, regalloc2, target-lexicon and Wasmtime crates are licensed under Apache-2.0 with the LLVM exception.
+Every crate that offers a choice of licenses offers MIT among them, and these binaries use each such crate under MIT. The licenses that apply are therefore MIT, Apache-2.0 with the LLVM exception, ISC, Zlib, BSD-3-Clause (for the zstd crates and the Zstandard library) and Unicode-3.0 (for `unicode-ident`, together with MIT); their full texts follow the table. The Cranelift, regalloc2, target-lexicon and Wasmtime crates are licensed under Apache-2.0 with the LLVM exception.
 
 | Crate | Version | License | Targets | Copyright notice |
 | --- | --- | --- | --- | --- |
 | [`addr2line`](https://crates.io/crates/addr2line/0.27.1) | 0.27.1 | `Apache-2.0 OR MIT` | Linux, macOS | Copyright (c) 2016-2018 The gimli Developers |
-| [`adler2`](https://crates.io/crates/adler2/2.0.1) | 2.0.1 | `0BSD OR MIT OR Apache-2.0` | All | Copyright (C) Jonas Schievink <jonasschievink@gmail.com> |
+| [`adler2`](https://crates.io/crates/adler2/2.0.1) | 2.0.1 | `0BSD OR MIT OR Apache-2.0` | Linux, macOS | Copyright (C) Jonas Schievink <jonasschievink@gmail.com> |
 | [`allocator-api2`](https://crates.io/crates/allocator-api2/0.2.22) | 0.2.22 | `MIT OR Apache-2.0` | All | No copyright line in the crate; authors: Zakarum |
 | [`anstream`](https://crates.io/crates/anstream/1.0.0) | 1.0.0 | `MIT OR Apache-2.0` | All | Copyright (c) Individual contributors |
 | [`anstyle`](https://crates.io/crates/anstyle/1.0.14) | 1.0.14 | `MIT OR Apache-2.0` | All | Copyright (c) Individual contributors |
@@ -232,7 +232,7 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`mach2`](https://crates.io/crates/mach2/0.6.0) | 0.6.0 | `BSD-2-Clause OR MIT OR Apache-2.0` | macOS arm64 | Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi |
 | [`memchr`](https://crates.io/crates/memchr/2.8.3) | 2.8.3 | `Unlicense OR MIT` | All | Copyright (c) 2015 Andrew Gallant |
 | [`memmap2`](https://crates.io/crates/memmap2/0.9.12) | 0.9.12 | `MIT OR Apache-2.0` | All | Copyright (c) 2020 Yevhenii Reizner<br>Copyright (c) 2015 Dan Burkert |
-| [`miniz_oxide`](https://crates.io/crates/miniz_oxide/0.9.1) | 0.9.1 | `MIT OR Zlib OR Apache-2.0` | All | Copyright 2013-2014 RAD Game Tools and Valve Software<br>Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC<br>Copyright (c) 2017 Frommi<br>Copyright (c) 2017-2024 oyvindln<br>Copyright (c) 2020 Frommi |
+| [`miniz_oxide`](https://crates.io/crates/miniz_oxide/0.9.1) | 0.9.1 | `MIT OR Zlib OR Apache-2.0` | Linux, macOS | Copyright 2013-2014 RAD Game Tools and Valve Software<br>Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC<br>Copyright (c) 2017 Frommi<br>Copyright (c) 2017-2024 oyvindln<br>Copyright (c) 2020 Frommi |
 | [`objc2`](https://crates.io/crates/objc2/0.6.5) | 0.6.5 | `MIT` | macOS | No copyright line in the crate; authors: Mads Marquart |
 | [`objc2-core-foundation`](https://crates.io/crates/objc2-core-foundation/0.3.2) | 0.3.2 | `Zlib OR Apache-2.0 OR MIT` | macOS | No copyright line or authors in the crate; see its repository |
 | [`objc2-encode`](https://crates.io/crates/objc2-encode/4.1.0) | 4.1.0 | `MIT` | macOS | No copyright line in the crate; authors: Mads Marquart |
@@ -276,6 +276,9 @@ Every crate that offers a choice of licenses offers MIT among them, and these bi
 | [`windows-sys`](https://crates.io/crates/windows-sys/0.61.2) | 0.61.2 | `MIT OR Apache-2.0` | Windows | Copyright (c) Microsoft Corporation. |
 | [`winnow`](https://crates.io/crates/winnow/1.0.5) | 1.0.5 | `MIT` | All | No copyright line or authors in the crate; see its repository |
 | [`zmij`](https://crates.io/crates/zmij/1.0.23) | 1.0.23 | `MIT` | All | No copyright line in the crate; authors: David Tolnay |
+| [`zstd`](https://crates.io/crates/zstd/0.14.0) | 0.14.0 | `BSD-3-Clause` | All | Copyright (c) 2026, Alexandre Bury |
+| [`zstd-safe`](https://crates.io/crates/zstd-safe/8.0.0) | 8.0.0 | `BSD-3-Clause` | All | Copyright (c) 2026, Alexandre Bury |
+| [`zstd-sys`](https://crates.io/crates/zstd-sys/2.1.2+zstd.1.5.7) | 2.1.2+zstd.1.5.7 | `BSD-3-Clause` | All | Copyright (c) 2026, Alexandre Bury; the Zstandard library 1.5.7 (libzstd), whose C sources it compiles into the binaries: Copyright (c) Meta Platforms, Inc. and affiliates |
 
 ### MIT License
 
@@ -588,6 +591,78 @@ AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR 
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+```
+
+### BSD 3-Clause License
+
+Applies to `zstd`, `zstd-safe` and `zstd-sys`, and to the Zstandard library (libzstd 1.5.7), whose C sources `zstd-sys` compiles into the binaries. The Zstandard library is offered under BSD-3-Clause or GPL-2.0-only; these binaries use it under BSD-3-Clause.
+
+The `zstd`, `zstd-safe` and `zstd-sys` crates:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2026, Alexandre Bury
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The Zstandard library:
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### zlib License
