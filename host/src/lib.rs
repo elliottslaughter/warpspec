@@ -35,6 +35,7 @@ mod ef;
 mod explore;
 mod fair;
 pub mod generated;
+pub mod serial;
 mod lamport;
 mod liveness;
 mod memory;

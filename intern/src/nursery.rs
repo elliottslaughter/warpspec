@@ -113,6 +113,9 @@ thread_local! {
     static IN_CHUNK: Cell<bool> = const { Cell::new(false) };
     /// Whether a scratch evaluation runs ([`scratch_begin`])
     static SCRATCH: Cell<bool> = const { Cell::new(false) };
+    /// Whether the chunk's states come from a serialized frontier and its successors go back
+    /// to one, so they keep their nursery handles rather than being promoted
+    static SERIAL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Every live thread's nursery, for the measurements
@@ -194,9 +197,11 @@ fn own(arena: &InternArena) -> *mut Nursery {
 pub struct Scratch(*const InternArena);
 
 /// A scratch evaluation (a fingerprint's SYMMETRY images, an invariant's temporaries) starts:
-/// what it interns into `arena` goes into this thread's nursery past its current values, looked
-/// up in the shared table and in no other nursery value, and is dropped by [`scratch_end`]. The
-/// handles it reads may be shared or this nursery's
+/// what it interns into `arena` goes into this thread's nursery past its current values, and is
+/// dropped by [`scratch_end`]. A lookup tries the scratch values, then (in a chunk of a
+/// serialized frontier, whose states hold the nursery's handles) the nursery's own, then the
+/// shared table. Outside such a chunk the states it reads hold shared handles only, and the
+/// nursery may hold another handle for one of their values, so it is not looked in
 pub fn scratch_begin(arena: &InternArena) -> Scratch {
     let n = own(arena);
     assert!(
@@ -237,9 +242,22 @@ pub fn chunk_begin() {
     IN_CHUNK.with(|c| c.set(true));
 }
 
+/// [`chunk_begin`] for a chunk read from a serialized frontier, whose successors are written
+/// back to one: nothing is promoted
+pub fn chunk_begin_serial() {
+    IN_CHUNK.with(|c| c.set(true));
+    SERIAL.with(|c| c.set(true));
+}
+
+/// Whether this thread runs a chunk of a serialized frontier
+pub fn in_serial_chunk() -> bool {
+    SERIAL.with(Cell::get)
+}
+
 /// The chunk is done: nothing holds a nursery handle, so the nursery is dropped
 pub fn chunk_end() {
     IN_CHUNK.with(|c| c.set(false));
+    SERIAL.with(|c| c.set(false));
     reset();
 }
 
@@ -426,6 +444,14 @@ impl InternArena {
             Ok(i) => return Ok(Handle(TAG | i)),
             Err(pos) => pos,
         };
+        // in a chunk of a serialized frontier the states a scratch evaluation reads hold the
+        // chunk's nursery handles, so it sees that nursery's values as the chunk does
+        if scratch
+            && SERIAL.with(Cell::get)
+            && let Ok(i) = n.probe(&n.index, hash, &key)
+        {
+            return Ok(Handle(TAG | i));
+        }
         if let Some(id) = self.vals.find(hash, &key, |n, k| n.val.key() == *k) {
             return Ok(Handle(id));
         }

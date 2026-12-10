@@ -31,6 +31,7 @@ pub mod gm;
 pub mod nursery;
 mod ops;
 mod order;
+mod serial;
 mod snapshot;
 mod symmetry;
 mod table;

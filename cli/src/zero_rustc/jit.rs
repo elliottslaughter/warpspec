@@ -396,6 +396,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
             std::ptr::null()
         },
     }));
+    serial_setup(jit);
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
     // the compile's temporaries are dropped, but glibc keeps the heap it grew to: for a large
@@ -633,7 +634,10 @@ unsafe extern "C" fn successors(
         }
         if let Some((a, sites)) = nursery {
             warpspec_intern::nursery::leave();
-            promote_all(a, sites, m.words, buf.words_mut());
+            // a chunk of a serialized frontier writes its successors out from the nursery
+            if !warpspec_intern::nursery::in_serial_chunk() {
+                promote_all(a, sites, m.words, buf.words_mut());
+            }
         }
         // one event per successor Next generated: the kept ones with the overflows where the
         // first came among them (the sink places only the first) and the failed checks on
@@ -677,6 +681,83 @@ unsafe extern "C" fn successors(
         warpspec_intern::nursery::parent_done();
     }
     0
+}
+
+/// proto-ser-frontier: a state written out as its words without their handle bits, then the
+/// value at each handle site (`InternArena::encode_value`), and read back into the reading
+/// thread's nursery, or into the shared arena
+struct JitSerial {
+    arena: &'static warpspec_cranelift::Arena,
+    sites: &'static [(usize, u32)],
+    words: usize,
+    /// Each word's bits outside the handle sites
+    keep: Vec<u64>,
+}
+
+impl JitSerial {
+    fn read(&self, rec: &[u8], s: &mut [u64]) {
+        let a = self.arena.get();
+        for (w, x) in s.iter_mut().enumerate().take(self.words) {
+            *x = u64::from_le_bytes(rec[w * 8..w * 8 + 8].try_into().expect("a word"));
+        }
+        let mut at = self.words * 8;
+        for &(w, off) in self.sites {
+            let h = a
+                .decode_value(rec, &mut at)
+                .unwrap_or_else(|e| panic!("reading a frontier state: {e}"));
+            s[w] |= u64::from(h.raw()) << off;
+        }
+        debug_assert_eq!(at, rec.len());
+    }
+}
+
+impl tla_gpu_host::serial::StateSerial for JitSerial {
+    fn encode(&self, s: &[u64], out: &mut Vec<u8>) {
+        let a = self.arena.get();
+        for (w, &x) in s.iter().enumerate().take(self.words) {
+            out.extend_from_slice(&(x & self.keep[w]).to_le_bytes());
+        }
+        for &(w, off) in self.sites {
+            a.encode_value(warpspec_intern::Handle::from_raw((s[w] >> off) as u32), out);
+        }
+    }
+
+    fn decode(&self, rec: &[u8], s: &mut [u64]) {
+        warpspec_intern::nursery::enter(self.arena.get());
+        self.read(rec, s);
+        warpspec_intern::nursery::leave();
+    }
+
+    fn decode_shared(&self, rec: &[u8], s: &mut [u64]) {
+        self.read(rec, s);
+    }
+
+    fn promote(&self, s: &mut [u64]) {
+        promote_all(self.arena.get(), self.sites, self.words, s);
+    }
+}
+
+/// Gives the plain search the model's serializer, for a model whose Next runs in a nursery and
+/// whose fingerprints read content hashes
+fn serial_setup(jit: &'static JitModel) {
+    let (Some(sites), true, Some(arena)) = (
+        jit.nursery.as_deref(),
+        jit.scratch,
+        jit.hosts.arena.as_deref(),
+    ) else {
+        return;
+    };
+    let mut keep = vec![u64::MAX; jit.words];
+    for &(w, off) in sites {
+        keep[w] &= !(0xffff_ffffu64 << off);
+    }
+    let z: &'static JitSerial = Box::leak(Box::new(JitSerial {
+        arena,
+        sites,
+        words: jit.words,
+        keep,
+    }));
+    let _ = tla_gpu_host::serial::SERIAL.set(z);
 }
 
 /// Rewrites every nursery handle in `states` (states of `words` words, handles at `sites`) to
@@ -1017,6 +1098,15 @@ fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
         .as_deref()
         .expect("scratch only with an arena")
         .get();
+    // in a chunk of a serialized frontier the state holds the chunk nursery's handles, so the
+    // fingerprint's images and the invariants' temporaries go in that nursery as Next's do, and
+    // the chunk's later states find them there
+    if warpspec_intern::nursery::in_serial_chunk() {
+        warpspec_intern::nursery::enter(a);
+        let r = f();
+        warpspec_intern::nursery::leave();
+        return r;
+    }
     let tok = warpspec_intern::nursery::scratch_begin(a);
     let r = f();
     warpspec_intern::nursery::scratch_end(tok);

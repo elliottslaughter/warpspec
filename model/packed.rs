@@ -96,6 +96,9 @@ pub(crate) struct Block {
     spooled: Option<(Arc<dyn Spool>, u64, u32)>,
     /// The codec that packed the bytes, and their length unpacked
     z: Option<(&'static Codec, u32)>,
+    /// proto-ser-frontier: the block holds records of any length (`Packer::records`), each a
+    /// LEB128 length and its bytes, rather than fixed-width states
+    pub var: bool,
 }
 
 impl Block {
@@ -117,7 +120,7 @@ impl Block {
             return Ok(self);
         }
         let at = sp.put(&self.data)?;
-        Ok(Block { n: self.n, data: Box::default(), spooled: Some((Arc::clone(sp), at, self.data.len() as u32)), z: self.z })
+        Ok(Block { n: self.n, data: Box::default(), spooled: Some((Arc::clone(sp), at, self.data.len() as u32)), z: self.z, var: self.var })
     }
 
     /// The block with its bytes in memory, read back from its spool if they are there. A
@@ -129,7 +132,7 @@ impl Block {
                 let data = sp.get(at, len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
                 // the block now holds its bytes, so the spool's copy is not read again
                 sp.release(at, len as usize);
-                Block { n: self.n, data: data.into(), spooled: None, z: self.z }
+                Block { n: self.n, data: data.into(), spooled: None, z: self.z, var: self.var }
             }
         }
     }
@@ -139,6 +142,7 @@ impl Block {
     /// the block is loaded or the spool closes
     #[inline]
     pub fn each(&self, w: usize, buf: &mut [u64], f: impl FnMut(&[u64])) {
+        assert!(!self.var, "a block of records read as states");
         let read;
         let stored: &[u8] = match &self.spooled {
             Some((sp, at, len)) => {
@@ -162,6 +166,45 @@ impl Block {
                 debug_assert_eq!(at, stored.len());
             }
         }
+    }
+
+    /// Calls `f` with each record of a block of records, in order
+    pub fn each_rec(&self, mut f: impl FnMut(&[u8])) {
+        assert!(self.var, "a block of states read as records");
+        let read;
+        let stored: &[u8] = match &self.spooled {
+            Some((sp, at, len)) => {
+                read = sp.get(*at, *len as usize).unwrap_or_else(|e| panic!("checker error: reading {len} bytes of the frontier back from its spool file failed: {e}"));
+                &read
+            }
+            None => &self.data,
+        };
+        let mut raw = UNPACKED.take();
+        let d: &[u8] = match self.z {
+            Some((c, len)) => {
+                (c.unpack)(stored, len as usize, &mut raw);
+                &raw
+            }
+            None => stored,
+        };
+        let mut at = 0;
+        for _ in 0..self.n {
+            let mut len = 0usize;
+            let mut sh = 0;
+            loop {
+                let b = d[at];
+                at += 1;
+                len |= usize::from(b & 0x7f) << sh;
+                sh += 7;
+                if b & 0x80 == 0 {
+                    break;
+                }
+            }
+            f(&d[at..at + len]);
+            at += len;
+        }
+        debug_assert_eq!(at, d.len());
+        UNPACKED.set(raw);
     }
 
     /// The block's bytes as `decode` reads them, unpacked
@@ -200,7 +243,7 @@ impl Block {
         };
         (codec.pack)(src, &mut packed);
         let len = src.len() as u32;
-        let block = if packed.len() < self.data.len() { Block { n: self.n, data: packed.as_slice().into(), spooled: None, z: Some((codec, len)) } } else { self };
+        let block = if packed.len() < self.data.len() { Block { n: self.n, data: packed.as_slice().into(), spooled: None, z: Some((codec, len)), var: self.var } } else { self };
         UNPACKED.set(raw);
         REPACKED.set(packed);
         block
@@ -307,6 +350,8 @@ pub(crate) struct Packer {
     came: Vec<u8>,
     sorted: Vec<u8>,
     order: Vec<u32>,
+    /// Whether it packs records (`push_rec`) rather than states
+    var: bool,
 }
 
 impl Packer {
@@ -316,7 +361,35 @@ impl Packer {
 
     /// A packer that compresses each block it seals with `codec`, where that makes it smaller
     pub fn with(w: usize, codec: Option<&'static Codec>) -> Self {
-        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec, sort: false, raw: Vec::new(), came: Vec::new(), sorted: Vec::new(), order: Vec::new() }
+        Self { w, prev: vec![0; w], scratch: Vec::new(), n: 0, blocks: Vec::new(), bytes: 0, codec, sort: false, raw: Vec::new(), came: Vec::new(), sorted: Vec::new(), order: Vec::new(), var: false }
+    }
+
+    /// This packer, packing records of any length (`push_rec`) instead of states
+    pub fn records(mut self) -> Self {
+        self.var = true;
+        self.sort = false;
+        self
+    }
+
+    /// Appends record `r` to the block being built
+    #[inline]
+    pub fn push_rec(&mut self, r: &[u8]) {
+        debug_assert!(self.var);
+        let mut len = r.len();
+        loop {
+            let b = (len & 0x7f) as u8;
+            len >>= 7;
+            if len == 0 {
+                self.scratch.push(b);
+                break;
+            }
+            self.scratch.push(b | 0x80);
+        }
+        self.scratch.extend_from_slice(r);
+        self.n += 1;
+        if self.n as usize == BLOCK {
+            self.seal();
+        }
     }
 
     /// This packer, packing each block both as its states came and sorted, and keeping the
@@ -330,6 +403,7 @@ impl Packer {
     #[inline]
     pub fn push(&mut self, s: &[u64]) {
         debug_assert_eq!(s.len(), self.w);
+        debug_assert!(!self.var);
         if self.sort {
             self.raw.extend_from_slice(s);
         } else {
@@ -413,7 +487,7 @@ impl Packer {
             (self.scratch.as_slice().into(), None)
         };
         self.bytes += data.len() as u64;
-        self.blocks.push(Block { n: self.n, data, spooled: None, z });
+        self.blocks.push(Block { n: self.n, data, spooled: None, z, var: self.var });
         self.scratch.clear();
         self.prev.fill(0);
         self.n = 0;
@@ -442,6 +516,7 @@ impl Packer {
     /// (`HEADER`) and then its bytes, unpacked if a codec packed them. Each block is freed once
     /// copied in
     pub fn into_bytes(mut self) -> Vec<u8> {
+        assert!(!self.var, "records go to the spill tier as states");
         self.seal();
         let mut out = Vec::with_capacity(self.bytes as usize + HEADER * self.blocks.len());
         for b in self.blocks {
