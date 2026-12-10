@@ -85,6 +85,7 @@ impl<P: Spec> Engine for Cpu<P> {
 
     fn progress(&self, depth: u64, generated: u64, distinct: u64, queue: u64) {
         crate::progress::level(depth, generated, distinct, queue);
+        crate::meas::level(&crate::meas::Level { depth, distinct, generated, width: queue, table_bytes: self.level.0.len() as u64 * 8, hot_bytes: self.hot.g.bytes(), frontier_bytes: 0 });
     }
 
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded> {

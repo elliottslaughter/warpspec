@@ -1200,7 +1200,8 @@ fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
     // the chunk's later states find them there, until the nursery holds `CHUNK_KEEPS` values:
     // under a large SYMMETRY group each state's images would take far more than its own, so
     // past that they go in a scratch nursery on top, which still finds the chunk's values
-    if warpspec_intern::nursery::in_serial_chunk() && warpspec_intern::nursery::len() < CHUNK_KEEPS
+    if warpspec_intern::nursery::in_serial_chunk()
+        && warpspec_intern::nursery::len() < meas_chunk_keeps()
     {
         warpspec_intern::nursery::enter(a);
         let r = f();
@@ -1752,4 +1753,10 @@ mod meas_glue {
 /// The nurseries' totals, for the measurement
 fn nursery_totals() -> (u64, u64, u64, u64, u64, u64) {
     warpspec_intern::nursery::totals()
+}
+
+/// proto measurement: `CHUNK_KEEPS`, or `WARPSPEC_CHUNK_KEEPS`
+fn meas_chunk_keeps() -> u32 {
+    static K: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WARPSPEC_CHUNK_KEEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(CHUNK_KEEPS))
 }
