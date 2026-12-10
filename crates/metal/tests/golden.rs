@@ -46,6 +46,7 @@ fn golden(n: u32) -> Model {
             view: false,
             view_init_error: false,
             inv_one_code: false,
+            dense_key_bits: 0,
             int_bits: 64,
         },
         msl: GOLDEN_EWD998.to_string(),

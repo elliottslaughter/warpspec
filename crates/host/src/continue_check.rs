@@ -27,7 +27,7 @@ use crate::check_order::{
     rank_continue as rank, scan_invariants, walk_init_continue,
 };
 use crate::cset;
-use crate::generated::{Auto, ExpandFrom, FpTable, GenSink, InvFailure, Level, NoRoom, Owed, RaisedOn, Room, Sizing, Spec, TableRef, TraceArgs, Worker, chunks_of, chunks_of_len, expand_from_at, grown, in_order, par_over, summary};
+use crate::generated::{Auto, ExpandFrom, FpTable, GenSink, InvFailure, Level, NoRoom, Owed, RaisedOn, Room, Sizing, Spec, TableRef, TraceArgs, Worker, chunks_of, chunks_of_len, expand_from_at, grown, in_order, over_budget, par_over, summary};
 use crate::spill::cpu::{Cpu, ExpandWork, SpillSink};
 use crate::spill::{Counts, Engine, Expanded, Faults, Handed, Misses};
 use crate::trace::{self, FpSet, PrunedChecks, Target};
@@ -613,6 +613,8 @@ fn search<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, deadlock: bool
     let (slots, auto) = match sizing {
         Sizing::Fixed(s) => (*s, None),
         Sizing::Auto(a) => (a.start, Some(a)),
+        // `gen-cpu-bfs --continue` sizes its own table and asks for no bitmap
+        Sizing::Dense(..) => bail!("checker error: the --continue search keeps a fingerprint table, not a dense bitmap"),
     };
     let room = NoRoom::of::<P>(auto.is_some(), threads);
     let st_bytes = std::mem::size_of::<P::St>() as u64;
@@ -621,7 +623,7 @@ fn search<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, deadlock: bool
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let (mut grows, mut grow_s) = (0u32, 0.0);
     let extra = |table: &FpTable, grows: u32, grow_s: f64| {
-        let mut x = json!({"threads": threads, "slots": table.0.len(), "alloc_s": alloc_s, "inline": inline, "continue": true});
+        let mut x = json!({"threads": threads, "slots": table.slots().len(), "alloc_s": alloc_s, "inline": inline, "continue": true});
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false});
         }
@@ -702,7 +704,9 @@ fn search<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, deadlock: bool
         let mut place = 0u64;
         loop {
             let done = if single { cursor.0 == cur.len() } else { from == chunks.len() };
-            if done && !part.waiting() {
+            // the last parent or worker chunk may take both frontiers past the budget after its
+            // last check, so a finished level still spills or stops on it
+            if done && !part.waiting() && !over_budget(auto, &table, (width + part.added).saturating_mul(st_bytes)) {
                 break;
             }
 
@@ -850,7 +854,7 @@ fn search<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, deadlock: bool
                     }
                 }
                 let probes = room.probes(&table);
-                let fixed_cap = if auto.is_none() { table.0.len() } else { usize::MAX };
+                let fixed_cap = if auto.is_none() { table.slots().len() } else { usize::MAX };
                 let max_chunks = (threads * 4).max(16);
                 let batch_end = (from + max_chunks).min(chunks.len());
                 let cand_bytes = std::mem::size_of::<(P::St, u64, Met)>().max(1) as u64;

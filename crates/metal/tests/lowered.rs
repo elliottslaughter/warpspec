@@ -147,6 +147,74 @@ fn growing_tables_keep_tlc_counts() {
     }
 }
 
+/// Every checked-in model whose one word is its own key searches its plain BFS on a dense
+/// bitmap, with the stop and the counts of the same search on a fingerprint table: the
+/// bitmap sets one bit per state where the table probes for its fingerprint
+#[test]
+fn dense_bitmaps_keep_the_tables_counts_and_stops() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model/gen");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("model/gen")
+        .filter_map(|e| {
+            e.ok()?
+                .path()
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    // a fixed table is the caller's capacity, which a bitmap would quietly replace
+    assert!(!Options::fixed(18, 1 << 20).dense);
+    let mut failed = Vec::new();
+    let mut compared = 0;
+    for name in names {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.rs"))).expect("read the model");
+        // a liveness model with pruned states never reaches the Metal search, and liveness
+        // keeps the table anyway
+        let low = match warpspec_lir::lower_model(&src, &name, Dialect::Msl) {
+            Ok(low) => low,
+            Err(b) if matches!(b.kind, Kind::PrunedChecks) => continue,
+            Err(b) => panic!("{name}: {b}"),
+        };
+        let model = Model {
+            meta: low.meta,
+            msl: low.code,
+            defines: Vec::new(),
+            pipeline_cache: None,
+        };
+        let m = &model.meta;
+        if !(1..=28).contains(&m.dense_key_bits) || m.words != 1 || m.live() {
+            continue;
+        }
+        let run = |dense: bool| {
+            let opts = Options {
+                max_slots_log2: 24,
+                dense,
+                ..Options::fixed(18, 1 << 20)
+            };
+            bfs::run(&model, &opts).unwrap_or_else(|e| panic!("{name} dense {dense}: {e:?}"))
+        };
+        let (bitmap, table) = (run(true), run(false));
+        if bitmap.dense.is_none() || table.dense.is_some() {
+            failed.push(format!(
+                "{name}: dense {:?} and {:?}",
+                bitmap.dense, table.dense
+            ));
+            continue;
+        }
+        if (bitmap.stop, bitmap.totals) != (table.stop, table.totals) {
+            failed.push(format!(
+                "{name}: bitmap {:?} {:?}, table {:?} {:?}",
+                bitmap.stop, bitmap.totals, table.stop, table.totals
+            ));
+            continue;
+        }
+        compared += 1;
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(compared >= 10, "{compared} dense models");
+}
+
 /// The shortest counterexample `model` reaches, found on the GPU expanding at most `run`
 /// states at once
 fn gpu_trace(model: &Model, target: Target, run: usize) -> warpspec_trace::Path {

@@ -18,6 +18,7 @@ pub(crate) use crate::spill::first_failure;
 use crate::spill::Faults;
 use crate::trace;
 use warpspec_store::packed::{self, Block, Packer};
+use warpspec_store::dense::{AtomicBitmap, DenseKey, Insert as DenseInsert};
 
 /// Refuses liveness PROPERTIES under both a VIEW and a SYMMETRY. Under a VIEW the graph's
 /// nodes are views, each the first state found with it, as TLC's are; under SYMMETRY too the
@@ -531,6 +532,11 @@ pub struct SpecMeta {
     /// raises no error and gives no value outside the encoding. The lowest code a level
     /// reports is then the first failure TLC meets, wherever no pruned state is checked too
     pub inv_one_code: bool,
+    /// Used bits of the one packed word that is each state's own key (the generated model's
+    /// `DENSE_KEY_BITS`): `fingerprint` mixes the word as it is, so the plain search may keep a
+    /// dense bitmap over the word ([`warpspec_store::dense`]) in place of its fingerprint
+    /// table. 0 for every other model, and for one from a generator that predates it
+    pub dense_key_bits: u32,
     /// The state variables, as `decode_var` numbers them
     pub var_names: &'static [&'static str],
     /// The TLC action of each slot
@@ -1610,6 +1616,23 @@ macro_rules! init_stop_of {
     }};
 }
 
+/// The `DENSE_KEY_BITS` of generated module `$name`, 0 when it has none: the generator writes
+/// it only for a model whose one word is its own key, and the inner block shadows the outer
+/// default only when the module has the constant
+#[doc(hidden)]
+#[macro_export]
+macro_rules! dense_key_bits_of {
+    ($name:ident) => {{
+        #[allow(dead_code)]
+        const DENSE_KEY_BITS: u32 = 0;
+        {
+            #[allow(unused_imports)]
+            use $name::*;
+            DENSE_KEY_BITS
+        }
+    }};
+}
+
 /// The [`InternHooks`] of generated module `$name`, None unless it defines `INTERN_HOOKS`:
 /// the inner block shadows the outer default only when the module has the constant
 #[doc(hidden)]
@@ -1718,6 +1741,7 @@ macro_rules! models {
                         inv_eval_error: $name::INV_EVAL_ERROR,
                         inv_overflow: $name::INV_OVERFLOW,
                         inv_one_code: $name::INV_ONE_CODE,
+                        dense_key_bits: $crate::dense_key_bits_of!($name),
                         var_names: $name::VAR_NAMES,
                         slot_names: $name::SLOT_NAMES,
                         pruned_property: $name::PRUNED_PROPERTY,
@@ -2146,8 +2170,16 @@ pub(crate) fn with_installed<M: Registry, F: WithModel>(args: &GenArgs, f: F) ->
     }
 }
 
-/// Open-addressing set of nonzero 64-bit fingerprints, the CPU twin of the kernel's set
-pub(crate) struct FpTable(pub(crate) Box<[AtomicU64]>);
+/// A search's visited set: an open-addressing set of nonzero 64-bit fingerprints, the CPU twin
+/// of the kernel's set, or for a model whose one word is its own key a dense bitmap over the
+/// word ([`warpspec_store::dense`]), which holds exactly the states the table would
+pub(crate) enum FpTable {
+    Hashed(Box<[AtomicU64]>),
+    /// Only the plain search's auto-sized set may be dense ([`Sizing::Dense`]): it never grows,
+    /// saves a checkpoint or hands its slots to another search, the operations
+    /// [`FpTable::slots`] serves, and hands its keys to the spill tier as fingerprints
+    Dense(AtomicBitmap),
+}
 
 /// `n` zeroed entries of `words` atomic words, `what` naming them in the error the system's
 /// refusal gives, since the in-process runner cannot report an allocation that aborts
@@ -2160,7 +2192,47 @@ pub(crate) fn zeroed_atomics(n: u64, words: u64, what: &str) -> Result<Box<[Atom
 
 impl FpTable {
     pub(crate) fn new(cap: u64) -> Result<Self> {
-        Ok(Self(zeroed_atomics(cap, 1, "the fingerprint table")?))
+        Ok(Self::Hashed(zeroed_atomics(cap, 1, "the fingerprint table")?))
+    }
+
+    /// The dense set of a model whose one word of `key`'s width is its own key
+    pub(crate) fn dense(key: DenseKey) -> Self {
+        Self::Dense(AtomicBitmap::new(key))
+    }
+
+    /// The slots of a hashed table. Only a hashed table grows, saves a checkpoint or is
+    /// scanned whole, so a dense set reaching here is a checker bug, which stops the run rather
+    /// than reading its bits as fingerprints
+    pub(crate) fn slots(&self) -> &[AtomicU64] {
+        match self {
+            Self::Hashed(s) => s,
+            Self::Dense(_) => panic!("checker error: the dense visited set has no fingerprint slots"),
+        }
+    }
+
+    /// Bytes the set takes in the memory budget
+    pub(crate) fn bytes(&self) -> u64 {
+        match self {
+            Self::Hashed(s) => s.len() as u64 * 8,
+            Self::Dense(b) => b.bytes(),
+        }
+    }
+
+    /// What it may do within the auto-sized run `a`'s budget beside a frontier of `frontier`
+    /// bytes: a dense set never fills or grows, so it only meets the budget
+    fn limits(&self, a: &Auto, frontier: u64) -> Limits {
+        match self {
+            Self::Hashed(s) => Limits::of(a, s.len() as u64, frontier),
+            Self::Dense(b) => Limits { can_grow: false, fill: u64::MAX, over: b.bytes().saturating_add(frontier) >= a.ram },
+        }
+    }
+
+    /// What the run reports of its visited set: the hashed table's slots, or the dense set's width
+    fn describe(&self, x: &mut Value) {
+        match self {
+            Self::Hashed(s) => x["slots"] = json!(s.len()),
+            Self::Dense(b) => x["dense"] = json!({"bits": b.key().bits(), "bytes": b.bytes()}),
+        }
     }
 
     /// 0 = present, 1 = added, 2 = full
@@ -2186,7 +2258,12 @@ impl FpTable {
             return Vec::new();
         }
 
-        let held = par_over(&[&self.0[..]], threads, Vec::new, |v, slot| {
+        if let Self::Dense(b) = self {
+            let mut idx: Vec<usize> = first.into_iter().filter(|&(fp, _)| !b.contains(DenseKey::of_fingerprint(fp))).map(|(_, i)| i).collect();
+            idx.sort_unstable();
+            return idx.into_iter().map(|i| &states[i]).collect();
+        }
+        let held = par_over(&[self.slots()], threads, Vec::new, |v, slot| {
             let k = slot.load(Ordering::Relaxed);
             if k != 0 && first.contains_key(&k) {
                 v.push(k);
@@ -2200,12 +2277,18 @@ impl FpTable {
         idx.into_iter().map(|i| &states[i]).collect()
     }
 
-    /// `insert_at`, reporting the table full after `probes` probes
+    /// `insert_at`, reporting the table full after `probes` probes. A dense set takes the word
+    /// whose fingerprint `fp` is, and reports one past its width full, which stops the run
+    /// rather than letting two states share a bit
     pub(crate) fn insert_within<P: Spec>(&self, fp: u64, probes: u64) -> (u32, usize) {
-        let cap = self.0.len() as u64;
+        let slots = match self {
+            Self::Hashed(s) => s,
+            Self::Dense(b) => return (Self::dense_code(b.insert(DenseKey::of_fingerprint(fp))), 0),
+        };
+        let cap = slots.len() as u64;
         let mut i = P::slot_of(fp, cap);
         for _ in 0..probes {
-            let slot = &self.0[i as usize];
+            let slot = &slots[i as usize];
             let cur = slot.load(Ordering::Relaxed);
             if cur == fp {
                 return (0, i as usize);
@@ -2228,12 +2311,40 @@ impl FpTable {
         (2, 0)
     }
 
+    /// [`FpTable::insert_within`]'s code for what a dense insert did
+    #[inline(always)]
+    fn dense_code(r: DenseInsert) -> u32 {
+        match r {
+            DenseInsert::Present => 0,
+            DenseInsert::Added => 1,
+            DenseInsert::Outside => 2,
+        }
+    }
+
+    /// [`FpTable::insert_within`] for the state `s`, with the fingerprint it computed: a dense
+    /// set computes none, as `s`'s one word is its key, the word [`DenseKey::of_fingerprint`]
+    /// gives back
+    #[inline(always)]
+    pub(crate) fn insert_state<P: Spec>(&self, s: &P::St, probes: u64) -> (u32, Option<u64>) {
+        match self {
+            Self::Dense(b) => (Self::dense_code(b.insert(s.as_ref()[0])), None),
+            Self::Hashed(_) => {
+                let fp = P::fingerprint(s);
+                (self.insert_within::<P>(fp, probes).0, Some(fp))
+            }
+        }
+    }
+
     /// Whether `fp` sits within `probes` probes of its slot; no insert may run concurrently
     pub(crate) fn contains_within<P: Spec>(&self, fp: u64, probes: u64) -> bool {
-        let cap = self.0.len() as u64;
+        let slots = match self {
+            Self::Hashed(s) => s,
+            Self::Dense(b) => return b.contains(DenseKey::of_fingerprint(fp)),
+        };
+        let cap = slots.len() as u64;
         let mut i = P::slot_of(fp, cap);
         for _ in 0..probes.min(cap) {
-            let cur = self.0[i as usize].load(Ordering::Relaxed);
+            let cur = slots[i as usize].load(Ordering::Relaxed);
             if cur == fp {
                 return true;
             }
@@ -2714,7 +2825,7 @@ fn filter_insert<P: Spec>(
                 inv: 0,
             };
             for &(s, fp, slot) in slice {
-                level.0[slot].store(0, Ordering::Relaxed);
+                level.slots()[slot].store(0, Ordering::Relaxed);
                 if !v.has(fp) {
                     let c = if check_new { P::invariants_hold(&s) } else { 0 };
                     if c != 0 {
@@ -2738,7 +2849,7 @@ fn filter_insert<P: Spec>(
                 inv: 0,
             },
             |f, &(s, fp, slot)| {
-                level.0[slot].store(0, Ordering::Relaxed);
+                level.slots()[slot].store(0, Ordering::Relaxed);
                 if !v.has(fp) {
                     let c = if check_new { P::invariants_hold(&s) } else { 0 };
                     if c != 0 {
@@ -2855,7 +2966,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             let chunks = chunks_of_len(&cur, SYM_CHUNK);
             let max_chunks = (threads * 4).max(16);
             let cand_bytes = std::mem::size_of::<(P::St, u64)>().max(1) as u64;
-            let slot_cap = level.0.len();
+            let slot_cap = level.slots().len();
             let cand_budget = (slot_cap as u64).min((64 << 20) / cand_bytes).max(1);
             let mut ordered = Chunks::<(P::St, u64, usize)>::new();
             let mut from = 0usize;
@@ -3000,6 +3111,42 @@ pub enum Sizing {
     /// No `--slots`: a small table that doubles as the search fills it, and past the memory
     /// budget hands the search to the compact set and the spill tier
     Auto(Auto),
+    /// A dense bitmap over a one-word model's own key ([`FpTable::Dense`]), which has a bit for
+    /// every state the model can reach, so it never fills or grows, within the auto-sized
+    /// run's budget: once the bitmap and the frontier reach it, the search hands its keys to
+    /// the compact set and the spill tier as the table would
+    Dense(DenseKey, Auto),
+}
+
+impl Sizing {
+    /// The plain search's visited set for the model `P`: the dense bitmap where its one word
+    /// is its own key and the search needs nothing the bitmap lacks, else `sized`.
+    ///
+    /// The bitmap holds exactly the states a fingerprint table would, so it changes no verdict,
+    /// count or trace. It stands in only for an auto-sized table, whose memory budget it keeps
+    /// and takes at most a quarter of, leaving the frontier the rest, and never for the fixed
+    /// table `--slots` asks for, which stops with `table full` once full;
+    /// and only where the search never saves or resumes a checkpoint, never meets a SYMMETRY
+    /// or VIEW, which fingerprint a state's orbit or view rather than its word, and never
+    /// checks a PROPERTY in it. Init's states must each have the fingerprint the generator's
+    /// formula gives their word ([`DenseKey::fingerprints`]), which a model whose fingerprint
+    /// is anything else fails
+    fn plain<P: Spec>(sized: Sizing, allowed: bool, ck: &CheckpointArgs, props: Props) -> Sizing {
+        let m = P::meta();
+        let Some(key) = DenseKey::new(m.dense_key_bits) else {
+            return sized;
+        };
+        let Sizing::Auto(a) = &sized else {
+            return sized;
+        };
+        let fits = key.bytes() <= a.ram / 4;
+        let keyed = P::words() == 1 && P::init().iter().all(|s| key.fingerprints(s.as_ref()[0], P::fingerprint(s)));
+        if allowed && fits && keyed && !m.symmetry && !m.view && m.intern.is_none() && !ck.active() && props == Props::Off {
+            Sizing::Dense(key, a.clone())
+        } else {
+            sized
+        }
+    }
 }
 
 /// The slots an auto-sized table starts with: 32 KiB, so a small model's run touches few pages;
@@ -3136,7 +3283,7 @@ impl NoRoom {
         match self {
             NoRoom::Stop => MAX_PROBE.into(),
             NoRoom::Wait => AUTO_PROBES.into(),
-            NoRoom::Owe => table.0.len() as u64,
+            NoRoom::Owe => table.slots().len() as u64,
         }
     }
 }
@@ -3242,12 +3389,11 @@ impl<'a> TableRef<'a> {
         let Some(a) = auto else {
             return (u64::MAX, u64::MAX, u64::MAX);
         };
-        let cap = table.0.len() as u64;
-        let Limits { can_grow, fill, over } = Limits::of(a, cap, base_bytes.saturating_add(front));
+        let Limits { can_grow, fill, over } = table.limits(a, base_bytes.saturating_add(front));
         let fill_at = fill.saturating_sub(base_distinct);
         let grow_at = if can_grow && !over { fill_at } else { u64::MAX };
         // the table and the frontier reach the budget once the sink's own frontier takes the rest
-        let room_at = a.ram.saturating_sub(cap.saturating_mul(8)).saturating_sub(base_bytes);
+        let room_at = a.ram.saturating_sub(table.bytes()).saturating_sub(base_bytes);
         (grow_at, fill_at, room_at)
     }
 
@@ -3300,7 +3446,7 @@ impl<'a> TableRef<'a> {
         }
         let held = *base_distinct + added;
         let frontier = base_bytes.saturating_add(front);
-        let Limits { can_grow, over, .. } = Limits::of(a, table.0.len() as u64, frontier);
+        let Limits { can_grow, over, .. } = table.limits(a, frontier);
         if over || !can_grow {
             (*grow_at, *fill_at, *room_at) = Self::thresholds(Some(a), table, *base_distinct, *base_bytes, front);
             return false;
@@ -3491,8 +3637,8 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             self.pending.push(*s);
             return;
         }
-        let fp = P::fingerprint(s);
-        self.admit_fp_inner(s, fp, how);
+        let (r, fp) = self.table.table().insert_state::<P>(s, self.probes);
+        self.admitted(s, fp, how, r);
     }
 
     /// [`CpuSink::admit_as`] when `s`'s fingerprint `fp` has already been computed (e.g. in
@@ -3515,8 +3661,16 @@ impl<'a, P: Spec> CpuSink<'a, P> {
 
     #[inline(always)]
     fn admit_fp_inner(&mut self, s: &P::St, fp: u64, how: Admit) {
+        let r = self.table.table().insert_within::<P>(fp, self.probes).0;
+        self.admitted(s, Some(fp), how, r);
+    }
+
+    /// Goes on from the insert of `s` that gave `r` ([`FpTable::insert_within`]'s code), with
+    /// `s`'s fingerprint when the insert computed it
+    #[inline(always)]
+    fn admitted(&mut self, s: &P::St, fp: Option<u64>, how: Admit, mut r: u32) {
         loop {
-            match self.table.table().insert_within::<P>(fp, self.probes).0 {
+            match r {
                 0 => return,
                 1 => {
                     self.fresh(s, how);
@@ -3529,6 +3683,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                 _ => {
                     let front = self.front();
                     if self.err == 0 && self.table.try_grow::<P>(self.added, front, &mut self.probes, self.room) {
+                        r = self.table.table().insert_within::<P>(fp.unwrap_or_else(|| P::fingerprint(s)), self.probes).0;
                         continue;
                     }
                     if self.table.failed() {
@@ -3545,7 +3700,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                         }
                         NoRoom::Wait => self.pending.push(*s),
                         NoRoom::Owe => {
-                            if self.owed.take(s, fp) {
+                            if self.owed.take(s, fp.unwrap_or_else(|| P::fingerprint(s))) {
                                 self.fresh(s, how);
                             }
                         }
@@ -3930,28 +4085,41 @@ impl Room {
     /// What the table `table` of the auto-sized run `a` does holding `held` states, beside a
     /// frontier of `frontier` bytes, `waiting` when a state found no room in it
     pub(crate) fn of(a: &Auto, table: &FpTable, held: u64, frontier: u64, waiting: bool) -> Room {
-        let cap = table.0.len() as u64;
-        let Limits { can_grow, fill, over } = Limits::of(a, cap, frontier);
+        let Limits { can_grow, fill, over } = table.limits(a, frontier);
         let need = held >= fill || waiting;
         let budget = human_bytes(a.ram);
         if over {
-            Room::Spill(format!("the fingerprint table and frontier reached the {budget} memory budget"))
+            let set = match table {
+                FpTable::Hashed(_) => "fingerprint table",
+                FpTable::Dense(_) => "dense bitmap",
+            };
+            Room::Spill(format!("the {set} and frontier reached the {budget} memory budget"))
         } else if need && !can_grow {
-            // a table full at the most slots it may grow to may have memory to spare
-            if cap.saturating_mul(2) > a.max_slots {
-                Room::Spill(format!("the fingerprint table is full at its most slots, {}, within the {budget} memory budget", pow2(cap)))
-            } else {
-                Room::Spill(format!("the fingerprint table can grow no further within the {budget} memory budget"))
+            // a table full at the most slots it may grow to may have memory to spare; a dense
+            // set never fills, so it only meets the budget above
+            match table {
+                FpTable::Hashed(slots) if (slots.len() as u64).saturating_mul(2) > a.max_slots => {
+                    Room::Spill(format!("the fingerprint table is full at its most slots, {}, within the {budget} memory budget", pow2(slots.len() as u64)))
+                }
+                _ => Room::Spill(format!("the fingerprint table can grow no further within the {budget} memory budget")),
             }
         } else if need {
             Room::Grow
         } else {
             Room::Fill {
                 states: fill.saturating_sub(held),
-                bytes: a.ram.saturating_sub(cap.saturating_mul(8)).saturating_sub(frontier),
+                bytes: a.ram.saturating_sub(table.bytes()).saturating_sub(frontier),
             }
         }
     }
+}
+
+/// Whether `table` and a frontier of `frontier` bytes have reached the budget of the
+/// auto-sized run `a`, if any. A finished level inserts nothing more, so only that overrun
+/// counts there: a table too full to grow beside both frontiers may grow at the next level,
+/// once the old one is freed
+pub(crate) fn over_budget(a: Option<&Auto>, table: &FpTable, frontier: u64) -> bool {
+    a.is_some_and(|a| table.limits(a, frontier).over)
 }
 
 /// What an auto-sized table of `cap` slots beside a frontier of `frontier` bytes may do within
@@ -3977,15 +4145,15 @@ impl Limits {
 /// `t` doubled, reporting the growth of a run holding `held` states at `depth`
 pub(crate) fn grown<P: Spec>(t: &FpTable, threads: usize, held: u64, depth: u64) -> Result<FpTable> {
     let table = doubled::<P>(t, threads)?;
-    let cap = table.0.len() as u64;
+    let cap = table.slots().len() as u64;
     eprintln!("fingerprint table grown to {} slots ({}) at depth {depth} with {held} states", pow2(cap), human_bytes(cap * 8));
     Ok(table)
 }
 
 /// `t` with twice the slots, its keys inserted across `threads`
 fn doubled<P: Spec>(t: &FpTable, threads: usize) -> Result<FpTable> {
-    let new = FpTable::new(t.0.len() as u64 * 2)?;
-    let lost: u64 = par_over(&[&t.0[..]], threads, || 0u64, |lost, a| {
+    let new = FpTable::new(t.slots().len() as u64 * 2)?;
+    let lost: u64 = par_over(&[t.slots()], threads, || 0u64, |lost, a| {
         let fp = a.load(Ordering::Relaxed);
         if fp != 0 {
             *lost += u64::from(new.insert_within::<P>(fp, MAX_PROBE.into()).0 == 2);
@@ -3994,7 +4162,7 @@ fn doubled<P: Spec>(t: &FpTable, threads: usize) -> Result<FpTable> {
     .into_iter()
     .sum();
     if lost > 0 {
-        bail!("checker error: {lost} fingerprints found no slot growing the table to {} slots", new.0.len());
+        bail!("checker error: {lost} fingerprints found no slot growing the table to {} slots", new.slots().len());
     }
 
     Ok(new)
@@ -4040,6 +4208,9 @@ pub struct CpuBfs<'a> {
     pub compact: Option<u64>,
     pub spill: &'a crate::spill::SpillArgs,
     pub auto: &'a AutoArgs,
+    /// Whether the plain search may keep a dense bitmap ([`Sizing::plain`]); `--no-dense-bitmap`
+    /// keeps the fingerprint table
+    pub dense: bool,
     /// `--live-spill-dir`, where the liveness pass spills without `--spill`
     pub live_dir: Option<&'a std::path::Path>,
     pub ck: &'a CheckpointArgs,
@@ -4050,7 +4221,7 @@ impl WithModel for CpuBfs<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        let Self { args, threads, slots, compact, spill, auto, live_dir, ck, diag } = self;
+        let Self { args, threads, slots, compact, spill, auto, dense, live_dir, ck, diag } = self;
         let t = args.trace;
         compact_view::<P>(compact)?;
         // --spill without --compact spills the liveness pass; with it, the safety search. Read
@@ -4134,10 +4305,15 @@ impl WithModel for CpuBfs<'_> {
             (Some(nb), Some(cfg)) => SafetyPlan::Spill(nb, cfg),
             (Some(nb), None) => SafetyPlan::Compact(nb),
             (None, Some(_)) if !to_live => bail!("--spill without --compact spills the liveness pass's state graph, and this run has no liveness pass; --spill keeps the hot tier of the safety search's visited set in the compact set, so it needs --compact"),
-            (None, _) => SafetyPlan::Plain(match slots {
-                Some(s) => Sizing::Fixed(s),
-                None => Sizing::Auto(auto.config()?),
-            }),
+            (None, _) => SafetyPlan::Plain(Sizing::plain::<P>(
+                match slots {
+                    Some(s) => Sizing::Fixed(s),
+                    None => Sizing::Auto(auto.config()?),
+                },
+                dense,
+                ck,
+                props,
+            )),
         };
         let threads = rt_begin::<P>(threads, fx)?;
         if to_live && let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS), &live) {
@@ -4352,7 +4528,7 @@ impl WithModel for GpuLiveness<'_> {
 #[cfg_attr(not(all(test, feature = "dynamic", warpspec_repo_models)), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
 pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
     let diag = crate::explore::DiagArgs::default();
-    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), live_dir: None, ck, diag: &diag })?
+    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), dense: true, live_dir: None, ck, diag: &diag })?
 }
 
 /// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)
@@ -4470,9 +4646,11 @@ fn recover_slots(a: &Auto, distinct: u64, frontier: u64) -> Option<u64> {
 pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, ck: &CheckpointArgs, deadlock: bool, props: Props) -> Result<Value> {
     let auto = match sizing {
         Sizing::Fixed(_) => None,
-        Sizing::Auto(a) => Some(a),
+        Sizing::Auto(a) | Sizing::Dense(_, a) => Some(a),
     };
-    let room = NoRoom::of::<P>(auto.is_some(), threads);
+    // a key past the bitmap never finds room by waiting for a growth, so it stops the run as a
+    // full fixed table does
+    let room = NoRoom::of::<P>(matches!(sizing, Sizing::Auto(_)), threads);
     let st_bytes = std::mem::size_of::<P::St>() as u64;
     let mut ck = Session::open::<P>(ck, Mode::Plain, deadlock)?;
     // a checkpoint's frontier is packed as it is read, as the search keeps its levels, and an
@@ -4486,6 +4664,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
             *s
         }
+        // the bitmap has no slots, and a run that saves or resumes a checkpoint keeps a table
+        (Sizing::Dense(..), _) => 0,
         (Sizing::Auto(a), None) => a.start,
         (Sizing::Auto(a), Some(l)) => match checkpoint::restore_packed::<P>(l, a.ram)?.and_then(|cur| recover_slots(a, l.tot.distinct, cur.live_bytes()).map(|s| (s, cur))) {
             Some((s, cur)) => {
@@ -4508,7 +4688,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         },
     };
     let t_alloc = Instant::now();
-    let mut table = FpTable::new(slots)?;
+    let mut table = match sizing {
+        Sizing::Dense(key, _) => FpTable::dense(*key),
+        Sizing::Fixed(_) | Sizing::Auto(_) => FpTable::new(slots)?,
+    };
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
     let mut tot = Totals::default();
@@ -4517,7 +4700,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
     let extra = |table: &FpTable, grows: u32, grow_s: f64, peak_front: u64| {
-        let mut x = json!({"threads": threads, "slots": table.0.len(), "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
+        let mut x = json!({"threads": threads, "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
+        table.describe(&mut x);
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start, "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
         }
@@ -4668,11 +4852,17 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         let mut err_replay: Option<ErrReplay> = None;
         loop {
             let done = from == nblocks;
+            // a level whose errors already stop the run only runs on to rank them: what finds
+            // no room in the table waits for the level's end, as it would before a growth, and
+            // nothing goes to disk, where a failing write could take the failure's place
+            let stops = part.err != 0 && check::<P>(part.err, part.inv).is_err();
             // a finished level with a stopping error checks any waiting states before breaking
             // so their invariants rank with the level's other failures; otherwise, if the table
             // will grow or spill, those paths check each new waiting state once in order
             if done {
-                if !part.waiting() {
+                // the last parent or worker chunk may take both frontiers past the budget after
+                // its last check, so a finished level still spills or stops on it
+                if !part.waiting() && !over_budget(auto.filter(|_| !stops), &table, part.next_bytes) {
                     break;
                 }
                 if part.err != 0 {
@@ -4692,10 +4882,6 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
 
             let (mut trip, mut trip_bytes) = (u64::MAX, u64::MAX);
-            // a level whose errors already stop the run only runs on to rank them: what finds
-            // no room in the table waits for the level's end, as it would before a growth, and
-            // nothing goes to disk, where a failing write could take the failure's place
-            let stops = part.err != 0 && check::<P>(part.err, part.inv).is_err();
             if let Some(a) = auto.filter(|_| !stops) {
                 // the blocks of this level not yet expanded, the next level's blocks so far and
                 // the states waiting for room; on one worker, count the next block at its
@@ -4951,7 +5137,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 // 64 MiB buffer budget even within a single high-fanout parent (falling back
                 // to direct `CpuSink` expansion for that one parent).
                 let probes = room.probes(&table);
-                let fixed_cap = if auto.is_none() { table.0.len() } else { usize::MAX };
+                let fixed_cap = if auto.is_none() { table.slots().len() } else { usize::MAX };
                 let max_blocks = (threads * 4).max(16);
                 let batch_end = (from + max_blocks).min(nblocks);
                 let cand_bytes = std::mem::size_of::<(P::St, u64)>().max(1) as u64;
@@ -5767,6 +5953,7 @@ mod tests {
                     inv_eval_error: 1 << 30,
                     inv_overflow: 1 << 31,
                     inv_one_code: true,
+                    dense_key_bits: 0,
                     var_names: &["x", "y"],
                     slot_names: &[],
                     pruned_property: 1 << 29,

@@ -1560,6 +1560,7 @@ mod tests {
             args: &args,
             threads,
             slots: None,
+            dense: true,
             compact: None,
             spill: &spill,
             auto: &auto,
