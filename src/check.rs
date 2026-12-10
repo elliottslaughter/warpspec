@@ -1586,7 +1586,7 @@ pub(crate) enum Prep {
 
 /// Refuses the options no check can honor, before either tier reads the spec: a `--lib`
 /// that is no directory, diagnostics that conflict, or two dumps to one file
-fn check_options_with_generate(opts: &CheckOptions, generate: bool) -> Result<(), Stop> {
+pub(crate) fn check_options_with_generate(opts: &CheckOptions, generate: bool) -> Result<(), Stop> {
     if let Some(dir) = opts.generator.libs.iter().find(|d| !d.is_dir()) {
         return Err(Stop::new(
             StopKind::Usage,
@@ -1657,20 +1657,7 @@ fn prepare_with_generate(
         .map_err(|e| usage(format!("{e:#}")))?;
     let bundled =
         runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-    // every generator run evaluates `TLCGet("config")` as the run reports it
-    let flags = GenFlags {
-        seed: match (opts.seed, &opts.simulate) {
-            (Some(s), _) => RunSeed::Given(s),
-            (None, Some(sim)) => RunSeed::Picked(sim.seed.bits()),
-            (None, None) => RunSeed::Random,
-        },
-        simulate: opts.simulate.as_ref().map(|s| SimulateMode {
-            num: s.num,
-            depth: s.depth,
-        }),
-        no_deadlock: opts.no_deadlock,
-        ..opts.generator.clone()
-    };
+    let flags = gen_flags(opts);
     *after = Some(AfterCheck {
         spec: inputs.spec.clone(),
         cfg: inputs.cfg.clone(),
@@ -2068,9 +2055,27 @@ fn prepare_with_generate(
     })))
 }
 
+/// The generator flags of a check: every generator run evaluates `TLCGet("config")` as the
+/// run reports it
+pub(crate) fn gen_flags(opts: &CheckOptions) -> GenFlags {
+    GenFlags {
+        seed: match (opts.seed, &opts.simulate) {
+            (Some(s), _) => RunSeed::Given(s),
+            (None, Some(sim)) => RunSeed::Picked(sim.seed.bits()),
+            (None, None) => RunSeed::Random,
+        },
+        simulate: opts.simulate.as_ref().map(|s| SimulateMode {
+            num: s.num,
+            depth: s.depth,
+        }),
+        no_deadlock: opts.no_deadlock,
+        ..opts.generator.clone()
+    }
+}
+
 /// Refuses `--continue`, `--dfid`, or `--simulate` when `cut` says the model's Init, which
 /// stops at TLC's error as the search meets it, leaves out what that mode's Init does
-fn refuse_init_cut(
+pub(crate) fn refuse_init_cut(
     opts: &CheckOptions,
     cut: warpspec_trace::gen_meta::InitCut,
 ) -> Result<(), Stop> {
@@ -2764,7 +2769,7 @@ fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
 
 /// Refuses `--spill` without `--compact` where it has no liveness graph to spill, before
 /// either tier runs
-fn spill_conflict(opts: &CheckOptions) -> Result<(), Stop> {
+pub(crate) fn spill_conflict(opts: &CheckOptions) -> Result<(), Stop> {
     let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
     if opts.diagnostics.any() || opts.spill.is_none() || opts.compact.is_some() {
         return Ok(());
@@ -2814,21 +2819,54 @@ fn backend_choice(opts: &CheckOptions, report: &mut Draft) -> Result<BackendChoi
         return Ok(opts.backend);
     }
     if opts.backend == BackendChoice::Gpu {
-        let b = Blocker::new(
-            Kind::Mode,
-            "--continue searches on the CPU; the GPU searches stop at the first violation",
-            "drop --continue to stop at the first violation on the GPU",
-        )
-        .about(SubjectKind::Flag, "--continue");
+        let b = continue_blocker();
         return Err(eligibility::refuse(opts, report, Gpu::of_build(), vec![b]));
     }
-    if opts.compact.is_some() {
-        return usage(
-            "--continue keeps the visited set in the fingerprint table, not the compact set",
-            "drop --compact; the table grows and spills to disk as it needs",
-        );
-    }
+    continue_conflict(opts)?;
     Ok(BackendChoice::Cpu)
+}
+
+/// Refuses `--continue` with `--compact`, whose compact set the search past a failure does not
+/// keep its visited states in
+pub(crate) fn continue_conflict(opts: &CheckOptions) -> Result<(), Stop> {
+    if opts.continue_search && opts.compact.is_some() {
+        return Err(Stop::new(
+            StopKind::Usage,
+            "--continue keeps the visited set in the fingerprint table, not the compact set",
+        )
+        .with_hint("drop --compact; the table grows and spills to disk as it needs"));
+    }
+    Ok(())
+}
+
+/// What keeps a check whose cfg lists `_POSSIBLE` predicates off the GPU: TLC counts them as
+/// its search meets each state and step, which only the CPU's labeled search records, so
+/// `backend_choice` sends such a check to the CPU
+pub(crate) fn possible_blockers(configured: &crate::postcondition::Configured) -> Vec<Blocker> {
+    configured
+        .possible
+        .iter()
+        .map(|name| {
+            Blocker::new(
+                Kind::Mode,
+                format!(
+                    "the cfg's _POSSIBLE predicate `{name}` is counted as the search meets each state and step, which only the CPU search records"
+                ),
+                "remove the cfg's _POSSIBLE entries to check on the GPU",
+            )
+            .about(SubjectKind::Operator, name)
+        })
+        .collect()
+}
+
+/// What keeps a `--continue` check off the GPU
+pub(crate) fn continue_blocker() -> Blocker {
+    Blocker::new(
+        Kind::Mode,
+        "--continue searches on the CPU; the GPU searches stop at the first violation",
+        "drop --continue to stop at the first violation on the GPU",
+    )
+    .about(SubjectKind::Flag, "--continue")
 }
 
 /// What a `--continue` verdict adds: the search's own capacity hint, and a note when a
@@ -2986,9 +3024,7 @@ pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backen
     match backend {
         Backend::Cpu if opts.dfid.is_some() => report.threads = Some(1),
         Backend::Cpu => report.threads = Some(opts.threads.count()),
-        Backend::Gpu(tc) => report.device = Some(format!("{} ({})", tc.device, tc.arch)),
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        Backend::Metal(dev) => report.device = Some(format!("{dev} (Metal)")),
+        _ => report.device = backend.device(),
     }
 }
 

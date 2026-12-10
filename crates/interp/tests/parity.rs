@@ -2213,3 +2213,87 @@ Next == x' = x /\ y' \in R.c
         _ => panic!("expected matching Unsupported refusals, got w1={r1:?}, w4={r4:?}"),
     }
 }
+
+/// A parallel Init walks the members of Init's first `x \in S` choice on the workers and takes
+/// their states in member order, so every verdict, count and trace is the single worker's:
+/// a violation or an error partway through the members, states pruned or repeated, states
+/// emitted before and after the choice, and members the workers hand back (a string Init
+/// makes, which the coordinator has not interned, or a filtered set, which fingerprinting marks)
+#[test]
+fn parallel_init_matches_single_worker() {
+    let o1 = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let o4 = Options {
+        workers: 4,
+        ..Options::default()
+    };
+    let cases: [(&str, &str, &str); 9] = [
+        (
+            "InitSlowViol",
+            "Init == x \\in 0..1023 /\\ y \\in (IF x = 0 THEN 0..50000 ELSE {0})\nNext == UNCHANGED <<x, y>>\nInv == x # 0",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitFirstViol",
+            "Init == x \\in 0..1023 /\\ y \\in 0..999\nNext == UNCHANGED <<x, y>>\nInv == x # 0",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitViol",
+            "Init == x \\in 0..199 /\\ y \\in 0..49\nNext == UNCHANGED <<x, y>>\nInv == ~(x = 120 /\\ y = 7)",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitErr",
+            "Init == x \\in 0..199 /\\ y = 10 \\div (x - 150)\nNext == UNCHANGED <<x, y>>\nInv == TRUE",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitPruned",
+            "Init == x \\in 0..299 /\\ y \\in {x % 3, 0}\nNext == x' = (x + 1) % 300 /\\ y' = y\nInv == y < 3\nCons == x < 250",
+            "INVARIANT Inv\nCONSTRAINT Cons",
+        ),
+        (
+            "InitAround",
+            "Init == \\/ (x = -1 /\\ y = 0)\n        \\/ (x \\in 0..199 /\\ y \\in 0..9)\n        \\/ (x = 500 /\\ y = 1)\nNext == UNCHANGED <<x, y>>\nInv == x # 500",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitStrings",
+            "Init == x \\in 0..199 /\\ y = ToString(x)\nNext == UNCHANGED <<x, y>>\nInv == y # \"150\"",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitFilter",
+            "Init == x \\in 0..199 /\\ y = {z \\in 0..(x % 7) : z % 2 = 0}\nNext == UNCHANGED <<x, y>>\nInv == TRUE",
+            "INVARIANT Inv",
+        ),
+        (
+            "InitNext",
+            "Init == x \\in 0..999 /\\ y \\in 0..3\nNext == x' = (x * 7 + y) % 1000 /\\ y' = (y + 1) % 4\nInv == ~(x = 999 /\\ y = 3) \\/ TLCGet(\"level\") < 3",
+            "INVARIANT Inv",
+        ),
+    ];
+    for (name, body, checks) in cases {
+        let tla = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals, Integers, TLC\nVARIABLES x, y\n{body}\n===="
+        );
+        let cfg = format!("INIT Init\nNEXT Next\n{checks}\n");
+        let r1 = check_temp(name, &tla, &cfg, &o1, Limits::default());
+        let r4 = check_temp(name, &tla, &cfg, &o4, Limits::default());
+        let (r1, r4) = match (r1, r4) {
+            (Ok(a), Ok(b)) => (a, b),
+            (a, b) => panic!("{name}: {:?} / {:?}", a.err(), b.err()),
+        };
+        assert_eq!(r1.verdict, r4.verdict, "{name}: verdict");
+        assert_eq!(r1.stats.distinct, r4.stats.distinct, "{name}: distinct");
+        assert_eq!(r1.stats.generated, r4.stats.generated, "{name}: generated");
+        assert_eq!(r1.stats.depth, r4.stats.depth, "{name}: depth");
+        assert_eq!(r1.stats.queue, r4.stats.queue, "{name}: queue");
+        assert_eq!(r1.stats.init, r4.stats.init, "{name}: init");
+        assert_eq!(r1.trace, r4.trace, "{name}: trace");
+        assert_eq!(r1.prints, r4.prints, "{name}: prints");
+    }
+}

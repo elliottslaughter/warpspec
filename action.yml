@@ -1,7 +1,7 @@
 # Installs a prebuilt warpspec binary (and legacy tla-gpu-gen for pre-v0.3.0 releases) from
 # this repository's GitHub releases, checks the archive against the release's SHA-256 file,
-# puts it on PATH, and optionally runs warpspec. Inputs and outputs are documented in
-# docs/github-action.md.
+# keeps it in the runner's tool cache, puts it on PATH, and optionally runs warpspec. Inputs
+# and outputs are documented in docs/github-action.md.
 #
 # Asset names follow .github/workflows/release.yml: warpspec-<tag>-<target>.tar.gz (.zip on
 # Windows), each with warpspec-<tag>-<target>.sha256 beside it.
@@ -27,6 +27,22 @@ inputs:
       non-empty line is one run, split on whitespace. Leave empty to only install
     required: false
     default: ""
+  spec:
+    description: >-
+      Root TLA+ module to check after the args runs, as "warpspec check SPEC [CONFIG]
+      CHECK-ARGS". Leave empty to check nothing beyond args
+    required: false
+    default: ""
+  config:
+    description: TLC config file for spec. Defaults to the .cfg beside the spec; needs spec
+    required: false
+    default: ""
+  check-args:
+    description: >-
+      Extra warpspec check flags for spec, such as "--cpu --threads 4", split on whitespace.
+      Needs spec
+    required: false
+    default: ""
   working-directory:
     description: Directory the runs start in
     required: false
@@ -47,9 +63,18 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SPEC: ${{ inputs.spec }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CHECK_ARGS: ${{ inputs.check-args }}
         REPO: praveenperera/warpspec
       run: |
         set -euo pipefail
+
+        # before any download, so a misconfigured step fails at once
+        if [ -z "$INPUT_SPEC" ] && { [ -n "$INPUT_CONFIG" ] || [ -n "$INPUT_CHECK_ARGS" ]; }; then
+          echo "::error::the config and check-args inputs apply to the spec input's check; set spec to the root module to check"
+          exit 1
+        fi
 
         case "$RUNNER_OS/$RUNNER_ARCH" in
           Linux/X64) target=x86_64-unknown-linux-gnu ;;
@@ -92,6 +117,23 @@ runs:
           esac
         }
 
+        if [ "$RUNNER_OS" = Windows ]; then exe=.exe; else exe=""; fi
+        # the runner's tool cache outlives the job on self-hosted runners, holds every step's
+        # install within a job, and may be shared by runners working at once. Each install
+        # unpacks into a directory of its own and counts only once the marker names it: the
+        # marker, written last after the archive verified and unpacked, holds the archive's
+        # SHA-256 and then the directory, and replacing it is one rename, so no runner ever
+        # sees a partial install or loses one it is running from
+        tools="${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/warpspec"
+        installed() {
+          local dir
+          dir=$(sed -n 2p "$tools/$1/$target.complete" 2>/dev/null | tr -d '\r')
+          [ -n "$dir" ] && [ -f "$tools/$1/$dir/warpspec$exe" ] && echo "$tools/$1/$dir"
+        }
+        cached() {
+          installed "$1" > /dev/null
+        }
+
         fallback=false
         case "$INPUT_VERSION" in
           latest) tag=$(latest) ;;
@@ -107,7 +149,8 @@ runs:
           *) tag=v$INPUT_VERSION ;;
         esac
 
-        if ! published "$tag"; then
+        # a tag installed before was published, so only an uncached one is looked up
+        if ! cached "$tag" && ! published "$tag"; then
           if [ "$fallback" = true ]; then
             echo "::warning::warpspec $tag is not released; installing the latest release instead"
             tag=$(latest)
@@ -117,56 +160,74 @@ runs:
           fi
         fi
 
-        base="warpspec-$tag-$target"
-        if [ "$RUNNER_OS" = Windows ]; then archive=$base.zip; exe=.exe; else archive=$base.tar.gz; exe=""; fi
-        download="https://github.com/$REPO/releases/download/$tag"
-        work=$(mktemp -d "$RUNNER_TEMP/warpspec-download.XXXXXX")
-        echo "Downloading $download/$archive"
-        curl -fsSL --retry 3 -o "$work/$archive" "$download/$archive"
-        curl -fsSL --retry 3 -o "$work/$base.sha256" "$download/$base.sha256"
-
-        # sha256sum output: "<hash>  <file>", or "<hash> *<file>" in binary mode
-        expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1 }' "$work/$base.sha256" | tr -d '\r')
-        # hash from stdin: Git Bash's sha256sum escapes a path holding backslashes with a
-        # leading backslash on the hash
-        if command -v sha256sum > /dev/null 2>&1; then
-          actual=$(sha256sum < "$work/$archive" | cut -d ' ' -f 1)
+        marker="$tools/$tag/$target.complete"
+        if cached "$tag"; then
+          dest=$(installed "$tag")
+          echo "Using warpspec $tag from the tool cache: $dest"
         else
-          actual=$(shasum -a 256 < "$work/$archive" | cut -d ' ' -f 1)
-        fi
-        if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
-          echo "::error::checksum mismatch for $archive: expected ${expected:-nothing}, got $actual"
-          exit 1
-        fi
+          base="warpspec-$tag-$target"
+          if [ "$RUNNER_OS" = Windows ]; then archive=$base.zip; else archive=$base.tar.gz; fi
+          download="https://github.com/$REPO/releases/download/$tag"
+          work=$(mktemp -d "$RUNNER_TEMP/warpspec-download.XXXXXX")
+          echo "Downloading $download/$archive"
+          curl -fsSL --retry 3 -o "$work/$archive" "$download/$archive"
+          curl -fsSL --retry 3 -o "$work/$base.sha256" "$download/$base.sha256"
 
-        dest="$RUNNER_TEMP/warpspec-$tag"
-        rm -rf "$dest"
-        mkdir -p "$dest"
-        if [ "$RUNNER_OS" = Windows ]; then
-          if command -v unzip > /dev/null 2>&1; then
-            unzip -q "$work/$archive" -d "$dest"
+          # sha256sum output: "<hash>  <file>", or "<hash> *<file>" in binary mode
+          expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1 }' "$work/$base.sha256" | tr -d '\r')
+          # hash from stdin: Git Bash's sha256sum escapes a path holding backslashes with a
+          # leading backslash on the hash
+          if command -v sha256sum > /dev/null 2>&1; then
+            actual=$(sha256sum < "$work/$archive" | cut -d ' ' -f 1)
           else
-            # paths go through the environment: -Command treats trailing arguments as more
-            # command text, not as $args
-            # shellcheck disable=SC2016 # $env:... is PowerShell's, not the shell's
-            WARPSPEC_ARCHIVE=$(cygpath -w "$work/$archive") WARPSPEC_DEST=$(cygpath -w "$dest") \
-              pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:WARPSPEC_ARCHIVE -DestinationPath $env:WARPSPEC_DEST'
+            actual=$(shasum -a 256 < "$work/$archive" | cut -d ' ' -f 1)
           fi
-        else
-          tar -xzf "$work/$archive" -C "$dest"
-        fi
-        rm -rf "$work"
-
-        if [ ! -f "$dest/warpspec$exe" ]; then
-          echo "::error::$archive does not contain warpspec$exe"
-          exit 1
-        fi
-        # pre-v0.3.0 releases ship a companion tla-gpu-gen beside warpspec; newer ones build it in
-        if [ ! -f "$dest/tla-gpu-gen$exe" ]; then
-          gen_kind=$("$dest/warpspec$exe" upgrade --print-generator 2>/dev/null | tr -d '\r' || true)
-          if [ "$gen_kind" != "generator: builtin" ]; then
-            echo "::error::$archive does not contain tla-gpu-gen$exe"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::checksum mismatch for $archive: expected ${expected:-nothing}, got $actual"
             exit 1
+          fi
+
+          # a directory no other install uses, beside the ones the marker may name
+          mkdir -p "$tools/$tag"
+          dest=$(mktemp -d "$tools/$tag/$target.XXXXXX")
+          # readable as a plain directory is, for other users of a self-hosted runner
+          chmod 755 "$dest"
+          if [ "$RUNNER_OS" = Windows ]; then
+            if command -v unzip > /dev/null 2>&1; then
+              unzip -q "$work/$archive" -d "$dest"
+            else
+              # paths go through the environment: -Command treats trailing arguments as more
+              # command text, not as $args
+              # shellcheck disable=SC2016 # $env:... is PowerShell's, not the shell's
+              WARPSPEC_ARCHIVE=$(cygpath -w "$work/$archive") WARPSPEC_DEST=$(cygpath -w "$dest") \
+                pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:WARPSPEC_ARCHIVE -DestinationPath $env:WARPSPEC_DEST'
+            fi
+          else
+            tar -xzf "$work/$archive" -C "$dest"
+          fi
+          rm -rf "$work"
+
+          if [ ! -f "$dest/warpspec$exe" ]; then
+            echo "::error::$archive does not contain warpspec$exe"
+            exit 1
+          fi
+          # pre-v0.3.0 releases ship a companion tla-gpu-gen beside warpspec; newer ones build it in
+          if [ ! -f "$dest/tla-gpu-gen$exe" ]; then
+            gen_kind=$("$dest/warpspec$exe" upgrade --print-generator 2>/dev/null | tr -d '\r' || true)
+            if [ "$gen_kind" != "generator: builtin" ]; then
+              echo "::error::$archive does not contain tla-gpu-gen$exe"
+              exit 1
+            fi
+          fi
+          if cached "$tag"; then
+            # another runner sharing the cache installed the same release first
+            rm -rf "$dest"
+            dest=$(installed "$tag")
+            echo "Using warpspec $tag another job installed: $dest"
+          else
+            # last, and in one rename, so only a whole, verified install is ever reused
+            printf '%s\n%s\n' "$actual" "$(basename "$dest")" > "$dest.complete-tmp"
+            mv -f "$dest.complete-tmp" "$marker"
           fi
         fi
 
@@ -203,3 +264,28 @@ runs:
             exit "$status"
           fi
         done <<< "$ARGS"
+
+    - if: inputs.spec != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SPEC: ${{ inputs.spec }}
+        CONFIG: ${{ inputs.config }}
+        CHECK_ARGS: ${{ inputs.check-args }}
+      run: |
+        set -euo pipefail
+        argv=(check "$SPEC")
+        if [ -n "$CONFIG" ]; then argv+=("$CONFIG"); fi
+        # every line's words, as args splits each line; read stops at the end with status 1
+        extra=()
+        read -r -d '' -a extra <<< "$CHECK_ARGS" || true
+        # an empty array under set -u, in macOS's bash 3.2, needs the + form
+        argv+=(${extra[@]+"${extra[@]}"})
+        echo "::group::warpspec ${argv[*]}"
+        status=0
+        warpspec "${argv[@]}" || status=$?
+        echo "::endgroup::"
+        if [ "$status" -ne 0 ]; then
+          echo "::error::warpspec ${argv[*]} exited with $status"
+          exit "$status"
+        fi

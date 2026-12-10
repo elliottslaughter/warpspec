@@ -362,7 +362,7 @@ fn same_failure(gpu: &Verdict, cpu: &Verdict) -> bool {
 /// The lowered model the generator wrote to `cu`, with its metadata beside it as .json and
 /// how its states decode for a counterexample; the generator writes them only for a model its
 /// GPU eligibility leaves on CUDA
-fn load(cu: &Path) -> Result<(Model, TraceLayout), Stop> {
+pub(crate) fn load(cu: &Path) -> Result<(Model, TraceLayout), Stop> {
     let read = |p: &Path| {
         std::fs::read_to_string(p).map_err(|e| {
             Stop::new(

@@ -1275,42 +1275,31 @@ fn run(args: &Args) -> Result<()> {
             }
             Ok(())
         };
-        // a GPU kernel has no arena to read handles from, so nothing lowers there; the CPU
-        // lowering refuses through `layout::describe`
-        if !held.is_empty() && matches!(target, Target::Gpu(_)) {
-            stale()?;
-            refused.push((*target, held.clone()));
-            continue;
+        // every reason the target refuses the model before lowering it, in this order, so a
+        // report lists them all rather than the first; a GPU kernel has no arena to read
+        // handles from, so nothing lowers there, and the CPU lowering refuses through
+        // `layout::describe`
+        let mut before: Vec<Blocker> = Vec::new();
+        if let Target::Gpu(dialect) = target {
+            before.extend(held.iter().cloned());
+            // TLC's runtime operators run on the CPU only, the JIT among the lowered backends
+            if let Some(r) = &model.rt {
+                before.extend(rt::blockers(&r.ops, &args.spec, dialect.backend()));
+            }
         }
-        // TLC's runtime operators run on the CPU only, the JIT among the lowered backends
-        if let (Some(r), Target::Gpu(dialect)) = (&model.rt, target) {
+        // only the Rust model checks PROPERTIES on TLC's graph of views
+        before.extend(gpu::view_properties(&model, spec_src.as_ref(), *target));
+        if let Target::Gpu(_) = target {
+            before.extend(gpu::init_raises(&model));
+            before.extend(gpu::asserts(&model));
+            before.extend(gpu::raises_generated(&model));
+        }
+        if !before.is_empty() {
             stale()?;
-            refused.push((*target, rt::blockers(&r.ops, &args.spec, dialect.backend())));
+            refused.push((*target, before));
             continue;
         }
         let described = described.as_ref().expect("described for every lowering");
-        // only the Rust model checks PROPERTIES on TLC's graph of views
-        let view_props = gpu::view_properties(&model, spec_src.as_ref(), *target);
-        if !view_props.is_empty() {
-            stale()?;
-            refused.push((*target, view_props));
-            continue;
-        }
-        if let (Target::Gpu(_), Some(b)) = (target, gpu::init_raises(&model)) {
-            stale()?;
-            refused.push((*target, vec![b]));
-            continue;
-        }
-        if let (Target::Gpu(_), Some(b)) = (target, gpu::asserts(&model)) {
-            stale()?;
-            refused.push((*target, vec![b]));
-            continue;
-        }
-        if let (Target::Gpu(_), Some(b)) = (target, gpu::raises_generated(&model)) {
-            stale()?;
-            refused.push((*target, vec![b]));
-            continue;
-        }
         let blockers = match target {
             Target::Gpu(dialect) => lower_gpu(
                 &src,

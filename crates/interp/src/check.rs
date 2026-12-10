@@ -609,6 +609,78 @@ impl Seen {
     }
 }
 
+/// How long a bounded search walks Init's first choice on its own before it hands the rest
+/// to the workers, so a small Init never starts them
+const FAN_AFTER: Duration = Duration::from_millis(5);
+
+/// The members of Init's first choice one window hands to the workers
+const FAN_CHUNK: u128 = 1024;
+
+/// A parallel Init's coordinator ([`crate::action::Fanout`]): it starts the worker pool once
+/// Init's first choice looks worth it and hands the workers windows of its members
+struct InitFan<'a, 'm, 'p> {
+    m: &'m Machine<'p>,
+    prog: &'p Program,
+    limits: Limits,
+    has_live: bool,
+    /// Whether the workers may evaluate the invariants: they read no `TLCGet("level")`
+    check_invs: bool,
+    /// When the walk reached the choice
+    started: Option<Instant>,
+    pool: &'a mut Option<ParPool>,
+    /// What the next state's emission learns of its invariants
+    hint: &'a Cell<bool>,
+    /// The pool did not start, so the walk stays on this thread
+    no_pool: bool,
+    /// A worker gave a member up, so it may hold interned values the coordinator lacks
+    gave_up: bool,
+}
+
+impl crate::action::Fanout for InitFan<'_, '_, '_> {
+    fn wants(&mut self, n: u128, done: u128) -> bool {
+        if self.no_pool || n.saturating_sub(done) < 2 {
+            return false;
+        }
+        let started = *self.started.get_or_insert_with(Instant::now);
+        // a search with no limit was handed on as no small one, so its workers start at once
+        let bounded = self.limits.max_distinct.is_some() || self.limits.max_elapsed.is_some();
+        if bounded && started.elapsed() < FAN_AFTER {
+            return false;
+        }
+        if self.pool.is_none() {
+            *self.pool = ParPool::new(
+                self.m,
+                self.prog,
+                &self.limits,
+                self.m.deadline(),
+                self.has_live,
+            );
+            self.no_pool = self.pool.is_none();
+        }
+        self.pool.is_some()
+    }
+
+    fn chunk(&self) -> u128 {
+        FAN_CHUNK
+    }
+
+    fn window(&mut self, range: std::ops::Range<u128>) -> R<crate::action::Window> {
+        let pool = self
+            .pool
+            .as_ref()
+            .expect("a window follows the pool's start");
+        let window = pool.init_window(self.m, self.prog, range, self.check_invs)?;
+        if window.then == crate::action::WindowEnd::HandBack {
+            self.gave_up = true;
+        }
+        Ok(window)
+    }
+
+    fn hint(&mut self, invariants_hold: bool) {
+        self.hint.set(invariants_hold);
+    }
+}
+
 struct Search<'m, 'p> {
     m: &'m Machine<'p>,
     prog: &'p Program,
@@ -1660,6 +1732,26 @@ impl<'m, 'p> Search<'m, 'p> {
         let (m, prog, init) = (self.m, self.prog, self.init);
         let mut next = vec![None; prog.vars.len()];
         m.level.set(0);
+        // Init's first choice may be walked on the workers, its states taken here in order;
+        // the pool it starts searches Next too unless a worker gave a member up
+        let mut init_pool: Option<ParPool> = None;
+        let invariants_hold = Cell::new(false);
+        let mut fan = (self.checks == Checks::All
+            && self.prog.view.is_none()
+            && self.perms.is_empty()
+            && par::can_parallelize(self.prog, &self.limits, self.live.is_some()))
+        .then(|| InitFan {
+            m,
+            prog,
+            limits: self.limits.clone(),
+            has_live: self.live.is_some(),
+            check_invs: !par::inv_uses_level(prog),
+            started: None,
+            pool: &mut init_pool,
+            hint: &invariants_hold,
+            no_pool: false,
+            gave_up: false,
+        });
         // an error checking an initial state, kept apart from one evaluating Init itself
         let mut checking: Option<(String, Raised)> = None;
         // past an error checking an initial state whose totals may count every initial
@@ -1669,6 +1761,8 @@ impl<'m, 'p> Search<'m, 'p> {
             let this = &mut *self;
             let (found, level, checking, past) = (&mut found, &mut level, &mut checking, &mut past);
             let mut emit = |t: Succ<'_>, _: &crate::action::Act, _: &Known| -> R<bool> {
+                // what a worker found of this state's invariants, and of no later one
+                let hold = invariants_hold.replace(false);
                 if let Some(n) = past {
                     *n += 1;
                     // a count that would hold tier 0 past its time is not one it knows
@@ -1680,7 +1774,7 @@ impl<'m, 'p> Search<'m, 'p> {
                 }
                 let t = t.to_list();
                 this.stats.generated += 1;
-                let checked = match this.initial(t, level) {
+                let checked = match this.initial(t, level, hold) {
                     Ok(c) => c,
                     Err(f) => match Raised::of(&f) {
                         Some(raised) => Initial::Raised(f.to_string(), raised),
@@ -1713,8 +1807,12 @@ impl<'m, 'p> Search<'m, 'p> {
                 Ok(found.is_none())
             };
             let mut sink = Sink::new(&mut emit);
-            enumerate_init(m, init, &mut next, &mut sink)
+            let fork = fan
+                .as_mut()
+                .map(|f| crate::action::Fork::Fan(f as &mut dyn crate::action::Fanout));
+            enumerate_init(m, init, &mut next, &mut sink, fork)
         };
+        let reuse = fan.is_some_and(|f| !f.gave_up);
         // TLC queues each initial state it keeps as it keeps it, before checking it
         self.stats.queue = level.len() as u64;
         let res = match past {
@@ -1774,7 +1872,9 @@ impl<'m, 'p> Search<'m, 'p> {
             && par::can_parallelize(self.prog, &self.limits, self.live.is_some());
         let check_invs_on_kept =
             self.prog.view.is_none() && self.perms.is_empty() && !par::inv_uses_level(self.prog);
-        let mut pool: Option<ParPool> = None;
+        // a pool whose workers interned nothing past the coordinator's atoms searches Next
+        let mut pool: Option<ParPool> = init_pool
+            .filter(|p| reuse && par_eligible && p.base_ranked == self.prog.interner.ranked());
 
         while !level.is_empty() {
             depth += 1;
@@ -2799,19 +2899,30 @@ impl<'m, 'p> Search<'m, 'p> {
 
     /// Checks initial state `t` as TLC does when Init generates it, keeping it in `level`
     /// unless the CONSTRAINT prunes it or it was seen
-    fn initial(&mut self, t: List<Value>, level: &mut BudgetedVec<u32>) -> R<Initial> {
+    /// `invariants_hold` when a parallel Init's worker found every invariant TRUE on `t`
+    fn initial(
+        &mut self,
+        t: List<Value>,
+        level: &mut BudgetedVec<u32>,
+        invariants_hold: bool,
+    ) -> R<Initial> {
         if self.prog.uses_trace {
             let rec = self.m.state_record(&t)?;
             *self.m.trace_prefix.borrow_mut() = Some(vec![rec]);
         }
-        let r = self.initial_inner(t, level);
+        let r = self.initial_inner(t, level, invariants_hold);
         if self.prog.uses_trace {
             *self.m.trace_prefix.borrow_mut() = None;
         }
         r
     }
 
-    fn initial_inner(&mut self, t: List<Value>, level: &mut BudgetedVec<u32>) -> R<Initial> {
+    fn initial_inner(
+        &mut self,
+        t: List<Value>,
+        level: &mut BudgetedVec<u32>,
+        invariants_hold: bool,
+    ) -> R<Initial> {
         // an error evaluating the CONSTRAINT or VIEW of an initial state stops the run as
         // one computing Init does
         let kept = match self.in_model(None, St::Full(&t), 1, &Known::NONE)? {
@@ -2841,8 +2952,11 @@ impl<'m, 'p> Search<'m, 'p> {
         if self.checks == Checks::Temporal {
             return Ok(Initial::Checked(None));
         }
-        // TLC checks a new initial state's invariants, then the PROPERTY's state predicates
-        if let Some((k, breach)) = self.invariants(St::Full(&t), 1)? {
+        // TLC checks a new initial state's invariants, then the PROPERTY's state predicates;
+        // a worker evaluated the invariants of a parallel Init's state as this would
+        if invariants_hold {
+            self.m.level.set(1);
+        } else if let Some((k, breach)) = self.invariants(St::Full(&t), 1)? {
             return Ok(Initial::Checked(Some(Failure::Invariant(k, at, breach))));
         }
         Ok(Initial::Checked(
@@ -3325,7 +3439,7 @@ impl<'m, 'p> Search<'m, 'p> {
                 Ok(false)
             };
             let mut sink = Sink::new(&mut emit);
-            enumerate_init(m, self.init, &mut buf, &mut sink)
+            enumerate_init(m, self.init, &mut buf, &mut sink, None)
         };
         if let Err(f) = res {
             return Err(recovered_fault(f.fault));
@@ -3473,7 +3587,7 @@ impl<'m, 'p> Search<'m, 'p> {
                 Ok(true)
             };
             let mut sink = Sink::new(&mut emit);
-            enumerate_init(m, self.init, &mut buf, &mut sink)
+            enumerate_init(m, self.init, &mut buf, &mut sink, None)
         };
         if let Err(f) = res {
             return Err(recovered_fault(f.fault));

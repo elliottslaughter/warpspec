@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::action::{Label, Sink, Succ, enumerate_named};
+use crate::action::{FannedState, Label, Sink, Succ, Window, WindowEnd, enumerate_named};
 use crate::check::{Limits, NextCause, Pruner, permutations_of, permute_value};
 use crate::early::{self, Decided, Known};
 use crate::error::{Fault, R};
@@ -1390,7 +1390,53 @@ enum Job {
     Expand(ExpandJob),
     CheckInvs(InvJob),
     EvalLiveStates(LiveStatesJob),
+    Init(InitJob),
 }
+
+/// Members `members` of Init's first choice ([`crate::action::Fork`]), each walked by one
+/// worker
+struct InitJob {
+    members: Range<u128>,
+    /// Whether a worker evaluates the invariants on each state it finds, which it may only
+    /// where they read no `TLCGet("level")`, no VIEW is fingerprinted and no SYMMETRY applies
+    check_invs: bool,
+    cursor: AtomicUsize,
+    /// The last member worth walking: the first a worker gave up on, as the coordinator walks
+    /// it and every later one itself, which includes one with a state an invariant may fail
+    /// on, as the worker stops at that state; or the first a worker deferred. Workers claim members in order and stop past it, so the
+    /// members the coordinator takes are always the window's first ones
+    last: AtomicUsize,
+    /// The bytes of encoded states the workers hold, charged as each state is encoded, so
+    /// the window holds at most [`INIT_WINDOW_BYTES`] past its first member
+    bytes: AtomicUsize,
+    results: Vec<Mutex<Option<InitMember>>>,
+}
+
+/// What a worker made of one member of Init's first choice
+pub(crate) enum InitMember {
+    /// Its initial states, in Init's order, in one flat buffer, each with whether every
+    /// invariant holds on it
+    States {
+        buf: Vec<u8>,
+        states: Vec<(Range<usize>, bool)>,
+    },
+    /// Not walked to the end exactly as the coordinator would walk it: it met an error, a
+    /// limit, a string or model value the coordinator has not interned, a set whose filter
+    /// fingerprinting marks, more states than a worker holds for one member, or a state an
+    /// invariant may fail on, after which the check may need none of its states
+    GiveUp,
+    /// Left for a later window, as the window's states filled its budget while it was walked;
+    /// never the window's first member, so every window takes at least one
+    Deferred,
+}
+
+/// The most bytes of encoded states a worker holds for one member before it leaves the
+/// member to the coordinator, so a window's states stay within a bounded footprint
+const INIT_MEMBER_BYTES: usize = 32 << 20;
+
+/// The most bytes of encoded states a window's members after its first hold before the
+/// workers defer the rest, so a window holds little more than the coordinator takes from it
+const INIT_WINDOW_BYTES: usize = 64 << 20;
 
 struct ExpandJob {
     parents_buf: Vec<u8>,
@@ -1696,6 +1742,68 @@ impl ParPool {
     }
 }
 
+impl ParPool {
+    /// Walks members `members` of Init's first choice on the workers: the states of each
+    /// member they finished, from the first, decoded in Init's order, and what follows them
+    pub(crate) fn init_window(
+        &self,
+        m: &Machine<'_>,
+        prog: &Program,
+        members: Range<u128>,
+        check_invs: bool,
+    ) -> R<Window> {
+        let n = usize::try_from(members.end - members.start).expect("a window fits in memory");
+        let results = (0..n).map(|_| Mutex::new(None)).collect();
+        let job = Arc::new(Job::Init(InitJob {
+            members,
+            check_invs,
+            cursor: AtomicUsize::new(0),
+            last: AtomicUsize::new(usize::MAX),
+            bytes: AtomicUsize::new(0),
+            results,
+        }));
+        self.dispatch(Arc::clone(&job))?;
+        let Job::Init(ij) = job.as_ref() else {
+            unreachable!();
+        };
+        let mut done = Vec::new();
+        for slot in &ij.results {
+            let (buf, states) = match slot.lock().expect("init result slot").take() {
+                Some(InitMember::States { buf, states }) => (buf, states),
+                Some(InitMember::GiveUp) => {
+                    return Ok(Window {
+                        done,
+                        then: WindowEnd::HandBack,
+                    });
+                }
+                // deferred or claimed by no worker, so it and every later member wait for the
+                // next window
+                Some(InitMember::Deferred) | None => break,
+            };
+            let mut decoded = Vec::with_capacity(states.len());
+            for (range, invariants_hold) in states {
+                let vars = decode_state(
+                    &buf[range],
+                    None,
+                    prog.vars.len(),
+                    &self.base_atoms,
+                    &prog.interner,
+                    m.budget(),
+                )?;
+                decoded.push(FannedState {
+                    vars: vars.iter().cloned().collect(),
+                    invariants_hold,
+                });
+            }
+            done.push(decoded);
+        }
+        Ok(Window {
+            done,
+            then: WindowEnd::Continue,
+        })
+    }
+}
+
 impl Drop for ParPool {
     fn drop(&mut self) {
         {
@@ -1840,6 +1948,7 @@ fn worker_main(shared: Arc<Shared>, init: Arc<WorkerInit>) {
                         run_live_states_job(&m, &prog, plan, &atoms, base_ranked, lj);
                     }
                 }
+                Job::Init(ij) => run_init_job(&m, &prog, base_ranked, ij),
             }
             drop(job);
             let mut st = shared.mu.lock().expect("pool mutex");
@@ -2491,6 +2600,112 @@ fn expand_one_parent(
             }
         }
     }
+}
+
+fn run_init_job(m: &Machine<'_>, prog: &Program, base_ranked: usize, job: &InitJob) {
+    let n = job.results.len();
+    loop {
+        let idx = job.cursor.fetch_add(1, Ordering::Relaxed);
+        if idx >= n || idx > job.last.load(Ordering::Relaxed) {
+            return;
+        }
+        let res = init_member(m, prog, base_ranked, job, idx);
+        if matches!(res, InitMember::GiveUp | InitMember::Deferred) {
+            job.last.fetch_min(idx, Ordering::Relaxed);
+        }
+        *job.results[idx].lock().expect("init result slot") = Some(res);
+    }
+}
+
+/// Walks member `idx` of the window `job` as the coordinator's walk would, keeping each
+/// initial state it emits
+fn init_member(
+    m: &Machine<'_>,
+    prog: &Program,
+    base_ranked: usize,
+    job: &InitJob,
+    idx: usize,
+) -> InitMember {
+    let member = job.members.start + idx as u128;
+    let check_invs = job.check_invs;
+    let Some(init) = &prog.init else {
+        return InitMember::GiveUp;
+    };
+    let mut buf = Vec::new();
+    let mut states = Vec::new();
+    let mut gave_up = false;
+    let mut deferred = false;
+    let mut charged = 0usize;
+    let mut next = vec![None; prog.vars.len()];
+    let reached = Cell::new(false);
+    // TLCGet("level") is 0 while Init is computed
+    m.level.set(0);
+    let walked = {
+        let mut emit = |t: Succ<'_>, _: &crate::action::Act, _: &Known| -> R<bool> {
+            // an earlier member's failure or deferral leaves this one to a later window, if any
+            if idx > job.last.load(Ordering::Relaxed) {
+                deferred = true;
+                return Ok(false);
+            }
+            let vals: Vec<Value> = t.iter().cloned().collect();
+            // fingerprinting a state marks the filters it lists, which later evaluation reads
+            if vals.iter().any(value_holds_filter) {
+                gave_up = true;
+                return Ok(false);
+            }
+            let mut fresh = false;
+            let range = encode_state(&mut buf, &vals, base_ranked, &mut fresh);
+            let invariants_hold = check_invs && {
+                let held = matches!(eval_invariants(m, prog, St::Full(&vals), 1), Ok(None));
+                m.level.set(0);
+                held
+            };
+            // a value the coordinator has not interned has no rank it shares with this worker;
+            // a state an invariant may fail on ends the walk here, and the coordinator walks
+            // the member again itself, meeting the failure in the one-worker walk's order with
+            // whatever the check then does, while the members after it stop at once
+            if fresh
+                || prog.interner.ranked() > base_ranked
+                || buf.len() > INIT_MEMBER_BYTES
+                || (check_invs && !invariants_hold)
+            {
+                gave_up = true;
+                return Ok(false);
+            }
+            let len = range.len();
+            charged += len;
+            let held = job.bytes.fetch_add(len, Ordering::Relaxed) + len;
+            if idx > 0 && held > INIT_WINDOW_BYTES {
+                deferred = true;
+                return Ok(false);
+            }
+            states.push((range, invariants_hold));
+            Ok(true)
+        };
+        let mut sink = Sink::new(&mut emit);
+        crate::action::enumerate_init(
+            m,
+            init,
+            &mut next,
+            &mut sink,
+            Some(crate::action::Fork::Take {
+                member,
+                reached: &reached,
+            }),
+        )
+    };
+    // a walk that never reached the choice found none of the member's states
+    let kept =
+        if gave_up || walked.is_err() || !reached.get() || prog.interner.ranked() > base_ranked {
+            InitMember::GiveUp
+        } else if deferred {
+            InitMember::Deferred
+        } else {
+            return InitMember::States { buf, states };
+        };
+    // the states this worker drops leave the window's budget to the others
+    job.bytes.fetch_sub(charged, Ordering::Relaxed);
+    kept
 }
 
 fn run_inv_job(m: &Machine<'_>, prog: &Program, atoms: &[Atom], base_ranked: usize, job: &InvJob) {

@@ -209,6 +209,16 @@ impl Backend {
         }
     }
 
+    /// The GPU this backend checks on, as a report names it; None for the CPU
+    pub fn device(&self) -> Option<String> {
+        match self {
+            Self::Cpu => None,
+            Self::Gpu(tc) => Some(format!("{} ({})", tc.device, tc.arch)),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Self::Metal(dev) => Some(format!("{dev} (Metal)")),
+        }
+    }
+
     /// Whether this is the Metal backend, which only a Metal build has
     pub fn is_metal(&self) -> bool {
         #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -366,10 +376,7 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, NoGpu> {
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
-    let (device, arch) = match std::env::var("WARPSPEC_ARCH")
-        .ok()
-        .filter(|v| !v.is_empty())
-    {
+    let (device, arch) = match arch_override() {
         Some(arch) => {
             if !(arch.starts_with("sm_")
                 && arch.len() > 3
@@ -520,6 +527,14 @@ fn detect_oxide() -> Result<Oxide, Blocker> {
         llc,
         cuda_home,
     })
+}
+
+/// The PTX target `WARPSPEC_ARCH` names, under which a CUDA check builds for that arch
+/// without probing a GPU
+pub fn arch_override() -> Option<String> {
+    std::env::var("WARPSPEC_ARCH")
+        .ok()
+        .filter(|v| !v.is_empty())
 }
 
 /// The name and PTX target of CUDA device `device`: asked of the CUDA driver library, which

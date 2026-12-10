@@ -59,6 +59,7 @@ The depth of the complete state graph search is 5.
 
 ```bash
 warpspec check Spec.tla                              # check a spec
+warpspec check Spec.tla --gpu-report                 # can the GPU check it, and if not, why
 warpspec tlc -workers auto -config MC.cfg Spec.tla   # TLC-compatible CLI
 warpspec sany Spec.tla                               # parse and check without Java
 warpspec pcal -wf Spec.tla                           # translate PlusCal without Java

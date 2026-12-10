@@ -1156,7 +1156,7 @@ impl Ty {
     /// would place a fixed span from the other bound or from zero, is moved past the extreme
     /// value Init gives that leaf when that value would not fit, keeping the same span beyond it
     pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[&CV], notes: &mut Vec<String>) {
-        if vals.is_empty() {
+        if vals.is_empty() || !self.fits_from_init() {
             return;
         }
         match self {
@@ -1264,6 +1264,19 @@ impl Ty {
                 widen_univ(u, out, path, "member", notes);
             }
             Ty::Bool | Ty::Sparse { .. } | Ty::Dyn => {}
+        }
+    }
+
+    /// Whether [`Self::fit_init`] can change this type: only an integer's bounds, a universe's
+    /// values and a sequence's length bound take in Init's values, so a type with none of them
+    /// beneath it skips gathering Init's values for each of its parts
+    fn fits_from_init(&self) -> bool {
+        match self {
+            Ty::Int { .. } | Ty::Enum(_) | Ty::Set(_) | Ty::Seq { .. } => true,
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs.iter().any(|(_, t)| t.fits_from_init()),
+            Ty::Fun(kv) => kv.iter().any(|(_, t)| t.fits_from_init()),
+            Ty::Map { val, .. } => val.fits_from_init(),
+            Ty::Bool | Ty::Sparse { .. } | Ty::Dyn => false,
         }
     }
 

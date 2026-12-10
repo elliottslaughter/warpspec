@@ -198,7 +198,7 @@ fn summary(gpu: Gpu, blockers: &[Blocker]) -> String {
 
 /// The blocker's reason and its place in the spec, by file name: every place is in the spec
 /// the check names
-fn short(b: &Blocker) -> String {
+pub(crate) fn short(b: &Blocker) -> String {
     match &b.location {
         Some(l) => {
             let file = Path::new(&l.file)

@@ -182,6 +182,64 @@ impl<'s> Sink<'s> {
     }
 }
 
+/// How an enumeration of Init treats its first `x \in S` choice, the one TLC reaches first
+/// in its depth-first walk of Init: a parallel search hands the choice's members to worker
+/// threads, which give each member's initial states back for the coordinator to take in
+/// member order, so the states come in exactly the serial walk's order
+pub(crate) enum Fork<'f> {
+    /// The coordinator's walk: it may hand the members to `Fanout`, and emits what comes
+    /// before and after the choice itself
+    Fan(&'f mut dyn Fanout),
+    /// A worker's walk: it takes only member `member` of the choice, ignoring every state
+    /// before the choice, and stops once that member is done, as the coordinator emits the
+    /// rest; `reached` is set once the walk reaches the choice
+    Take {
+        member: u128,
+        reached: &'f std::cell::Cell<bool>,
+    },
+}
+
+/// The coordinator's side of a parallel Init: what decides whether to hand a choice's members
+/// to the workers, and what the workers made of them
+pub(crate) trait Fanout {
+    /// Whether to hand members `done..n` of the first choice to the workers, the members
+    /// before `done` having been walked on this thread
+    fn wants(&mut self, n: u128, done: u128) -> bool;
+    /// How many members one window hands to the workers
+    fn chunk(&self) -> u128;
+    /// What the workers made of members `range`, from its first
+    fn window(&mut self, range: std::ops::Range<u128>) -> R<Window>;
+    /// Says whether every invariant holds on the state emitted next, as a worker found
+    fn hint(&mut self, invariants_hold: bool);
+}
+
+/// What the workers made of a window of a choice's members, from the window's first
+pub(crate) struct Window {
+    /// The initial states of each member they finished, in member order and Init's order
+    pub done: Vec<Vec<FannedState>>,
+    /// What the members after `done` are
+    pub then: WindowEnd,
+}
+
+/// The members after a window's finished ones
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowEnd {
+    /// Not walked yet, so the next window starts at the first of them: the window held no
+    /// more, or its states filled its budget, or one of them may fail an invariant, past
+    /// which the check may not need Init's states
+    Continue,
+    /// The first is one the workers could not finish exactly as this thread would, so this
+    /// thread walks it and every later one itself
+    HandBack,
+}
+
+/// An initial state a worker found, with whether every invariant holds on it
+pub(crate) struct FannedState {
+    pub vars: Vec<Value>,
+    /// True only when the worker evaluated each invariant to TRUE on it
+    pub invariants_hold: bool,
+}
+
 /// A function constructor's bounds and body, with the frames it is evaluated in
 type Lambda<'p> = (&'p [crate::ir::Bind], &'p Expr, Env<'p>);
 
@@ -232,6 +290,11 @@ struct Enum<'m, 'p, 's, 'k> {
     partial: Option<Partial>,
     /// Enumerating Next's successors: what this branch has asked of their CONSTRAINT
     early: Option<Known>,
+    /// How Init's first choice is split across threads, until it is reached
+    fork: Option<Fork<'k>>,
+    /// A worker's walk has not reached its choice yet, so it drops the states it emits, which
+    /// the coordinator emits itself
+    skipping: bool,
 }
 
 /// A successor Next completed with a variable unassigned, which TLC reports as an error and
@@ -281,6 +344,8 @@ pub(crate) fn enumerate_named<'p>(
             .first()
             .is_some_and(|c| c.early.is_some())
             .then_some(Known::NONE),
+        fork: None,
+        skipping: false,
     };
     match e.go(a, env, None, &Act::new(start)) {
         Ok(_) => Ok(()),
@@ -294,12 +359,14 @@ pub(crate) fn enumerate_named<'p>(
 }
 
 /// Enumerates the initial states the predicate `a` allows, as TLC's `getInitStates`: `x = e`
-/// and `x \in S` assign an unassigned variable, as `x' = e` does in an action
-pub(crate) fn enumerate_init<'p>(
+/// and `x \in S` assign an unassigned variable, as `x' = e` does in an action. With a `fork`,
+/// Init's first choice is split across threads ([`Fork`])
+pub(crate) fn enumerate_init<'p, 's, 'k>(
     m: &Machine<'p>,
     a: &'p Expr,
     next: &mut Vec<Option<Value>>,
-    sink: &mut Sink<'_>,
+    sink: &'k mut Sink<'s>,
+    fork: Option<Fork<'k>>,
 ) -> Result<(), NextFault> {
     let mut e = Enum {
         m,
@@ -311,6 +378,8 @@ pub(crate) fn enumerate_init<'p>(
         failed_split: None,
         partial: None,
         early: None,
+        skipping: matches!(fork, Some(Fork::Take { .. })),
+        fork,
     };
     match e.go(a, &None, None, &Act::new("Init")) {
         Ok(_) => Ok(()),
@@ -344,6 +413,8 @@ pub(crate) fn witnesses<'p>(
         failed_split: None,
         partial: None,
         early: None,
+        fork: None,
+        skipping: false,
     };
     e.go(a, env, None, &Act::new("Next"))?;
     Ok(())
@@ -376,9 +447,108 @@ impl<'m, 'p, 's, 'k> Enum<'m, 'p, 's, 'k> {
         self.m.walk_shared(set)?;
         let budget = self.m.budget();
         let ms = Members::of(set, budget)?;
-        for j in 0..ms.len() {
+        // only Init's first choice is split, which every thread reaches the same way
+        match self.fork.take() {
+            None => {}
+            Some(Fork::Fan(fan)) => return self.fan_out(fan, i, &ms, k, act),
+            Some(Fork::Take { member, reached }) => {
+                reached.set(true);
+                if member < ms.len() {
+                    self.skipping = false;
+                    let x = ms.get(member, budget)?;
+                    self.assign(i, x, k, act)?;
+                }
+                // the coordinator emits what follows the choice
+                self.skipping = true;
+                return Ok(false);
+            }
+        }
+        self.assign_from(i, &ms, 0, k, act)
+    }
+
+    /// Assigns variable `i` members `from..` of `ms` in turn, until the rest of the action
+    /// asks to stop
+    fn assign_from(
+        &mut self,
+        i: u32,
+        ms: &Members,
+        from: u128,
+        k: Option<&Cont<'_, 'p>>,
+        act: &Act,
+    ) -> R<bool> {
+        let budget = self.m.budget();
+        for j in from..ms.len() {
             let x = ms.get(j, budget)?;
             if !self.assign(i, x, k, act)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Init's first choice, of variable `i` among `ms`, with its members handed to `fan`
+    /// once it asks for them: each member's states are emitted in member order, so in the
+    /// order the walk here would emit them, and a member the workers could not finish
+    /// exactly, with every one after it, is walked here
+    fn fan_out(
+        &mut self,
+        fan: &mut dyn Fanout,
+        i: u32,
+        ms: &Members,
+        k: Option<&Cont<'_, 'p>>,
+        act: &Act,
+    ) -> R<bool> {
+        let budget = self.m.budget();
+        let n = ms.len();
+        let mut j = 0;
+        while j < n && !fan.wants(n, j) {
+            let x = ms.get(j, budget)?;
+            if !self.assign(i, x, k, act)? {
+                return Ok(false);
+            }
+            j += 1;
+        }
+        while j < n {
+            let end = n.min(j.saturating_add(fan.chunk()));
+            let window = fan.window(j..end)?;
+            // a window that finished no member and hands none back would never end
+            if window.then == WindowEnd::HandBack || window.done.is_empty() {
+                for states in window.done {
+                    if !self.emit_fanned(fan, states, act)? {
+                        return Ok(false);
+                    }
+                    j += 1;
+                }
+                return self.assign_from(i, ms, j, k, act);
+            }
+            for states in window.done {
+                if !self.emit_fanned(fan, states, act)? {
+                    return Ok(false);
+                }
+                j += 1;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Emits a member's states the workers found, in Init's order, and whether the search
+    /// should go on
+    fn emit_fanned(
+        &mut self,
+        fan: &mut dyn Fanout,
+        states: Vec<FannedState>,
+        act: &Act,
+    ) -> R<bool> {
+        for st in states {
+            let Sink::Succ(emit) = &mut self.sink else {
+                unreachable!("Init's states go to a successor sink")
+            };
+            let vals: Vec<Option<Value>> = st.vars.into_iter().map(Some).collect();
+            let t = Succ::complete(&vals).expect("a worker's state assigns every variable");
+            fan.hint(st.invariants_hold);
+            // the search's Init sink reads neither the action nor the CONSTRAINT's
+            // early answers, which Init's walk never asks
+            if !emit(t, act, &Known::NONE)? {
                 return Ok(false);
             }
         }
@@ -576,6 +746,10 @@ impl<'m, 'p, 's, 'k> Enum<'m, 'p, 's, 'k> {
                 missing.join(", ")
             )));
         };
+        // a worker's walk before its choice: the coordinator emitted these
+        if self.skipping {
+            return Ok(true);
+        }
         let known = self.early.as_ref().unwrap_or(&Known::NONE);
         emit(t, act, known)
     }

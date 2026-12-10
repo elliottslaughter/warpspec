@@ -4404,7 +4404,10 @@ impl TlcOrder {
             (CV::Str(a), CV::Str(b)) | (CV::Model(a), CV::Model(b)) => rank(a)?.cmp(&rank(b)?),
             // by size, then the elements in order
             (CV::Set(a), CV::Set(b)) => match a.len().cmp(&b.len()) {
-                Ordering::Equal => self.cmp_list(&self.sort(a)?, &self.sort(b)?)?,
+                Ordering::Equal => {
+                    let (ia, ib) = (self.members_of(a)?, self.members_of(b)?);
+                    self.cmp_by(ia.iter().map(|&i| &a[i]), ib.iter().map(|&i| &b[i]))?
+                }
                 o => o,
             },
             (CV::Tup(a), CV::Tup(b)) => match a.len().cmp(&b.len()) {
@@ -4416,20 +4419,20 @@ impl TlcOrder {
             (CV::Rec(a), CV::Rec(b)) if let Some(o) = self.cmp_same_fields(a, b) => o?,
             // by domain size, then the domains in order, then the values
             (CV::Tup(_) | CV::Rec(_) | CV::Fun(_), CV::Tup(_) | CV::Rec(_) | CV::Fun(_)) => {
-                let (g, h) = (x.graph().unwrap(), y.graph().unwrap());
+                let (g, h) = (Graph::of(x), Graph::of(y));
                 match g.len().cmp(&h.len()) {
                     Ordering::Equal => {
-                        let (g, h) = (self.sort_graph(g)?, self.sort_graph(h)?);
-                        let (gk, hk): (Vec<CV>, Vec<CV>) = (
-                            g.iter().map(|p| p.0.clone()).collect(),
-                            h.iter().map(|p| p.0.clone()).collect(),
+                        let (gk, hk) = (g.keys(), h.keys());
+                        let (gr, hr): (Vec<&CV>, Vec<&CV>) = (
+                            gk.iter().map(AsRef::as_ref).collect(),
+                            hk.iter().map(AsRef::as_ref).collect(),
                         );
-                        match self.cmp_list(&gk, &hk)? {
-                            Ordering::Equal => {
-                                let gv: Vec<CV> = g.into_iter().map(|p| p.1).collect();
-                                let hv: Vec<CV> = h.into_iter().map(|p| p.1).collect();
-                                self.cmp_list(&gv, &hv)?
-                            }
+                        let (go, ho) = (self.members(&gr)?, self.members(&hr)?);
+                        match self.cmp_by(go.iter().map(|&i| gr[i]), ho.iter().map(|&i| hr[i]))? {
+                            Ordering::Equal => self.cmp_by(
+                                go.iter().map(|&i| g.value(i)),
+                                ho.iter().map(|&i| h.value(i)),
+                            )?,
                             o => o,
                         }
                     }
@@ -4464,6 +4467,27 @@ impl TlcOrder {
             }
         }
         Some(Some(Ordering::Equal))
+    }
+
+    /// Two lists of equal length compared element by element, as [`Self::cmp_list`] compares
+    /// them
+    fn cmp_by<'x>(
+        &self,
+        a: impl Iterator<Item = &'x CV>,
+        b: impl Iterator<Item = &'x CV>,
+    ) -> Option<Ordering> {
+        for (x, y) in a.zip(b) {
+            match self.cmp(x, y)? {
+                Ordering::Equal => {}
+                o => return Some(o),
+            }
+        }
+        Some(Ordering::Equal)
+    }
+
+    /// The positions of `xs` in TLC's order, as [`Self::members`] gives them
+    fn members_of(&self, xs: &[CV]) -> Option<Vec<usize>> {
+        self.members(&xs.iter().collect::<Vec<_>>())
     }
 
     /// Two lists compared element by element
@@ -4504,6 +4528,55 @@ impl TlcOrder {
                 .then_with(|| keys[i].cmp(keys[j]))
         });
         known.get().then_some(ix)
+    }
+}
+
+/// A tuple's, record's or function's graph, read in place: [`CV::graph`] without copying
+/// the values
+enum Graph<'x> {
+    Tup(&'x [CV]),
+    Rec(&'x [(String, CV)]),
+    Fun(&'x [(CV, CV)]),
+}
+
+impl<'x> Graph<'x> {
+    fn of(v: &'x CV) -> Self {
+        match v {
+            CV::Tup(xs) => Graph::Tup(xs),
+            CV::Rec(fs) => Graph::Rec(fs),
+            CV::Fun(kv) => Graph::Fun(kv),
+            _ => unreachable!("only a tuple, record or function has a graph"),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Graph::Tup(xs) => xs.len(),
+            Graph::Rec(fs) => fs.len(),
+            Graph::Fun(kv) => kv.len(),
+        }
+    }
+
+    /// The domain, in the graph's order, as `CV::graph` lists it
+    fn keys(&self) -> Vec<Cow<'x, CV>> {
+        match self {
+            Graph::Tup(xs) => (1..=xs.len() as i64)
+                .map(|i| Cow::Owned(CV::Int(i)))
+                .collect(),
+            Graph::Rec(fs) => fs
+                .iter()
+                .map(|(k, _)| Cow::Owned(CV::Str(k.clone())))
+                .collect(),
+            Graph::Fun(kv) => kv.iter().map(|(k, _)| Cow::Borrowed(k)).collect(),
+        }
+    }
+
+    fn value(&self, i: usize) -> &'x CV {
+        match self {
+            Graph::Tup(xs) => &xs[i],
+            Graph::Rec(fs) => &fs[i].1,
+            Graph::Fun(kv) => &kv[i].1,
+        }
     }
 }
 

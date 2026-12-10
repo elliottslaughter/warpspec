@@ -70,6 +70,31 @@ pub fn detect() -> Result<String, Blocker> {
     })
 }
 
+/// What keeps the model's liveness pass off Metal before anything compiles; a flag the pass
+/// cannot run under stops the check
+pub fn liveness_refusal(opts: &CheckOptions, meta: &ModelMeta) -> Result<Option<Blocker>, Stop> {
+    match &meta.liveness {
+        // the generator's eligibility names each PROPERTY this blocks, so only metadata from
+        // another generator gets here
+        Some(Liveness::Unsupported(why)) => Ok(Some(Blocker::new(
+            Kind::Liveness,
+            format!(
+                "the cfg's PROPERTIES need the liveness pass, which the Metal backend cannot run for this model: {why}"
+            ),
+            "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked",
+        ))),
+        // the CPU runner refuses this too, so the CPU is no way out
+        Some(Liveness::Lowered(_)) if opts.compact.is_some() => Err(Stop::new(
+            StopKind::Usage,
+            "--compact keeps no state graph, and the liveness pass the cfg's PROPERTIES need keeps its own",
+        )
+        .with_hint(
+            "pass --skip-liveness to check safety only under --compact, or drop --compact and --spill to check the PROPERTIES",
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// The lowered model the generator wrote to `msl`, with how its states decode, from its
 /// metadata beside it as .json; the generator writes them only for a model its GPU
 /// eligibility leaves on Metal
@@ -1154,32 +1179,8 @@ pub fn stage(
         Ok(Stage::Then(Backend::Cpu))
     };
     crate::progress::search_starts(report);
-    match &model.meta.liveness {
-        // the generator's eligibility names each PROPERTY this blocks, so only metadata from
-        // another generator gets here
-        Some(Liveness::Unsupported(why)) => {
-            return off(
-                report,
-                Blocker::new(
-                    Kind::Liveness,
-                    format!(
-                        "the cfg's PROPERTIES need the liveness pass, which the Metal backend cannot run for this model: {why}"
-                    ),
-                    "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked",
-                ),
-            );
-        }
-        // the CPU runner refuses this too, so the CPU is no way out
-        Some(Liveness::Lowered(_)) if opts.compact.is_some() => {
-            return Err(Stop::new(
-                StopKind::Usage,
-                "--compact keeps no state graph, and the liveness pass the cfg's PROPERTIES need keeps its own",
-            )
-            .with_hint(
-                "pass --skip-liveness to check safety only under --compact, or drop --compact and --spill to check the PROPERTIES",
-            ));
-        }
-        _ => {}
+    if let Some(b) = liveness_refusal(opts, &model.meta)? {
+        return off(report, b);
     }
     let ran = match opts.compact {
         Some(buckets) => match run_compact(

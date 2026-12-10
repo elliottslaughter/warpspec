@@ -62,6 +62,27 @@ The default backend never runs cargo or rustc. A model the Cranelift JIT cannot 
 
 A search that runs longer than 2 seconds shows its progress on stderr: the depth, the states generated and distinct, the states left on the queue and the rate. It redraws in place each second on a terminal and prints a line every 10 seconds otherwise. `--json` and `--quiet` turn it off, and `WARPSPEC_PROGRESS_INTERVAL=SECS` changes how often it shows.
 
+### Can it run on the GPU?
+
+`warpspec check Spec.tla --gpu-report` says whether the spec can be checked on this build's GPU backend (Metal on macOS, CUDA elsewhere), without checking it:
+
+```text
+$ warpspec check RuntimePrint.tla --gpu-report
+GPU eligible: no (CUDA): 2 blockers
+  - `PrintT` is a CPU-only runtime builtin: it prints as states are explored, which the CUDA kernels do not (RuntimePrint.tla:7:12)
+    to run on the GPU: remove the PrintT calls
+  - `Print` is a CPU-only runtime builtin: it prints as states are explored, which the CUDA kernels do not (RuntimePrint.tla:10:12)
+    to run on the GPU: remove the Print calls
+device: none usable: no NVIDIA GPU found (the CUDA driver sees none)
+  to use a GPU here: check that CUDA_VISIBLE_DEVICES leaves a GPU visible and `nvidia-smi` lists it
+```
+
+The report lists every reason the GPU cannot check the spec, each with its place in the spec where it has one and what to change, and then whether this machine has a GPU the backend can use. The two are separate: a spec can be GPU-eligible on a machine with no GPU, so a CI runner can check that a spec stays GPU-eligible. The flags that shape a check count too: `--gpu-report --continue` reports that `--continue` searches on the CPU, and `--simulate`, `--skip-liveness`, `--compact` and the generator's flags are taken into account as a check takes them. On NVIDIA the report is for the default direct PTX kernels. Blockers come in stages: what the model's metadata shows once the spec's own blockers are gone (such as a `--simulate` check's PROPERTIES, which the GPU's walks do not check) appears only after those are fixed, and flag combinations a check refuses only partway through its run are not refused by the report. The report stops where a check would start compiling kernels, so a model the GPU compiler itself refuses (such as a liveness tableau larger than the PTX kernels unroll) or a search that outgrows the GPU's memory reports as eligible, and a check of it goes to the CPU with that reason.
+
+The report never prints what the spec's `Print` calls print, writes its files or starts its processes. A spec whose `ASSUME`s or constants need a process's output to be generated cannot be judged without running it, so the report stops with a usage error (exit 1) instead. A spec or cfg that stops a check, such as a parse error, stops the report with the same message and exit code; otherwise the report exits 0, whatever it finds. `--json` prints it as one object ([schema](schema/gpu-report-v1.json)): `eligible`, the `blockers` in the same form as a check's `gpu_ineligible`, and `device` with `usable`, `name` and, when none is usable, its `blocker`.
+
+`--gpu-report` cannot be combined with the flags that choose how a check runs or what it writes: `--cpu`, `--gpu`, `--cpu-backend`, `--install-nvrtc`, `--build-only`, `--dfid`, `--generate`, `--replay`, `--checkpoint`, `--recover`, `--coverage`, `--dump-dot`, `--dump-states`, `--dump-trace-json`, `--dump-trace-tla`, `--diff-trace`, `--no-trace` and `--trace-limit`.
+
 ### Counterexamples, VIEW and SYMMETRY
 
 Invariant, deadlock and `[][A]_v` violations print a shortest counterexample, and liveness violations print the lasso's stem and cycle. Each state prints through the cfg's `ALIAS` when it names one, as TLC prints it.
@@ -96,6 +117,7 @@ The cfg's `POSTCONDITION`s are checked once the search is done. Its `_POSSIBLE` 
 | `--no-auto-widen` | Stop on an encoding overflow instead of checking again with a wider `--int-bits`, `--seq-words` or `--seq-cap-room`; `--checkpoint` and `--recover` never widen |
 | `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
+| `--gpu-report` | Report whether the GPU can check the spec, and every reason it cannot, without checking it ([above](#can-it-run-on-the-gpu)) |
 | `--json` | Print one JSON object on stdout ([schema](schema/check-v1.json)) |
 | `--quiet`, `-q` | Print no notes and no live progress on stderr |
 | `--cache-dir DIR`, `--cache-max BYTES\|unlimited`, `--no-cache`, `--build-only` | Override the cache directory (`WARPSPEC_CACHE_DIR`; default `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows), cap managed cache size (`WARPSPEC_CACHE_MAX`; default `128M`), skip the cache, or build without searching (and without the constants' prints and writes, unless the model needs them to generate) |

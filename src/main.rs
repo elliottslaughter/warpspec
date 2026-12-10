@@ -35,6 +35,7 @@ mod eligibility;
 mod explain;
 mod generator;
 mod gpu_build;
+mod gpu_report;
 mod gpu_sim;
 mod gpu_trace;
 mod interp;
@@ -457,6 +458,20 @@ struct CheckArgs {
     /// Generate and compile the model into the cache without running it
     #[arg(long, conflicts_with = "no_cache")]
     build_only: bool,
+    /// Report whether this build's GPU backend can check the spec, and why not, without checking it
+    ///
+    /// Lists every blocker with its place in the spec and how to make the spec GPU-eligible, and
+    /// whether this machine has a usable GPU. Exits 0 once the report is made, whatever it says.
+    /// The spec's prints, writes and processes are never performed.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "cpu", "cpu_backend", "gpu", "install_nvrtc", "build_only", "dfid", "generate",
+            "replay", "checkpoint", "recover", "dump_dot", "dump_states", "coverage",
+            "dump_trace_json", "dump_trace_tla", "diff_trace", "no_trace", "trace_limit",
+        ]
+    )]
+    gpu_report: bool,
 }
 
 #[derive(Args)]
@@ -583,6 +598,10 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::Check(args) => {
             let json = args.json;
+            // the report checks nothing, so no CPU backend is chosen for it
+            if args.gpu_report {
+                return gpu_report::main(check_options(*args, CpuBackendChoice::Auto), json);
+            }
             let env = std::env::var(cpu_backend::ENV).ok();
             let report = match CpuBackendChoice::resolve(args.cpu_backend, env.as_deref()) {
                 Ok(choice) => {

@@ -405,3 +405,41 @@ jobs:
           "$WARPSPEC" --version
           warpspec --version
           command -v warpspec
+
+      # a second install in the job finds the first in the tool cache, and checks one spec
+      # through the spec, config and check-args inputs
+      - id: spec
+        uses: ./
+        with:
+          spec: Lock.tla
+          config: Lock.cfg
+          check-args: --cpu --threads 2
+          working-directory: skills/warpspec/examples
+
+      - name: Tool cache reused
+        shell: bash
+        env:
+          FIRST: ${{ steps.warpspec.outputs.path }}
+          SECOND: ${{ steps.spec.outputs.path }}
+        run: |
+          set -euo pipefail
+          [ "$FIRST" = "$SECOND" ]
+          # the install's marker, beside its directory, holds the archive's SHA-256 and then
+          # names the directory
+          dir=$(dirname "$SECOND")
+          marker=$(compgen -G "$(dirname "$dir")/*.complete")
+          [ "$(sed -n 2p "$marker")" = "$(basename "$dir")" ]
+          [ "$(sed -n 1p "$marker" | wc -c)" -eq 65 ]
+
+      # config without spec fails the step before anything is downloaded
+      - id: misuse
+        uses: ./
+        continue-on-error: true
+        with:
+          config: Lock.cfg
+
+      - name: Misuse failed
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.misuse.outcome }}
+        run: '[ "$OUTCOME" = failure ]'

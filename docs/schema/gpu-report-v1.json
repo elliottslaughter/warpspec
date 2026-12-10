@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/praveenperera/warpspec/blob/master/docs/schema/gpu-report-v1.json",
+  "title": "warpspec check --gpu-report --json, schema version 1",
+  "description": "The one JSON object `warpspec check --gpu-report --json` prints on stdout once it has made the report, exiting 0. A spec or cfg that stops the report as it would stop a check prints the check's report instead (docs/schema/check-v1.json), with the check's exit code. Every key below `required` is always present. A field added without bumping `schema_version` is a compatible change, so objects may carry keys this schema does not list and readers should ignore them; a field removed, renamed or retyped bumps it.",
+  "type": "object",
+  "required": [
+    "tool",
+    "kind",
+    "schema_version",
+    "version",
+    "backend",
+    "spec",
+    "cfg",
+    "eligible",
+    "blockers",
+    "device"
+  ],
+  "properties": {
+    "tool": {
+      "const": "warpspec"
+    },
+    "kind": {
+      "const": "gpu_report",
+      "description": "Tells this object from a check's report, which has no `kind`"
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this contract; it changes only when a field is removed, renamed or retyped"
+    },
+    "version": {
+      "type": "string",
+      "description": "warpspec's version"
+    },
+    "backend": {
+      "enum": [
+        "metal",
+        "cuda"
+      ],
+      "description": "The GPU backend this build of warpspec has: Metal on macOS, CUDA elsewhere"
+    },
+    "spec": {
+      "type": "string",
+      "description": "The spec, absolute"
+    },
+    "cfg": {
+      "type": "string",
+      "description": "The cfg the check reads, absolute"
+    },
+    "eligible": {
+      "type": "boolean",
+      "description": "Whether the spec, under the flags given, can be checked on the GPU backend; true exactly when `blockers` is empty. Says nothing of this machine, which `device` describes"
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/blocker"
+      },
+      "description": "Every reason the spec or the flags keep the check off the GPU, in the order a check meets them"
+    },
+    "device": {
+      "type": "object",
+      "required": [
+        "usable",
+        "name",
+        "blocker"
+      ],
+      "properties": {
+        "usable": {
+          "type": "boolean",
+          "description": "Whether this machine has a GPU the backend can use"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The GPU a check would run on, null when none is usable"
+        },
+        "blocker": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/blocker"
+            }
+          ],
+          "description": "Why no GPU is usable, null when one is"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "blocker": {
+      "type": "object",
+      "required": [
+        "kind",
+        "subject",
+        "location",
+        "reason",
+        "hint"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "wide_integer",
+            "unsupported_construct",
+            "liveness",
+            "mode",
+            "device",
+            "kernel_compile",
+            "capacity",
+            "cpu_only_builtin",
+            "interned_handle",
+            "pruned_checks"
+          ]
+        },
+        "bits": {
+          "type": "integer",
+          "description": "wide_integer only"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "wide_integer only"
+        },
+        "subject": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "variable",
+                    "operator",
+                    "property",
+                    "flag",
+                    "env"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "location": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "file",
+                "line",
+                "column"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "column": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

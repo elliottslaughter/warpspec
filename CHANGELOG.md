@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- `warpspec check --gpu-report` says whether this build's GPU backend can check a spec without checking it, listing every reason it cannot with its place in the spec and how to make the spec GPU-eligible, and whether this machine has a usable GPU. It works on machines without a GPU, never performs the spec's prints, writes or processes, and `--json` prints one object described by `docs/schema/gpu-report-v1.json`. A spec the GPU cannot check for several reasons now lists them all, in `--gpu-report` and in a check's `gpu_ineligible`, instead of only the first.
+- A cold check finds a large Init's states on several threads, so a spec whose Init lists most of its states (such as a check of an inductive invariant) reaches its verdict sooner, with the same verdict, counts and trace as before. The generator orders and types initial states without copying them, which cuts the cold start of models with many initial states.
+- The GitHub Action takes `spec`, `config` and `check-args` inputs to check one spec without writing `args`, and keeps its install in the runner's tool cache, so a later use in the same job, or a later job on a self-hosted runner, downloads nothing.
+
 ## [0.3.2] - 2026-12-09
 
 - Removed the top-level `warpspec install-nvrtc` subcommand. On-demand NVRTC downloads still run through `warpspec check --install-nvrtc`, `WARPSPEC_INSTALL_NVRTC=1`, or the interactive prompt when direct PTX declines a model or on GPUs older than `sm_70`, and NVRTC hints now follow the selected backend and GPU architecture.
