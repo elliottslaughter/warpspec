@@ -391,6 +391,11 @@ impl Layout {
         self.words
     }
 
+    /// The state variables and where they sit
+    pub fn vars(&self) -> &[Var] {
+        &self.vars
+    }
+
     /// The state variables' names, in the order states print them
     pub fn var_names(&self) -> impl Iterator<Item = &str> {
         self.vars.iter().map(|v| v.name.as_str())

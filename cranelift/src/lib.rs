@@ -403,6 +403,11 @@ impl StateBuf {
     pub fn words(&self) -> &[u64] {
         &self.store
     }
+
+    /// The states' words, to rewrite in place (proto-arena-nursery promotes their handles)
+    pub fn words_mut(&mut self) -> &mut [u64] {
+        &mut self.store
+    }
 }
 
 unsafe extern "C" fn pruned_state_buf(sink: *mut Sink, code: u32) {

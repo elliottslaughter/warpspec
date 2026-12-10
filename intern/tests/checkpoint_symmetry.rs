@@ -272,6 +272,7 @@ fn a_full_arena_reports_capacity() {
     assert_eq!(a.intern_int(99), Err(RtError::Capacity { table: "value" }));
     // values already held still intern
     assert!(a.intern_int(5).is_ok());
-    // the default arena's handles fit 32 bits with room for 2^26 - 1 values a shard
-    assert_eq!(InternArena::new().config().shard_capacity, (1 << 26) - 1);
+    // the default arena's handles fit 31 bits, the top one marking a nursery handle
+    // (`nursery::TAG`), with room for 2^25 - 1 values a shard
+    assert_eq!(InternArena::new().config().shard_capacity, (1 << 25) - 1);
 }

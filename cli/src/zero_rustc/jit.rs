@@ -62,6 +62,9 @@ struct JitModel {
     /// The decoders of the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the
     /// interpreter runs, or why the model has none
     pruned_trace: Result<Decoder, String>,
+    /// proto-arena-nursery: where a state's handles may sit, (word, bit), when `successors`
+    /// runs Next in a nursery and promotes what each successor holds
+    nursery: Option<Vec<(usize, u32)>>,
 }
 
 fn model<'a>(ctx: *mut c_void) -> &'a JitModel {
@@ -319,6 +322,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         n_invariants,
         liveness,
     }));
+    let nursery = nursery_sites(&desc.layout, hosts.arena.is_some(), meta.runtime.is_some());
     let pruned_checks = module.meta.pruned_checks;
     let init_error = leak_str(&module.meta.init_error);
     let init_codes = leak_u32s(&module.meta.init_pruned);
@@ -334,6 +338,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         init: desc.meta.init.clone(),
         hosts,
         pruned_trace,
+        nursery,
     }));
     let vt: &'static ModelVTable = Box::leak(Box::new(ModelVTable {
         abi_version: ABI_VERSION,
@@ -602,11 +607,27 @@ unsafe extern "C" fn successors(
             }
             return;
         }
+        // Next runs in this thread's nursery, and each successor's handles are promoted to the
+        // shared arena before the host sees it
+        let nursery = m.nursery.as_deref().map(|sites| {
+            let a = m
+                .hosts
+                .arena
+                .as_deref()
+                .expect("a nursery only with an arena")
+                .get();
+            warpspec_intern::nursery::enter(a);
+            (a, sites)
+        });
         // SAFETY: the ABI passes one state, which is not the buffer's; the compiled code
         // keeps the sink's contract, and `finish` follows the call
         unsafe {
             (m.entry.successors)(s, buf.sink());
             buf.finish();
+        }
+        if let Some((a, sites)) = nursery {
+            warpspec_intern::nursery::leave();
+            promote_all(a, sites, m.words, buf.words_mut());
         }
         // one event per successor Next generated: the kept ones with the overflows where the
         // first came among them (the sink places only the first) and the failed checks on
@@ -646,7 +667,122 @@ unsafe extern "C" fn successors(
             unsafe { emit(user, SUCC_CONSTRAINED, std::ptr::null()) };
         }
     });
+    if m.nursery.is_some() {
+        warpspec_intern::nursery::parent_done();
+    }
     0
+}
+
+/// Rewrites every nursery handle in `states` (states of `words` words, handles at `sites`) to
+/// its promoted shared handle
+fn promote_all(a: &InternArena, sites: &[(usize, u32)], words: usize, states: &mut [u64]) {
+    for st in states.chunks_exact_mut(words) {
+        for &(w, off) in sites {
+            let h = (st[w] >> off) as u32;
+            if h & warpspec_intern::nursery::TAG != 0 {
+                let p = a
+                    .promote(warpspec_intern::Handle::from_raw(h))
+                    .unwrap_or_else(|e| panic!("promoting a successor's values: {e}"))
+                    .raw();
+                st[w] = (st[w] & !(0xffff_ffffu64 << off)) | (u64::from(p) << off);
+            }
+        }
+    }
+}
+
+/// proto-arena-nursery: the places a state's handles may sit, (word, bit), or `None` when Next
+/// does not run in a nursery: no arena, a model that calls the checker's runtime (which hands on
+/// successors while Next runs, and can keep values in registers), `WARPSPEC_NURSERY=0`, or a
+/// handle this walk cannot place (in a sparse set, or across two words). A place holds zero bits
+/// when its value is absent (a sequence past its length, a field another record kind lacks), and
+/// zero is no nursery handle
+fn nursery_sites(layout: &Layout, arena: bool, runtime: bool) -> Option<Vec<(usize, u32)>> {
+    use warpspec_trace::layout::{Lay, Map, Ty};
+    if !arena || runtime || std::env::var("WARPSPEC_NURSERY").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    fn has(t: &Ty) -> bool {
+        match t {
+            Ty::Handle => true,
+            Ty::Seq { elem, .. } => has(elem),
+            Ty::Var { fields, .. } => fields.iter().any(|f| has(&f.ty)),
+            Ty::Map(m) => items(m).iter().any(|f| has(&f.ty)),
+            Ty::Dom(d) => has(&d.val.ty),
+            _ => false,
+        }
+    }
+    fn items<T>(m: &Map<T>) -> Vec<&T> {
+        match m {
+            Map::Seq(xs) => xs.iter().collect(),
+            Map::Rec(xs) => xs.iter().map(|(_, x)| x).collect(),
+            Map::Fun(xs) => xs.iter().map(|(_, x)| x).collect(),
+        }
+    }
+    // the handles inside a value of type `t` at bits `off..off + width` of word `w`
+    fn ty(t: &Ty, w: usize, off: u32, width: u32, out: &mut Vec<(usize, u32)>) -> Option<()> {
+        if !has(t) {
+            return Some(());
+        }
+        match t {
+            Ty::Handle => {
+                (width == 32 && off + 32 <= 64).then(|| out.push((w, off)))?;
+            }
+            Ty::Seq {
+                elem,
+                cap,
+                len_bits,
+                elem_bits,
+            } => {
+                for i in 0..u32::try_from(*cap).ok()? {
+                    ty(elem, w, off + len_bits + i * elem_bits, *elem_bits, out)?;
+                }
+            }
+            Ty::Var {
+                tag_bits, fields, ..
+            } => {
+                let mut o = *tag_bits;
+                for f in fields {
+                    ty(&f.ty, w, off + o, f.bits, out)?;
+                    o += f.bits;
+                }
+            }
+            Ty::Map(m) => {
+                let mut o = 0;
+                for f in items(m) {
+                    ty(&f.ty, w, off + o, f.bits, out)?;
+                    o += f.bits;
+                }
+            }
+            // the domain's bitset width is the universe's size, which the layout keeps
+            Ty::Dom(_) => return None,
+            _ => {}
+        }
+        Some(())
+    }
+    fn lay(l: &Lay, out: &mut Vec<(usize, u32)>) -> Option<()> {
+        match l {
+            Lay::Leaf { at, ty: t } => ty(t, at.word, at.off, at.width, out),
+            Lay::Wide { ty: t, .. } | Lay::Sparse { ty: t, .. } => (!has(t)).then_some(()),
+            Lay::Set { .. } => Some(()),
+            Lay::Map(m) => items(m).into_iter().try_for_each(|x| lay(x, out)),
+            Lay::Dom { dom, vals, .. } => {
+                if has(&dom.val) {
+                    for p in vals {
+                        ty(&dom.val, p.word, p.off, p.width, out)?;
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for v in layout.vars() {
+        if lay(&v.lay, &mut out).is_none() {
+            eprintln!("nursery: off, the handles inside {} are not placed", v.name);
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// `n` overflow events, which carry no state

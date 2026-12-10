@@ -167,11 +167,8 @@ impl<T> Table<T> {
     /// than its ids can name)
     pub(crate) fn new(shard_bits: u32, cap: u32) -> Self {
         assert!(shard_bits <= 16, "at most 2^16 shards");
-        let named = if shard_bits == 0 {
-            u32::MAX
-        } else {
-            (1u32 << (32 - shard_bits)) - 1
-        };
+        // ids stay below the nursery's tag bit (`nursery::TAG`)
+        let named = (1u32 << (31 - shard_bits)) - 1;
         Table {
             shards: (0..1usize << shard_bits).map(|_| Shard::new()).collect(),
             shard_bits,
@@ -294,6 +291,22 @@ impl<T> Table<T> {
             grow(shard, &mut w, slots);
         }
         Ok((self.id(s, i), true))
+    }
+
+    /// The id of the entry equal to `key`, without the lock and without inserting. A probe that
+    /// races a grow may miss an entry another thread adds meanwhile, never an older one
+    pub(crate) fn find<K: ?Sized>(
+        &self,
+        hash: u64,
+        key: &K,
+        eq: impl Fn(&T, &K) -> bool,
+    ) -> Option<u32> {
+        let s = self.shard_of(hash);
+        let shard = &self.shards[s];
+        match shard.probe(shard.slots(), hash, |v| eq(v, key)) {
+            Probe::Found(i) => Some(self.id(s, i)),
+            Probe::Empty(_) => None,
+        }
     }
 
     /// How many entries the table holds
