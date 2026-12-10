@@ -523,6 +523,9 @@ fn at_the_budget_the_frontier_packs_denser_before_it_waits_on_disk_and_keeps_tlc
         assert_eq!(f["dense_level"].as_i64(), Some(level.parse().unwrap()), "{ram}: {f}");
         assert_eq!(f["sorted"].as_bool(), Some(false), "{ram}: {f}");
         assert!(f["dense_saved_bytes"].as_u64().unwrap() > 0, "{ram}: {f}");
+        // the repack frees each block in another worker's heap, and its pages go back after it
+        let trims = f["trims"].as_u64().unwrap();
+        assert!(if cfg!(all(target_os = "linux", target_env = "gnu")) { trims > 0 } else { trims == 0 }, "{ram}: {f}");
         assert!(r.stderr.contains(&format!("the frontier packs at zstd level {level} from here")), "{ram}: {}", r.stderr);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{ram}: files left in {}", dir.display());
     }
