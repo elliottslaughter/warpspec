@@ -1072,6 +1072,15 @@ fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
         return f();
     }
     let a = m.hosts.arena.as_deref().expect("scratch only with an arena").get();
+    // in a chunk of a serialized frontier the state holds the chunk nursery's handles, so the
+    // fingerprint's images and the invariants' temporaries go in that nursery as Next's do, and
+    // the chunk's later states find them there
+    if warpspec_intern::nursery::in_serial_chunk() {
+        warpspec_intern::nursery::enter(a);
+        let r = f();
+        warpspec_intern::nursery::leave();
+        return r;
+    }
     let tok = warpspec_intern::nursery::scratch_begin(a);
     let r = f();
     warpspec_intern::nursery::scratch_end(tok);
