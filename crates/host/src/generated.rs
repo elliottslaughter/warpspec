@@ -3532,6 +3532,17 @@ const FULL_LOAD: f64 = 0.85;
 const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
+/// The codec of the frontier's blocks once the search moves to the compact set: deflate at its
+/// fastest level, which takes the 18 bytes a state of a Realm barrier model's frontier to 8.6,
+/// for a few percent of the time a block takes to expand
+pub(crate) static DEFLATE: packed::Codec = packed::Codec {
+    pack: |b| miniz_oxide::deflate::compress_to_vec(b, 1),
+    unpack: |z, len| match miniz_oxide::inflate::decompress_to_vec_with_limit(z, len) {
+        Ok(v) if v.len() == len => v,
+        r => panic!("checker error: a frontier block did not inflate to its {len} bytes: {:?}", r.map(|v| v.len())),
+    },
+};
+
 /// Least frontier in memory worth writing to disk to make room for the compact set, and a
 /// sixteenth of the budget below that
 const SPOOL_MIN: u64 = 64 << 20;
@@ -3985,7 +3996,9 @@ impl<'a, P: Spec> CpuSink<'a, P> {
 
     fn with_table(table: TableRef<'a, P::Fp>, hot: Option<&'a Shards>, room: NoRoom, defer: bool) -> Self {
         let probes = room.probes(table.table());
-        Self { table, hot, probes, room, defer, next: Packer::new(P::W), pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
+        // once the search has moved to the compact set, its frontier is what grows fastest
+        let next = Packer::with(P::W, hot.map(|_| &DEFLATE));
+        Self { table, hot, probes, room, defer, next, pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
     }
 
     /// The sink, keeping TLC's one-worker order when `ordered` (`CpuSink::ordered`)
@@ -4406,10 +4419,13 @@ pub(crate) fn expand_packed<P: Spec, S: Worker + Send>(level: &packed::Level, fr
 
             let d = sink.added() - told;
             told = sink.added();
-            let db = sink.packed().saturating_sub(told_bytes);
+            // a block compressed as it is sealed may take fewer bytes than its states held
+            // before, so the bytes packed may fall: the difference wraps, as the shared sum does,
+            // and the sum stays the bytes every worker holds
+            let db = sink.packed().wrapping_sub(told_bytes);
             told_bytes = sink.packed();
             let states_over = added.fetch_add(d, Ordering::Relaxed).saturating_add(d) >= trip;
-            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).saturating_add(db) >= trip_bytes;
+            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).wrapping_add(db) >= trip_bytes;
             if states_over || bytes_over || sink.waiting() || sink.halts() {
                 stop.store(true, Ordering::Relaxed);
             }
