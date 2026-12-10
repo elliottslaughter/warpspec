@@ -4249,3 +4249,122 @@ Inv == SumTo(n, 0) >= 0
         );
     }
 }
+
+#[test]
+fn choose_lazy_func_set_is_effect_free_on_probe_and_bounded() {
+    // Speculative lazy function-set probe must not double-print an effectful domain.
+    let report = compile_report(
+        "choose_print_domain",
+        &[(
+            "Main",
+            "EXTENDS Naturals, TLC\nVARIABLE x\nASSUME (CHOOSE v \\in Print(\"domain\", {1}) : TRUE) = 1\nInit == x = 0\nNext == x' = x",
+        )],
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+    )
+    .expect("compiles");
+    assert_eq!(report.io.printed, vec!["\"domain\"  {1}"]);
+
+    // Function sets past the lazy CHOOSE budget (e.g. [1..80 -> BOOLEAN]) must promptly raise
+    // TLC's maxSetSize error instead of enumerating 2^80 candidates.
+    let err = compile_main(
+        "choose_huge_func_set",
+        &[(
+            "Main",
+            "EXTENDS Naturals\nVARIABLE x\nASSUME (CHOOSE f \\in [1..80 -> BOOLEAN] : FALSE)[1]\nInit == x = 0\nNext == x' = x",
+        )],
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+    )
+    .expect_err("2^80 function set CHOOSE must promptly fail");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("too many elements"),
+        "unexpected error for [1..80 -> BOOLEAN]: {msg}"
+    );
+
+    // Function sets exceeding a lowered --max-set-size (e.g. 2048 > 1024) must also fail
+    // like TLC rather than falling back to unconstrained enumeration.
+    let err = generate_with(
+        "choose_max_set_size_1024",
+        &[(
+            "Main",
+            "EXTENDS Naturals\nVARIABLE x\nASSUME (CHOOSE f \\in [1..11 -> BOOLEAN] : TRUE)[1] \\in BOOLEAN\nInit == x = 0\nNext == x' = x",
+        )],
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+        &["--max-set-size", "1024"],
+    )
+    .map(|_| ())
+    .expect_err("2048 > maxSetSize 1024 must fail as TLC does");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("too many elements (>1024)"),
+        "expected maxSetSize 1024 error, got: {msg}"
+    );
+}
+
+#[test]
+fn sparse_var_widens_existing_rec_field_from_rec_source() {
+    use crate::CV;
+    use crate::ty::Edge;
+    // Destination sparse set holds Ty::Var with shapes {a} and {b} (narrow `a`), while the
+    // source sparse set holds Ty::Rec with shape {a} and a wider integer range for `a`.
+    // Widening must include the wider `a` values instead of skipping the existing {a} shape.
+    let int_range = |lo, hi| Ty::Int {
+        lo: Some(lo),
+        hi: Some(hi),
+        lo_e: Edge::Encoding,
+        hi_e: Edge::Encoding,
+    };
+    let have = Ty::Var {
+        shapes: crate::cv::Univ::new(vec![
+            CV::set(vec![CV::Str("a".into())]),
+            CV::set(vec![CV::Str("b".into())]),
+        ])
+        .into(),
+        fields: vec![("a".into(), int_range(0, 1)), ("b".into(), int_range(0, 0))],
+    };
+    let got = Ty::Rec(vec![("a".into(), int_range(0, 50))]);
+    assert!(!crate::stage::ty_covered_by(&have, &got));
+    let mut missing = Vec::new();
+    crate::stage::collect_missing_sparse_vals(&have, &got, &mut missing);
+    assert!(
+        missing.contains(&CV::rec(vec![("a".into(), CV::Int(50))])),
+        "missing samples must include wider existing field `a = 50`, got {missing:?}"
+    );
+
+    // Same shape with already-covered range emits no redundant samples.
+    let narrow_got = Ty::Rec(vec![("a".into(), int_range(0, 1))]);
+    assert!(crate::stage::ty_covered_by(&have, &narrow_got));
+    let mut none = Vec::new();
+    crate::stage::collect_missing_sparse_vals(&have, &narrow_got, &mut none);
+    assert!(
+        none.is_empty(),
+        "covered Rec must add no samples, got {none:?}"
+    );
+
+    // End-to-end compile check for a sparse Ty::Var set unioned with a wider sparse Ty::Rec set.
+    let spec = r#"
+EXTENDS Naturals
+VARIABLES dst, src
+Init ==
+    /\ dst \in {{[a |-> 0], [b |-> x]} : x \in 0..300}
+    /\ src \in {{[a |-> x]} : x \in 0..300}
+Next ==
+    /\ dst' = dst \cup src
+    /\ src' = src
+"#;
+    let out = compile_report(
+        "sparse_var_widens_existing_rec_field",
+        &[("Main", spec)],
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+    )
+    .expect("widening existing Ty::Var record field from Ty::Rec source must compile");
+    let dst_line = out
+        .types
+        .iter()
+        .find(|s| s.starts_with("dst:"))
+        .expect("dst type summary");
+    assert!(
+        dst_line.contains("300") || dst_line.contains("302"),
+        "dst's inferred sparse Var type must widen `a` to cover 0..300, got: {dst_line}"
+    );
+}
