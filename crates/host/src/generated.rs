@@ -3532,6 +3532,9 @@ const FULL_LOAD: f64 = 0.85;
 const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
+/// Least frontier in memory worth writing to disk to make room for the compact set, and a
+/// sixteenth of the budget below that
+const SPOOL_MIN: u64 = 64 << 20;
 /// Slots past which an auto-sized table no longer doubles: its keys move into the sharded
 /// compact set (`shards`), at 6 to 7 bytes a key where the table takes 16 to 32 a key, and it
 /// stays this size, holding the states found since its keys last moved
@@ -3553,6 +3556,8 @@ pub struct Auto {
     pub ram: u64,
     /// Where the spill tier keeps its files once it does
     pub dir: std::path::PathBuf,
+    /// Bytes the spill directory's disk keeps free: the frontier waits there only while it does
+    pub disk_reserve: u64,
 }
 
 /// The auto-sized table's flags, which `--slots` and `--compact` turn off
@@ -3580,11 +3585,15 @@ pub struct AutoArgs {
     /// --auto-max-slots and the budget as before
     #[arg(long, value_name = "SLOTS", default_value_t = AUTO_COMPACT_SLOTS, hide = true, conflicts_with_all = ["slots", "compact"])]
     pub auto_compact_slots: u64,
+    /// Bytes of disk the frontier leaves free in the spill directory when it waits on disk past
+    /// the memory budget; a frontier that would need more stops the run, saying so
+    #[arg(long, value_name = "BYTES", value_parser = crate::spill::parse_bytes, default_value = "4G", hide = true, conflicts_with_all = ["slots", "compact"])]
+    pub auto_disk_reserve: u64,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30 }
     }
 }
 
@@ -3604,7 +3613,7 @@ impl AutoArgs {
 
         let ram = self.auto_ram.or_else(|| crate::memory::available().map(|a| a / 2)).unwrap_or(AUTO_RAM_FALLBACK);
         let start = self.auto_start.min(self.auto_max_slots);
-        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
+        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve })
     }
 }
 
@@ -5305,13 +5314,16 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let mut grow_s = 0.0;
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
-    let extra = |table: &FpTable<P::Fp>, hot: Option<&Shards>, grows: u32, grow_s: f64, peak_front: u64| {
+    let extra = |table: &FpTable<P::Fp>, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64| {
         let mut x = json!({"threads": threads, "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
         table.describe(&mut x);
         if let Some(a) = auto {
             x["auto"] = json!({"start_slots": a.start_for(slot_bytes), "grows": grows, "grow_s": grow_s, "ram_budget": a.ram, "spilled": false, "frontier_peak_bytes": peak_front});
             if let Some(h) = hot {
                 x["auto"]["compact_set"] = json!({"keys": h.len(), "bytes": h.bytes(), "shards": 1u64 << crate::shards::SHARD_BITS, "shard_grows": h.grows, "passes": h.passes, "pass_s": h.pass_s});
+            }
+            if let Some(sp) = spool {
+                x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
             }
         }
         x
@@ -5322,6 +5334,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let compactable = P::Fp::BITS == 64 && matches!(sizing, Sizing::Auto(_));
     // the compact set's bytes when the search last reported them
     let mut told_hot = 0u64;
+    // the file the frontier waits in once the compact set needs its memory
+    let mut spool: Option<std::sync::Arc<crate::spool::FileSpool>> = None;
 
     // Init is level 0, put through the emit site, unless the search resumes from a checkpoint
     // with the next level to expand. A level is kept packed in blocks (`packed`), each the
@@ -5559,6 +5573,61 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         next = Room::Spill(why);
                     }
                 }
+                // in the compact set's room, the frontier waits on disk before the search spills
+                // its keys: as much as brings the search a sixteenth under the budget, the next
+                // level's last blocks first, as they wait longest, then this level's last
+                let in_memory = part.next_bytes.saturating_add(cur.live_bytes());
+                let least = (a.ram / 16).clamp(4 << 10, SPOOL_MIN);
+                if let Room::Spill(_) = next
+                    && let Some(h) = &hot
+                    && in_memory >= least
+                {
+                    let used = table.bytes().saturating_add(h.bytes()).saturating_add(frontier);
+                    let want = used.saturating_sub(a.ram - a.ram / 16).clamp(least, in_memory);
+                    let sp = match &spool {
+                        Some(sp) => sp.clone(),
+                        None => {
+                            let sp = std::sync::Arc::new(crate::spool::FileSpool::create(&a.dir)?);
+                            eprintln!("the frontier is waiting on disk in {} from depth {} with {held} states, for the compact set's memory", a.dir.display(), tot.depth);
+                            spool = Some(sp.clone());
+                            sp
+                        }
+                    };
+                    // a disk too full to take it stops the run here, rather than filling up
+                    if let Some(free) = crate::spool::free_bytes(&a.dir)
+                        && free < want.saturating_add(a.disk_reserve)
+                    {
+                        bail!(
+                            "the compact set, the fingerprint table and the frontier reached the {} memory budget at depth {} with {held} states, and the frontier must put {} on disk, where {} has {} free beside the {} it keeps free; raise --auto-ram, or set --auto-spill-dir to a disk with more room",
+                            human_bytes(a.ram),
+                            tot.depth,
+                            human_bytes(want),
+                            a.dir.display(),
+                            human_bytes(free),
+                            human_bytes(a.disk_reserve)
+                        );
+                    }
+                    let dyn_sp: std::sync::Arc<dyn packed::Spool> = sp;
+                    let wrote = (|| -> std::io::Result<u64> {
+                        let mut next = 0u64;
+                        for b in part.next.iter_mut().rev() {
+                            if next >= want {
+                                break;
+                            }
+                            next = next.saturating_add(b.bytes());
+                            *b = std::mem::take(b).spool(&dyn_sp)?;
+                        }
+                        if next < want {
+                            cur.spool_tail(from, want - next, &dyn_sp)?;
+                        }
+                        Ok(next)
+                    })();
+                    match wrote {
+                        Ok(next) => part.next_bytes = part.next_bytes.saturating_sub(next),
+                        Err(e) => bail!("writing the frontier to {} failed at depth {} with {held} states: {e}", a.dir.display(), tot.depth),
+                    }
+                    continue;
+                }
                 match next {
                     Room::Spill(why) => {
                         let cannot_spill = P::meta().view || in_order::<P>(threads).is_some() || props == Props::Checked || P::Fp::BITS != 64;
@@ -5610,7 +5679,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
                         // a growth checks the waiting states, so none waits here checked
                         let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, checked: Vec::new(), acc, deadlock, held: 0 };
-                        let mut x = extra(&table, hot.as_ref(), grows, grow_s, peak_front);
+                        let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front);
                         x["auto"]["spilled"] = json!(true);
                         x["auto"]["spill_depth"] = json!(r.tot.depth);
                         x["auto"]["spill_states"] = json!(held);
@@ -5691,7 +5760,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         && threads == 1
                         && err_replay.is_none()
                         && ((part.err | sink.err | part.late.err | sink.late.err) & SPEC_ERRORS == 0);
-                    let block = cur.take(from);
+                    // a block read back from the spool held no bytes in the level's count
+                    let (block, block_held) = cur.take_held(from);
                     let block_n = u64::from(block.n);
                     let rem_after = rem_states.saturating_sub(block_n);
                     let err_snap = record_start.then(|| {
@@ -5707,7 +5777,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     // the block's states are held whole while it is expanded
                     let whole = (states.len() as u64).saturating_mul(st_bytes);
                     sink.table.holds(whole);
-                    sink.table.freed(block.bytes());
+                    sink.table.freed(block_held);
                     drop(block);
                     let mut j = 0;
                     while j < states.len() {
@@ -5960,13 +6030,13 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         // expand the unexpanded tail of block `k` directly into `sink` (packing
                         // successors in place without buffering candidates) so later blocks in
                         // `batch` stay usable and no speculative work is discarded
-                        let old = cur.take(k);
+                        let (old, old_held) = cur.take_held(k);
                         let mut rest_states: Vec<P::St> = Vec::with_capacity(total_in_block);
                         let mut buf = vec![0u64; P::W];
                         old.each(P::W, &mut buf, |w| rest_states.push(P::load(w)));
                         let whole = (rest_states.len() as u64).saturating_mul(st_bytes);
                         sink.table.holds(whole);
-                        sink.table.freed(old.bytes());
+                        sink.table.freed(old_held);
                         drop(old);
                         let mut j = done_in_block;
                         let mut stop_now = false;
@@ -6024,8 +6094,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         }
                         continue;
                     }
-                    let freed = cur.take(k);
-                    sink.table.freed(freed.bytes());
+                    let (freed, freed_held) = cur.take_held(k);
+                    sink.table.freed(freed_held);
                     drop(freed);
                     from = k + 1;
                     let front = sink.front();
@@ -6153,7 +6223,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     }
 
     let secs = start.elapsed().as_secs_f64();
-    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), grows, grow_s, peak_front));
+    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front));
     Ok(checkpoint::reported(ck, out, paused))
 }
 
@@ -6579,7 +6649,7 @@ mod tests {
     fn a_resumed_table_takes_the_load_the_search_would_fill_it_to() {
         // a 16-slot table beside 72 bytes of frontier cannot double within 230 bytes, so the
         // search fills it to 13 states before it spills: a checkpoint of 9 resumes in it
-        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 230, dir: std::env::temp_dir() };
+        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 230, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
         let table = FpTable::<u64>::new(16).unwrap();
         assert!(matches!(Room::of(&a, &table, Beside::default(), 9, 72, false), Room::Fill { .. }));
         assert_eq!(recover_slots(&a, 8, 9, 72), Some(16));
@@ -6587,12 +6657,12 @@ mod tests {
         assert!(matches!(Room::of(&a, &table, Beside::default(), 14, 72, false), Room::Spill(_)));
         assert_eq!(recover_slots(&a, 8, 14, 72), None);
         // with room to double, a table holds states below half load
-        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir() };
+        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
         assert_eq!(recover_slots(&roomy, 8, 7, 72), Some(16));
         assert_eq!(recover_slots(&roomy, 8, 8, 72), Some(32));
         assert_eq!(recover_slots(&roomy, 8, 1000, 72), Some(2048));
         // a table capped at max_slots names its cap when full with memory to spare
-        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir() };
+        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
         match Room::of(&capped, &table, Beside::default(), 14, 72, false) {
             Room::Spill(why) => assert!(why.contains("full at its most slots"), "{why}"),
             _ => panic!("expected Room::Spill at max_slots"),
@@ -6904,7 +6974,7 @@ mod tests {
         let spill = std::env::temp_dir().join(format!("warpspec-pending-grow-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&spill);
         for ram in [420u64, 460, 480, 500, 520, 540, 560, 600, 640, 1024] {
-            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram, dir: spill.clone() };
+            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram, dir: spill.clone(), disk_reserve: 4 << 30 };
             let e = cpu_bfs_of::<FullTableMock<false, false, true, false>>(false, 1, &Sizing::Auto(a), &ck, true, Props::Off).unwrap_err();
             let stop = e.downcast_ref::<Stopped>().unwrap_or_else(|| panic!("ram={ram}: expected Stopped, got {e:#}"));
             assert_eq!(
@@ -7116,7 +7186,7 @@ mod tests {
     #[test]
     fn wide_keys_keep_apart_states_whose_64_bit_fingerprints_collide() {
         let ck = CheckpointArgs::default();
-        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 30, dir: std::env::temp_dir() });
+        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 30, dir: std::env::temp_dir(), disk_reserve: 4 << 30 });
         // a 64-bit run keeps one state of each colliding pair: the root and one child a level,
         // each generating two successors; 128 bits keep all 2^7 - 1 nodes of the tree
         let plain = (TREE_LEVELS + 1, 1 + 2 * TREE_LEVELS, TREE_LEVELS + 1);
