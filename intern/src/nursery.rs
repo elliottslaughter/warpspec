@@ -42,21 +42,35 @@ const NONE: u32 = u32::MAX;
 struct Index {
     slots: Vec<u64>,
     used: usize,
+    /// The slots written, so a clear touches only those
+    touched: Vec<u32>,
 }
 
 impl Index {
-    fn new() -> Self {
+    fn new(bits: u32) -> Self {
         Index {
-            slots: vec![0; 1 << 12],
+            slots: vec![0; 1 << bits],
             used: 0,
+            touched: Vec::new(),
         }
     }
 
+    fn set(&mut self, pos: usize, slot: u64) {
+        self.slots[pos] = slot;
+        self.used += 1;
+        self.touched.push(pos as u32);
+    }
+
     fn clear(&mut self) {
-        if self.used > 0 {
+        if self.used * 8 < self.slots.len() {
+            for &p in &self.touched {
+                self.slots[p as usize] = 0;
+            }
+        } else {
             self.slots.iter_mut().for_each(|s| *s = 0);
-            self.used = 0;
         }
+        self.used = 0;
+        self.touched.clear();
     }
 }
 
@@ -78,6 +92,9 @@ pub struct Nursery {
     segs: Vec<Vec<Entry<Node>>>,
     len: u32,
     index: Index,
+    /// The index of the scratch entries, `mark` and above, while a scratch evaluation runs
+    scratch: Index,
+    mark: u32,
     /// The shared id each promoted entry got, by index
     fwd: Vec<u32>,
     /// Counters, for the measurements
@@ -94,6 +111,8 @@ thread_local! {
     static ACTIVE: Cell<*const InternArena> = const { Cell::new(std::ptr::null()) };
     /// Whether the host runs this thread's states in chunks it resets the nursery after
     static IN_CHUNK: Cell<bool> = const { Cell::new(false) };
+    /// Whether a scratch evaluation runs ([`scratch_begin`])
+    static SCRATCH: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Every live thread's nursery, for the measurements
@@ -134,13 +153,21 @@ fn cur() -> *mut Nursery {
 
 /// Inserts into `arena` go to this thread's nursery until [`leave`]
 pub fn enter(arena: &InternArena) {
+    own(arena);
+    ACTIVE.with(|a| a.set(arena));
+}
+
+/// This thread's nursery, made for `arena` if it has none
+fn own(arena: &InternArena) -> *mut Nursery {
     let mut n = cur();
     if n.is_null() {
         n = Box::into_raw(Box::new(Nursery {
             arena,
             segs: Vec::new(),
             len: 0,
-            index: Index::new(),
+            index: Index::new(12),
+            scratch: Index::new(8),
+            mark: 0,
             fwd: Vec::new(),
             made: 0,
             promoted: 0,
@@ -160,7 +187,37 @@ pub fn enter(arena: &InternArena) {
         assert!(nn.len == 0, "a nursery holding values of another arena");
         nn.arena = arena;
     }
-    ACTIVE.with(|a| a.set(arena));
+    n
+}
+
+/// What [`scratch_end`] restores
+pub struct Scratch(*const InternArena);
+
+/// A scratch evaluation (a fingerprint's SYMMETRY images, an invariant's temporaries) starts:
+/// what it interns into `arena` goes into this thread's nursery past its current values, looked
+/// up in the shared table and in no other nursery value, and is dropped by [`scratch_end`]. The
+/// handles it reads may be shared or this nursery's
+pub fn scratch_begin(arena: &InternArena) -> Scratch {
+    let n = own(arena);
+    assert!(
+        !SCRATCH.with(Cell::get),
+        "a scratch evaluation inside another"
+    );
+    // SAFETY: this thread's nursery
+    let n = unsafe { &mut *n };
+    n.mark = n.len;
+    SCRATCH.with(|s| s.set(true));
+    Scratch(ACTIVE.with(|a| a.replace(arena)))
+}
+
+/// The scratch evaluation is done: its values go, and inserts go where they went before it
+pub fn scratch_end(prev: Scratch) {
+    SCRATCH.with(|s| s.set(false));
+    ACTIVE.with(|a| a.set(prev.0));
+    // SAFETY: this thread's nursery, which `scratch_begin` made
+    let n = unsafe { &mut *cur() };
+    n.truncate(n.mark);
+    n.scratch.clear();
 }
 
 /// Inserts go to the shared table again; the nursery's handles still resolve
@@ -237,6 +294,20 @@ pub fn totals() -> (u64, u64, u64, u64, u64, u64) {
 }
 
 impl Nursery {
+    /// Drops the entries from `len` on
+    fn truncate(&mut self, len: u32) {
+        if len >= self.len {
+            return;
+        }
+        let (s, off) = locate(len);
+        self.segs[s].truncate(off);
+        for seg in &mut self.segs[s + 1..] {
+            seg.clear();
+        }
+        self.len = len;
+        self.fwd.truncate(len as usize);
+    }
+
     fn entry(&self, i: u32) -> Option<&Entry<Node>> {
         if i >= self.len {
             return None;
@@ -245,12 +316,12 @@ impl Nursery {
         self.segs.get(s)?.get(off)
     }
 
-    fn probe(&self, hash: u64, key: &Key<'_>) -> Result<u32, usize> {
-        let mask = self.index.slots.len() - 1;
+    fn probe(&self, ix: &Index, hash: u64, key: &Key<'_>) -> Result<u32, usize> {
+        let mask = ix.slots.len() - 1;
         let f = frag(hash);
         let mut pos = hash as usize & mask;
         loop {
-            let slot = self.index.slots[pos];
+            let slot = ix.slots[pos];
             if slot == 0 {
                 return Err(pos);
             }
@@ -267,11 +338,17 @@ impl Nursery {
         }
     }
 
-    fn grow_index(&mut self) {
-        let n = self.index.slots.len() * 2;
+    fn grow_index(&mut self, scratch: bool) {
+        let old = if scratch {
+            &self.scratch.slots
+        } else {
+            &self.index.slots
+        };
+        let n = old.len() * 2;
         let mask = n - 1;
         let mut slots = vec![0u64; n];
-        for &slot in self.index.slots.iter().filter(|&&s| s != 0) {
+        let mut touched = Vec::new();
+        for &slot in old.iter().filter(|&&s| s != 0) {
             let i = (slot as u32) - 1;
             let hash = self.entry(i).expect("an indexed entry").hash;
             let mut pos = hash as usize & mask;
@@ -279,8 +356,15 @@ impl Nursery {
                 pos = (pos + 1) & mask;
             }
             slots[pos] = slot;
+            touched.push(pos as u32);
         }
-        self.index.slots = slots;
+        let ix = if scratch {
+            &mut self.scratch
+        } else {
+            &mut self.index
+        };
+        ix.slots = slots;
+        ix.touched = touched;
     }
 
     fn push(&mut self, e: Entry<Node>) -> Rt<u32> {
@@ -333,10 +417,12 @@ pub(crate) fn try_entry<'a>(h: u32) -> Option<&'a Entry<Node>> {
 impl InternArena {
     /// [`InternArena::intern_key`] inside a nursery: this thread's nursery, then the shared
     /// table, then a new nursery entry
-    pub(crate) fn nursery_intern(&self, hash: u64, has_model: bool, key: Key<'_>) -> Rt<Handle> {
+    pub(crate) fn nursery_intern(&self, hd: crate::arena::Hashed, key: Key<'_>) -> Rt<Handle> {
+        let hash = hd.hash;
         // SAFETY: this thread's nursery, which `active` says exists
         let n = unsafe { &mut *cur() };
-        let pos = match n.probe(hash, &key) {
+        let scratch = SCRATCH.with(Cell::get);
+        let pos = match n.probe(if scratch { &n.scratch } else { &n.index }, hash, &key) {
             Ok(i) => return Ok(Handle(TAG | i)),
             Err(pos) => pos,
         };
@@ -345,16 +431,17 @@ impl InternArena {
         }
         let i = n.push(Entry {
             hash,
-            value: Node {
-                val: key.to_val(),
-                has_model,
-            },
+            value: Node::new(key.to_val(), hd),
         })?;
         n.made += 1;
-        n.index.slots[pos] = (u64::from(frag(hash)) << 32) | (u64::from(i) + 1);
-        n.index.used += 1;
-        if n.index.used * 4 > n.index.slots.len() * 3 {
-            n.grow_index();
+        let ix = if scratch {
+            &mut n.scratch
+        } else {
+            &mut n.index
+        };
+        ix.set(pos, (u64::from(frag(hash)) << 32) | (u64::from(i) + 1));
+        if ix.used * 4 > ix.slots.len() * 3 {
+            n.grow_index(scratch);
         }
         Ok(Handle(TAG | i))
     }
@@ -375,7 +462,12 @@ impl InternArena {
             return Ok(Handle(f));
         }
         let e: &Entry<Node> = entry(h.0);
-        let (hash, has_model) = (e.hash, e.value.has_model);
+        let hd = crate::arena::Hashed {
+            hash: e.hash,
+            hash2: e.value.hash2(),
+            has_model: e.value.has_model,
+        };
+        let hash = hd.hash;
         let p = |x: Handle| self.promote(x);
         let val = match &e.value.val {
             ArenaVal::Set(xs) => ArenaVal::Set(xs.iter().map(|&x| p(x)).collect::<Rt<_>>()?),
@@ -397,10 +489,7 @@ impl InternArena {
                 hash,
                 &key,
                 |n, k| n.val.key() == *k,
-                || Node {
-                    val: key.to_val(),
-                    has_model,
-                },
+                || Node::new(key.to_val(), hd),
             )
             .map_err(|_| RtError::Capacity { table: "value" })?;
         // SAFETY: as above; the recursion above is done with the nursery

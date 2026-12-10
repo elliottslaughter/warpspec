@@ -845,6 +845,11 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
     if interned {
         o.push_str(&dyn_src(&t, group));
     }
+    let image = if interned {
+        include_str!("sym_image.rs.txt")
+    } else {
+        ""
+    };
     o.push_str(
         r#"
 #[inline(always)]
@@ -915,7 +920,198 @@ pub fn canon(s: &State) -> State {
     } else {
         ""
     };
-    Ok(o.replace("@DYN@", dyn_loop))
+    Ok(o.replace("@DYN@", dyn_loop) + image)
+}
+
+/// Rust source for a content fingerprint (proto-content-fp), for a layout that holds handles
+/// into the interned arena, or `None` for one that holds none, whose fingerprint stays as it
+/// was. A handle counts by its value's content hash (both 64-bit halves, `gm::content_hash`),
+/// not its id, so the fingerprint does not depend on which arena or nursery holds the value:
+/// the words are hashed with their handle bits cleared, then each handle site's content hash,
+/// 0 where the site is absent. Under SYMMETRY it hashes the least image in that same order (the
+/// words outside the handles, then the handles' content hashes, word by word), which is
+/// constant on each orbit whatever the handle ids are
+pub fn content_fp_src(layout: &Layout, group: &[Perm]) -> R<Option<String>> {
+    let id = Perm::new();
+    let mut tables = HashMap::new();
+    let mut flat = Vec::new();
+    let mut e = Emit {
+        p: &id,
+        shifts: BTreeMap::new(),
+        looks: Vec::new(),
+        dyns: Vec::new(),
+        tables: &mut tables,
+        flat: &mut flat,
+    };
+    for (n, l) in &layout.vars {
+        e.mv(l, l, n)?;
+    }
+    if e.dyns.is_empty() {
+        return Ok(None);
+    }
+    let words = layout.words;
+    let mut sites: Vec<(usize, u32, Vec<Cond>)> = e
+        .dyns
+        .iter()
+        .map(|l| (l.dst.w, l.dst.off, l.conds.clone()))
+        .collect();
+    sites.sort_by_key(|s| (s.0, s.1));
+    let mut t = Tables::default();
+    let mut at = Vec::new();
+    let mut rows = Vec::new();
+    let mut keep = vec![u64::MAX; words];
+    for (w, k) in keep.iter_mut().enumerate() {
+        at.push(rows.len());
+        for (sw, off, conds) in sites.iter().filter(|s| s.0 == w) {
+            let (c0, c1) = t.conds(conds);
+            rows.push(format!("({sw}, {off}, {c0}, {c1})"));
+            *k &= !(0xffff_ffffu64 << off);
+        }
+    }
+    at.push(rows.len());
+    let n = rows.len();
+    let mut o = String::new();
+    writeln!(o, "/// Content fingerprints: the state's handle sites").unwrap();
+    writeln!(o, "const CFP_N: usize = {n};").unwrap();
+    writeln!(o, "/// Two 64-bit halves of a content hash per site").unwrap();
+    writeln!(o, "const CFP_NH: usize = {};", 2 * n).unwrap();
+    writeln!(o, "/// Where the handle sites of word w start").unwrap();
+    writeln!(o, "const CFP_AT: [u32; {}] = [{}];", at.len(), row(&at)).unwrap();
+    writeln!(
+        o,
+        "/// (word, bit, first condition, end): a site holds a handle when each condition holds"
+    )
+    .unwrap();
+    o.push_str(&table_const(
+        "CFP_SITE",
+        "(u32, u32, u32, u32)",
+        rows,
+        "(0, 0, 0, 0)",
+    ));
+    writeln!(o, "/// (word, bit, width, codes)").unwrap();
+    o.push_str(&table_const(
+        "CFP_COND",
+        "(u32, u32, u32, u64)",
+        t.conds
+            .iter()
+            .map(|c| format!("({}, {}, {}, {:#x})", c.w, c.off, c.width, c.mask))
+            .collect(),
+        "(0, 0, 0, 0)",
+    ));
+    writeln!(o, "/// The bits of each word outside its handle sites").unwrap();
+    writeln!(
+        o,
+        "const CFP_KEEP: [u64; {}] = [{}];",
+        words,
+        keep.iter()
+            .map(|k| format!("{k:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
+    o.push_str(
+        r#"
+#[inline(always)]
+fn cfp_field(s: &State, w: u32, off: u32, width: u32) -> u64 {
+    let m = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    (s[w as usize] >> off) & m
+}
+
+/// Both 64-bit halves of the content hash of each handle site of `t`, 0 where it is absent
+#[inline(always)]
+fn cfp_hashes(t: &State) -> [u64; CFP_NH] {
+    let mut out = [0u64; 2 * CFP_N];
+    let mut i = 0;
+    while i < CFP_N {
+        let (w, off, c0, c1) = CFP_SITE[i];
+        let mut on = true;
+        let mut c = c0 as usize;
+        while c < c1 as usize {
+            let (cw, co, cwidth, codes) = CFP_COND[c];
+            on &= (codes >> cfp_field(t, cw, co, cwidth)) & 1 != 0;
+            c += 1;
+        }
+        if on {
+            let h = cfp_field(t, w, off, 32) as u32;
+            out[2 * i] = gm::content_hash(arena(), h, 0u64);
+            out[2 * i + 1] = gm::content_hash(arena(), h, 1u64);
+        }
+        i += 1;
+    }
+    out
+}
+"#,
+    );
+    if !group.is_empty() {
+        o.push_str(
+            r#"
+/// Whether `t` (with handle hashes `th`) comes before `m` (`mh`) in content order: word by
+/// word, the bits outside the handle sites, then the sites' content hashes
+#[inline(always)]
+fn cfp_less(t: &State, th: &[u64; CFP_NH], m: &State, mh: &[u64; CFP_NH]) -> bool {
+    let mut w = 0;
+    while w < W {
+        let a = t[w] & CFP_KEEP[w];
+        let b = m[w] & CFP_KEEP[w];
+        if a != b {
+            return a < b;
+        }
+        let mut i = 2 * CFP_AT[w] as usize;
+        while i < 2 * CFP_AT[w + 1] as usize {
+            if th[i] != mh[i] {
+                return th[i] < mh[i];
+            }
+            i += 1;
+        }
+        w += 1;
+    }
+    false
+}
+"#,
+        );
+    }
+    o.push_str(
+        r#"
+/// The content fingerprint of `s`, never 0 (0 marks an empty slot)
+#[inline(always)]
+pub fn fingerprint(s: &State) -> u64 {
+    let mut m = *s;
+    let mut mh = cfp_hashes(s);
+"#,
+    );
+    if !group.is_empty() {
+        o.push_str(
+            r#"    let mut k = 0;
+    while k < SYM_N {
+        let t = sym_image(s, k);
+        let th = cfp_hashes(&t);
+        if cfp_less(&t, &th, &m, &mh) {
+            m = t;
+            mh = th;
+        }
+        k += 1;
+    }
+"#,
+        );
+    }
+    o.push_str(
+        r#"    let mut h = 0x243f_6a88_85a3_08d3u64;
+    let mut w = 0;
+    while w < W {
+        h = fmix(h ^ (m[w] & CFP_KEEP[w]));
+        w += 1;
+    }
+    let mut i = 0;
+    while i < CFP_NH {
+        h = fmix(h ^ mh[i]);
+        i += 1;
+    }
+    if h == 0 { 1 } else { h }
+}
+
+"#,
+    );
+    Ok(Some(o))
 }
 
 /// The tables and code that permute the handles a state holds into the interned arena:

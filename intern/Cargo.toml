@@ -14,3 +14,7 @@ publish = false
 [[bench]]
 name = "intern"
 harness = false
+
+[lints.rust]
+# `--cfg warpspec_narrow_hash` builds without the second content hash, to measure it
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(warpspec_narrow_hash)'] }

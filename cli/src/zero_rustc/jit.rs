@@ -65,6 +65,9 @@ struct JitModel {
     /// proto-arena-nursery: where a state's handles may sit, (word, bit), when `successors`
     /// runs Next in a nursery and promotes what each successor holds
     nursery: Option<Vec<(usize, u32)>>,
+    /// proto-content-fp: the model fingerprints its handles' content hashes, so its
+    /// fingerprints and invariants run in a scratch nursery whose values they drop
+    scratch: bool,
 }
 
 fn model<'a>(ctx: *mut c_void) -> &'a JitModel {
@@ -323,6 +326,8 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         liveness,
     }));
     let nursery = nursery_sites(&desc.layout, hosts.arena.is_some(), meta.runtime.is_some());
+    // the generator's content fingerprint (`gen/src/sym.rs`, `content_fp_src`)
+    let scratch = nursery.is_some() && src.contains("\nconst CFP_N: usize");
     let pruned_checks = module.meta.pruned_checks;
     let init_error = leak_str(&module.meta.init_error);
     let init_codes = leak_u32s(&module.meta.init_pruned);
@@ -339,6 +344,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         hosts,
         pruned_trace,
         nursery,
+        scratch,
     }));
     let vt: &'static ModelVTable = Box::leak(Box::new(ModelVTable {
         abi_version: ABI_VERSION,
@@ -999,9 +1005,28 @@ unsafe extern "C" fn action_fault(ctx: *mut c_void, s: *const u64, t: *const u64
     live.step_fault(s, t)
 }
 
+/// `f`, its interned temporaries in a scratch nursery when the model's fingerprints read
+/// content hashes, so they never reach the shared arena
+fn scratch<T>(m: &JitModel, f: impl FnOnce() -> T) -> T {
+    if !m.scratch {
+        return f();
+    }
+    let a = m
+        .hosts
+        .arena
+        .as_deref()
+        .expect("scratch only with an arena")
+        .get();
+    let tok = warpspec_intern::nursery::scratch_begin(a);
+    let r = f();
+    warpspec_intern::nursery::scratch_end(tok);
+    r
+}
+
 unsafe extern "C" fn invariants_hold(ctx: *mut c_void, s: *const u64) -> u32 {
+    let m = model(ctx);
     // SAFETY: the ABI passes one state
-    unsafe { (model(ctx).entry.invariants_hold)(s) }
+    scratch(m, || unsafe { (m.entry.invariants_hold)(s) })
 }
 
 unsafe extern "C" fn invariant_failed(ctx: *mut c_void, s: *const u64, k: u32) -> u32 {
@@ -1014,8 +1039,9 @@ unsafe extern "C" fn invariant_failed(ctx: *mut c_void, s: *const u64, k: u32) -
 }
 
 unsafe extern "C" fn fingerprint(ctx: *mut c_void, s: *const u64) -> u64 {
+    let m = model(ctx);
     // SAFETY: the ABI passes one state
-    unsafe { (model(ctx).entry.fingerprint)(s) }
+    scratch(m, || unsafe { (m.entry.fingerprint)(s) })
 }
 
 unsafe extern "C" fn decode_var(

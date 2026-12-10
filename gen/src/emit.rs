@@ -1350,7 +1350,9 @@ fn fmix(mut x: u64) -> u64 {
     // with one word whose top bit is free, seeding with a top-bit-set constant makes
     // the preimage of 0 (which is the seed itself, as fmix(0) = 0) an unreachable
     // word, so the fingerprint is a bijection on states that never yields 0
-    if let Some(v) = &m.view {
+    if let Some(c) = &m.content_fp {
+        o.push_str(c);
+    } else if let Some(v) = &m.view {
         // the view's own words, computed here rather than stored in the state, so W and the
         // frontier stay as without a VIEW; `view_ok` has held on every state hashed
         o.push_str(

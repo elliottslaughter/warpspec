@@ -1,0 +1,37 @@
+/// Element `k`'s whole image of `s`, for the content fingerprint, which compares images by
+/// their values rather than their words
+#[inline(always)]
+fn sym_image(s: &State, k: usize) -> State {
+    let mut t = [0u64; W];
+    let mut w = 0;
+    while w < W {
+        let g = k * W + w;
+        let mut x = 0u64;
+        let mut i = SYM_SHIFT_AT[g] as usize;
+        while i < SYM_SHIFT_AT[g + 1] as usize {
+            let (sw, l, r, mask) = SYM_SHIFT[i];
+            x |= ((s[sw as usize] & mask) << l) >> r;
+            i += 1;
+        }
+        let mut i = SYM_LOOK_AT[g] as usize;
+        while i < SYM_LOOK_AT[g + 1] as usize {
+            let (sw, so, width, dof, tab, c0, c1) = SYM_LOOK[i];
+            let mut on = true;
+            let mut c = c0 as usize;
+            while c < c1 as usize {
+                let (cw, co, cwidth, codes) = SYM_COND[c];
+                on &= (codes >> sym_field(s, cw, co, cwidth)) & 1 != 0;
+                c += 1;
+            }
+            if on {
+                x |= SYM_TAB[tab as usize + sym_field(s, sw, so, width) as usize] << dof;
+            }
+            i += 1;
+        }
+        x |= sym_dyn(s, k, g);
+        t[w] = x;
+        w += 1;
+    }
+    t
+}
+

@@ -1812,6 +1812,8 @@ pub struct Model {
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+    /// source for the content fingerprint, when the states hold handles (and there is no VIEW)
+    pub content_fp: Option<String>,
     /// the cfg's VIEW, which `fingerprint` hashes in place of the state
     pub view: Option<ViewCode>,
     /// where TLC stops computing the initial states after the last of `init`
@@ -3060,6 +3062,8 @@ fn compile_staged(
         }
     };
 
+    // the group's elements, for the content fingerprint
+    let mut sym_group: Vec<sym::Perm> = Vec::new();
     let canon = match &cfg.symmetry {
         None => None,
         Some(n) => {
@@ -3075,7 +3079,22 @@ fn compile_staged(
                 "SYMMETRY {n}: fingerprints the least of each state's {} images",
                 group.len() + 1
             ));
-            Some(sym::canon_src(g.layout.as_ref().unwrap(), &group).map_err(e)?)
+            let src = sym::canon_src(g.layout.as_ref().unwrap(), &group).map_err(e)?;
+            sym_group = group;
+            Some(src)
+        }
+    };
+    // a model whose states hold handles fingerprints their values' content hashes, not their
+    // ids, so a value's fingerprint does not depend on the arena or nursery that holds it
+    let content_fp = if cfg.view.is_some() {
+        None
+    } else {
+        match sym::content_fp_src(g.layout.as_ref().unwrap(), &sym_group) {
+            Ok(c) => c,
+            Err(why) => {
+                notes.push(format!("content fingerprint: off, {why}"));
+                None
+            }
         }
     };
 
@@ -3896,6 +3915,7 @@ fn compile_staged(
             .collect(),
         check_deadlock: cfg.check_deadlock,
         canon,
+        content_fp,
         view,
         init_error,
         live,

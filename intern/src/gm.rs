@@ -827,6 +827,16 @@ pub fn perm_named(a: &InternArena, pairs: &[(&str, &str)]) -> Perm {
     Perm::new(&ids).unwrap_or_else(|e| panic!("a SYMMETRY permutation: {e}"))
 }
 
+/// Half `k` (0 or 1) of the 128-bit content hash of the value handle `x` names, for a content
+/// fingerprint: the same for equal values whatever arena or nursery holds them
+pub fn content_hash(a: &InternArena, x: u32, k: u64) -> u64 {
+    if k == 0 {
+        a.content_hash(h(x))
+    } else {
+        a.content_hash2(h(x))
+    }
+}
+
 /// The image of handle `x` under `p`. Building it only interns values, so the one failure
 /// is a full arena, which stops the run as any full table does
 pub fn permute(a: &InternArena, x: u32, p: &Perm) -> u32 {

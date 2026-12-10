@@ -65,6 +65,27 @@ impl NameOrder {
 pub(crate) struct Named {
     pub(crate) text: Box<str>,
     pub(crate) rank: u32,
+    /// The name's second content hash ([`Hashed::hash2`])
+    #[cfg(not(warpspec_narrow_hash))]
+    pub(crate) h2: u64,
+}
+
+impl Named {
+    pub(crate) fn new(text: &str, rank: u32) -> Named {
+        Named {
+            text: text.into(),
+            rank,
+            #[cfg(not(warpspec_narrow_hash))]
+            h2: hash2_str(text),
+        }
+    }
+
+    fn h2(&self) -> u64 {
+        #[cfg(not(warpspec_narrow_hash))]
+        return self.h2;
+        #[cfg(warpspec_narrow_hash)]
+        return 0;
+    }
 }
 
 /// A stored value with what is known about it without walking it
@@ -72,6 +93,40 @@ pub(crate) struct Node {
     pub(crate) val: ArenaVal,
     /// Whether a model value occurs anywhere inside, so a symmetry permutation can skip
     /// values without one
+    pub(crate) has_model: bool,
+    /// The value's second content hash ([`Hashed::hash2`])
+    #[cfg(not(warpspec_narrow_hash))]
+    pub(crate) hash2: u64,
+}
+
+impl Node {
+    pub(crate) fn new(val: ArenaVal, h: Hashed) -> Node {
+        #[cfg(warpspec_narrow_hash)]
+        let _ = h.hash2;
+        Node {
+            val,
+            has_model: h.has_model,
+            #[cfg(not(warpspec_narrow_hash))]
+            hash2: h.hash2,
+        }
+    }
+
+    pub(crate) fn hash2(&self) -> u64 {
+        #[cfg(not(warpspec_narrow_hash))]
+        return self.hash2;
+        #[cfg(warpspec_narrow_hash)]
+        return 0;
+    }
+}
+
+/// A value's content hashes: `hash`, which the table shards and indexes by, and `hash2`, a
+/// second one mixed apart from it, so the two make a 128-bit content hash for fingerprints
+/// (none, 0, in a build with `--cfg warpspec_narrow_hash`), and whether a model value occurs
+/// inside
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hashed {
+    pub(crate) hash: u64,
+    pub(crate) hash2: u64,
     pub(crate) has_model: bool,
 }
 
@@ -138,6 +193,58 @@ impl Hasher {
     pub(crate) fn finish(self) -> u64 {
         fmix64(self.0)
     }
+}
+
+/// The second content hash's hasher: a different seed, rotation and multiplier from
+/// [`Hasher`]'s, so the pair behaves as one 128-bit hash. A build with
+/// `--cfg warpspec_narrow_hash` keeps no second hash, and this does nothing
+pub(crate) struct Hasher2(#[cfg(not(warpspec_narrow_hash))] u64);
+
+#[cfg(not(warpspec_narrow_hash))]
+impl Hasher2 {
+    #[inline]
+    pub(crate) fn new(tag: u64) -> Self {
+        Hasher2(fmix64(tag ^ 0x2545_f491_4f6c_dd1d).wrapping_add(0x6a09_e667_f3bc_c909))
+    }
+
+    #[inline]
+    pub(crate) fn add(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(23) ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    #[inline]
+    pub(crate) fn finish(self) -> u64 {
+        fmix64(self.0 ^ 0xbb67_ae85_84ca_a73b)
+    }
+}
+
+#[cfg(warpspec_narrow_hash)]
+impl Hasher2 {
+    #[inline]
+    pub(crate) fn new(_: u64) -> Self {
+        Hasher2()
+    }
+
+    #[inline]
+    pub(crate) fn add(&mut self, _: u64) {}
+
+    #[inline]
+    pub(crate) fn finish(self) -> u64 {
+        0
+    }
+}
+
+/// A name's second content hash
+#[cfg(not(warpspec_narrow_hash))]
+pub(crate) fn hash2_str(s: &str) -> u64 {
+    let mut h = Hasher2::new(0x5354_5200);
+    h.add(s.len() as u64);
+    for c in s.as_bytes().chunks(8) {
+        let mut w = [0u8; 8];
+        w[..c.len()].copy_from_slice(c);
+        h.add(u64::from_le_bytes(w));
+    }
+    h.finish()
 }
 
 pub(crate) fn hash_str(s: &str) -> u64 {
@@ -306,6 +413,12 @@ impl InternArena {
         self.entry(h).hash
     }
 
+    /// The value's second content hash: with [`InternArena::content_hash`], 128 bits for
+    /// fingerprints that read values by content; 0 in a build with `--cfg warpspec_narrow_hash`
+    pub fn content_hash2(&self, h: Handle) -> u64 {
+        self.entry(h).value.hash2()
+    }
+
     /// The string an id names
     pub fn str(&self, s: StrId) -> &str {
         &self.strs.get(s.0).value.text
@@ -318,10 +431,7 @@ impl InternArena {
             .order
             .rank(text)
             .unwrap_or_else(|| self.next_rank.fetch_add(1, Ordering::Relaxed));
-        Named {
-            text: text.into(),
-            rank,
-        }
+        Named::new(text, rank)
     }
 
     /// The rank of a string in TLC's order
@@ -369,9 +479,10 @@ impl InternArena {
     }
 
     pub(crate) fn intern_key(&self, key: Key<'_>) -> Rt<Handle> {
-        let (hash, has_model) = self.hash_key(key);
+        let hd = self.hash_key(key);
+        let hash = hd.hash;
         if nursery::active(self) {
-            return self.nursery_intern(hash, has_model, key);
+            return self.nursery_intern(hd, key);
         }
         let (id, _) = self
             .vals
@@ -382,92 +493,106 @@ impl InternArena {
                 || {
                     // shared values never point into a nursery
                     assert!(!key_has_tag(&key), "a shared value made of nursery handles");
-                    Node {
-                        val: key.to_val(),
-                        has_model,
-                    }
+                    Node::new(key.to_val(), hd)
                 },
             )
             .map_err(full("value"))?;
         Ok(Handle(id))
     }
 
-    /// A value's content hash, from its children's, and whether it holds a model value
-    pub(crate) fn hash_key(&self, key: Key<'_>) -> (u64, bool) {
+    /// A value's content hashes, from its children's, and whether it holds a model value
+    pub(crate) fn hash_key(&self, key: Key<'_>) -> Hashed {
         self.hash_parts(key, &mut |h: Handle| {
             let e = self.entry(h);
-            (e.hash, e.value.has_model)
+            Hashed {
+                hash: e.hash,
+                hash2: e.value.hash2(),
+                has_model: e.value.has_model,
+            }
         })
     }
 
-    /// A value's content hash and whether it holds a model value, given each child's
+    /// A value's content hashes and whether it holds a model value, given each child's
     pub(crate) fn hash_parts(
         &self,
         key: Key<'_>,
-        child: &mut dyn FnMut(Handle) -> (u64, bool),
-    ) -> (u64, bool) {
+        child: &mut dyn FnMut(Handle) -> Hashed,
+    ) -> Hashed {
         let mut model = false;
-        let hash = match key {
+        let (mut h, mut g);
+        match key {
             Key::Bool(b) => {
-                let mut h = Hasher::new(tag::BOOL);
+                (h, g) = (Hasher::new(tag::BOOL), Hasher2::new(tag::BOOL));
                 h.add(u64::from(b));
-                h.finish()
+                g.add(u64::from(b));
             }
             Key::Int(i) => {
-                let mut h = Hasher::new(tag::INT);
+                (h, g) = (Hasher::new(tag::INT), Hasher2::new(tag::INT));
                 h.add(u64::from(i as u32));
-                h.finish()
+                g.add(u64::from(i as u32));
             }
             Key::Str(s) => {
-                let mut h = Hasher::new(tag::STR);
-                h.add(self.strs.get(s.0).hash);
-                h.finish()
+                (h, g) = (Hasher::new(tag::STR), Hasher2::new(tag::STR));
+                let e = self.strs.get(s.0);
+                h.add(e.hash);
+                g.add(e.value.h2());
             }
             Key::Model(m) => {
                 model = true;
-                let mut h = Hasher::new(tag::MODEL);
-                h.add(self.models.get(m.0).hash);
-                h.finish()
+                (h, g) = (Hasher::new(tag::MODEL), Hasher2::new(tag::MODEL));
+                let e = self.models.get(m.0);
+                h.add(e.hash);
+                g.add(e.value.h2());
             }
             Key::Set(xs) | Key::Seq(xs) => {
-                let mut h = Hasher::new(if matches!(key, Key::Set(_)) {
+                let t = if matches!(key, Key::Set(_)) {
                     tag::SET
                 } else {
                     tag::SEQ
-                });
+                };
+                (h, g) = (Hasher::new(t), Hasher2::new(t));
                 h.add(xs.len() as u64);
+                g.add(xs.len() as u64);
                 for &x in xs {
-                    let (c, m) = child(x);
-                    h.add(c);
-                    model |= m;
+                    let c = child(x);
+                    h.add(c.hash);
+                    g.add(c.hash2);
+                    model |= c.has_model;
                 }
-                h.finish()
             }
             Key::Record(fs) => {
-                let mut h = Hasher::new(tag::RECORD);
+                (h, g) = (Hasher::new(tag::RECORD), Hasher2::new(tag::RECORD));
                 h.add(fs.len() as u64);
+                g.add(fs.len() as u64);
                 for &(n, x) in fs {
-                    h.add(self.strs.get(n.0).hash);
-                    let (c, m) = child(x);
-                    h.add(c);
-                    model |= m;
+                    let e = self.strs.get(n.0);
+                    h.add(e.hash);
+                    g.add(e.value.h2());
+                    let c = child(x);
+                    h.add(c.hash);
+                    g.add(c.hash2);
+                    model |= c.has_model;
                 }
-                h.finish()
             }
             Key::Func(kv) => {
-                let mut h = Hasher::new(tag::FUNC);
+                (h, g) = (Hasher::new(tag::FUNC), Hasher2::new(tag::FUNC));
                 h.add(kv.len() as u64);
+                g.add(kv.len() as u64);
                 for &(k, x) in kv {
-                    let (ck, mk) = child(k);
-                    let (cx, mx) = child(x);
-                    h.add(ck);
-                    h.add(cx);
-                    model |= mk | mx;
+                    let (ck, cx) = (child(k), child(x));
+                    h.add(ck.hash);
+                    h.add(cx.hash);
+                    g.add(ck.hash2);
+                    g.add(cx.hash2);
+                    model |= ck.has_model | cx.has_model;
                 }
-                h.finish()
             }
-        };
-        (hash, model)
+        }
+        Hashed {
+            hash: h.finish(),
+            hash2: g.finish(),
+            has_model: model,
+        }
     }
 
     /// `TRUE` or `FALSE`
