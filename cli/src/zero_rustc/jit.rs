@@ -1160,3 +1160,187 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         seconds: start.elapsed().as_secs_f64(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use warpspec_trace::layout::{Dom, Field, Lay, Layout, Map, Pos, Ty, Var, VarField};
+    use warpspec_trace::value::Val;
+
+    use super::nursery_sites;
+
+    fn at(word: usize, off: u32, width: u32) -> Pos {
+        Pos { word, off, width }
+    }
+
+    fn layout(words: usize, vars: Vec<(&str, Lay)>, univs: Vec<Vec<Val>>) -> Layout {
+        let vars = vars
+            .into_iter()
+            .map(|(n, lay)| Var {
+                name: n.into(),
+                lay,
+            })
+            .collect();
+        Layout::new(words, vars, Vec::new(), univs).expect("a valid layout")
+    }
+
+    fn leaf(word: usize, off: u32, width: u32, ty: Ty) -> Lay {
+        Lay::Leaf {
+            at: at(word, off, width),
+            ty,
+        }
+    }
+
+    fn sites(l: &Layout) -> Option<Vec<(usize, u32)>> {
+        nursery_sites(l, true, false)
+    }
+
+    /// `[kind |-> 0, n |-> 0..7]` or `[kind |-> 1, v |-> a handle]`: a 1-bit kind, then n's 3
+    /// bits, then v's 32, so v is a site only in kind 1, zero bits in kind 0
+    fn kinds() -> Ty {
+        Ty::Var {
+            tag_bits: 1,
+            fields: vec![
+                VarField {
+                    name: "n".into(),
+                    shapes: vec![0],
+                    bits: 3,
+                    ty: Ty::Int { lo: 0 },
+                },
+                VarField {
+                    name: "v".into(),
+                    shapes: vec![1],
+                    bits: 32,
+                    ty: Ty::Handle,
+                },
+            ],
+            atoms: Vec::new(),
+        }
+    }
+
+    /// Handles inside values each get a site at the bits the generator packs them in: a
+    /// sequence's element (zero bits past its length), a record kind's field the other kind
+    /// lacks (zero bits there), a record's member in one leaf and in a leaf of its own, and a
+    /// varying-domain function's values (zero bits outside its domain)
+    #[test]
+    fn sites_are_placed_inside_nested_and_conditional_values() {
+        let keys = vec![Val::Model("a".into()), Val::Model("b".into())];
+        let l = layout(
+            5,
+            vec![
+                ("h", leaf(0, 32, 32, Ty::Handle)),
+                // <<>> or <<h>>: a 1-bit length, then the element
+                (
+                    "q",
+                    leaf(
+                        1,
+                        0,
+                        33,
+                        Ty::Seq {
+                            elem: Box::new(Ty::Handle),
+                            cap: 1,
+                            len_bits: 1,
+                            elem_bits: 32,
+                        },
+                    ),
+                ),
+                ("m", leaf(2, 0, 36, kinds())),
+                (
+                    "r",
+                    Lay::Map(Map::Rec(vec![
+                        (
+                            "a".into(),
+                            leaf(
+                                3,
+                                0,
+                                33,
+                                Ty::Map(Map::Rec(vec![
+                                    (
+                                        "x".into(),
+                                        Field {
+                                            bits: 1,
+                                            ty: Ty::Bool,
+                                        },
+                                    ),
+                                    (
+                                        "y".into(),
+                                        Field {
+                                            bits: 32,
+                                            ty: Ty::Handle,
+                                        },
+                                    ),
+                                ])),
+                            ),
+                        ),
+                        ("b".into(), leaf(1, 40, 1, Ty::Bool)),
+                    ])),
+                ),
+                (
+                    "f",
+                    Lay::Dom {
+                        dom: Dom {
+                            univ: 0,
+                            names: vec![false, false],
+                            val: Ty::Handle,
+                        },
+                        chunks: vec![at(3, 40, 2)],
+                        vals: vec![at(4, 0, 32), at(4, 32, 32)],
+                    },
+                ),
+            ],
+            vec![keys],
+        );
+        assert_eq!(
+            sites(&l),
+            Some(vec![(0, 32), (1, 1), (2, 4), (3, 1), (4, 0), (4, 32)])
+        );
+    }
+
+    /// The nursery stays off for a handle the walk cannot place, one in a sparse set or in a
+    /// varying-domain function inside a leaf, and for a model without handles, without an
+    /// arena, or that calls the checker's runtime
+    #[test]
+    fn sites_refuse_what_the_walk_cannot_place() {
+        let univ = vec![vec![Val::Int(1), Val::Int(2)]];
+        let sparse = layout(
+            2,
+            vec![(
+                "s",
+                Lay::Sparse {
+                    count: at(0, 0, 2),
+                    slots: vec![at(0, 2, 32), at(1, 0, 32)],
+                    key: Vec::new(),
+                    ty: Ty::Handle,
+                },
+            )],
+            Vec::new(),
+        );
+        assert_eq!(sites(&sparse), None);
+        let dom = layout(
+            1,
+            vec![(
+                "d",
+                leaf(
+                    0,
+                    0,
+                    64,
+                    Ty::Dom(Dom {
+                        univ: 0,
+                        names: vec![false, false],
+                        val: Box::new(Field {
+                            bits: 32,
+                            ty: Ty::Handle,
+                        }),
+                    }),
+                ),
+            )],
+            univ.clone(),
+        );
+        assert_eq!(sites(&dom), None);
+        let plain = layout(1, vec![("x", leaf(0, 0, 3, Ty::Int { lo: 0 }))], Vec::new());
+        assert_eq!(sites(&plain), None);
+        let one = layout(1, vec![("h", leaf(0, 0, 32, Ty::Handle))], Vec::new());
+        assert_eq!(sites(&one), Some(vec![(0, 0)]));
+        assert_eq!(nursery_sites(&one, false, false), None);
+        assert_eq!(nursery_sites(&one, true, true), None);
+    }
+}

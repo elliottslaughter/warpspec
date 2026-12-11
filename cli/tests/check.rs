@@ -5532,6 +5532,48 @@ fn violation_after_recover_prints_the_trace_from_init() {
     assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
 }
 
+/// An interned model's Next runs in a per-thread nursery whose values a successor keeps are
+/// promoted: with the nursery and without it (`WARPSPEC_NURSERY=0`) the counts, the verdict
+/// and the trace are the same, on one thread and on four, under SYMMETRY and with records of
+/// handles. InternWide's widest level is two blocks, so four threads run it on two workers,
+/// each with a nursery of its own
+#[test]
+fn interned_models_keep_their_counts_and_traces_with_the_nursery_off() {
+    let check = |cfg: &str, threads: &str, nursery: bool| -> Value {
+        let spec = cfg.replace(".cfg", ".tla").replace("Trace.tla", ".tla");
+        let mut cmd = warpspec(&["check", &spec, cfg, "--cpu", "--json", "--threads", threads]);
+        if !nursery {
+            cmd.env("WARPSPEC_NURSERY", "0");
+        }
+        let out = cmd.output().expect("run warpspec");
+        let v = json(&out);
+        assert!(matches!(out.status.code(), Some(0 | 12)), "{cfg}: {v}");
+        v
+    };
+    for cfg in [
+        "specs/regress/InternSym.cfg",
+        "specs/regress/InternSymTrace.cfg",
+        "specs/regress/InternActionRecords.cfg",
+        "cli/tests/specs/InternWide.cfg",
+    ] {
+        let off = check(cfg, "1", false);
+        if cfg.ends_with("InternWide.cfg") {
+            // TLC's counts
+            assert_eq!(counts(&off), (1422, 5881, 5), "{off}");
+        }
+        for threads in ["1", "4"] {
+            let on = check(cfg, threads, true);
+            assert_eq!(on["result"], off["result"], "{cfg} on {threads}: {on}");
+            // a run that stops at a violation reports no counts
+            if off["stats"].is_object() {
+                assert_eq!(counts(&on), counts(&off), "{cfg} on {threads}");
+            }
+            assert_eq!(on["violation"], off["violation"], "{cfg} on {threads}");
+            assert_eq!(on["trace"], off["trace"], "{cfg} on {threads}");
+        }
+    }
+}
+
 /// A model with values no packed layout holds keeps them as handles into an interned arena:
 /// its counts match TLC's, its traces print the values, and a checkpoint saves the arena so a
 /// recovered search reads the same handles
