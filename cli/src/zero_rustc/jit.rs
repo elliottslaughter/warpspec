@@ -328,6 +328,24 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let nursery = nursery_sites(&desc.layout, hosts.arena.is_some(), meta.runtime.is_some());
     // the generator's content fingerprint (`gen/src/sym.rs`, `content_fp_src`)
     let content = src.contains("\nconst CFP_N: usize");
+    // the fingerprint's sites, which the generator found in its own layout, are the nursery's,
+    // or a serialized state would leave out a handle the fingerprint reads; Next then runs
+    // outside a nursery
+    let nursery = match (nursery, cfp_sites(&src)) {
+        (Some(n), Some(c)) if !same_sites(&n, &c) => {
+            debug_assert!(
+                false,
+                "the content fingerprint's handle sites {c:?} are not the nursery's {n:?}"
+            );
+            if std::env::var_os("WARPSPEC_ARENA_PATH").is_some_and(|v| !v.is_empty() && v != "0") {
+                eprintln!(
+                    "arena path: the content fingerprint's handle sites are not the nursery's"
+                );
+            }
+            None
+        }
+        (n, _) => n,
+    };
     let scratch = nursery.is_some() && content;
     let pruned_checks = module.meta.pruned_checks;
     let init_error = leak_str(&module.meta.init_error);
@@ -790,6 +808,39 @@ fn serial_setup(jit: &'static JitModel) {
         keep,
     }));
     let _ = tla_gpu_host::serial::SERIAL.set(z);
+}
+
+/// The (word, bit) of each handle site in a generated model's content fingerprint table,
+/// `CFP_SITE`, or `None` for a model without one
+fn cfp_sites(src: &str) -> Option<Vec<(usize, u32)>> {
+    let n: usize = src
+        .split_once("\nconst CFP_N: usize = ")?
+        .1
+        .split_once(';')?
+        .0
+        .parse()
+        .ok()?;
+    let rows = src
+        .split_once("\nconst CFP_SITE: ")?
+        .1
+        .split_once("= [")?
+        .1
+        .split_once("];")?
+        .0;
+    let mut out = Vec::with_capacity(n);
+    for row in rows.split("), ").take(n) {
+        let mut f = row.trim_matches(|c| c == '(' || c == ')').split(", ");
+        out.push((f.next()?.parse().ok()?, f.next()?.parse().ok()?));
+    }
+    (out.len() == n).then_some(out)
+}
+
+/// Whether two lists of handle sites hold the same sites
+fn same_sites(a: &[(usize, u32)], b: &[(usize, u32)]) -> bool {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
 }
 
 /// Rewrites every nursery handle in `states` (states of `words` words, handles at `sites`) to
@@ -1506,6 +1557,18 @@ mod tests {
         assert_eq!(sites(&one), Some(vec![(0, 0)]));
         assert_eq!(nursery_sites(&one, false, false), None);
         assert_eq!(nursery_sites(&one, true, true), None);
+    }
+
+    /// The content fingerprint's site table reads back as the generator writes it, and site
+    /// lists compare as sets
+    #[test]
+    fn the_fingerprint_site_table_reads_back() {
+        let src = "x\nconst CFP_N: usize = 3;\nconst CFP_SITE: [(u32, u32, u32, u32); 3] = [(0, 0, 0, 0), (1, 1, 0, 1), (2, 1, 0, 0)];\n";
+        let c = super::cfp_sites(src).expect("a table");
+        assert_eq!(c, vec![(0, 0), (1, 1), (2, 1)]);
+        assert!(super::same_sites(&c, &[(2, 1), (0, 0), (1, 1)]));
+        assert!(!super::same_sites(&c, &[(0, 0), (1, 1)]));
+        assert_eq!(super::cfp_sites("no table"), None);
     }
 
     /// A full shared arena stops promotion at the first successor whose values it cannot take,
