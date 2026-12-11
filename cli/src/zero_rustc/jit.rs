@@ -904,7 +904,9 @@ fn nursery_sites(layout: &Layout, arena: bool, runtime: bool) -> Option<Vec<(usi
     let mut out = Vec::new();
     for v in layout.vars() {
         if lay(&v.lay, &mut out).is_none() {
-            eprintln!("nursery: off, the handles inside {} are not placed", v.name);
+            if std::env::var_os("WARPSPEC_ARENA_PATH").is_some_and(|v| !v.is_empty() && v != "0") {
+                eprintln!("arena path: the handles inside {} are not placed", v.name);
+            }
             return None;
         }
     }

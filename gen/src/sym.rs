@@ -943,8 +943,15 @@ pub fn content_fp_src(layout: &Layout, group: &[Perm]) -> R<Option<String>> {
         tables: &mut tables,
         flat: &mut flat,
     };
+    // the walk the images take: here its permutation is the identity, so it fails only where
+    // a handle sits in a value it cannot follow, and the reason is that, not SYMMETRY (with a
+    // group, `canon_src` has walked the layout already)
     for (n, l) in &layout.vars {
-        e.mv(l, l, n)?;
+        e.mv(l, l, n).map_err(|_| {
+            format!(
+                "the handles inside {n} sit where it cannot find them (a sparse set's members, a sequence wider than a word, or a function whose domain varies inside another value)"
+            )
+        })?;
     }
     if e.dyns.is_empty() {
         return Ok(None);
@@ -1301,6 +1308,32 @@ mod tests {
         );
         // without SYMMETRY there are no images to order
         assert!(!src.contains("fn cfp_less"), "{src}");
+
+        // a handle in a sparse set's members is one the walk cannot find, and the reason
+        // says so, not SYMMETRY, which the model may not have
+        let sparse = Rc::new(Ty::Sparse {
+            elem: Box::new(Ty::Dyn),
+            cap: Some(2),
+        });
+        let hidden = Layout {
+            vars: vec![(
+                "s".into(),
+                Lay::Sparse(
+                    sparse,
+                    dyn_at(0, 0, 2),
+                    vec![dyn_at(1, 0, 32), dyn_at(2, 0, 32)],
+                ),
+            )],
+            words: 3,
+            table: Vec::new(),
+            arena_temps: None,
+        };
+        let why = content_fp_src(&hidden, &[]).expect_err("a handle the walk cannot find");
+        assert!(
+            why.starts_with("the handles inside s sit where it cannot find them")
+                && !why.contains("SYMMETRY"),
+            "{why}"
+        );
 
         // a model without handles keeps its fingerprint
         let plain = Layout {
