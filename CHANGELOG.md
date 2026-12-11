@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Generating a model that compares a sparse set's members with a wide enum or a set over a large universe works out the kind of value the universe's members share once per universe, instead of scanning the universe for it at each comparison.
+
 ## [0.4.0] - 2026-12-11
 
 warpspec is now in beta. This release supports more TLA+ specs, reduces memory use on large searches, and lets you check GPU compatibility on a machine without a GPU.

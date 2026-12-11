@@ -145,9 +145,8 @@ fn shape(v: &V) -> Option<Shape> {
         V::Map {
             keys, dom, vals, ..
         } => {
-            let mut kc = keys.list.iter().map(top_cv);
-            let k = kc.next()?;
-            if !scalar(k) || kc.any(|c| c != k) {
+            let k = keys.top()?;
+            if !scalar(k) {
                 return None;
             }
             let mut vs = (0..vals.len())
