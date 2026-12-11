@@ -636,9 +636,14 @@ unsafe extern "C" fn successors(
         }
         if let Some((a, sites)) = nursery {
             warpspec_intern::nursery::leave();
-            // a chunk of a serialized frontier writes its successors out from the nursery
-            if !warpspec_intern::nursery::in_serial_chunk() {
-                promote_all(a, sites, m.words, buf.words_mut());
+            // a chunk of a serialized frontier writes its successors out from the nursery. A
+            // successor whose values the full shared arena cannot take overflows, with those
+            // after it, as Next's own interning overflowed when the arena was full before the
+            // nursery, and the run stops on the encoding overflow
+            if !warpspec_intern::nursery::in_serial_chunk()
+                && let Err(i) = promote_all(a, sites, m.words, buf.words_mut())
+            {
+                buf.overflow_from(i);
             }
         }
         // one event per successor Next generated: the kept ones with the overflows where the
@@ -788,20 +793,27 @@ fn serial_setup(jit: &'static JitModel) {
 }
 
 /// Rewrites every nursery handle in `states` (states of `words` words, handles at `sites`) to
-/// its promoted shared handle
-fn promote_all(a: &InternArena, sites: &[(usize, u32)], words: usize, states: &mut [u64]) {
-    for st in states.chunks_exact_mut(words) {
+/// its promoted shared handle; the index of the first state whose values the shared arena has
+/// no room for, when it is full, the states before it promoted
+fn promote_all(
+    a: &InternArena,
+    sites: &[(usize, u32)],
+    words: usize,
+    states: &mut [u64],
+) -> Result<(), usize> {
+    for (i, st) in states.chunks_exact_mut(words).enumerate() {
         for &(w, off) in sites {
             let h = (st[w] >> off) as u32;
             if h & warpspec_intern::nursery::TAG != 0 {
                 let p = a
                     .promote(warpspec_intern::Handle::from_raw(h))
-                    .unwrap_or_else(|e| panic!("promoting a successor's values: {e}"))
+                    .map_err(|_| i)?
                     .raw();
                 st[w] = (st[w] & !(0xffff_ffffu64 << off)) | (u64::from(p) << off);
             }
         }
     }
+    Ok(())
 }
 
 /// proto-arena-nursery: the places a state's handles may sit, (word, bit), or `None` when Next
@@ -1492,6 +1504,61 @@ mod tests {
         assert_eq!(sites(&one), Some(vec![(0, 0)]));
         assert_eq!(nursery_sites(&one, false, false), None);
         assert_eq!(nursery_sites(&one, true, true), None);
+    }
+
+    /// A full shared arena stops promotion at the first successor whose values it cannot take,
+    /// the successors before it promoted, and the buffer counts that one and those after it as
+    /// overflows met there, as Next's own interning overflowed on a full arena before the
+    /// nursery
+    #[test]
+    fn a_full_shared_arena_overflows_the_successors_it_cannot_take() {
+        use warpspec_intern::{ArenaConfig, InternArena, nursery};
+
+        // FALSE, TRUE, <<>> and {} take four of the six
+        let a = InternArena::with_config(ArenaConfig {
+            shard_bits: 0,
+            shard_capacity: 6,
+        });
+        let mut states: Vec<u64> = Vec::new();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                nursery::enter(&a);
+                for i in 0..4 {
+                    let h = a.intern_int(100 + i).unwrap();
+                    assert!(h.raw() & nursery::TAG != 0);
+                    states.push(u64::from(h.raw()) << 8 | 0x5a);
+                }
+                nursery::leave();
+                let sites = [(0usize, 8u32)];
+                assert_eq!(super::promote_all(&a, &sites, 1, &mut states), Err(2));
+                for (i, &s) in states[..2].iter().enumerate() {
+                    let h = warpspec_intern::Handle::from_raw((s >> 8) as u32);
+                    assert!(h.raw() & nursery::TAG == 0 && s & 0xff == 0x5a);
+                    assert_eq!(a.intern_int(100 + i as i64), Ok(h));
+                }
+            });
+        });
+
+        let mut buf = warpspec_cranelift::StateBuf::new(1);
+        for s in &states {
+            buf.push(&[*s]);
+        }
+        buf.overflow_from(2);
+        assert_eq!(
+            (buf.len(), buf.overflow_count(), buf.overflow_at()),
+            (2, 2, Some(2))
+        );
+        // an overflow the compiled code met first stays where it was
+        let mut buf = warpspec_cranelift::StateBuf::new(1);
+        buf.push(&[1]);
+        buf.overflow();
+        buf.push(&[2]);
+        buf.push(&[3]);
+        buf.overflow_from(1);
+        assert_eq!(
+            (buf.len(), buf.overflow_count(), buf.overflow_at()),
+            (1, 3, Some(1))
+        );
     }
 
     /// A state written out and read back on another thread, into its nursery: the bits outside

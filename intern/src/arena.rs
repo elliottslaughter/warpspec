@@ -13,14 +13,15 @@ use crate::value::{ArenaVal, DynVal, Handle, Key, ModelId, StrId};
 pub struct ArenaConfig {
     /// `2^shard_bits` shards, at most 16 bits. More shards mean less contention between
     /// threads interning at once and fewer values a shard may hold: a shard holds at most
-    /// `2^(32 - shard_bits) - 1` values
+    /// `2^(31 - shard_bits) - 1` values, as a handle's top bit marks a nursery's value
+    /// (`nursery::TAG`)
     pub shard_bits: u32,
     /// A lower limit on the values one shard holds, mainly to test running out of room
     pub shard_capacity: u32,
 }
 
 impl Default for ArenaConfig {
-    /// 64 shards, each holding up to `2^26 - 1` values
+    /// 64 shards, each holding up to `2^25 - 1` values, about `2^31` in all
     fn default() -> Self {
         ArenaConfig {
             shard_bits: 6,

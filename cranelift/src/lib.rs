@@ -408,6 +408,21 @@ impl StateBuf {
     pub fn words_mut(&mut self) -> &mut [u64] {
         &mut self.store
     }
+
+    /// Drops the states from the `i`th on and counts them as overflows met there, as if the
+    /// compiled code had overflowed on each in turn (proto-arena-nursery: the successors whose
+    /// values a full shared arena cannot take)
+    pub fn overflow_from(&mut self, i: usize) {
+        let n = self.len();
+        if i >= n {
+            return;
+        }
+        if self.sink.overflow == 0 || self.sink.overflow_at as usize > i {
+            self.sink.overflow_at = i as u64;
+        }
+        self.sink.overflow += (n - i) as u64;
+        self.store.truncate(i * self.words);
+    }
 }
 
 unsafe extern "C" fn pruned_state_buf(sink: *mut Sink, code: u32) {
