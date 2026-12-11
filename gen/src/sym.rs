@@ -1193,7 +1193,7 @@ fn sym_dyn(s: &State, k: usize, g: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{canon_src, generators};
+    use super::{canon_src, content_fp_src, generators};
     use crate::cv::CV;
     use crate::ty::{Lay, Layout, Pos, Ty};
     use std::rc::Rc;
@@ -1239,5 +1239,76 @@ mod tests {
         );
         // the same encoding at both keys copies slot by slot
         assert!(canon_src(&layout(sparse(0, 9999)), &group).is_ok());
+    }
+
+    fn dyn_at(w: usize, off: u32, width: u32) -> Pos {
+        Pos {
+            id: w,
+            w,
+            off,
+            width,
+        }
+    }
+
+    /// Handle sites inside values: a handle at the top of a word, one in a sequence of at most
+    /// one element (present only when the length is 1: a conditional site, zero bits otherwise),
+    /// and one in a record beside a boolean. Each site is a row of `CFP_SITE` with the
+    /// conditions under which it holds a handle, and its bits are left out of `CFP_KEEP`
+    #[test]
+    fn content_fingerprints_place_nested_and_conditional_sites() {
+        let seq = Ty::Seq {
+            elem: Box::new(Ty::Dyn),
+            cap: Some(1),
+            cap_c: false,
+        };
+        let rec = Ty::Rec(vec![("a".into(), Ty::Bool), ("b".into(), Ty::Dyn)]);
+        let layout = Layout {
+            vars: vec![
+                ("h".into(), Lay::Leaf(dyn_at(0, 0, 32), Ty::Dyn)),
+                ("q".into(), Lay::Leaf(dyn_at(1, 0, 33), seq)),
+                ("r".into(), Lay::Leaf(dyn_at(2, 0, 33), rec)),
+            ],
+            words: 3,
+            table: Vec::new(),
+            arena_temps: None,
+        };
+        let src = content_fp_src(&layout, &[])
+            .expect("the sites are placed")
+            .expect("a model with handles has content fingerprints");
+        assert!(src.contains("const CFP_N: usize = 3;"), "{src}");
+        assert!(
+            src.contains("const CFP_AT: [u32; 4] = [0, 1, 2, 3];"),
+            "{src}"
+        );
+        // (word, bit, first condition, end): q's element holds a handle when condition 0
+        // holds, h's and r.b's always (an empty range)
+        assert!(
+            src.contains(
+                "const CFP_SITE: [(u32, u32, u32, u32); 3] = [(0, 0, 0, 0), (1, 1, 0, 1), (2, 1, 0, 0)];"
+            ),
+            "{src}"
+        );
+        // condition 0: q's 1-bit length at bit 0 of word 1 is 1
+        assert!(
+            src.contains("const CFP_COND: [(u32, u32, u32, u64); 1] = [(1, 0, 1, 0x2)];"),
+            "{src}"
+        );
+        assert!(
+            src.contains(
+                "const CFP_KEEP: [u64; 3] = [0xffffffff00000000, 0xfffffffe00000001, 0xfffffffe00000001];"
+            ),
+            "{src}"
+        );
+        // without SYMMETRY there are no images to order
+        assert!(!src.contains("fn cfp_less"), "{src}");
+
+        // a model without handles keeps its fingerprint
+        let plain = Layout {
+            vars: vec![("x".into(), Lay::Leaf(dyn_at(0, 0, 1), Ty::Bool))],
+            words: 1,
+            table: Vec::new(),
+            arena_temps: None,
+        };
+        assert!(content_fp_src(&plain, &[]).unwrap().is_none());
     }
 }
