@@ -1239,6 +1239,9 @@ struct Search<'e, E: Engine + ?Sized> {
     /// States one expand call takes: a chunk, halved when the engine overflows and doubled back
     /// after `GROW_AFTER` calls in a row that did not
     span: usize,
+    /// The most states a span of records takes for its misses to stay within half a batch's
+    /// bytes, from the last span's
+    span_fit: usize,
     streak: u32,
     threads: usize,
     levels: Option<Vec<Value>>,
@@ -1381,6 +1384,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             piece: (ram / 4 / 8).max(MIN_PIECE),
             chunk,
             span: chunk,
+            span_fit: chunk,
             streak: 0,
             threads: threads.max(1),
             levels: None,
@@ -1507,9 +1511,19 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
         while a < n {
             let b = (a + self.span).min(n);
             let kept = out.fps.len();
+            let before = out.bytes();
             match run(&mut *self.eng, a..b, out)? {
                 Expanded::Done(c) => {
                     acc.add(c);
+                    // a batch drains only after a span, so a span's misses could pass a batch's
+                    // bytes: spans of records keep to about half of them, at the bytes of misses
+                    // the last span's states left each, but no fewer than a block's states,
+                    // below which a budget is a few MB and its floors take more anyway
+                    let per = (out.bytes() - before) / (b - a) as u64;
+                    if let Some(fit) = (self.batch_bytes / 2).checked_div(per) {
+                        let least = packed::BLOCK.min(self.chunk) as u64;
+                        self.span_fit = fit.clamp(least, self.chunk as u64) as usize;
+                    }
                     a = b;
                     self.spanned(out, acc, next, *full)?;
                     self.streak += 1;
@@ -1517,6 +1531,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
                         self.span = (self.span * 2).min(self.chunk);
                         self.streak = 0;
                     }
+                    self.span = self.span.min(self.span_fit);
                 }
                 Expanded::Overflow(_) if b - a == 1 && self.eng.grow_level()? => {
                     // the state runs again whole, its successors' faults found again
@@ -2062,14 +2077,14 @@ mod tests {
     /// a varint and two to five zero bytes, a record's length varying with it. A span of more
     /// than `SPAN_FITS` states overflows the level table after its first state's successors,
     /// so the loop runs it again in halves, as a chunk of `chunk()` states, several blocks,
-    /// always does at first
+    /// always does at first, and a block's span, the least a span of records keeps to, does too
     struct Mod7 {
         hot: HashSet<u64>,
         recs: bool,
     }
 
     const MOD: u64 = 500_000;
-    const SPAN_FITS: usize = 2000;
+    const SPAN_FITS: usize = 600;
 
     fn mod7_fp(x: u64) -> u64 {
         x.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
@@ -2366,16 +2381,16 @@ mod tests {
     }
 
     /// Records that grow past the size the hand-over measured, fifteen times over by the last
-    /// level: a batch still drains once its records take a quarter of the loop's budget, and a
-    /// frontier chunk is sealed once its records take what its count of records of the measured
-    /// size would, so neither grows with the records, where counted in records alone a batch
-    /// would reach 2^16 records of the deepest size (40 MB) and a chunk 3,072 (1.9 MB); the
-    /// counts are Mod7's as states
+    /// level: a batch still drains once its records take a quarter of the loop's budget, a span
+    /// leaves at most about half a batch of misses past it, and a frontier chunk is sealed once
+    /// its records take what its count of records of the measured size would, so neither grows
+    /// with the records, where counted in records alone a batch would reach 2^16 records of the
+    /// deepest size (40 MB) and a chunk 3,072 (1.9 MB); the counts are Mod7's as states
     #[test]
     fn records_that_grow_with_depth_keep_batches_and_chunks_within_their_bytes() {
         let check = |_: u64, _: u32| -> Result<()> { Ok(()) };
         let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default(), orbits: false };
-        let cfg = Config { dir: dir("grow-recs"), ram: 4 << 20 };
+        let cfg = Config { dir: dir("grow-recs"), ram: 16 << 20 };
         let _ = std::fs::remove_dir_all(&cfg.dir);
         std::fs::create_dir_all(&cfg.dir).unwrap();
         let mut eng = Grow { hot: [mod7_fp(0), mod7_fp(3)].into_iter().collect(), most: 0 };
@@ -2421,8 +2436,9 @@ mod tests {
         let batch_bytes = cfg.ram / 4;
         let chunk_bytes = 3 * packed::BLOCK as u64 * measured;
         let (b, c) = (report["batch_bytes_max"].as_u64().unwrap(), report["chunk_bytes_max"].as_u64().unwrap());
-        // past its bound by at most one span's misses, and one record
-        assert!(b > 0 && b < 2 * batch_bytes, "a batch of {b} bytes against {batch_bytes}: {report}");
+        // past its bound by at most one span's misses, which keep to about half a batch, and a
+        // chunk by one record
+        assert!(b > 0 && b <= batch_bytes + batch_bytes / 2 + 2 * eng.most as u64, "a batch of {b} bytes against {batch_bytes}: {report}");
         assert!(c > 0 && c <= chunk_bytes + eng.most as u64, "a chunk of {c} bytes against {chunk_bytes}: {report}");
         assert_eq!(report["batch_bytes"].as_u64(), Some(batch_bytes), "{report}");
         assert_eq!(std::fs::read_dir(&cfg.dir).unwrap().count(), 0, "files left");
