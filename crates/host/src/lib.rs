@@ -33,6 +33,7 @@ mod continue_check;
 mod coverage;
 mod dfid;
 pub mod dump;
+mod ef;
 mod explore;
 mod fair;
 pub mod generated;
@@ -49,6 +50,7 @@ mod spool;
 pub mod model_abi;
 mod spill;
 pub mod trace;
+mod warm;
 mod witness;
 
 pub use color_eyre::eyre::Result as ModelResult;

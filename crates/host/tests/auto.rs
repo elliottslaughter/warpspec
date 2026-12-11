@@ -201,8 +201,11 @@ fn past_compact_slots_the_keys_move_into_the_compact_set_and_keep_tlc_counts() {
             assert!(keys <= want.0 && keys + 2048 > want.0, "{model} {threads}: {c}");
             assert!(c["passes"].as_u64().unwrap() > 100, "{model} {threads}: {c}");
             // under 10 bytes a key even in the narrow layouts of shards this small, where a table
-            // that doubles takes 16 to 32, or the set's least size, a page a shard
-            assert!(c["bytes"].as_u64().unwrap() <= (10 * keys).max(2048 * 4096), "{model} {threads}: {c}");
+            // that doubles takes 16 to 32, or the set's least size, a page a shard in each tier
+            // that holds keys
+            assert!(c["bytes"].as_u64().unwrap() <= (10 * keys).max(2 * 2048 * 4096), "{model} {threads}: {c}");
+            // a set this small folds every pass into its cold tier
+            assert_eq!(c["folds"].as_u64(), c["passes"].as_u64(), "{model} {threads}: {c}");
             assert_eq!(r.stderr.lines().filter(|l| l.starts_with("fingerprint table moved to the compact set: ")).count(), 1, "{model} {threads}: {}", r.stderr);
         }
     }
@@ -277,6 +280,34 @@ fn a_frontier_the_disk_cannot_take_stops_the_run_and_says_so() {
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("and the frontier must put") && r.stderr.contains("raise --auto-ram, or set --auto-spill-dir"), "{}", r.stderr);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
+}
+
+#[test]
+fn at_the_budget_the_compact_set_folds_its_warm_tier_before_it_spills_and_keeps_tlc_counts() {
+    // a warm tier from the first pass on (`--auto-warm-from 0`), which takes a page in each of
+    // the 2,048 shards, so at 16 MB the set is over with half of it warm after each pass of the
+    // small table: the search folds it, clears the table, admits the states that found no room
+    // and goes on, many times, and spills at last. Two threads, so that its many folds take
+    // little from the tests beside it, whose budgets are timed
+    let fold = |ram: &str, dir: &str| host(&["gen-cpu-bfs", "--model", "kvs_small", "--threads", "2", "--skip-liveness", "--auto-start", "16", "--auto-compact-slots", "4096", "--auto-warm-from", "0", "--auto-ram", ram, "--auto-spill-dir", dir]);
+    let dir = spill_dir("kvs-fold-16M");
+    let r = fold("16M", dir.to_str().unwrap());
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(counts(&r.json), KVS);
+    let x = &r.json["extra"]["auto"];
+    let folds = x["compact_set"]["budget_folds"].as_u64().unwrap();
+    assert!(folds > 1 && folds <= x["compact_set"]["folds"].as_u64().unwrap(), "{x}");
+    assert!(r.stderr.contains("the compact set folded its warm tier at the 16 MiB memory budget"), "{}", r.stderr);
+    assert_eq!(x["spilled"].as_bool(), Some(true), "{x}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "files left in {}", dir.display());
+    // a budget the set fits in with room to spare, warm tier and all (it ends at 26 MB), never
+    // folds at it
+    let dir = spill_dir("kvs-fold-64M");
+    let r = fold("64M", dir.to_str().unwrap());
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(counts(&r.json), KVS);
+    assert_eq!(r.json["extra"]["auto"]["compact_set"]["budget_folds"].as_u64(), Some(0), "{}", r.json["extra"]);
+    assert_eq!(r.json["extra"]["auto"]["spilled"].as_bool(), Some(false));
 }
 
 #[test]
