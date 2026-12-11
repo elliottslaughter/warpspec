@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- The JIT install gives the heap the process freed back to the system before the search starts (`malloc_trim`, on Linux with glibc): `warpspec check` searches in its own process, after the generator and tier 0 ran there, and a model whose code comes from the cache compiles nothing, so nothing else gave that memory back. Realm's MCNotifySmall, compiled by the runner, searches in 220 to 250 MiB instead of 530 to 560 after a 1.5 GB compile peak; on the old layout the same trim after the runner's compile kept the 0.1.0-era MCSeven at 5 GB after its 50 GB peak instead of 15.
+
 ## [0.5.0] - 2026-12-13
 
 ### Model support
