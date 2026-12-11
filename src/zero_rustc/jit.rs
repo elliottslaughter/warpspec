@@ -672,6 +672,14 @@ fn install_ready(ready: Ready) -> Result<()> {
         live_init: jit._live.as_ref().and_then(LiveModel::init_entry),
         live_atom_fault: jit._live.as_ref().and_then(LiveModel::atom_fault_entry),
     };
+    // what the process freed before the search, and glibc kept, goes back to the system: the
+    // generator's and tier 0's heaps in a check that searches in its own process, a compile's
+    // in a process that compiled, and the file a model read from the code cache came in
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free memory to the system
+    unsafe {
+        libc::malloc_trim(0);
+    }
     // SAFETY: the table, its names and the code it points at are leaked, so they live as long
     // as the process, and the callbacks below keep the ABI's contract
     unsafe { model_abi::install_with(vt, None, code, extras) }

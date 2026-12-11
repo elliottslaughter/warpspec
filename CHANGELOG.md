@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The JIT install gives the heap the process freed back to the system before the search starts (`malloc_trim`, on Linux with glibc): `warpspec check` searches in its own process, after the generator and tier 0 ran there, and a model whose code comes from the cache compiles nothing, so nothing else gave that memory back. Realm's MCNotifySmall, compiled by the runner, searches in 220 to 250 MiB instead of 530 to 560 after a 1.5 GB compile peak; on the old layout the same trim after the runner's compile kept the 0.1.0-era MCSeven at 5 GB after its 50 GB peak instead of 15.
 - Packed the plain CPU search's frontier (`crates/store/src/packed.rs`) and the spill tier's frontier chunks (in memory and on disk) as XOR-delta blocks of up to 1,024 states, cutting frontier memory and spill traffic by roughly an order of magnitude on large models.
 - Kept the spill tier's runs and frontier chunks in whatever host memory `--auto-ram` leaves beside its tables and working buffers, and exposed `warpspec check --auto-ram BYTES`.
 - Kept a full 2^32-slot auto-sized fingerprint table's keys in memory inside a growable compact hot tier (~6 bytes/state, releasing vacated Linux pages via `madvise`) whenever the budget leaves room, instead of spilling straight to sorted runs on disk.
