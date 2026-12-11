@@ -286,8 +286,11 @@ impl Misses {
 #[derive(Clone, Copy)]
 pub struct Records {
     pub codec: Option<&'static packed::Codec>,
-    /// The bytes a record takes unpacked, about: what a batch of misses and a chunk being
-    /// expanded take in memory are sized by it
+    /// The bytes a record takes unpacked, about, when the search is handed over: the counts of
+    /// records a batch of misses and a frontier chunk hold are sized by it. Records may grow
+    /// as the search goes deeper, so a batch also drains once its records take a quarter of the
+    /// loop's budget, and a frontier chunk is sealed once its records take what its count of
+    /// records of this size would
     pub bytes: u64,
 }
 
@@ -408,6 +411,10 @@ struct Stats {
     found_in_runs: u64,
     reruns: u64,
     peak_ram: u64,
+    /// The most bytes a batch of misses held when it drained, and the most unpacked bytes a
+    /// frontier chunk held when it was expanded
+    batch_bytes_max: u64,
+    chunk_bytes_max: u64,
 }
 
 /// A sorted, duplicate-free array of fingerprints
@@ -773,6 +780,7 @@ impl Store {
             "runs": self.runs.len(), "runs_max": s.runs_max, "run_keys_ram": ram_keys, "run_keys_file": file_keys,
             "file_runs": s.file_runs, "file_chunks": s.file_chunks, "bytes_written": s.bytes_written, "bytes_read": s.bytes_read,
             "batches": s.batches, "queries": s.queries, "found_in_runs": s.found_in_runs, "reruns": s.reruns,
+            "batch_bytes_max": s.batch_bytes_max, "chunk_bytes_max": s.chunk_bytes_max,
         })
     }
 }
@@ -971,6 +979,10 @@ struct Frontier {
     chunk: usize,
     /// For a frontier of records, the codec its blocks are packed with
     recs: Option<Records>,
+    /// The unpacked bytes of records past which the chunk being filled is sealed short of
+    /// `chunk` records, and the bytes its records take so far
+    chunk_bytes: usize,
+    open_bytes: usize,
     /// The chunk being filled, and its states
     open: Packer,
     open_states: usize,
@@ -982,7 +994,8 @@ struct Frontier {
 
 impl Frontier {
     fn new(w: usize, chunk: usize, recs: Option<Records>) -> Self {
-        Self { w, chunk, recs, open: Self::packer(w, recs), open_states: 0, sealed: VecDeque::new(), file: None, states: 0 }
+        let chunk_bytes = recs.map_or(usize::MAX, |r| chunk.saturating_mul(r.bytes as usize).max(1));
+        Self { w, chunk, recs, chunk_bytes, open_bytes: 0, open: Self::packer(w, recs), open_states: 0, sealed: VecDeque::new(), file: None, states: 0 }
     }
 
     fn packer(w: usize, recs: Option<Records>) -> Packer {
@@ -998,7 +1011,8 @@ impl Frontier {
         self.states += 1;
         self.open.push_rec(rec);
         self.open_states += 1;
-        if self.open_states == self.chunk {
+        self.open_bytes += rec.len();
+        if self.open_states == self.chunk || self.open_bytes >= self.chunk_bytes {
             self.seal(st)?;
         }
         Ok(())
@@ -1010,6 +1024,7 @@ impl Frontier {
         let bytes = st.take_chunk_bytes(c, &self.file)?;
         let mut m = Misses::default();
         packed::each_rec_in(&bytes, self.recs.and_then(|r| r.codec), |r| m.push_rec(r, 0));
+        st.stats.chunk_bytes_max = st.stats.chunk_bytes_max.max(m.recs.len() as u64);
         Ok(Some(m))
     }
 
@@ -1034,6 +1049,7 @@ impl Frontier {
             let bytes = if self.recs.is_some() { open.into_rec_bytes() } else { open.into_bytes() };
             let c = st.put_chunk(bytes, self.open_states, &mut self.file)?;
             self.open_states = 0;
+            self.open_bytes = 0;
             self.sealed.push_back(c);
         }
 
@@ -1214,6 +1230,9 @@ struct Search<'e, E: Engine + ?Sized> {
     limit: u64,
     /// Misses that make a batch
     batch: usize,
+    /// Bytes of misses that make a batch, for a search of records, whose records may outgrow
+    /// the size `batch` was counted from
+    batch_bytes: u64,
     /// Keys in a flush piece
     piece: u64,
     chunk: usize,
@@ -1316,8 +1335,11 @@ pub fn resume<E: Engine + ?Sized>(eng: &mut E, shape: &Shape, store: Store, ram:
     s.held = h.held;
     s.recs = h.recs;
     if let Some(r) = h.recs {
-        // a batch of misses takes a quarter of the budget, as states' words do
+        // a batch of misses takes a quarter of the budget, as states' words do, by its count of
+        // records of the size measured at the hand-over and by the bytes they take, which a
+        // deeper level's larger records reach first
         s.batch = s.chunk.max(MIN_BATCH).max((ram / 4 / (r.bytes + 32)) as usize);
+        s.batch_bytes = (ram / 4).max(1);
     }
     let mut tot = h.tot;
     let mut cur = Frontier::new(w, s.chunk, h.recs);
@@ -1355,6 +1377,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             held: 0,
             limit: ((g.nb * g.per as u64) as f64 * FLUSH_LOAD).max(1.0) as u64,
             batch: chunk.max(MIN_BATCH).max((ram / 4 / per_miss) as usize),
+            batch_bytes: u64::MAX,
             piece: (ram / 4 / 8).max(MIN_PIECE),
             chunk,
             span: chunk,
@@ -1398,6 +1421,9 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
         let mut report = self.store.report();
         report["hot_limit"] = json!(self.limit);
         report["batch"] = json!(self.batch);
+        if self.recs.is_some() {
+            report["batch_bytes"] = json!(self.batch_bytes);
+        }
         report["chunk"] = json!(self.chunk);
         if let Some(l) = self.levels.take() {
             report["levels"] = json!(l);
@@ -1527,7 +1553,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             // the level ends the run, so nothing more goes to the store, where a failing write
             // could take the place of the failure
             out.clear();
-        } else if out.fps.len() >= self.batch {
+        } else if out.fps.len() >= self.batch || out.bytes() >= self.batch_bytes {
             self.drain(out, acc, next, full)?;
         }
         Ok(())
@@ -1592,6 +1618,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
         }
 
         self.store.stats.batches += 1;
+        self.store.stats.batch_bytes_max = self.store.stats.batch_bytes_max.max(m.bytes());
         let mut keep = vec![false; n];
         {
             let mut pairs: Vec<(u64, u64)> = m.fps.iter().enumerate().map(|(i, &f)| (f, i as u64)).collect();
@@ -2262,6 +2289,143 @@ mod tests {
         }
         // the codec packs the records' zero runs
         assert!(written[1] < written[0], "{written:?}");
+    }
+
+    /// Mod7's states as records that grow with depth, as sets of sets do: state x reached at
+    /// depth d is x and d, eight bytes each, and `GROW * d` zero bytes
+    struct Grow {
+        hot: HashSet<u64>,
+        /// The longest record expanded
+        most: usize,
+    }
+
+    const GROW: usize = 24;
+
+    fn grow_rec(x: u64, d: u64, out: &mut Vec<u8>) {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&d.to_le_bytes());
+        out.extend(std::iter::repeat_n(0, GROW * d as usize));
+    }
+
+    fn grow_unrec(r: &[u8]) -> (u64, u64) {
+        let x = u64::from_le_bytes(r[..8].try_into().unwrap());
+        let d = u64::from_le_bytes(r[8..16].try_into().unwrap());
+        assert_eq!(r.len(), 16 + GROW * d as usize);
+        (x, d)
+    }
+
+    impl Engine for Grow {
+        fn chunk(&self) -> usize {
+            3 * packed::BLOCK
+        }
+
+        fn geo(&self) -> cset::Geo {
+            cset::Geo::new(cset::MIN_NB)
+        }
+
+        fn expand(&mut self, _words: &[u64], _seed: bool, _out: &mut Misses) -> Result<Expanded> {
+            bail!("a search of records expands records")
+        }
+
+        fn expand_recs(&mut self, recs: &[&[u8]], _seed: bool, out: &mut Misses) -> Result<Expanded> {
+            let mut c = Counts::default();
+            let mut seen = HashSet::new();
+            let mut r = Vec::new();
+            for rec in recs {
+                self.most = self.most.max(rec.len());
+                let (x, d) = grow_unrec(rec);
+                for y in [(7 * x + 1) % MOD, (7 * x + 3) % MOD] {
+                    c.gen_all += 1;
+                    c.gen_in += 1;
+                    if seen.insert(y) && !self.hot.contains(&mod7_fp(y)) {
+                        r.clear();
+                        grow_rec(y, d + 1, &mut r);
+                        out.push_rec(&r, mod7_fp(y));
+                    }
+                }
+            }
+            Ok(Expanded::Done(c))
+        }
+
+        fn checks_new(&self) -> bool {
+            true
+        }
+
+        fn end_level(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn insert(&mut self, _words: &[u64], fps: &[u64]) -> Result<u64> {
+            self.hot.extend(fps);
+            Ok(0)
+        }
+
+        fn flush_hot(&mut self, _piece: u64, f: &mut dyn FnMut(Vec<u64>) -> Result<()>) -> Result<()> {
+            f(self.hot.drain().collect())
+        }
+    }
+
+    /// Records that grow past the size the hand-over measured, fifteen times over by the last
+    /// level: a batch still drains once its records take a quarter of the loop's budget, and a
+    /// frontier chunk is sealed once its records take what its count of records of the measured
+    /// size would, so neither grows with the records, where counted in records alone a batch
+    /// would reach 2^16 records of the deepest size (40 MB) and a chunk 3,072 (1.9 MB); the
+    /// counts are Mod7's as states
+    #[test]
+    fn records_that_grow_with_depth_keep_batches_and_chunks_within_their_bytes() {
+        let check = |_: u64, _: u32| -> Result<()> { Ok(()) };
+        let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default(), orbits: false };
+        let cfg = Config { dir: dir("grow-recs"), ram: 4 << 20 };
+        let _ = std::fs::remove_dir_all(&cfg.dir);
+        std::fs::create_dir_all(&cfg.dir).unwrap();
+        let mut eng = Grow { hot: [mod7_fp(0), mod7_fp(3)].into_iter().collect(), most: 0 };
+        let one = |x: u64| {
+            let mut r = Vec::new();
+            grow_rec(x, 1, &mut r);
+            r
+        };
+        let measured = one(3).len() as u64;
+        let mut pending = Misses::default();
+        pending.push_rec(&one(1), mod7_fp(1));
+        let h = Handover {
+            tot: SpillTotals { distinct: 1, depth: 1, widest: 1, ..Default::default() },
+            seed: false,
+            cur: Box::new(|_| Ok(())),
+            next: Box::new(move |out| out.put_rec(&one(3))),
+            pending,
+            acc: Counts { gen_all: 2, gen_in: 2, ..Default::default() },
+            held: 2,
+            recs: Some(Records { codec: None, bytes: measured }),
+        };
+        let (t, report) = resume(&mut eng, &shape, Store::new(&cfg, 2).unwrap(), cfg.ram, 2, h).unwrap();
+
+        // Mod7's counts, from the same hand-over as states
+        let mut states = Mod7 { hot: [mod7_fp(0), mod7_fp(3)].into_iter().collect(), recs: false };
+        let hs = Handover {
+            tot: SpillTotals { distinct: 1, depth: 1, widest: 1, ..Default::default() },
+            seed: false,
+            cur: Box::new(|_| Ok(())),
+            next: Box::new(|out| out.put(&[3])),
+            pending: Misses { words: vec![1], fps: vec![mod7_fp(1)], ..Default::default() },
+            acc: Counts { gen_all: 2, gen_in: 2, ..Default::default() },
+            held: 2,
+            recs: None,
+        };
+        let cfg_s = Config { dir: dir("grow-states"), ram: 1 << 30 };
+        let _ = std::fs::remove_dir_all(&cfg_s.dir);
+        std::fs::create_dir_all(&cfg_s.dir).unwrap();
+        let (want, _) = resume(&mut states, &shape, Store::new(&cfg_s, 2).unwrap(), cfg_s.ram, 2, hs).unwrap();
+        assert_eq!((t.distinct, t.gen_all, t.depth, t.widest), (want.distinct, want.gen_all, want.depth, want.widest));
+
+        assert!(eng.most as u64 > 10 * measured, "records grew to {} from {measured}", eng.most);
+        let batch_bytes = cfg.ram / 4;
+        let chunk_bytes = 3 * packed::BLOCK as u64 * measured;
+        let (b, c) = (report["batch_bytes_max"].as_u64().unwrap(), report["chunk_bytes_max"].as_u64().unwrap());
+        // past its bound by at most one span's misses, and one record
+        assert!(b > 0 && b < 2 * batch_bytes, "a batch of {b} bytes against {batch_bytes}: {report}");
+        assert!(c > 0 && c <= chunk_bytes + eng.most as u64, "a chunk of {c} bytes against {chunk_bytes}: {report}");
+        assert_eq!(report["batch_bytes"].as_u64(), Some(batch_bytes), "{report}");
+        assert_eq!(std::fs::read_dir(&cfg.dir).unwrap().count(), 0, "files left");
     }
 
     /// A level that fails from its first batch on still drops a later copy of any state it

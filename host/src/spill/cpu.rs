@@ -397,7 +397,7 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
     // the hot tier is allocated while the table still holds its keys, and leaves runs and
     // frontier chunks at least a quarter of the budget once the table is freed, as the frontier
     // grows level by level
-    let loop_ram = working(slots, 0, chunk, state_bytes(&r), sizing);
+    let loop_ram = working(slots, 0, chunk, state_bytes(&r), sizing, min_batch(&r));
     let room = a.ram.saturating_sub(table_bytes + r.frontier_bytes() + loop_ram).min(a.ram.saturating_sub(sizing + loop_ram));
     let nb = (room / (cset::WORDS as u64 * 8)).min(1 << 32);
     let takes = nb >= cset::MIN_NB && keys as f64 <= (nb * cset::Geo::new(nb).per as u64) as f64 * HOT_TAKES_LOAD;
@@ -438,7 +438,7 @@ fn on_runs<P: Spec>(inline: bool, threads: usize, mut store: Store, mut r: Hande
     let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
     let chunk = chunk_of::<P>(slots, state_bytes(&r));
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
-    store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, state_bytes(&r), sizing)).max(sizing));
+    store.set_budget(a.ram.saturating_sub(working(slots, nb, chunk, state_bytes(&r), sizing, min_batch(&r))).max(sizing));
     let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: chunk as usize, grow: true, hot_max: 0, hot_grows: 0, serial: r.serial.map(|(z, _)| z), _p: PhantomData };
     r.held = 0;
     let (tot, spill) = super::resume::<P, _>(&mut eng, store, sizing, threads, r)?;
@@ -461,7 +461,7 @@ pub(crate) fn resume_compact<P: Spec>(inline: bool, threads: usize, table: FpTab
     // the level loop leaves them once it starts (`on_runs`): a run stays in memory once there
     let slots = floor_pow2(a.ram / 16 / 8, 1 << 20).min(1 << 26);
     let nb = floor_pow2(a.ram / 4 / cset::WORDS as u64 / 8, cset::MIN_NB).min(1 << 32);
-    let after = a.ram.saturating_sub(working(slots, nb, chunk_of::<P>(slots, state_bytes(&r)), state_bytes(&r), sizing));
+    let after = a.ram.saturating_sub(working(slots, nb, chunk_of::<P>(slots, state_bytes(&r)), state_bytes(&r), sizing, min_batch(&r)));
     let room = |left: u64| a.ram.saturating_sub(left + front).min(after).max(sizing);
     let mut store = Store::new(&Config { dir: a.dir.clone(), ram: room(left) }, threads)?;
     let piece = (sizing / 4 / 8).max(MIN_PIECE) as usize;
@@ -530,7 +530,7 @@ fn resume_hot<P: Spec>(inline: bool, threads: usize, table: FpTable, keys: u64, 
     .concat();
     drop(table);
     // at least a quarter of the budget, as the room the hot tier may grow into left it
-    let cfg = Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(working(slots, room, chunk, state_bytes(&r), sizing)) };
+    let cfg = Config { dir: a.dir.clone(), ram: a.ram.saturating_sub(working(slots, room, chunk, state_bytes(&r), sizing, min_batch(&r))) };
     let mut store = Store::new(&cfg, threads)?;
     let mut lost = lost;
     let n_lost = lost.len() as u64;
@@ -566,11 +566,11 @@ fn finish<P: Spec>(eng: &Cpu<P>, slots: u64, tot: crate::Totals, spill: Value, s
 /// `slots` slots, a hot tier of `nb` buckets, chunks of `chunk` states of `st` bytes each
 /// (`state_bytes`), and a loop that sizes its batches and flush pieces from `sizing` bytes: the
 /// two tables, one chunk of whole states being expanded, a batch of misses with up to one more
-/// span's worth past it (their bytes and 16 each to sort them, and at least `MIN_BATCH` of
+/// span's worth past it (their bytes and 16 each to sort them, and at least `min_batch` of
 /// them), and one flush piece
-fn working(slots: u64, nb: u64, chunk: u64, st: u64, sizing: u64) -> u64 {
+fn working(slots: u64, nb: u64, chunk: u64, st: u64, sizing: u64, min_batch: u64) -> u64 {
     let per_miss = st + 16;
-    let batch = (chunk * per_miss).max(sizing / 4).max(MIN_BATCH as u64 * per_miss);
+    let batch = (chunk * per_miss).max(sizing / 4).max(min_batch * per_miss);
     slots * 8 + nb * cset::WORDS as u64 * 8 + chunk * st + batch + chunk * per_miss + sizing / 4
 }
 
@@ -581,6 +581,12 @@ fn working(slots: u64, nb: u64, chunk: u64, st: u64, sizing: u64) -> u64 {
 fn chunk_of<P: Spec>(slots: u64, st: u64) -> u64 {
     let eighth = (slots / 8).max(1);
     (eighth * (P::W as u64 * 8) / st.max(1)).clamp((crate::packed::BLOCK as u64).min(eighth), eighth)
+}
+
+/// The fewest misses a batch of the search `r` hands over holds: `MIN_BATCH` of states, none
+/// of records, whose batch also drains at a quarter of the loop's budget in bytes
+fn min_batch<P: Spec>(r: &Handed<P>) -> u64 {
+    if r.serial.is_some() { 0 } else { MIN_BATCH as u64 }
 }
 
 /// The bytes a state of the search `r` hands over takes in the level loop's working memory: its

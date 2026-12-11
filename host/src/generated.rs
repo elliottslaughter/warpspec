@@ -1829,7 +1829,9 @@ pub struct AutoArgs {
     /// Without --slots or --compact: host memory the fingerprint table and the frontier may take
     /// before the run moves to the compact set and spills to files, in bytes with an optional K,
     /// M, G or T suffix [default: half the memory available when the run starts, from
-    /// /proc/meminfo, else 4G]
+    /// /proc/meminfo, else 4G]. Under a few hundred MiB the spill tier's fixed floors (a level
+    /// table of at least 8 MiB, a batch of at least 2^16 states, at least a quarter of the
+    /// budget for runs and frontier chunks) can take more than the budget
     #[arg(long, value_name = "BYTES", value_parser = crate::spill::parse_bytes, conflicts_with_all = ["slots", "compact", "continue_search"])]
     pub auto_ram: Option<u64>,
     /// Where such a run spills, in a directory of its own removed when it ends [default: the
