@@ -4634,14 +4634,7 @@ fn top(v: &V) -> Option<Top> {
         V::C(c) => top_cv(c),
         V::I(_) => Top::Int,
         V::B(_) => Top::Bool,
-        V::E(u, _) => {
-            let mut ks = u.list.iter().map(top_cv);
-            let first = ks.next()?;
-            if !ks.all(|k| k == first) {
-                return None;
-            }
-            first
-        }
+        V::E(u, _) => u.top()?,
         // a variant record that may be a model value instead has no one kind
         V::Var(u, ..) if u.list.iter().any(crate::ty::is_atom_shape) => return None,
         V::Rec(_)

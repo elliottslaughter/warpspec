@@ -2352,6 +2352,12 @@ pub struct Univ {
     pub runtime_extents: Option<Vec<Option<(i64, i64)>>>,
     /// a 128-bit digest of `list`, taken when first asked for
     digest: std::cell::OnceCell<(u64, u64)>,
+    /// The kind every member has ([`Univ::top`]), worked out when first asked for: comparing
+    /// a value with an enum's or a set's members asks it for each member a sparse set
+    /// operation lists, and a universe may hold half a million records. Debug leaves it out,
+    /// as it does the digest, since types print as keys and must print alike before and after
+    /// it is asked for
+    top: std::cell::OnceCell<Option<Top>>,
 }
 
 thread_local! {
@@ -2413,6 +2419,7 @@ impl Univ {
             room: None,
             runtime_extents: None,
             digest: Default::default(),
+            top: Default::default(),
         }
     }
 
@@ -2458,6 +2465,16 @@ impl Univ {
 
     pub fn words(&self) -> usize {
         self.list.len().div_ceil(64)
+    }
+
+    /// The one kind ([`top_cv`]) every member has, if they share one; none for an empty
+    /// universe. Worked out once per universe, as a scan of every member
+    pub fn top(&self) -> Option<Top> {
+        *self.top.get_or_init(|| {
+            let mut ks = self.list.iter().map(top_cv);
+            let k = ks.next()?;
+            ks.all(|x| x == k).then_some(k)
+        })
     }
 }
 
@@ -2590,7 +2607,7 @@ impl CV {
 
 #[cfg(test)]
 mod tests {
-    use super::{CV, FcnDomain, FcnRepr, Sym, TlcOrder, domains_stop, eq_stops};
+    use super::{CV, FcnDomain, FcnRepr, Sym, TlcOrder, Top, Univ, domains_stop, eq_stops};
 
     #[test]
     fn cv_and_warpspec_value_agree_on_ordering_equality_and_lazy_membership() {
@@ -2716,6 +2733,25 @@ mod tests {
         )])));
         assert!(!empty.member(&rec_set, &ord).unwrap());
         assert!(tup2.member(&rec_set, &ord).is_err());
+    }
+
+    /// A universe's kind is the one its members share, none when they differ or it has none,
+    /// and working it out leaves the universe printing as before, since types print as keys
+    #[test]
+    fn univ_top_is_the_kind_its_members_share() {
+        let ints = Univ::new(vec![CV::Int(2), CV::Int(1)]);
+        let before = format!("{ints:?}");
+        assert_eq!(ints.top(), Some(Top::Int));
+        assert_eq!(ints.top(), Some(Top::Int));
+        assert_eq!(format!("{ints:?}"), before);
+        let fcns = Univ::new(vec![
+            CV::rec(vec![("a".into(), CV::Int(0))]),
+            CV::Tup(vec![CV::Int(0)]),
+        ]);
+        assert_eq!(fcns.top(), Some(Top::Fcn));
+        let mixed = Univ::new(vec![CV::Int(1), CV::Bool(true)]);
+        assert_eq!(mixed.top(), None);
+        assert_eq!(Univ::new(Vec::new()).top(), None);
     }
 
     /// TLC's `Seq(S)` answers `isEmpty()` with FALSE, so a function set over it has one member

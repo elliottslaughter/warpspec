@@ -1926,7 +1926,7 @@ fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
 /// anything stop it on their first members
 fn set_clash(t: &Ty, x: &V) -> bool {
     let Ty::Set(u) = t else { return false };
-    matches!((set_kind(x), top_of_all(u.list.iter())), (Some(a), Some(b)) if stops(a, b))
+    matches!((set_kind(x), u.top()), (Some(a), Some(b)) if stops(a, b))
 }
 
 /// Whether `x` is a set some member of which TLC may refuse to compare with a member of a
@@ -2028,7 +2028,7 @@ fn cv_clash(a: &CV, b: &CV) -> bool {
 fn set_kind(x: &V) -> Option<Top> {
     match untagged(x) {
         V::C(CV::Set(xs)) => top_of_all(xs.iter()),
-        V::Set(u, _) => top_of_all(u.list.iter()),
+        V::Set(u, _) => u.top(),
         V::Elems(xs) => {
             let k = top(xs.first()?)?;
             xs.iter().all(|y| top(y) == Some(k)).then_some(k)
@@ -2126,7 +2126,7 @@ fn top_of_type(t: &Ty) -> Option<Top> {
     match t {
         Ty::Bool => Some(Top::Bool),
         Ty::Int { .. } => Some(Top::Int),
-        Ty::Enum(u) => top_of_all(u.list.iter()),
+        Ty::Enum(u) => u.top(),
         Ty::Rec(_) | Ty::Fun(_) | Ty::Seq { .. } | Ty::Var { .. } | Ty::Map { .. } => {
             Some(Top::Fcn)
         }
