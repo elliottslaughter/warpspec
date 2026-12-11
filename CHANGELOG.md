@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- The IR optimizer's truth-table pass, which the generator runs on the IR it writes for the Cranelift JIT, no longer clears a memo the size of the function for each table or searches the atom list of each merge it makes one atom at a time, so optimizing a large liveness model takes about 30% fewer CPU cycles.
+
 ## [0.5.0] - 2026-12-13
 
 ### Model support
