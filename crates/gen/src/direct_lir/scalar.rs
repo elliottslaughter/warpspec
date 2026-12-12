@@ -580,10 +580,17 @@ impl Values {
             let x = b.once("key", keys.get().index(j)?)?;
             if build.is_some() {
                 let found = b.let_val("found", Val::bool(false))?;
-                b.for_range_val("i", Val::u64(0), n.get(), |b, i| {
-                    b.if_then(result.get().index(i)?.eq(x.clone())?, |b| {
-                        b.assign_local(&found, Val::bool(true))?;
-                        b.break_loop()
+                // Appending a sorted run needs no duplicate scan. Keep
+                // the last-key load inside the nonempty branch.
+                b.if_then(n.get().gt(Val::u64(0))?, |b| {
+                    let last = result.get().index(n.get().wrapping_sub(Val::u64(1))?)?;
+                    b.if_then(last.ge(x.clone())?, |b| {
+                        b.for_range_val("i", Val::u64(0), n.get(), |b, i| {
+                            b.if_then(result.get().index(i)?.eq(x.clone())?, |b| {
+                                b.assign_local(&found, Val::bool(true))?;
+                                b.break_loop()
+                            })
+                        })
                     })
                 })?;
                 b.if_then(found.get(), |b| b.continue_loop())?;
