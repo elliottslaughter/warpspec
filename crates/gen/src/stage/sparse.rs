@@ -560,6 +560,79 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         Ok(out)
     }
 
+    /// A family slot's loop level over the members of sparse set `s`, and the member its
+    /// cursor is at: the slots in TLC's order, as `\E x \in s` takes them unrolled
+    /// (`sp_members_tlc`), each read by its index from the slots as a typed array, whose
+    /// length is constant. Where the packed order is not TLC's, the slots are first sorted by
+    /// their TLC-order keys. None for a set of a known count, which unrolls, or one whose members'
+    /// TLC order cannot be keyed
+    pub(crate) fn sp_level(&self, cx: &mut Cx, s: &V, site: usize) -> R<Option<(V, Level)>> {
+        let V::Sparse(t, n, ks) = s else {
+            unreachable!()
+        };
+        if lit(n).is_some() {
+            return Ok(None);
+        }
+        let (n, ks, perm) = if packs_in_tlc_order(t, &self.order) {
+            (n.clone(), ks.clone(), None)
+        } else {
+            let Some(perm) = self.tlc_key_perm(t) else {
+                return Ok(None);
+            };
+            let mut items = Vec::new();
+            for (i, k) in ks.iter().enumerate() {
+                let g = self.slot_used(cx, n, i);
+                if matches!(g, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let e = Self::code_expr(t, k)?;
+                let code = if e == *k || lit(&e).is_some() {
+                    e
+                } else {
+                    self.t(cx, BindTy::U64, e)
+                };
+                items.push((self.tlc_key_expr(cx, &perm, &code), g));
+            }
+            let V::Sparse(_, sn, sks) = self.sp_build(cx, t, items, ks.len(), sp_overflow())?
+            else {
+                unreachable!()
+            };
+            (sn, sks, Some(perm))
+        };
+        let j = cx.family.len();
+        use super::operand::Binding;
+        let it = Root::local(cx.cursor.map_or(Binding::Family, Binding::Witness)).index(j);
+        let at = self.t(
+            cx,
+            BindTy::U64,
+            it.binary(BinOp::Eq, 0).select(0, it.binary(BinOp::Sub, 1)),
+        );
+        // the slots as a typed array of a constant length, read at the cursor's index, which
+        // stays below the count
+        let table = self.t(cx, BindTy::Words(ks.len()), Root::array(ks));
+        let key = self.t(cx, BindTy::U64, table.index(&at));
+        let level = self.loop_level(
+            site,
+            key.clone(),
+            n.binary(BinOp::Gt, 0),
+            at.binary(BinOp::Add, 1)
+                .binary(BinOp::Lt, &n)
+                .select(at.binary(BinOp::Add, 2), 0),
+        );
+        let code = match &perm {
+            None => {
+                let e = Self::code_expr(t, &key)?;
+                if e == key {
+                    e
+                } else {
+                    self.t(cx, BindTy::U64, e)
+                }
+            }
+            Some(p) => self.tlc_code_expr(cx, p, &key),
+        };
+        Ok(Some((self.decode(cx, t, &code)?, level)))
+    }
+
     /// Whether slot `i` of a set of `n` members holds one
     pub(super) fn slot_used(&self, cx: &mut Cx, n: &Root, i: usize) -> V {
         match lit(n) {

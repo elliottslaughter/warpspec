@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
+
 ## [0.5.0] - 2026-12-13
 
 ### Model support
