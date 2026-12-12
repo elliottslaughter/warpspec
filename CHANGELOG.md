@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
+- Models with sparse sets generate and search faster: a slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
 
 ## [0.4.0] - 2026-12-11
 
