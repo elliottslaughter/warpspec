@@ -514,7 +514,7 @@ pub(crate) fn eval_one_startup(g: &Gen<'_>, n: &str, slot: DefinitionSlot) -> Op
         return Some(outcome.and(v));
     }
     let done = match (outcome, &v) {
-        (Ok(crate::const_eval::Leave::Memoize), Ok(s)) => {
+        (Ok(crate::const_eval::Leave::Memoize { .. }), Ok(s)) => {
             g.memo.borrow_mut().insert(n.to_string(), s.cv());
             StartupDef::Cached(s.clone())
         }
