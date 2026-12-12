@@ -132,6 +132,22 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/GuardedEnumCounter.cfg",
         "regress/guarded_enum_counter-w1.log",
     ),
+    (
+        "specs/regress/SparseForkIfTrace.cfg",
+        "regress/sparse_fork_if_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseForkNestedTrace.cfg",
+        "regress/sparse_fork_nested_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseForkNestedTouch.cfg",
+        "regress/sparse_fork_nested_touch-w1.log",
+    ),
+    (
+        "specs/regress/SparseForkErr.cfg",
+        "regress/sparse_fork_err-w1.log",
+    ),
 ];
 
 /// Options for `cargo xtask verify traces`

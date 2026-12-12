@@ -211,7 +211,7 @@ pub(crate) fn asserts(model: &Model) -> Option<Blocker> {
             .about(SubjectKind::Property, name.as_str()),
         );
     }
-    let slot = model.slots.iter().find(|s| asserts(&s.cx.checks))?;
+    let slot = (model.slots.iter().flat_map(crate::Slot::arms)).find(|s| asserts(&s.cx.checks))?;
     let action = slot.label.as_str();
     Some(
         Blocker::new(
@@ -230,7 +230,7 @@ pub(crate) fn asserts(model: &Model) -> Option<Blocker> {
 /// kernels report the error as their parent's overflow; none when no such check raises
 pub(crate) fn raises_generated(model: &Model) -> Option<Blocker> {
     let raises = |checks: &[(String, crate::stage::Kind)]| checks.iter().any(|(_, k)| k.raises());
-    let slot = model.slots.iter().find(|s| {
+    let slot = (model.slots.iter().flat_map(crate::Slot::arms)).find(|s| {
         s.constraint.as_ref().is_some_and(|c| raises(&c.checks))
             || raises(&s.cx.checks[s.ac_from..])
     })?;
@@ -264,7 +264,9 @@ pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) 
 /// GPU run has verified yet; none for a model with no such checks
 pub fn oxide_pruned_checks(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     // the same test the lowering makes: a `pruned_<k>` function or a pruned initial state
-    if model.slots.iter().all(|s| s.pruned.is_none()) && model.init_pruned.is_empty() {
+    if (model.slots.iter().flat_map(crate::Slot::arms)).all(|s| s.pruned.is_none())
+        && model.init_pruned.is_empty()
+    {
         return Vec::new();
     }
     let skips = "cuda-oxide's kernels skip";
@@ -277,7 +279,7 @@ pub fn oxide_pruned_checks(model: &Model, src: Option<&Source>) -> Vec<Blocker> 
 /// pruned initial state fails
 fn pruned_checks(skips: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     let action = |j: usize| model.live.actions.get(j).map(|(n, _)| n.as_str());
-    let pruned = model.slots.iter().filter_map(|s| s.pruned.as_ref());
+    let pruned = (model.slots.iter().flat_map(crate::Slot::arms)).filter_map(|s| s.pruned.as_ref());
     let on_successors = pruned.flat_map(|p| {
         let invs = p.invs.iter().map(|i| i.name.as_str());
         invs.chain((0..p.actions.len()).filter_map(action))

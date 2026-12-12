@@ -43,11 +43,7 @@ pub fn describe(m: &Model) -> Result<desc::Layout, String> {
             lay: lay(l, &mut us),
         })
         .collect();
-    let slots = m
-        .slots
-        .iter()
-        .map(|s| s.cx.act.name.clone().unwrap_or_else(|| "Next".into()))
-        .collect();
+    let slots = m.slots.iter().map(|s| s.act_name().to_string()).collect();
     let univs =
         us.0.iter()
             .map(|u| u.list.iter().map(value).collect())

@@ -60,6 +60,47 @@ pub struct Slot {
     /// fingerprints a successor both constraints keep, so their errors come after all pruning
     pub fp_from: usize,
     pub fp_to: usize,
+    /// For the slot of the branches one runtime loop level walks together, which an `\E`'s
+    /// body forked into: each branch as a slot of its own, in TLC's order, which the builder
+    /// tries in turn at each value of the levels they share, its cursor's word `arm_word`
+    /// saying which (`compile::group_slots`). Such a slot's own `cx` holds nothing; empty for
+    /// any other slot
+    pub arms: Vec<Slot>,
+}
+
+impl Slot {
+    /// The branches the slot builds: its arms, or the slot itself
+    pub fn arms(&self) -> &[Slot] {
+        if self.arms.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.arms
+        }
+    }
+
+    /// The TLC action the slot belongs to, which its arms share
+    pub fn act_name(&self) -> &str {
+        self.arms()[0].cx.act.name.as_deref().unwrap_or("Next")
+    }
+
+    /// The word of the cursor that says which arm the builder is at: the one past the levels
+    /// any arm walks
+    pub fn arm_word(&self) -> usize {
+        self.arms
+            .iter()
+            .map(|a| a.cx.family.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The words of the cursor its builder steps
+    pub fn cursor_words(&self) -> usize {
+        if self.arms.is_empty() {
+            self.cx.family.len()
+        } else {
+            self.arm_word() + 1
+        }
+    }
 }
 
 /// What one bound did to the type it bounds

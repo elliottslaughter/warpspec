@@ -146,10 +146,145 @@ fn check_site(sl: &crate::Slot, i: usize, k: Kind) -> u64 {
     }
 }
 
-/// The body of one slot's builder, a labeled block yielding what `body` says; `t` starts as a
-/// copy of `s`
+/// The body of one slot's builder, a block yielding what `body` says; `t` starts as a copy of
+/// `s`
 fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     let sl = &m.slots[k];
+    if sl.arms.is_empty() {
+        branch_body(m, sl, ind, body, None)
+    } else {
+        group_body(m, sl, ind, body)
+    }
+}
+
+/// One arm of a group slot (`Slot::arms`) as the group's builder builds it: the code that steps
+/// the group's cursor past the arm's position, in place of the odometer, and the statements
+/// the group wrote before its arms
+struct ArmAt<'g> {
+    step: String,
+    skip: &'g HashSet<Temp>,
+}
+
+/// The builder of a group slot: the statements that place the cursor at the values of the
+/// levels every arm walks, once, then the arm the cursor's word `Slot::arm_word` names, which
+/// builds its successor there and steps the cursor to the next position in TLC's order
+/// (`group_step`)
+fn group_body(m: &Model, sl: &Slot, ind: &str, body: Body) -> String {
+    let aw = sl.arm_word();
+    let none = if body == Body::Fault { "0" } else { "DISABLED" };
+    // the statements of the levels every arm walks, which place the cursor at its values;
+    // the rest of an arm's statements stay its own, so where it fails a guard it stages no
+    // more of its successor
+    let first = &sl.arms[0].cx.family;
+    let common = (0..first.len())
+        .take_while(|&d| {
+            (sl.arms.iter()).all(|a| a.cx.family.get(d).map(|l| l.id) == Some(first[d].id))
+        })
+        .count();
+    let roots: Vec<String> = first[..common]
+        .iter()
+        .map(|l| format!("{} {} {}", l.cur, l.has, l.next))
+        .collect();
+    let roots: Vec<&str> = roots.iter().map(|s| s.as_str()).collect();
+    let shared = shared_stmts(&needed(&sl.arms[0].cx.stmts, &roots));
+    let skip: HashSet<Temp> = shared.iter().map(|s| s.name).collect();
+    let mut o = String::new();
+    writeln!(o, "{{").unwrap();
+    for s in &shared {
+        writeln!(o, "{ind}    {s}").unwrap();
+    }
+    writeln!(o, "{ind}    match it[{aw}] {{").unwrap();
+    let inner = format!("{ind}        ");
+    for j in 0..sl.arms.len() {
+        let at = ArmAt {
+            step: group_step(&sl.arms, j, aw),
+            skip: &skip,
+        };
+        let b = branch_body(m, &sl.arms[j], &inner, body, Some(&at));
+        writeln!(o, "{inner}{j} => {b},").unwrap();
+    }
+    write!(o, "{inner}_ => {none},\n{ind}    }}\n{ind}}}").unwrap();
+    o
+}
+
+/// The statements of `stmts` that are pure and read only others of them kept, which a group
+/// slot's builder computes once for whichever arm it builds
+fn shared_stmts(stmts: &[Stmt]) -> Vec<Stmt> {
+    let defined: HashSet<Temp> = stmts.iter().map(|s| s.name).collect();
+    let mut kept: HashSet<Temp> = HashSet::new();
+    let mut out = Vec::new();
+    for s in stmts {
+        if s.reusable
+            && temp::refs(&s.expr).all(|(_, t)| !defined.contains(&t) || kept.contains(&t))
+        {
+            kept.insert(s.name);
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+/// The code that steps a group slot's cursor from arm `j`'s position to the next in TLC's
+/// order, once `fok{d}` says whether the arm's first `d + 1` levels have a value. The arms
+/// that share a level are consecutive and walk it as one loop, which tries them in turn at
+/// each of its values; a level is at word `d` of the cursor for its depth `d`, and word `aw`
+/// names the arm. From the innermost level of arm `j` out, the walk moves to the next arm of
+/// the loop the arm is in at that depth, or else steps that loop's level, restarting at the
+/// loop's first arm with the levels inside it at their first values; past the last value of
+/// the outermost level the cursor is all 0, done. An arm whose level has no value there is
+/// still a position, which builds nothing
+fn group_step(arms: &[Slot], j: usize, aw: usize) -> String {
+    let ids: Vec<Vec<usize>> = arms
+        .iter()
+        .map(|a| a.cx.family.iter().map(|l| l.id).collect())
+        .collect();
+    let fam = &arms[j].cx.family;
+    // the arms around `j` that share its first `d` levels
+    let run = |d: usize| -> (usize, usize) {
+        let shares = |a: usize| ids[a].len() >= d && ids[a][..d] == ids[j][..d];
+        let mut lo = j;
+        while lo > 0 && shares(lo - 1) {
+            lo -= 1;
+        }
+        let mut hi = j + 1;
+        while hi < arms.len() && shares(hi) {
+            hi += 1;
+        }
+        (lo, hi)
+    };
+    let zero = |from: usize| {
+        (from..aw)
+            .map(|w| format!("it[{w}] = 0; "))
+            .collect::<String>()
+    };
+    let mut o = String::from("let mut adv = false; ");
+    for d in (0..=fam.len()).rev() {
+        // the arms of what `j` is in at depth `d`: the loop over its level there, or itself
+        let end = if d < fam.len() {
+            let (lo, hi) = run(d + 1);
+            write!(
+                o,
+                "if !adv {{ let nx: u64 = if fok{d} {{ {} }} else {{ 0 }}; it[{d}] = nx; if nx != 0 {{ {}it[{aw}] = {lo}; adv = true; }} }} ",
+                fam[d].next,
+                zero(d + 1)
+            )
+            .unwrap();
+            hi
+        } else {
+            j + 1
+        };
+        // the last step written, which nothing reads `adv` after
+        if end < run(d).1 {
+            write!(o, "if !adv {{ {}it[{aw}] = {end}; }}", zero(d)).unwrap();
+            return o;
+        }
+    }
+    write!(o, "if !adv {{ it[{aw}] = 0; }}").unwrap();
+    o
+}
+
+/// The builder's block for one branch: slot `sl`, or with `arm` an arm of a group slot
+fn branch_body(m: &Model, sl: &Slot, ind: &str, body: Body, arm: Option<&ArmAt>) -> String {
     // Next's checks, then the ACTION_CONSTRAINT's, which TLC evaluates only on a successor the
     // CONSTRAINT keeps, then fingerprinting's (`fp_from..fp_to`), which TLC evaluates only on
     // one both keep, then packing checks (`fp_to..`)
@@ -259,9 +394,10 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     };
     roots.extend(k.roots().iter().map(|s| s.as_str()));
     // a model that runs TLC's runtime operators builds every slot, so the slot checks its own
-    // guards, after the effects TLC evaluates before them
+    // guards, after the effects TLC evaluates before them; a group slot's enabled bit says only
+    // that some arm's guards hold, so each arm checks its own
     let rt = m.rt.is_some();
-    let pre: Vec<String> = if rt {
+    let pre: Vec<String> = if rt || arm.is_some() {
         sl.cx.pre.iter().map(|c| format!("({c})")).collect()
     } else {
         Vec::new()
@@ -284,15 +420,19 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     let none = if fault { "0" } else { "DISABLED" };
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
-    for s in needed(&sl.cx.stmts, &roots) {
+    for s in needed(&sl.cx.stmts, &roots)
+        .iter()
+        .filter(|s| arm.is_none_or(|a| !a.skip.contains(&s.name)))
+    {
         writeln!(o, "{ind}    {s}").unwrap();
     }
-    if !pre.is_empty() {
+    if !pre.is_empty() && arm.is_none() {
         writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&pre)).unwrap();
     }
     // a family slot steps its cursor like an odometer before anything can end the block:
     // the innermost level with a value after its current one advances, the levels inside it
-    // restart; a level whose domain is empty has no values, nor do the levels inside it
+    // restart; a level whose domain is empty has no values, nor do the levels inside it. An
+    // arm of a group slot steps the group's cursor instead, then checks its own guards
     let lv = &sl.cx.family;
     if !lv.is_empty() {
         for (j, l) in lv.iter().enumerate() {
@@ -303,17 +443,21 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
             };
             writeln!(o, "{ind}    let fok{j}: bool = {outer}{};", l.has).unwrap();
         }
-        let m = if lv.len() > 1 { "mut " } else { "" };
-        writeln!(o, "{ind}    let {m}adv = false;").unwrap();
-        for (j, l) in lv.iter().enumerate().rev() {
-            // the outermost level is the last to step, so nothing reads adv after it
-            let set = if j == 0 { "" } else { " adv = nx != 0;" };
-            writeln!(
-                o,
-                "{ind}    if !adv {{ let nx: u64 = if fok{j} {{ {} }} else {{ 0 }}; it[{j}] = nx;{set} }}",
-                l.next
-            )
-            .unwrap();
+        if let Some(a) = arm {
+            writeln!(o, "{ind}    {}", a.step).unwrap();
+        } else {
+            let m = if lv.len() > 1 { "mut " } else { "" };
+            writeln!(o, "{ind}    let {m}adv = false;").unwrap();
+            for (j, l) in lv.iter().enumerate().rev() {
+                // the outermost level is the last to step, so nothing reads adv after it
+                let set = if j == 0 { "" } else { " adv = nx != 0;" };
+                writeln!(
+                    o,
+                    "{ind}    if !adv {{ let nx: u64 = if fok{j} {{ {} }} else {{ 0 }}; it[{j}] = nx;{set} }}",
+                    l.next
+                )
+                .unwrap();
+            }
         }
         // inline errors inside the loop that precede a later guard or inner level run on this
         // iteration before the later guard or empty inner level can exit the block
@@ -341,6 +485,9 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
             }
         }
         writeln!(o, "{ind}    if !fok{} {{ break 'b {none}; }}", lv.len() - 1).unwrap();
+    }
+    if !pre.is_empty() && arm.is_some() {
+        writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&pre)).unwrap();
     }
     if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&post)).unwrap();
@@ -553,7 +700,7 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
 /// the slot computes rather than on a packed state, since a value past a CONSTRAINT bound
 /// need not fit the layout, and apart from `build` so its hot path stays as it was. The
 /// kernels inline it, as the PTX build refuses calls
-fn pruned_fn(k: usize, sl: &Slot, p: &Pruned) -> String {
+fn pruned_fn(k: &str, sl: &Slot, p: &Pruned) -> String {
     let trunc: Vec<String> = sl
         .cx
         .checks
@@ -964,7 +1111,7 @@ fn file_in(m: &Model, r: &Report) -> String {
     let acts: Vec<String> = m
         .slots
         .iter()
-        .map(|s| text::str_lit(s.cx.act.name.as_deref().unwrap_or("Next")))
+        .map(|s| text::str_lit(s.act_name()))
         .collect();
     writeln!(
         o,
@@ -1078,7 +1225,8 @@ pub trait Sink {
     };
     writeln!(o, "/// The place in Init's order of each of `INIT`'s states, then of each `INIT_PRUNED` entry:\n/// how many initial states Init generated before its state, so the run checks them, and runs\n/// the effects `rt_start` numbers by the same places, in the order TLC does. Empty when the\n/// places are the states' own indices\npub const INIT_AT: &[u32] = &[{}];\n", init_at.join(", ")).unwrap();
     // the test gpu::oxide_pruned_checks makes: a `pruned_<k>` function or a pruned initial state
-    let pruned_checks = m.slots.iter().any(|s| s.pruned.is_some()) || !m.init_pruned.is_empty();
+    let pruned_checks = (m.slots.iter().flat_map(Slot::arms)).any(|s| s.pruned.is_some())
+        || !m.init_pruned.is_empty();
     writeln!(o, "/// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks: a slot with a\n/// `pruned` check or an `INIT_PRUNED` state\npub const HAS_PRUNED_CHECKS: bool = {pruned_checks};\n").unwrap();
 
     // enabled
@@ -1096,30 +1244,36 @@ pub trait Sink {
             block = Block::default();
             lets = 0;
         }
-        let pre: Vec<String> = sl.cx.pre.iter().map(|c| format!("({c})")).collect();
-        let roots: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
         // an action with no label of its own leaves no trailing space
         let line = format!("    // {}", text::comment(&sl.label));
         writeln!(o, "{}", line.trim_end()).unwrap();
-        for s in needed(&sl.cx.stmts, &roots) {
-            if let Some(s) = block.push(&s) {
-                lets += 1;
-                writeln!(o, "    {s}").unwrap();
+        // a group slot is enabled where some arm's guards hold
+        let mut any = Vec::new();
+        for a in sl.arms() {
+            let pre: Vec<String> = a.cx.pre.iter().map(|c| format!("({c})")).collect();
+            let roots: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
+            for s in needed(&a.cx.stmts, &roots) {
+                if let Some(s) = block.push(&s) {
+                    lets += 1;
+                    writeln!(o, "    {s}").unwrap();
+                }
             }
+            any.push(block.rename(&conj(&pre)));
         }
-        writeln!(
-            o,
-            "    m[{}] |= (({}) as u64) << {};",
-            k / 64,
-            block.rename(&conj(&pre)),
-            k % 64
-        )
-        .unwrap();
+        let on = if any.len() == 1 {
+            any.pop().unwrap()
+        } else {
+            any.iter()
+                .map(|c| format!("({c})"))
+                .collect::<Vec<_>>()
+                .join(" || ")
+        };
+        writeln!(o, "    m[{}] |= (({on}) as u64) << {};", k / 64, k % 64).unwrap();
     }
     writeln!(o, "    }}\n    m\n}}\n").unwrap();
 
     // build
-    let fam = m.slots.iter().map(|s| s.cx.family.len()).max().unwrap_or(0);
+    let fam = m.slots.iter().map(Slot::cursor_words).max().unwrap_or(0);
     let families = fam > 0;
     if families {
         // an explicit test, as comparing arrays could become a call to bcmp on the device
@@ -1156,14 +1310,29 @@ pub trait Sink {
     writeln!(o, "        _ => FAULT_OVERFLOW,\n    }}\n}}\n").unwrap();
     writeln!(o, "/// The code of the first check TLC still makes that fails on the successor slot `k`\n/// builds from `s`, with its cursor at `it`, when CONSTRAINT or ACTION_CONSTRAINT prunes it:\n/// an `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into `live::ACTION`, or\n/// `PRUNED_TRUNCATED`; 0 when every check holds\n#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]\npub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {{\n    match k {{").unwrap();
     for (k, sl) in m.slots.iter().enumerate() {
-        if sl.pruned.is_some() {
+        if sl.arms().iter().any(|a| a.pruned.is_some()) {
             writeln!(o, "        {k} => pruned_{k}(s, it),").unwrap();
         }
     }
     writeln!(o, "        _ => 0,\n    }}\n}}\n").unwrap();
     for (k, sl) in m.slots.iter().enumerate() {
         if let Some(p) = &sl.pruned {
-            writeln!(o, "{}", pruned_fn(k, sl, p)).unwrap();
+            writeln!(o, "{}", pruned_fn(&k.to_string(), sl, p)).unwrap();
+        } else if sl.arms.iter().any(|a| a.pruned.is_some()) {
+            // a group slot's checks are its arms', which the cursor names
+            let aw = sl.arm_word();
+            writeln!(o, "#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]\n#[cfg_attr(not(warpspec_gpu_pruned_checks), cold, inline(never))]\nfn pruned_{k}(s: &State, it: &[u64]) -> u32 {{\n    match it[{aw}] {{").unwrap();
+            for (j, a) in sl.arms.iter().enumerate() {
+                if a.pruned.is_some() {
+                    writeln!(o, "        {j} => pruned_{k}_{j}(s, it),").unwrap();
+                }
+            }
+            writeln!(o, "        _ => 0,\n    }}\n}}\n").unwrap();
+            for (j, a) in sl.arms.iter().enumerate() {
+                if let Some(p) = &a.pruned {
+                    writeln!(o, "{}", pruned_fn(&format!("{k}_{j}"), a, p)).unwrap();
+                }
+            }
         }
     }
 
@@ -1204,9 +1373,9 @@ pub trait Sink {
     }
     for k in (0..n).filter(|_| ablation) {
         // a slot with nothing to check when pruned needs no call, as `pruned` returns 0 for it
-        let checked = m.slots[k].pruned.is_some();
+        let checked = m.slots[k].arms().iter().any(|a| a.pruned.is_some());
         let pruned_call = |it: &str| checked.then(|| format!("pruned_{k}(s, {it})"));
-        if !m.slots[k].cx.family.is_empty() {
+        if m.slots[k].cursor_words() > 0 {
             let from = if checked {
                 "        let from = *it;\n"
             } else {
@@ -3061,37 +3230,56 @@ fn trace_module(m: &Model, families: bool) -> String {
     }
     // a pruned successor decodes from the values its slot staged, which need not fit the layout
     let mut pruned_arms = String::new();
+    // a group slot's shown successor is its arm's, which the cursor names
     for (k, sl) in m.slots.iter().enumerate() {
-        let Some(p) = &sl.shown else {
-            continue;
-        };
-        let mut vars = Vec::new();
-        for (n, _) in &m.layout.vars {
-            let mut calls = String::new();
-            let x = p
-                .vars
-                .get(n)
-                .expect("a built successor assigns every variable");
-            // a value the trace cannot print visits nothing, which the host reports as such
-            if let Ok(x) = x {
-                depth = depth.max(v_calls(x, 0, &mut us, &mut calls));
+        let mut arms = String::new();
+        for (j, a) in sl.arms().iter().enumerate() {
+            let Some(p) = &a.shown else {
+                continue;
+            };
+            let mut vars = Vec::new();
+            for (n, _) in &m.layout.vars {
+                let mut calls = String::new();
+                let x = p
+                    .vars
+                    .get(n)
+                    .expect("a built successor assigns every variable");
+                // a value the trace cannot print visits nothing, which the host reports as such
+                if let Ok(x) = x {
+                    depth = depth.max(v_calls(x, 0, &mut us, &mut calls));
+                }
+                vars.push(calls);
             }
-            vars.push(calls);
+            let roots: Vec<&str> = vars.iter().map(|c| c.as_str()).collect();
+            writeln!(arms, "            {j} => {{").unwrap();
+            for st in needed(&p.stmts, &roots) {
+                writeln!(arms, "                {st}").unwrap();
+            }
+            writeln!(arms, "                match i {{").unwrap();
+            for (i, calls) in vars.iter().enumerate() {
+                writeln!(arms, "                    {i} => {{ {calls}}}").unwrap();
+            }
+            writeln!(
+                arms,
+                "                    _ => {{}}\n                }}\n            }}"
+            )
+            .unwrap();
         }
-        let roots: Vec<&str> = vars.iter().map(|c| c.as_str()).collect();
-        writeln!(pruned_arms, "            {k} => {{").unwrap();
-        for st in needed(&p.stmts, &roots) {
-            writeln!(pruned_arms, "                {st}").unwrap();
+        if arms.is_empty() {
+            continue;
         }
-        writeln!(pruned_arms, "                match i {{").unwrap();
-        for (i, calls) in vars.iter().enumerate() {
-            writeln!(pruned_arms, "                    {i} => {{ {calls}}}").unwrap();
+        if sl.arms.is_empty() {
+            // the slot's own, as arm 0 of none
+            let body = arms.strip_prefix("            0 => ").unwrap_or(&arms);
+            write!(pruned_arms, "            {k} => {body}").unwrap();
+        } else {
+            writeln!(
+                pruned_arms,
+                "            {k} => match it[{}] {{\n{arms}            _ => {{}}\n            }},",
+                sl.arm_word()
+            )
+            .unwrap();
         }
-        writeln!(
-            pruned_arms,
-            "                    _ => {{}}\n                }}\n            }}"
-        )
-        .unwrap();
     }
     let mut init_arms = String::new();
     for (j, p) in m.init_pruned.iter().enumerate() {

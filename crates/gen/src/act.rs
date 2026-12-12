@@ -1981,8 +1981,9 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
             // each branch is a slot that walks the domain on its own, all its members before
             // the next branch's, where TLC tries every branch at a member before the next
             // member; running with `cont` ensures a branching later conjunct or `\A` instance
-            // splits `new` here and either folds into an inner arm level or unrolls in TLC's
-            // per-member order
+            // splits `new` here, and the branches fold into an inner arm level, or else stay
+            // the arms of one slot that tries each in turn at a member (`group_slots`), or
+            // unroll in TLC's per-member order
             let one_slot = |out: &[Cx]| {
                 witness
                     || new.iter().all(|&id| {
@@ -2005,7 +2006,15 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                     let kept = if one_slot(&out) {
                         Some(out)
                     } else if !listed && let Some(base) = &base {
-                        self.fold_family_branches(base, outer, site, out)?
+                        // branches the fold cannot multiplex, such as ones raising an error
+                        // before a later guard, are one slot's arms all the same, where they
+                        // belong to one action: a slot is one action, so branches TLC names
+                        // as several, over a constant domain it splits Next at, unroll
+                        let arms = out
+                            .iter()
+                            .all(|b| b.act.name == out[0].act.name)
+                            .then(|| out.clone());
+                        self.fold_family_branches(base, outer, site, out)?.or(arms)
                     } else {
                         None
                     };
