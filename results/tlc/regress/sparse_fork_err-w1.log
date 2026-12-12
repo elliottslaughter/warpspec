@@ -1,0 +1,53 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 114 and seed -1970758328262798017 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 731561] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/SparseForkErr.tla
+Parsing file /tmp/tlc-15192570558965136246/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15192570558965136246/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-15192570558965136246/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module SparseForkErr
+Linting of module SparseForkErr
+Starting... (2026-12-05 20:11:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-05 20:11:49.
+Error: The second argument of \div is 0.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = { [w |-> 1, up |-> FALSE],
+  [w |-> 2, up |-> TRUE],
+  [w |-> 4, up |-> FALSE],
+  [w |-> 8, up |-> TRUE],
+  [w |-> 16, up |-> TRUE] }
+/\ downs = 0
+/\ ups = 0
+
+State 2: <Next line 20, col 9 to line 20, col 31 of module SparseForkErr>
+/\ msgs = { [w |-> 2, up |-> TRUE],
+  [w |-> 4, up |-> FALSE],
+  [w |-> 8, up |-> TRUE],
+  [w |-> 16, up |-> TRUE] }
+/\ downs = 1
+/\ ups = 0
+
+State 3: <Next line 20, col 9 to line 20, col 31 of module SparseForkErr>
+/\ msgs = {[w |-> 4, up |-> FALSE], [w |-> 8, up |-> TRUE], [w |-> 16, up |-> TRUE]}
+/\ downs = 1
+/\ ups = 2
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 20, column 9 to line 20, column 31 in SparseForkErr
+1. Line 20, column 25 to line 20, column 31 in SparseForkErr
+2. Line 13, column 12 to line 19, column 43 in SparseForkErr
+3. Line 13, column 15 to line 13, column 32 in SparseForkErr
+4. Line 14, column 15 to line 19, column 43 in SparseForkErr
+5. Line 16, column 28 to line 19, column 43 in SparseForkErr
+6. Line 16, column 31 to line 16, column 84 in SparseForkErr
+7. Line 16, column 31 to line 16, column 78 in SparseForkErr
+
+
+26 states generated, 16 distinct states found, 9 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-05 20:11:49)

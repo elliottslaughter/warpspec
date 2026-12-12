@@ -6871,8 +6871,8 @@
         {
           "path": "specs/regress/CodeLimit.cfg",
           "result": "success",
-          "distinctStates": 602,
-          "totalStates": 1002,
+          "distinctStates": 902,
+          "totalStates": 1502,
           "stateDepth": 3
         }
       ]
@@ -7031,6 +7031,65 @@
           "distinctStates": 295,
           "totalStates": 943,
           "stateDepth": 10
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseForkIf.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkIf.cfg",
+          "result": "success",
+          "distinctStates": 32,
+          "totalStates": 81,
+          "stateDepth": 6
+        },
+        {
+          "path": "specs/regress/SparseForkIfTrace.cfg",
+          "result": "safety failure: NotBoth"
+        },
+        {
+          "path": "specs/regress/SparseForkIfView.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 16,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseForkNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkNested.cfg",
+          "result": "success",
+          "distinctStates": 128,
+          "totalStates": 369,
+          "stateDepth": 7
+        },
+        {
+          "path": "specs/regress/SparseForkNestedTrace.cfg",
+          "result": "safety failure: NotAC"
+        },
+        {
+          "path": "specs/regress/SparseForkNestedTouch.cfg",
+          "result": "safety failure: NotTC"
+        },
+        {
+          "path": "specs/regress/SparseForkNestedView.cfg",
+          "result": "success",
+          "distinctStates": 76,
+          "totalStates": 253,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseForkErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseForkErr.cfg",
+          "result": "evaluation error"
         }
       ]
     },
