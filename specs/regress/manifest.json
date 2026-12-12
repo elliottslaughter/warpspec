@@ -7021,6 +7021,41 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseLive.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseLive.cfg",
+          "result": "success",
+          "distinctStates": 15,
+          "totalStates": 25,
+          "stateDepth": 6
+        },
+        {
+          "path": "specs/regress/SparseLiveWeak.cfg",
+          "result": "liveness failure: Drained"
+        },
+        {
+          "path": "specs/regress/SparseLiveSmall.cfg",
+          "result": "success",
+          "distinctStates": 15,
+          "totalStates": 25,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseLiveOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseLiveOrder.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }

@@ -8521,6 +8521,69 @@ fn interned_traces_and_checkpoints_match_on_cranelift_and_rustc() {
     }
 }
 
+/// Fairness of `\E m \in msgs : A(m)` over a sparse set: its ENABLED atoms range over the
+/// set's slots in one loop past 4 slots and unrolled below, its step atoms as one Boolean in
+/// TLC's order, and a PROPERTY's state atom over them unrolled, on the JIT and the rustc
+/// runner alike. Under SF every message is
+/// dropped, as TLC finds; under WF a message bounces forever, on TLC's lasso
+#[test]
+fn sparse_set_fairness_ranges_over_its_slots() {
+    for backend in ["jit", "rustc"] {
+        let check = |name: &str| {
+            let (spec, cfg, result, want) = regress_verdict(name);
+            let out = run(&[
+                "check",
+                &spec,
+                &cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            let tag = format!("{name} {backend}");
+            assert_eq!(v["cpu_backend"], backend, "{tag}: {v}");
+            assert_tlc_verdict(&tag, &out, &v, &result, want);
+            // msgs stays a sparse set rather than going to the interned arena
+            let notes = v["notes"].as_array().expect("notes");
+            assert!(
+                !notes
+                    .iter()
+                    .any(|n| n.as_str().is_some_and(|n| n.contains("interned arena"))),
+                "{tag}: {v}"
+            );
+            v
+        };
+        check("SparseLive");
+        // a Cardinality bound leaves 3 slots, which the atoms unroll rather than loop over
+        check("SparseLiveSmall");
+        // strings TLC orders otherwise than their packing: the loop walks TLC's order, and
+        // never reaches the member whose guard divides by 0
+        check("SparseLiveOrder");
+        let v = check("SparseLiveWeak");
+        // TLC: the stem {[1, 2]}, {[2, 1]}, then {[1, 0]}, {[2, 0]} and back to state 3
+        let msgs = |k: &str| -> Vec<String> {
+            v["lasso_trace"][k]
+                .as_array()
+                .expect("a lasso")
+                .iter()
+                .map(|s| s["tla"]["msgs"].as_str().expect("msgs").to_string())
+                .collect()
+        };
+        assert_eq!(
+            msgs("stem"),
+            ["{[id |-> 1, sv |-> 2]}", "{[id |-> 2, sv |-> 1]}"],
+            "{backend}: {v}"
+        );
+        assert_eq!(
+            msgs("cycle"),
+            ["{[id |-> 1, sv |-> 0]}", "{[id |-> 2, sv |-> 0]}"],
+            "{backend}: {v}"
+        );
+        assert_eq!(v["lasso_trace"]["back_to"]["state"], 3, "{backend}: {v}");
+    }
+}
+
 /// The liveness pass and the simulator over a variable held as interned handles, on the
 /// Cranelift JIT with no Rust toolchain: the temporal atoms read the search's arena, and the
 /// verdicts, the lasso and the POSTCONDITION's failure under simulation are TLC's

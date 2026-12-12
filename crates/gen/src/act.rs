@@ -651,6 +651,14 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 return Ok(None);
             }
             let set = self.ev(&mut b0, env, &b.set)?;
+            // a witness search walks a sparse set's slots, as it does a bitset's members
+            if br.cursor.is_some() && matches!(set, V::Sparse(..)) {
+                let Some((b1, x)) = self.sp_slot_level(b0, &set, it, site)? else {
+                    return Ok(None);
+                };
+                let (b1, e2) = self.family_branch(br, b1, env, name, x);
+                return Ok(Some((b1, e2, false)));
+            }
             if let V::Set(u, ws) = &set {
                 let Some((b1, x)) = self.member_level(br, b0, u, ws, it, site)? else {
                     return Ok(None);
