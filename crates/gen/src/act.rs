@@ -560,7 +560,9 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
     /// D may also be a set the arena lists: a set of interned values, `SUBSET` of one, or a
     /// large constant in a model that has an arena, whose level walks the members in TLC's
     /// order (`h_level`). The flag returned is whether only the arena lists D, so that no
-    /// unrolling can stand in
+    /// unrolling can stand in. And D may be a sparse set of more than `FAMILY_MIN` slots,
+    /// whose level walks its members in TLC's order (`sp_level`), its cursor 0 before the
+    /// first and one more than the index after
     fn family(
         &self,
         br: &Cx,
@@ -690,6 +692,14 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 let (cur, level) = self.h_level(&mut b0, &h, site);
                 b0.family.push(level);
                 only = Self::h_set(&set);
+                cur
+            } else if let V::Sparse(_, _, ks) = &set
+                && ks.len() > FAMILY_MIN as usize
+                && let Some((cur, level)) = self.sp_level(&mut b0, &set, site)?
+            {
+                // a sparse set of more slots than that: the level walks its members in
+                // TLC's order, where one slot per member would stage the body once each
+                b0.family.push(level);
                 cur
             } else {
                 let V::X(sx) = set else {

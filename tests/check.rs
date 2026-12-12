@@ -1946,6 +1946,32 @@ fn sparse_set_past_its_constraint_room_is_checked_then_pruned() {
     }
 }
 
+/// An action-level `\E m \in msgs` over a sparse set of more than four slots, whose body
+/// does not fork, is one family slot walking the members at run time in TLC's order, rather
+/// than a slot per member: TLC's counts (specs/regress/manifest.json) on each CPU backend,
+/// from 2 slots where unrolling takes 12
+#[test]
+fn sparse_exists_walks_its_members_in_one_slot() {
+    let (spec, cfg, result, want) = regress_verdict("SparseFamily");
+    for backend in ["jit", "rustc"] {
+        let out = run(&[
+            "check",
+            &spec,
+            &cfg,
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert!(
+            v["model"].as_str().is_some_and(|m| m.contains(" 2 slots")),
+            "{backend}: {v}"
+        );
+        assert_tlc_verdict(backend, &out, &v, &result, want);
+    }
+}
+
 /// A counterexample through sparse sets of records with set fields prints the same states
 /// whichever backend decodes them
 #[test]
