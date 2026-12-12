@@ -1,0 +1,282 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 3 and seed 6252488709028013433 with 1 worker on 40 cores with 1963MB heap and 64MB offheap memory [pid: 1418118] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/ConstLoopNamesVar.tla
+Parsing file /tmp/tlc-9129688713782223394/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-9129688713782223394/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-9129688713782223394/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-9129688713782223394/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-9129688713782223394/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-9129688713782223394/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-9129688713782223394/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ConstLoopNamesVar
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ConstLoopNamesVar
+Starting... (2026-12-12 09:40:29)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-12 09:40:31.
+Error: Invariant Apart is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ f = << 0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0 >>
+/\ q = <<>>
+/\ z = 0
+
+State 2: <Grow line 12, col 9 to line 12, col 65 of module ConstLoopNamesVar>
+/\ f = << 0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0 >>
+/\ q = <<<<0>>>>
+/\ z = 0
+
+State 3: <Next line 13, col 18 to line 13, col 41 of module ConstLoopNamesVar>
+/\ f = << 0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0 >>
+/\ q = <<<<0>>>>
+/\ z = 4
+
+The coverage statistics at 2026-12-12 09:40:32 (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).
+<f line 8, col 14 to line 8, col 14 of module ConstLoopNamesVar>: 1
+<q line 8, col 11 to line 8, col 11 of module ConstLoopNamesVar>: 2
+<z line 8, col 17 to line 8, col 17 of module ConstLoopNamesVar>: 8
+<Init line 10, col 1 to line 10, col 4 of module ConstLoopNamesVar>: 3:3
+  line 10, col 9 to line 10, col 17 of module ConstLoopNamesVar: 3
+  line 10, col 26 to line 10, col 42 of module ConstLoopNamesVar: 3:210
+  |line 10, col 33 to line 10, col 35 of module ConstLoopNamesVar: 3
+  line 10, col 47 to line 10, col 51 of module ConstLoopNamesVar: 3
+<Grow line 12, col 1 to line 12, col 4 of module ConstLoopNamesVar>: 1:3
+  line 12, col 9 to line 12, col 18 of module ConstLoopNamesVar: 3
+  |line 12, col 9 to line 12, col 14 of module ConstLoopNamesVar: 6
+  line 12, col 23 to line 12, col 43 of module ConstLoopNamesVar: 3
+  line 12, col 48 to line 12, col 65 of module ConstLoopNamesVar: 3
+<Next line 13, col 1 to line 13, col 4 of module ConstLoopNamesVar (13 18 13 41)>: 8:22
+  line 11, col 9 to line 11, col 18 of module ConstLoopNamesVar: 235
+  |line 11, col 9 to line 11, col 14 of module ConstLoopNamesVar: 214
+  line 11, col 23 to line 11, col 28 of module ConstLoopNamesVar: 21
+  |line 11, col 28 to line 11, col 28 of module ConstLoopNamesVar: 22
+  line 11, col 33 to line 11, col 50 of module ConstLoopNamesVar: 21
+  line 13, col 40 to line 13, col 40 of module ConstLoopNamesVar: 214
+  line 13, col 27 to line 13, col 34 of module ConstLoopNamesVar: 4
+<TypeOK line 14, col 1 to line 14, col 6 of module ConstLoopNamesVar>
+  line 14, col 11 to line 14, col 44 of module ConstLoopNamesVar: 10
+<Apart line 15, col 1 to line 15, col 5 of module ConstLoopNamesVar>
+  line 15, col 10 to line 15, col 31 of module ConstLoopNamesVar: 10
+  |line 15, col 12 to line 15, col 30 of module ConstLoopNamesVar: 10
+  ||line 15, col 12 to line 15, col 16 of module ConstLoopNamesVar: 10
+  ||line 15, col 21 to line 15, col 30 of module ConstLoopNamesVar: 8
+End of statistics.
+10 states generated, 10 distinct states found, 7 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 05s at (2026-12-12 09:40:32)
+Trace exploration spec path: ./ConstLoopNamesVar_TTrace_1797097226.tla

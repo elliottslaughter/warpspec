@@ -1,0 +1,79 @@
+TLC2 Version 2026.12.04.215226 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 53 and seed -1630757845267676838 with 1 worker on 40 cores with 27305MB heap and 64MB offheap memory [pid: 1789356] (Linux 5.4.0-228-generic amd64, Private Build 14.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <repo>/specs/regress/ConstLoopNames.tla
+Parsing file /tmp/tlc-15871408852653417668/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15871408852653417668/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module ConstLoopNames
+Linting of module ConstLoopNames
+Starting... (2026-12-06 07:50:52)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 07:50:52.
+Error: Invariant Apart is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ q = <<>>
+/\ x = 0
+/\ y = 0
+/\ z = 0
+
+State 2: <B(2) line 12, col 9 to line 12, col 52 of module ConstLoopNames>
+/\ q = <<>>
+/\ x = 0
+/\ y = 2
+/\ z = 0
+
+State 3: <A(3) line 11, col 9 to line 11, col 52 of module ConstLoopNames>
+/\ q = <<>>
+/\ x = 3
+/\ y = 2
+/\ z = 0
+
+State 4: <C(4) line 13, col 9 to line 13, col 53 of module ConstLoopNames>
+/\ q = <<>>
+/\ x = 3
+/\ y = 2
+/\ z = 4
+
+The coverage statistics at 2026-12-06 07:50:52 (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).
+<q line 8, col 11 to line 8, col 11 of module ConstLoopNames>: 2
+<x line 8, col 14 to line 8, col 14 of module ConstLoopNames>: 11
+<y line 8, col 17 to line 8, col 17 of module ConstLoopNames>: 11
+<z line 8, col 20 to line 8, col 20 of module ConstLoopNames>: 8
+<Init line 10, col 1 to line 10, col 4 of module ConstLoopNames>: 3:3
+  line 10, col 9 to line 10, col 44 of module ConstLoopNames: 3
+<A line 11, col 1 to line 11, col 4 of module ConstLoopNames>: 130:592
+  line 11, col 9 to line 11, col 17 of module ConstLoopNames: 4732
+  |line 11, col 9 to line 11, col 13 of module ConstLoopNames: 4140
+  line 11, col 22 to line 11, col 27 of module ConstLoopNames: 592
+  line 11, col 32 to line 11, col 52 of module ConstLoopNames: 592
+<B line 12, col 1 to line 12, col 4 of module ConstLoopNames>: 110:594
+  line 12, col 9 to line 12, col 17 of module ConstLoopNames: 4732
+  |line 12, col 9 to line 12, col 13 of module ConstLoopNames: 4138
+  line 12, col 22 to line 12, col 27 of module ConstLoopNames: 594
+  line 12, col 32 to line 12, col 52 of module ConstLoopNames: 594
+<C line 13, col 1 to line 13, col 4 of module ConstLoopNames>: 295:395
+  line 13, col 9 to line 13, col 18 of module ConstLoopNames: 4326
+  |line 13, col 9 to line 13, col 14 of module ConstLoopNames: 3932
+  line 13, col 23 to line 13, col 28 of module ConstLoopNames: 394
+  |line 13, col 28 to line 13, col 28 of module ConstLoopNames: 395
+  line 13, col 33 to line 13, col 53 of module ConstLoopNames: 394
+<Grow line 14, col 1 to line 14, col 4 of module ConstLoopNames>: 1:35
+  line 14, col 9 to line 14, col 18 of module ConstLoopNames: 35
+  |line 14, col 9 to line 14, col 14 of module ConstLoopNames: 63
+  line 14, col 23 to line 14, col 43 of module ConstLoopNames: 35
+  line 14, col 48 to line 14, col 68 of module ConstLoopNames: 35
+<TypeOK line 16, col 1 to line 16, col 6 of module ConstLoopNames>
+  line 16, col 11 to line 16, col 74 of module ConstLoopNames: 537
+<Apart line 17, col 1 to line 17, col 5 of module ConstLoopNames>
+  line 17, col 10 to line 17, col 35 of module ConstLoopNames: 537
+  |line 17, col 12 to line 17, col 34 of module ConstLoopNames: 537
+  ||line 17, col 12 to line 17, col 25 of module ConstLoopNames: 537
+  |||line 17, col 12 to line 17, col 16 of module ConstLoopNames: 537
+  |||line 17, col 21 to line 17, col 25 of module ConstLoopNames: 361
+  ||line 17, col 30 to line 17, col 34 of module ConstLoopNames: 201
+End of statistics.
+1563 states generated, 537 distinct states found, 479 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 00s at (2026-12-06 07:50:52)

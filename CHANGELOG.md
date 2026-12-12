@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
+- Steps of an action-level `\E` whose domain reads no variable and is a constant set of more than 64 members, in a model whose values need the arena, are named for the action they take in traces, `--coverage`, `--dump-dot` and `warpspec conform`, as TLC names them, instead of for the action around the `\E`.
 
 ## [0.4.0] - 2026-12-11
 

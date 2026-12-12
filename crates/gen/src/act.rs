@@ -601,6 +601,8 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
             _ => None,
         };
         let mut only = false;
+        // whether TLC splits Next at this \E, over a constant domain it computes with no state
+        let mut split = false;
         let value = if let Some(ranges) = ranges {
             if br.family.len() + ranges.len() > FAMILY_LEVELS {
                 return Ok(None);
@@ -664,9 +666,15 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 let Some((b1, x)) = self.member_level(br, b0, u, ws, it, site)? else {
                     return Ok(None);
                 };
-                let (b1, e2) = self.family_branch(br, b1, env, name, x);
+                let (b1, e2) = self.family_branch(br, b1, env, name, x, false);
                 return Ok(Some((b1, e2, false)));
             }
+            // TLC splits Next at an \E over a constant domain, so each action the body calls
+            // keeps its own name there, as it does unrolled; a domain that reads a variable
+            // throws where TLC splits, which keeps the action whole whatever it folds to. The
+            // loop's value is a runtime one, so a call that takes it is still named for the
+            // operator called, where TLC, which sees a constant, splits that operator further
+            split = matches!(set, V::C(_)) && self.reads_no_variable(&b.set, env);
             // a set of interned values, or SUBSET of one, which the arena lists: the level
             // walks its members in TLC's order
             let listed = match &set {
@@ -787,7 +795,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 V::Set(u, vec![(value, may)])
             }
         };
-        let (b0, e2) = self.family_branch(br, b0, env, name, value);
+        let (b0, e2) = self.family_branch(br, b0, env, name, value, split);
         Ok(Some((b0, e2, only)))
     }
 
@@ -800,11 +808,12 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
         env: &Env<'a>,
         name: &str,
         value: V,
+        split: bool,
     ) -> (Cx, Env<'a>) {
         b0.used_prime = br.used_prime;
         b0.label.push(format!("{name}=*"));
-        // TLC splits Next at an \E only over a constant domain
-        b0.act.fixed = true;
+        // TLC splits Next at an \E only over a constant domain it computes with no state
+        b0.act.fixed |= !split;
         (b0, bind(env, name, Bind::Val(value)))
     }
     /// Runs `walk`, an action walked without the conjuncts after it (`Gen::cont` when
