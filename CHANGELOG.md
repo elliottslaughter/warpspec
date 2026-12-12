@@ -13,6 +13,7 @@
 - A CPU search under the memory budget now checks it when a level ends too. The level's last states could queue enough successors to pass the budget after the last check, so a run finished over it, or a register-writing model passed where it should stop, and one worker and several could disagree.
 - An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
 - Models with sparse sets generate and search faster: a slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
+- A member a family level draws from a sparse set whose packed order is not TLC's, as Realm's variant-record messages are, keys as its slot, so `m \in msgs` and `msgs \ {m}` compare keys instead of fields.
 
 ## [0.3.2] - 2026-12-09
 

@@ -612,12 +612,23 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
             Some(p) => self.tlc_code_expr(cx, p, &key),
         };
         let x = self.decode(cx, t, &code)?;
-        // a key in the set's own packed order is one of its slots: where the level has a
-        // member at all, the member is the set's, and it keys as that slot does
-        if perm.is_none() {
-            self.sp_note_key(&x, t, &key);
-            self.sp_walked.borrow_mut().insert(key, (n, ks));
-        }
+        // the member is one of the set's slots wherever the level has a member at all, and
+        // keys as that slot does: its key in the set's own packed order is the walked key, or,
+        // where the walk sorts the slots by TLC-order keys, the one its code packs to
+        let own = match &perm {
+            None => key,
+            Some(_) => {
+                let k = Self::key_expr(t, &code)?;
+                if k == code { k } else { self.t(cx, "u64", k) }
+            }
+        };
+        let V::Sparse(_, n0, ks0) = s else {
+            unreachable!()
+        };
+        self.sp_note_key(&x, t, &own);
+        self.sp_walked
+            .borrow_mut()
+            .insert(own, (n0.clone(), ks0.clone()));
         Ok(Some((x, level)))
     }
 
