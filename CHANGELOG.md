@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
+- An action-level `\E` over a domain known only at run time whose body forks into branches the arm fold cannot merge, such as an IF whose arms each assign after a function application that may raise TLC's error, is one slot that tries every branch at a value before the next value, as TLC does, instead of a slot per value. Each branch is staged once, so Realm's barrier models with their message sets sparse generate a fraction of the code.
 
 ## [0.5.0] - 2026-12-13
 

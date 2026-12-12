@@ -650,6 +650,7 @@ impl Values {
         s: Val,
         cursor: &warpspec_lir::build::StagedLocal,
         levels: &[crate::stage::Level],
+        group: Option<(&crate::Slot, usize)>,
     ) -> R<()> {
         let mut on = Val::bool(true);
         for level in levels {
@@ -659,7 +660,32 @@ impl Values {
             self.reached.push(on.clone());
         }
         let adv = b.let_val("advanced", Val::bool(false))?;
-        for (j, l) in levels.iter().enumerate().rev() {
+        // At each depth try the next sibling first. Otherwise step
+        // the level and restart at its first arm, or carry outward.
+        let select = |b: &mut BlockBuilder<'_, '_>, aw: usize, from: usize, arm: usize| {
+            for w in from..aw {
+                b.assign(cursor.place().index(Val::u64(w as u64))?, Val::u64(0))?;
+            }
+            b.assign(
+                cursor.place().index(Val::u64(aw as u64))?,
+                Val::u64(arm as u64),
+            )
+        };
+        for depth in (0..=levels.len()).rev() {
+            if let Some((sl, arm)) = group {
+                let end = if depth == levels.len() {
+                    arm + 1
+                } else {
+                    crate::Slot::run(&sl.arms, arm, depth + 1).1
+                };
+                if end < crate::Slot::run(&sl.arms, arm, depth).1 {
+                    return b.if_then(adv.get().logical_not()?, |b| {
+                        select(b, sl.arm_word(), depth, end)
+                    });
+                }
+            }
+            let Some(j) = depth.checked_sub(1) else { break };
+            let l = &levels[j];
             b.if_then(adv.get().logical_not()?, |b| {
                 let nx = b.if_val(
                     super::U64,
@@ -672,8 +698,17 @@ impl Values {
                 )?;
                 let nx = b.let_val("next", nx)?;
                 b.assign(cursor.place().index(Val::u64(j as u64))?, nx.get())?;
+                if let Some((sl, arm)) = group {
+                    let first = crate::Slot::run(&sl.arms, arm, depth).0;
+                    b.if_then(nx.get().ne(Val::u64(0))?, |b| {
+                        select(b, sl.arm_word(), depth, first)
+                    })?;
+                }
                 b.assign_local(&adv, nx.get().ne(Val::u64(0))?)
             })?;
+        }
+        if let Some((sl, _)) = group {
+            b.if_then(adv.get().logical_not()?, |b| select(b, sl.arm_word(), 0, 0))?;
         }
         Ok(())
     }

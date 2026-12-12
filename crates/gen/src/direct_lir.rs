@@ -83,7 +83,7 @@ fn array(n: u64) -> Ty {
 }
 
 fn build(m: &Model, pruned: Pruned) -> R<Module> {
-    let depth = m.slots.iter().map(|s| s.cx.family.len()).max().unwrap_or(0) as u64;
+    let depth = m.slots.iter().map(Slot::cursor_words).max().unwrap_or(0) as u64;
     let mut out = ModuleBuilder::new();
     let words = m.layout.words as u64;
     let n = u32::try_from(m.slots.len())
@@ -111,8 +111,11 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
     out.meta_mut().view = m.view.is_some();
     out.meta_mut().tlc_action_ids = m.slots.iter().map(|s| s.cx.act.id).collect();
     out.meta_mut().init_stop = m.init_error.clone();
-    out.meta_mut().pruned_checks =
-        !m.init_pruned.is_empty() || m.slots.iter().any(|s| s.pruned.is_some());
+    out.meta_mut().pruned_checks = !m.init_pruned.is_empty()
+        || m.slots
+            .iter()
+            .flat_map(Slot::arms)
+            .any(|s| s.pruned.is_some());
     if m.view.is_none()
         && m.canon.is_none()
         && words == 1
@@ -167,15 +170,21 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
                 v = Values::default();
                 group = plan::Block::default();
             }
-            let roots: Vec<_> = sl.cx.pre.iter().map(stage::Root::as_str).collect();
-            bindings += v.shared(
-                &mut b,
-                s.get(),
-                &mut group,
-                &plan::needed(&sl.cx.stmts, &roots),
-            )?;
+            let mut enabled = Vec::new();
+            for sl in sl.arms() {
+                let roots: Vec<_> = sl.cx.pre.iter().map(stage::Root::as_str).collect();
+                bindings += v.shared(
+                    &mut b,
+                    s.get(),
+                    &mut group,
+                    &plan::needed(&sl.cx.stmts, &roots),
+                )?;
+                enabled.push(Val::all(
+                    sl.cx.pre.iter().map(|x| v.cond(x)).collect::<R<_>>()?,
+                )?);
+            }
             b.block(|b| {
-                let on = Val::all(sl.cx.pre.iter().map(|x| v.cond(x)).collect::<R<_>>()?)?;
+                let on = Val::any(enabled)?;
                 let w = mask.place().index(Val::u64(i as u64 / 64))?;
                 let bit = on.cast(Int::U64)?.shift_left(Val::u64(i as u64 % 64))?;
                 b.assign(w.clone(), w.get().bit_or(bit)?)
@@ -283,7 +292,44 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
                 f.body().switch(k.get(), |sw| {
                     for (i, sl) in m.slots.iter().enumerate() {
                         sw.arm(&[i as i128], |b| {
-                            slot(b, m, sl, s.get(), &t, mode, cursor.as_ref())
+                            let mut values =
+                                Values::with_cursor(cursor.as_ref().map(StagedLocal::get));
+                            if !sl.arms.is_empty() {
+                                values =
+                                    values.extend(b, s.get(), None, &plan::shared_levels(sl))?;
+                            }
+                            let build = |b: &mut BlockBuilder<'_, '_>, arm: Option<usize>| {
+                                let branch = arm.map_or(sl, |j| &sl.arms[j]);
+                                slot(
+                                    b,
+                                    m,
+                                    branch,
+                                    s.get(),
+                                    &t,
+                                    mode,
+                                    Walk {
+                                        cursor: cursor.as_ref(),
+                                        group: arm.map(|j| (sl, j)),
+                                        values: values.clone(),
+                                    },
+                                )
+                            };
+                            if sl.arms.is_empty() {
+                                return build(b, None);
+                            }
+                            let it = cursor.as_ref().expect("group cursor").get();
+                            b.switch(it.index(Val::u64(sl.arm_word() as u64))?, |arms| {
+                                for j in 0..sl.arms.len() {
+                                    arms.arm(&[j as i128], |b| build(b, Some(j)))?;
+                                }
+                                arms.default(|b| {
+                                    b.ret(Val::u32(if mode == Mode::Build {
+                                        abi::DISABLED
+                                    } else {
+                                        0
+                                    }))
+                                })
+                            })
                         })?;
                     }
                     sw.default(|b| {
@@ -299,7 +345,12 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
     let checking = pruned == Pruned::Keep && out.meta().pruned_checks;
     if checking {
         pruned::build(&mut out, m, words, depth)?;
-    } else if pruned == Pruned::Keep && m.slots.iter().any(|s| s.shown.is_some()) {
+    } else if pruned == Pruned::Keep
+        && m.slots
+            .iter()
+            .flat_map(Slot::arms)
+            .any(|s| s.shown.is_some())
+    {
         let mut trace = warpspec_lir::ir::PrunedTrace::default();
         decoder::build(m, words, depth, &mut trace)?;
         out.set_pruned_trace(Ok(trace));
@@ -433,6 +484,12 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
     out.finish()
 }
 
+struct Walk<'a> {
+    cursor: Option<&'a StagedLocal>,
+    group: Option<(&'a Slot, usize)>,
+    values: Values,
+}
+
 fn slot(
     b: &mut BlockBuilder<'_, '_>,
     m: &Model,
@@ -440,28 +497,25 @@ fn slot(
     s: Val,
     t: &StagedLocal,
     mode: Mode,
-    cursor: Option<&StagedLocal>,
+    walk: Walk<'_>,
 ) -> R<()> {
     let plan = plan::slot_checks(m, sl, mode);
     let mult = &sl.copies;
-    let mut v = Values::with_cursor(cursor.map(StagedLocal::get)).extend(
-        b,
-        s.clone(),
-        None,
-        &plan.statements(m, sl, mult),
-    )?;
+    let mut v = walk
+        .values
+        .extend(b, s.clone(), None, &plan.statements(m, sl, mult))?;
     let disabled = if mode == Mode::Fault {
         0
     } else {
         abi::DISABLED
     };
-    if m.rt.is_some() {
+    if m.rt.is_some() && walk.group.is_none() {
         for c in &sl.cx.pre {
             b.guard(v.cond(c)?, |b| b.ret(Val::u32(disabled)))?;
         }
     }
-    if let Some(cursor) = cursor {
-        v.advance(b, s, cursor, &sl.cx.family)?;
+    if let Some(cursor) = walk.cursor {
+        v.advance(b, s, cursor, &sl.cx.family, walk.group)?;
     }
     for probe in &sl.early_probes {
         let reach = v.reached(probe.family_len)?.and(Val::all(
