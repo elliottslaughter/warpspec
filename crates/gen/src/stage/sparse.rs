@@ -6,9 +6,11 @@
 //! ascending in the first `count` slots, the rest zero, so equal sets stage and pack the
 //! same and ranging over the slots follows value order. Operations that rebuild a set go
 //! through the generated `sp_build_K_L` and `sp_keep_K` helpers (`emit::sparse_helpers`),
-//! one per slot count, whose loops run over constant bounds, so they inline with no calls on
-//! the GPU and lower to MSL, which has no const generics. Each call records its sizes in
-//! `Gen::sparse` as it is staged, and the model defines the helpers from that record alone
+//! one per slot count rather than over const generics, which MSL lacks. They inline with no
+//! calls on the GPU and index their slots only below the count; `sp_build` appends a key past
+//! the largest so far, so rebuilding from a set's own sorted slots is one pass. Each call
+//! records its sizes in `Gen::sparse` as it is staged, and the model defines the helpers from
+//! that record alone
 
 use super::*;
 use crate::ty::{KeySeg, MAX_SET_CAP};
