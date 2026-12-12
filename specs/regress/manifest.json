@@ -7033,6 +7033,22 @@
           "stateDepth": 10
         }
       ]
+    },
+    {
+      "path": "specs/regress/ConstLoopNames.tla",
+      "models": [
+        {
+          "path": "specs/regress/ConstLoopNames.cfg",
+          "result": "success",
+          "distinctStates": 1936,
+          "totalStates": 53241,
+          "stateDepth": 5
+        },
+        {
+          "path": "specs/regress/ConstLoopNamesTrace.cfg",
+          "result": "safety failure: Apart"
+        }
+      ]
     }
   ]
 }
