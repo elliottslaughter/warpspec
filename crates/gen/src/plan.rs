@@ -617,9 +617,18 @@ pub(crate) fn slot_checks<'a>(m: &'a Model, sl: &Slot, body: Body) -> SlotChecks
     }
 }
 
+/// Evaluate cursor and probe inputs first, then each post guard's inputs,
+/// then the remaining successor expressions. Both backends advance the
+/// cursor before a guard can return, so no later binding may read it.
+pub(crate) struct Bindings {
+    pub head: Vec<Stmt>,
+    pub guards: Vec<Vec<Stmt>>,
+    pub tail: Vec<Stmt>,
+}
+
 impl SlotChecks<'_> {
     /// Bind exactly the operands the slot evaluates, in staging order
-    pub(crate) fn statements(&self, m: &Model, sl: &Slot, k: &crate::stage::Mult) -> Vec<Stmt> {
+    pub(crate) fn statements(&self, m: &Model, sl: &Slot, k: &crate::stage::Mult) -> Bindings {
         let post: Vec<String> = sl.cx.post.iter().map(|c| format!("({c})")).collect();
         let mut roots: Vec<&str> = Vec::new();
         roots.extend(post.iter().map(|s| s.as_str()));
@@ -650,12 +659,47 @@ impl SlotChecks<'_> {
             .iter()
             .map(|l| format!("{} {} {}", l.cur, l.has, l.next))
             .collect();
+        let head_start = roots.len();
         roots.extend(fam.iter().map(|s| s.as_str()));
         for ep in &sl.early_probes {
             roots.extend(ep.guards.iter().map(|s| s.as_str()));
             roots.extend(ep.checks.iter().map(|(c, _, _)| c.code()));
         }
-        needed(&sl.cx.stmts, &roots)
+        let all = needed(&sl.cx.stmts, &roots);
+        let mut guards = vec![Vec::new(); post.len()];
+        // Retain evaluation order for effects and for cursor reads outside
+        // the family and probe inputs.
+        if rt || post.is_empty() {
+            return Bindings {
+                head: all,
+                guards,
+                tail: Vec::new(),
+            };
+        }
+        let head = needed(&all, &roots[head_start..]);
+        let mut done: HashSet<_> = head.iter().map(Stmt::name).collect();
+        if !fam.is_empty()
+            && all
+                .iter()
+                .any(|s| !done.contains(&s.name()) && s.expr().to_string().contains("it["))
+        {
+            return Bindings {
+                head: all,
+                guards,
+                tail: Vec::new(),
+            };
+        }
+        for (bindings, guard) in guards.iter_mut().zip(post) {
+            *bindings = needed(&all, &[&guard])
+                .into_iter()
+                .filter(|s| done.insert(s.name()))
+                .collect();
+        }
+        let tail = all
+            .into_iter()
+            .filter(|s| !done.contains(&s.name()))
+            .collect();
+        Bindings { head, guards, tail }
     }
 }
 

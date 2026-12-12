@@ -444,11 +444,12 @@ fn slot(
 ) -> R<()> {
     let plan = plan::slot_checks(m, sl, mode);
     let mult = &sl.copies;
+    let bindings = plan.statements(m, sl, mult);
     let mut v = Values::with_cursor(cursor.map(StagedLocal::get)).extend(
         b,
         s.clone(),
         None,
-        &plan.statements(m, sl, mult),
+        &bindings.head,
     )?;
     let disabled = if mode == Mode::Fault {
         0
@@ -461,7 +462,7 @@ fn slot(
         }
     }
     if let Some(cursor) = cursor {
-        v.advance(b, s, cursor, &sl.cx.family)?;
+        v.advance(b, s.clone(), cursor, &sl.cx.family)?;
     }
     for probe in &sl.early_probes {
         let reach = v.reached(probe.family_len)?.and(Val::all(
@@ -491,9 +492,11 @@ fn slot(
             b.ret(Val::u32(disabled))
         })?;
     }
-    for c in &sl.cx.post {
+    for (c, inputs) in sl.cx.post.iter().zip(bindings.guards) {
+        v = v.extend(b, s.clone(), None, &inputs)?;
         b.guard(v.cond(c)?, |b| b.ret(Val::u32(disabled)))?;
     }
+    let v = v.extend(b, s, None, &bindings.tail)?;
     let count = if mode == Mode::Fault || sl.cx.probe {
         Val::u32(1)
     } else {

@@ -66,7 +66,7 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     let none = if fault { "0" } else { "DISABLED" };
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
-    for s in stmts {
+    for s in stmts.head {
         writeln!(o, "{ind}    {s}").unwrap();
     }
     if !pre.is_empty() {
@@ -124,8 +124,14 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         }
         writeln!(o, "{ind}    if !fok{} {{ break 'b {none}; }}", lv.len() - 1).unwrap();
     }
-    if !post.is_empty() {
-        writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&post)).unwrap();
+    for (guard, inputs) in post.iter().zip(stmts.guards) {
+        for s in inputs {
+            writeln!(o, "{ind}    {s}").unwrap();
+        }
+        writeln!(o, "{ind}    if !{guard} {{ break 'b {none}; }}").unwrap();
+    }
+    for s in stmts.tail {
+        writeln!(o, "{ind}    {s}").unwrap();
     }
     if !sl.cx.probe && !sl.cx.mult.is_empty() && !fault {
         o.push_str(&k.define(&format!("{ind}    ")));
