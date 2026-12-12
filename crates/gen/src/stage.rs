@@ -2863,6 +2863,11 @@ pub struct GenCore<'a> {
     /// The operands of each sparse union, by the temp holding its member count, so storing
     /// it into a sparse set of another member type rekeys them rather than its slots
     pub sp_parts: RefCell<HashMap<String, Vec<V>>>,
+    /// Each sparse member staged by decoding a slot's key, by its staged value (`{:?}`), with
+    /// the member type and key it came from, so keying it in that type again is the key
+    pub sp_keys: RefCell<HashMap<String, (Rc<Ty>, String)>>,
+    /// Each key a family level walks a sparse set's slots at, with that set's count and slots
+    pub sp_walked: RefCell<HashMap<String, (String, Vec<String>)>>,
     /// The runtime bitsets that always hold a run of consecutive integers, such as `a..b`
     /// with a runtime bound, by the codes of their words, with the bounds of where a run that
     /// is not empty starts
