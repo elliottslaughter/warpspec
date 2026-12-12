@@ -284,8 +284,33 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     let none = if fault { "0" } else { "DISABLED" };
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
-    for s in needed(&sl.cx.stmts, &roots) {
-        writeln!(o, "{ind}    {s}").unwrap();
+    let all = needed(&sl.cx.stmts, &roots);
+    // the guards a slot checks in its body, each as soon as the statements it reads are, so
+    // a branch whose guard fails, as most of a family slot's members do, stages no more of
+    // its successor. The statements are pure, so leaving some unrun changes nothing; a model
+    // with TLC's runtime operators runs them all first, as its effects come before its
+    // guards, and so does a slot whose later statements read the cursor the odometer steps
+    let fam_roots: Vec<&str> = fam.iter().map(|s| s.as_str()).collect();
+    let head = needed(&sl.cx.stmts, &fam_roots);
+    let early = !rt
+        && !all
+            .iter()
+            .any(|s| s.expr.contains("it[") && !head.iter().any(|h| h.name == s.name));
+    let mut done: HashSet<Temp> = HashSet::new();
+    let emit = |o: &mut String, rs: &[&str], done: &mut HashSet<Temp>| {
+        for s in needed(&sl.cx.stmts, rs) {
+            if done.insert(s.name) {
+                writeln!(o, "{ind}    {s}").unwrap();
+            }
+        }
+    };
+    if early {
+        emit(&mut o, &fam_roots, &mut done);
+    } else {
+        for s in &all {
+            done.insert(s.name);
+            writeln!(o, "{ind}    {s}").unwrap();
+        }
     }
     if !pre.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&pre)).unwrap();
@@ -319,6 +344,12 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         // iteration before the later guard or empty inner level can exit the block
         let shift = warpspec_abi::COUNT_SHIFT;
         for ep in &sl.early_probes {
+            if early {
+                let rs: Vec<&str> = (ep.guards.iter().map(String::as_str))
+                    .chain(ep.checks.iter().map(|(c, _, _)| c.as_str()))
+                    .collect();
+                emit(&mut o, &rs, &mut done);
+            }
             let mut conds = vec![format!("fok{}", ep.family_len - 1)];
             conds.extend(ep.guards.iter().map(|g| format!("({g})")));
             let reach = conj(&conds);
@@ -342,7 +373,13 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
         }
         writeln!(o, "{ind}    if !fok{} {{ break 'b {none}; }}", lv.len() - 1).unwrap();
     }
-    if !post.is_empty() {
+    if early {
+        for g in &post {
+            emit(&mut o, &[g.as_str()], &mut done);
+            writeln!(o, "{ind}    if !{g} {{ break 'b {none}; }}").unwrap();
+        }
+        emit(&mut o, &roots, &mut done);
+    } else if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b {none}; }}", conj(&post)).unwrap();
     }
     // each check on its own, in the order the conjunction evaluates them, so the first that
