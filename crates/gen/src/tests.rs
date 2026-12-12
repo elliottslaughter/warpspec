@@ -3158,6 +3158,37 @@ TypeOK == x \\in ((SUBSET {Zz(0), Aa(0)}) \\X (0..3000)) /\\ s \\subseteq ((SUBS
     );
 }
 
+/// A family slot over a sparse set's members reads the slot its cursor is at through a
+/// `match`, and lowers to MSL and CUDA C++. Lowering runs on the generator's stack, as the
+/// CLI's does, since SparseFamily's merged range checks nest deeper than a test thread's
+/// stack holds unoptimized
+#[test]
+fn a_sparse_family_slot_lowers_to_every_dialect() {
+    std::thread::Builder::new()
+        .stack_size(crate::GEN_STACK)
+        .spawn(|| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../specs/regress");
+            let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseFamily.rs");
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/SparseFamily.tla"),
+                &format!("{dir}/SparseFamily.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, report) = generate(&args).expect("SparseFamily");
+            let src = crate::emit::file(&model, &report);
+            assert!(src.contains(" { 0 => "), "SparseFamily: no family slot");
+            for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+                let low = warpspec_lir::lower_model(&src, "SparseFamily", d)
+                    .unwrap_or_else(|e| panic!("SparseFamily {d:?}: {}", e.reason));
+                assert!(low.code.contains("sp_build_"), "SparseFamily {d:?}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// A union of a sparse set with a bitset over a universe too wide to list beside its slots
 /// is a bitset over that universe, so no sparse set of MAX_ITEMS slots lists the bitset's
 /// members and unrolls per slot; the sparse operand stays sparse, and all new sparse forms

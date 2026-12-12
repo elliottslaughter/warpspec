@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- An action-level `\E m \in msgs` over a sparse set of more than four slots is one family slot walking the members at run time in TLC's order, instead of a slot per member, so its body is staged once: Realm's barrier models quantify their receive actions over a 16-slot message set this way.
+
 ## [0.4.0] - 2026-12-11
 
 warpspec is now in beta. This release supports more TLA+ specs, reduces memory use on large searches, and lets you check GPU compatibility on a machine without a GPU.
