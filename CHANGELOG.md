@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `ENABLED`, and a liveness step atom where it falls back to searching for a witness, walk a sparse set of more than 4 slots in one loop instead of staging the action once per slot, as for the fairness of `\E m \in msgs : Recv(m)`: SparseLive's live module is less than a fifth of the size.
+
 ## [0.5.0] - 2026-12-13
 
 ### Model support

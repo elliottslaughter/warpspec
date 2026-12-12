@@ -527,23 +527,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
                     .to_string().into(),
             );
         };
-        let cap = ks.len();
-        let mut items = Vec::new();
-        for (i, k) in ks.iter().enumerate() {
-            let g = self.slot_used(cx, n, i);
-            if matches!(g, V::C(CV::Bool(false))) {
-                continue;
-            }
-            let e = Self::code_expr(t, k)?;
-            let code = if e == *k || lit(&e).is_some() {
-                e
-            } else {
-                self.t(cx, BindTy::U64, e)
-            };
-            let tk = self.tlc_key_expr(cx, &perm, &code);
-            items.push((tk, g));
-        }
-        let sorted = self.sp_build(cx, t, items, cap, sp_overflow())?;
+        let sorted = self.sp_sorted_keys(cx, t, n, ks, &perm)?;
         let V::Sparse(_, sn, sks) = &sorted else {
             unreachable!()
         };
@@ -558,6 +542,99 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
             out.push((x, g));
         }
         Ok(out)
+    }
+
+    /// The members of sparse set `s` of type `t`, `n` of slots `ks`, as a sparse set of their
+    /// TLC-order keys under `perm`, sorted, as an unrolled search takes them (`sp_members_tlc`)
+    /// and a witness loop walks them (`sp_slot_level`)
+    fn sp_sorted_keys(
+        &self,
+        cx: &mut Cx,
+        t: &Rc<Ty>,
+        n: &Root,
+        ks: &[Root],
+        perm: &[(TlcKeySeg, u32)],
+    ) -> R<V> {
+        let cap = ks.len();
+        let mut items = Vec::new();
+        for (i, k) in ks.iter().enumerate() {
+            let g = self.slot_used(cx, n, i);
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let e = Self::code_expr(t, k)?;
+            let code = if e == *k || lit(&e).is_some() {
+                e
+            } else {
+                self.t(cx, BindTy::U64, e)
+            };
+            let tk = self.tlc_key_expr(cx, perm, &code);
+            items.push((tk, g));
+        }
+        self.sp_build(cx, t, items, cap, sp_overflow())
+    }
+
+    /// The branch `b0` of `\E x \in S` over the sparse set `s` in a witness search, with
+    /// a loop level of its cursor `it` walking the members in TLC's order, and the member the
+    /// level is at, read from its slot by indexing the slots as a typed array, so the body is
+    /// staged once rather than once per slot. Where the slots' packed order may not be TLC's,
+    /// the level walks the slots of their TLC-order keys sorted, as `sp_members_tlc` unrolls
+    /// them. None where S has at most `FAMILY_MIN` slots, which unroll, or where its members'
+    /// TLC order cannot be keyed. The level's cursor is 0 at the first slot, else one more than
+    /// the slot's index
+    pub(crate) fn sp_slot_level(
+        &self,
+        mut b0: Cx,
+        s: &V,
+        it: &Root,
+        site: usize,
+    ) -> R<Option<(Cx, V)>> {
+        let V::Sparse(t, n, ks) = s else {
+            return Ok(None);
+        };
+        if ks.len() <= FAMILY_MIN as usize {
+            return Ok(None);
+        }
+        let (n, slots, perm) = if packs_in_tlc_order(t, &self.order) {
+            (n.clone(), ks.clone(), None)
+        } else {
+            let Some(perm) = self.tlc_key_perm(t) else {
+                return Ok(None);
+            };
+            let V::Sparse(_, count, keys) = self.sp_sorted_keys(&mut b0, t, n, ks, &perm)? else {
+                unreachable!()
+            };
+            (count, keys, Some(perm))
+        };
+        let cursor = it.index(b0.family.len());
+        let cur = self.t(
+            &mut b0,
+            BindTy::U64,
+            cursor
+                .binary(BinOp::Eq, 0)
+                .select(0, cursor.wrapping_sub(1)),
+        );
+        let table = self.t(&mut b0, BindTy::Words(slots.len()), Root::array(slots));
+        let key = self.t(&mut b0, BindTy::U64, table.index(&cur));
+        let code = match perm {
+            Some(perm) => self.tlc_code_expr(&mut b0, &perm, &key),
+            None => {
+                let e = Self::code_expr(t, &key)?;
+                if e == key {
+                    e
+                } else {
+                    self.t(&mut b0, BindTy::U64, e)
+                }
+            }
+        };
+        let x = self.decode(&mut b0, t, &code)?;
+        let has = cur.binary(BinOp::Lt, &n);
+        let next = cur
+            .binary(BinOp::Add, 1)
+            .binary(BinOp::Lt, n)
+            .select(cur.binary(BinOp::Add, 2), 0);
+        b0.family.push(self.loop_level(site, cur, has, next));
+        Ok(Some((b0, x)))
     }
 
     /// Whether slot `i` of a set of `n` members holds one
