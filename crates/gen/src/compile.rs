@@ -3499,6 +3499,8 @@ impl Rooms {
 
 /// Generates the model, regenerating while inferred universes or invariant bounds widen
 pub(crate) fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
+    // the rounds share the constant definitions they compute
+    let _consts = stage::ConstScope::new();
     // inferred universes grow until no successor stores a value outside them
     let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
     let mut round = 0;

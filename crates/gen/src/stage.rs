@@ -464,9 +464,17 @@ type RecGroup = (Vec<String>, Vec<CV>, Option<Vec<Vec<CV>>>);
 /// `msgs \subseteq Msgs` over each slot of a sparse `msgs`, builds it once for all of them
 pub struct Listed {
     pub xs: Vec<CV>,
-    product: std::cell::OnceCell<Result<Option<(Vec<CV>, Vec<CV>)>, String>>,
-    groups: std::cell::OnceCell<Result<Option<Vec<RecGroup>>, String>>,
+    /// each part with the set order building it could not decide (`cv::noting_order`),
+    /// recorded again at each use, as the rounds share a `Listed`
+    product: std::cell::OnceCell<(ListedProduct, Option<String>)>,
+    groups: std::cell::OnceCell<(ListedGroups, Option<String>)>,
+    /// whether working out a part read the form of an empty function, which holds for one
+    /// pass's forms only, so a later pass builds its own (`Listed::shared`)
+    form_read: Cell<bool>,
 }
+
+type ListedProduct = Result<Option<(Vec<CV>, Vec<CV>)>, String>;
+type ListedGroups = Result<Option<Vec<RecGroup>>, String>;
 
 impl Listed {
     pub fn new(xs: Vec<CV>) -> Self {
@@ -474,66 +482,103 @@ impl Listed {
             xs,
             product: Default::default(),
             groups: Default::default(),
+            form_read: Cell::new(false),
         }
+    }
+
+    /// The `Listed` of the listed set `xs`, the one an earlier round built for it while the
+    /// rounds share their constants (`ConstScope`)
+    pub fn shared(xs: &[CV]) -> Rc<Listed> {
+        let hit = LISTED.with(|l| {
+            l.borrow()
+                .as_ref()
+                .and_then(|v| v.iter().find(|x| !x.form_read.get() && x.xs == xs).cloned())
+        });
+        if let Some(l) = hit {
+            return l;
+        }
+        let l = Rc::new(Listed::new(xs.to_vec()));
+        LISTED.with(|v| {
+            if let Some(v) = v.borrow_mut().as_mut()
+                && xs.len() > 64
+            {
+                v.push(l.clone());
+            }
+        });
+        l
     }
 
     /// The keys every element's graph has and each key's column, when the elements are every
     /// combination of the columns. A record, a tuple and a function are one value when their
     /// graphs are, as in TLC, so only the keys decide the shape
     fn product(&self) -> R<Option<&(Vec<CV>, Vec<CV>)>> {
-        let r = self.product.get_or_init(|| {
-            let xs = &self.xs;
-            let Some(keys) = xs
-                .first()
-                .and_then(|x| x.graph())
-                .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
-            else {
-                return Ok(None);
-            };
-            let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
-            for y in xs {
-                let Some(g) = y.graph() else { return Ok(None) };
-                if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
-                    return Ok(None);
-                }
-                for (c, (_, v)) in cols.iter_mut().zip(g) {
-                    c.push(v);
-                }
-            }
-            let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
-            let mut total = 1usize;
-            for c in &cols {
-                total = total.saturating_mul(c.elems()?.len());
-            }
-            Ok((total == xs.len()).then_some((keys, cols)))
+        let (r, order) = self.product.get_or_init(|| {
+            let (v, form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    let xs = &self.xs;
+                    let Some(keys) = xs
+                        .first()
+                        .and_then(|x| x.graph())
+                        .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+                    else {
+                        return Ok(None);
+                    };
+                    let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
+                    for y in xs {
+                        let Some(g) = y.graph() else { return Ok(None) };
+                        if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+                            return Ok(None);
+                        }
+                        for (c, (_, v)) in cols.iter_mut().zip(g) {
+                            c.push(v);
+                        }
+                    }
+                    let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
+                    let mut total = 1usize;
+                    for c in &cols {
+                        total = total.saturating_mul(c.elems()?.len());
+                    }
+                    Ok((total == xs.len()).then_some((keys, cols)))
+                })
+            });
+            self.form_read.set(self.form_read.get() || form);
+            v
         });
+        crate::cv::renote_order(order);
         r.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 
     /// The records grouped by field set, each with its columns and, unless they are every
     /// combination of those, the records; None when an element is no record
     fn groups(&self) -> R<Option<&Vec<RecGroup>>> {
-        let r = self.groups.get_or_init(|| {
-            let mut by: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
-            for y in &self.xs {
-                let CV::Rec(fs) = y else { return Ok(None) };
-                let (names, vals) = fs.iter().cloned().unzip();
-                by.entry(names).or_default().push(vals);
-            }
-            let mut out = Vec::new();
-            for (names, rows) in by {
-                let cols: Vec<CV> = (0..names.len())
-                    .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
-                    .collect();
-                let mut total = 1usize;
-                for c in &cols {
-                    total = total.saturating_mul(c.elems()?.len());
-                }
-                let rows = (total != rows.len()).then_some(rows);
-                out.push((names, cols, rows));
-            }
-            Ok(Some(out))
+        let (r, order) = self.groups.get_or_init(|| {
+            let (v, form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    let mut by: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
+                    for y in &self.xs {
+                        let CV::Rec(fs) = y else { return Ok(None) };
+                        let (names, vals) = fs.iter().cloned().unzip();
+                        by.entry(names).or_default().push(vals);
+                    }
+                    let mut out = Vec::new();
+                    for (names, rows) in by {
+                        let cols: Vec<CV> = (0..names.len())
+                            .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
+                            .collect();
+                        let mut total = 1usize;
+                        for c in &cols {
+                            total = total.saturating_mul(c.elems()?.len());
+                        }
+                        let rows = (total != rows.len()).then_some(rows);
+                        out.push((names, cols, rows));
+                    }
+                    Ok(Some(out))
+                })
+            });
+            self.form_read.set(self.form_read.get() || form);
+            v
         });
+        crate::cv::renote_order(order);
         r.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 }
@@ -3463,6 +3508,49 @@ pub const PAST_ROOM_ROUNDS: usize = 4;
 /// on its own members creeps every round, while a finite set Next builds from its own
 /// members, as `s' = {IF 100 \in s THEN x + 101 ELSE x + 100}` does, creeps once and settles
 pub const CREEP_ROUNDS: usize = 2;
+
+thread_local! {
+    /// The values of constant definitions computed so far in one run of the driver's rounds
+    /// (`generate_rounds`), by name, kept only for those whose evaluation drew, printed and
+    /// wrote nothing and left no lazy domain or function normalization to apply at each use;
+    /// None outside such a run. Each round stages the same spec and cfg with other inferred
+    /// types, which constants do not read, so a later round reads these rather than computing
+    /// a universe such as Realm's half a million messages again. Each value keeps the set
+    /// order its computation could not decide (`cv::noting_order`), which a round that reads
+    /// it records again, so every round refuses what the first did
+    pub static CONSTS: RefCell<Option<Consts>> = const { RefCell::new(None) };
+}
+
+/// Constant definitions' values by name, each with the set order computing it could not
+/// decide (`CONSTS`)
+pub type Consts = HashMap<String, (CV, Option<String>)>;
+
+thread_local! {
+    /// The listed sets of many values whose `Listed` the rounds have built, while
+    /// `ConstScope` holds
+    static LISTED: RefCell<Option<Vec<Rc<Listed>>>> = const { RefCell::new(None) };
+}
+
+/// Holds `CONSTS`, `LISTED` and the wide universes `ty` shares, for the rounds of one
+/// generation, dropping them when the rounds end however they do
+pub struct ConstScope;
+
+impl ConstScope {
+    pub fn new() -> Self {
+        CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
+        LISTED.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        crate::ty::wide_scope(true);
+        ConstScope
+    }
+}
+
+impl Drop for ConstScope {
+    fn drop(&mut self) {
+        CONSTS.with(|c| *c.borrow_mut() = None);
+        LISTED.with(|l| *l.borrow_mut() = None);
+        crate::ty::wide_scope(false);
+    }
+}
 
 thread_local! {
     /// How far successors were staged to reach past invariant integer bounds, by leaf; the
@@ -17144,6 +17232,19 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     .unwrap_or_default();
                 return Ok(V::C(c.clone()));
             }
+            // a pure constant an earlier round computed, interned or not alike
+            let key = format!("{}{n}", if self.interned() { "H" } else { "" });
+            if !self.startup_pending.borrow().contains(n)
+                && let Some((c, order)) =
+                    CONSTS.with(|k| k.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
+            {
+                crate::cv::renote_order(&order);
+                self.with_effects(|b| b.read_def(n));
+                cx.lazy_dom = None;
+                cx.fn_origins = Default::default();
+                self.memo.borrow_mut().insert(n.to_string(), c.clone());
+                return Ok(V::C(c));
+            }
             let before = self.state_reads.get();
             let raised = (cx.raised, cx.unlogged);
             // TLC computes a constant definition once, so what its Java operators draw,
@@ -17161,30 +17262,66 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 let was = b.redraw(self.subst.values().any(|r| r == n));
                 (frame, was)
             });
-            let v = self.nested(n, || {
-                self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+            // what the evaluation reads of this pass's forms of empty functions, and the
+            // function normalizations it records, hold for this pass only, so such a constant
+            // is not shared
+            let seen_was = self.read_seen.replace(false);
+            let norms_were = (
+                self.global_fn_norms.borrow().len(),
+                cx.fn_norms.as_ref().map(Rc::as_ptr),
+            );
+            let ((v, order), form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    self.nested(n, || {
+                        self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+                    })
+                })
             });
+            let per_pass = form
+                || self.read_seen.get()
+                || norms_were
+                    != (
+                        self.global_fn_norms.borrow().len(),
+                        cx.fn_norms.as_ref().map(Rc::as_ptr),
+                    );
+            self.read_seen.set(seen_was || self.read_seen.get());
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
             let constant = matches!(v, Ok(V::C(_)))
                 && self.state_reads.get() == before
                 && (cx.raised, cx.unlogged) == raised;
-            let memoize = match frame_and_was {
+            let (memoize, pure) = match frame_and_was {
                 Some((frame, was)) => {
                     self.with_effects(|b| b.redraw(was));
                     match self.with_effects(|b| b.leave(constant, &frame)) {
-                        Some(res) => res?.memoize,
-                        None => false,
+                        Some(res) => {
+                            let left = res?;
+                            (left.memoize, left.pure)
+                        }
+                        None => (false, false),
                     }
                 }
-                None => false,
+                None => (false, false),
             };
             let v = v?;
             if let V::C(c) = &v
                 && memoize
                 && !pending
             {
+                // one that leaves nothing to apply at each use is shared with later rounds
+                if pure
+                    && !per_pass
+                    && cx.lazy_dom.is_none()
+                    && cx.fn_origins.is_empty()
+                    && !(self.ast_may_be_lazy_fn(&None, &d.body, 0) && may_be_fn(&v))
+                {
+                    CONSTS.with(|k| {
+                        if let Some(m) = k.borrow_mut().as_mut() {
+                            m.insert(key.clone(), (c.clone(), order.clone()));
+                        }
+                    });
+                }
                 if let Some(ld) = &cx.lazy_dom {
                     self.memo_lazy
                         .borrow_mut()

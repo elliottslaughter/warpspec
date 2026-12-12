@@ -533,6 +533,10 @@ impl<'a> Gen<'a> {
     /// (path, what it bounds, lo, hi)
     pub(crate) fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
+        // only a comparison bounds, so `msgs \subseteq Msgs` evaluates neither side here
+        if !matches!(*op, "<=" | "=<" | "\\leq" | "<" | ">=" | "\\geq" | ">") {
+            return None;
+        }
         let flip = |op: &str| match op {
             "<=" | "=<" | "\\leq" => ">=",
             "<" => ">",

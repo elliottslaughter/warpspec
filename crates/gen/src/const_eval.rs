@@ -371,6 +371,9 @@ struct Frame {
 pub struct Leave {
     /// Whether the frame's value may be memoized for the whole model
     pub memoize: bool,
+    /// Whether it may be memoized and the frame drew, printed and wrote nothing, nor read a
+    /// value something drew, so computing it again gives the same value and does nothing else
+    pub pure: bool,
 }
 
 /// A file write an ASSUME or a constant definition made, performed once the model is
@@ -1253,6 +1256,8 @@ impl Builtins {
     /// draw again for each state
     pub fn leave(&mut self, constant: bool, name: &str) -> R<Leave> {
         let mut f = self.frames.pop().expect("leave without enter");
+        let quiet =
+            f.drawn.is_none() && f.via.is_none() && f.prints.is_empty() && f.writes.is_empty();
         // TLC computed the definition at startup, where its named writes went nowhere, and
         // each use reads the value it computed then
         if f.kind == FrameKind::Def && !f.startup_fails {
@@ -1322,6 +1327,7 @@ impl Builtins {
         }
         Ok(Leave {
             memoize: constant && !f.volatile,
+            pure: constant && !f.volatile && quiet,
         })
     }
 

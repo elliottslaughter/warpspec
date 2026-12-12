@@ -3533,6 +3533,28 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
     }
 }
 
+/// A later round reads the constants the first one computed (`stage::ConstScope`), so it
+/// must refuse a CHOOSE among sets TLC orders by members too many to list as the first
+/// round does: here `z`'s universe widens past Init's `{}`, so a second round runs, and
+/// with the order taken as decided it reported `y = 2` violating Inv, which TLC never
+/// reaches
+#[test]
+fn a_later_round_refuses_an_order_the_first_could_not_decide() {
+    let body = "EXTENDS Naturals\nVARIABLES z, y\nS == {(1..512) \\X (1..256), (2..257) \\X (1..512)}\nC == CHOOSE T \\in S : TRUE\nInit == z = {} /\\ y = 0\nNext == \\/ z = {} /\\ z' = {1} /\\ y' = IF <<1, 1>> \\in C THEN 1 ELSE 2\n        \\/ UNCHANGED <<z, y>>\nInv == y # 2";
+    let err = format!(
+        "{:?}",
+        generate_with(
+            "orderrounds",
+            &[("Main", body)],
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+            &[],
+        )
+        .map(|_| ())
+        .expect_err("the order is not TLC's")
+    );
+    assert!(err.contains("TLC orders the sets"), "{err}");
+}
+
 /// Each Main defines a name that a LOCAL definition elsewhere also has; TLC v1.8.0 finds
 /// every ASSUME true, which holds only if each use reads its own scope's definition
 #[test]
