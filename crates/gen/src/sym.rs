@@ -480,11 +480,16 @@ impl<'a> Emit<'a, '_> {
                 let mut all = true;
                 for (k, t) in kv {
                     let k2 = apply(k, self.p);
-                    if !kv.iter().any(|(k, _)| *k == k2) {
+                    let Some((_, target)) = kv.iter().find(|(k, _)| *k == k2) else {
                         return Err(format!(
                             "{path}: domain holds {k} but not its symmetric image {k2}"
-                        )
-                        .into());
+                        ));
+                    };
+                    // a singleton range takes no bits, but its value can still change
+                    if k2 != *k && encoding(t) != encoding(target) {
+                        return Err(format!(
+                            "{path}[{k}]: its type differs from its symmetric image's ({t:?} against {target:?}), so SYMMETRY does not apply"
+                        ));
                     }
                     all &= k2 == *k;
                     all &= self.fixed(t, &format!("{path}[{k}]"))?;
@@ -620,12 +625,6 @@ impl<'a> Emit<'a, '_> {
                     let j = kv.iter().position(|(k, _)| *k == k2).ok_or_else(|| {
                         format!("{path}: domain holds {k} but not its symmetric image {k2}")
                     })?;
-                    if encoding(ft) != encoding(&kv[j].1) {
-                        return Err(format!(
-                            "{path}[{k}]: its type differs from its symmetric image's ({ft:?} against {:?}), so SYMMETRY does not apply",
-                            kv[j].1
-                        ).into());
-                    }
                     let fw = ft.width()?;
                     let (x, y) = (sub(a, offs[i], fw), sub(b, offs[j], fw));
                     self.leaf(ft, &x, &y, conds, moved || i != j, &format!("{path}[{k}]"))?;
@@ -1177,7 +1176,18 @@ fn images<'a>(
             univ_tables: HashMap::new(),
         };
         for (n, l) in &layout.vars {
-            e.mv(l, l, false, n)?;
+            if let Err(why) = e.mv(l, l, false, n) {
+                // the arena can represent images outside a packed sequence's element type
+                if matches!(
+                    l,
+                    Lay::Leaf(_, Ty::Seq { .. }) | Lay::Wide(_, Ty::Seq { .. })
+                ) {
+                    crate::stage::DYN_WANT.with(|w| {
+                        w.borrow_mut().insert(n.clone(), why.clone());
+                    });
+                }
+                return Err(why);
+            }
         }
         out.push(Image {
             perm: p.clone(),
@@ -1192,6 +1202,7 @@ fn images<'a>(
 
 /// `canon` for a SYMMETRY group, with how it walks the group
 pub struct Canon {
+    handles: Vec<Pos>, sole_variable: bool,
     tables: Tables,
     flat: Vec<u64>,
     group: Vec<Perm>,
@@ -1331,6 +1342,13 @@ pub fn fixed_vars(layout: &Layout, gens: &[Perm]) -> R<BTreeSet<String>> {
 /// direct product whose factors' images are independent over `layout` ([`independent`]), else
 /// over every element of the group
 pub fn canon(layout: &Layout, gens: &[Perm]) -> R<Canon> {
+    for (name, l) in &layout.vars {
+        if l.holds_dyn() && !matches!(l, Lay::Leaf(_, Ty::Dyn)) {
+            return Err(format!(
+                "{name}: SYMMETRY needs the whole variable in the arena"
+            ));
+        }
+    }
     let mut cache = SymCache::default();
     let comps = components(gens);
     if comps.len() > 1 {
@@ -1525,6 +1543,7 @@ fn plan(layout: &Layout, factors: &[Vec<Image>], flat: Vec<u64>) -> Canon {
         }
     };
     Canon {
+        handles: handles(layout).map(|(_, p)| p).collect(), sole_variable: layout.vars.len() == 1,
         tables: t,
         flat,
         group,
@@ -1710,7 +1729,7 @@ impl Canon {
             "0",
         ));
         if interned {
-            o.push_str(&dyn_src(t, group));
+            o.push_str(&dyn_src(self, t, group));
         }
         o.push_str(SYM_FIELD);
         if at.len() == 2 {
@@ -1719,7 +1738,7 @@ impl Canon {
             } else {
                 ""
             };
-            o.push_str(&(if ext { CANON_EXT } else { CANON }).replace("@DYN@", dyn_loop));
+            o.push_str(&(if ext { CANON_EXT } else { CANON }).replace("@DYN@", dyn_loop).replace("@COMPARE@", match (ext, interned) { (false, false) => "x > m[w]", (false, true) => "sym_less(m[w], x, w)", (true, false) => "t[w] < m[w]", (true, true) => "sym_less(t[w], m[w], w)" }));
         } else {
             debug_assert!(!ext && !interned);
             writeln!(
@@ -1796,7 +1815,7 @@ pub fn canon(s: &State) -> State {
             }
 @DYN@            t[w] = x;
             if tie {
-                if x > m[w] {
+                if @COMPARE@ {
                     break;
                 }
                 tie = x == m[w];
@@ -1895,7 +1914,7 @@ pub fn canon(s: &State) -> State {
         let mut w = 0;
         while w < W {
             if t[w] != m[w] {
-                if t[w] < m[w] {
+                if @COMPARE@ {
                     m = t;
                 }
                 break;
@@ -1909,11 +1928,83 @@ pub fn canon(s: &State) -> State {
 
 "#;
 
+/// The whole handles a state stores, independent of the packing of adjacent fields
+fn handles(layout: &Layout) -> impl Iterator<Item = (&str, Pos)> {
+    layout.vars.iter().filter_map(|(n, l)| match l {
+        Lay::Leaf(p, Ty::Dyn) => Some((n.as_str(), *p)),
+        _ => None,
+    })
+}
+
+/// Initial states bypass the successor builder. Check them in a separate arena so
+/// interning images cannot change the ids the seed must reproduce
+pub fn check_initial(
+    layout: &Layout,
+    init: &[Vec<u64>],
+    seed: &crate::stage::dynv::Prelude,
+    gens: &[Perm],
+) -> R<()> {
+    use warpspec_intern::gm;
+    let model = gm::Model::with_order(seed.order.clone());
+    let a = model.get(|a| {
+        for (op, want) in &seed.ops {
+            gm::expect(gm::seed_op(a, op), *want);
+        }
+    });
+    let perms: Vec<_> = group(gens)?
+        .iter()
+        .map(|p| {
+            let pairs: Vec<_> = p.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
+            gm::perm_named(a, &pairs)
+        })
+        .collect();
+    for (name, pos) in handles(layout) {
+        for s in init {
+            if gm::orbit_ok(a, (s[pos.w] >> pos.off) as u32, &perms) != (true, true) {
+                return Err(format!(
+                    "{name}: SYMMETRY cannot compare the initial value's symmetric images in TLC"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The tables and code that permute the handles a state holds into the interned arena:
 /// each group element's permutation, built in the arena once, and `sym_dyn`, the handles'
 /// images in word `g` of element `k`'s image. An image the arena cannot build stops the run
-fn dyn_src(t: &Tables, group: &[Perm]) -> String {
+fn dyn_src(plan: &Canon, t: &Tables, group: &[Perm]) -> String {
     let mut o = String::new();
+    // only a sole comparison is independent of SANY's variable and permutation order
+    let fault = if plan.sole_variable && group.len() == 1 {
+        "FAULT_EVAL"
+    } else {
+        "FAULT_EVAL | FAULT_UNKNOWN"
+    };
+    writeln!(o, "fn sym_fault(s: &State) -> u32 {{").unwrap();
+    for Pos { w, off, .. } in &plan.handles {
+        writeln!(o, "    let (comparable, built) = gm::orbit_ok(arena(), (s[{w}] >> {off}) as u32, sym_perms());
+    if !built {{
+        if !comparable {{ return FAULT_EVAL | FAULT_UNKNOWN; }}
+        return FAULT_OVERFLOW;
+    }}
+    if !comparable {{ return {fault}; }}").unwrap();
+    }
+    o.push_str("    0\n}\n");
+    // equal handles name the same value, so only packed bits can decide the final tie
+    o.push_str("fn sym_less(left: u64, right: u64, w: usize) -> bool {\n");
+    for Pos { w, off, .. } in &plan.handles {
+        writeln!(
+            o,
+            "    if w == {w} {{
+        let x = (left >> {off}) as u32;
+        let y = (right >> {off}) as u32;
+        if x != y {{ return gm::sym_less(arena(), x, y); }}
+    }}"
+        )
+        .unwrap();
+    }
+    o.push_str("    left < right\n}\n");
     writeln!(
         o,
         "/// Where the permuted handles of word w of element k's image start"

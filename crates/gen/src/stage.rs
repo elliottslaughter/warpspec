@@ -11078,54 +11078,6 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
         }
     }
 
-    /// Whether every two members of constant set `s` and their images under `group` compare
-    /// in TLC without error, used to check `Ty::Dyn` variables whose `TypeOK` describes an
-    /// unbounded set under `SYMMETRY`
-    pub(crate) fn cv_set_comparable_under(s: &CV, group: &[crate::sym::Perm]) -> bool {
-        fn close_under(xs: &[CV], group: &[crate::sym::Perm]) -> Option<Vec<CV>> {
-            const MAX_CLOSURE: usize = 4096;
-            let mut closed: Vec<CV> = xs.to_vec();
-            let mut seen: BTreeSet<CV> = xs.iter().cloned().collect();
-            for x in xs {
-                for p in group {
-                    let y = crate::sym::apply(x, p);
-                    if seen.insert(y.clone()) {
-                        if closed.len() >= MAX_CLOSURE {
-                            return None;
-                        }
-                        closed.push(y);
-                    }
-                }
-            }
-            Some(closed)
-        }
-        match s {
-            CV::Set(xs) => close_under(xs, group).is_some_and(|c| Self::cvs_compare(c.iter())),
-            CV::Sym(sym) => match &**sym {
-                Sym::Nat | Sym::Int | Sym::Str | Sym::Interval(..) => true,
-                Sym::Seq(e) | Sym::Subset(e) | Sym::Perms(e) => {
-                    Self::cv_set_comparable_under(e, group)
-                }
-                Sym::Diff(a, _) => Self::cv_set_comparable_under(a, group),
-                Sym::RecSet(fs) => fs
-                    .iter()
-                    .all(|(_, f)| Self::cv_set_comparable_under(f, group)),
-                Sym::Product(xs) => xs.iter().all(|x| Self::cv_set_comparable_under(x, group)),
-                Sym::FuncSet(d, r) => {
-                    let dom_ok = match d {
-                        CV::Set(xs) => {
-                            close_under(xs, group).is_some_and(|c| Self::cvs_compare_dom(c.iter()))
-                        }
-                        _ => Self::cv_set_comparable_under(d, group),
-                    };
-                    dom_ok && Self::cv_set_comparable_under(r, group)
-                }
-                Sym::Cup(_) | Sym::Unlisted(_) | Sym::Any => false,
-            },
-            _ => false,
-        }
-    }
-
     /// Whether TLC compares the constant `c` with every value of type `t` without an error
     fn cv_compares(t: &Ty, c: &CV) -> bool {
         match (t, c) {

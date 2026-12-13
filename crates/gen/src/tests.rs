@@ -257,7 +257,7 @@ Next == UNCHANGED x
     .expect_err("equal-length incomparable tuples must be refused");
     assert!(format!("{err:?}").contains("incomparable types"), "{err:?}");
 
-    // Interned (`Ty::Dyn`) variable whose TypeOK singleton `{F}` becomes incomparable with
+    // interned (`Ty::Dyn`) variable whose initial singleton `{F}` becomes incomparable with
     // its symmetric image `swap(F)` must be refused under SYMMETRY
     let dyn_incomp = "\
 EXTENDS Naturals, Sequences, TLC
@@ -265,7 +265,7 @@ CONSTANTS p1, p2
 VARIABLE q
 F == (p1 :> 0) @@ (p2 :> FALSE)
 Sym == Permutations({p1, p2})
-Init == q = << >>
+Init == q = <<<<F>>>>
 Grow == Len(q) < 2 /\\ q' = Append(q, <<F>>)
 Prune == q # << >> /\\ q' = SelectSeq(Tail(q), LAMBDA s : Len(s) > 0)
 Next == Grow \\/ Prune

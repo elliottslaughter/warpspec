@@ -1206,9 +1206,9 @@ fn unsettled_error_class(draft: &Draft, verdict: &Verdict) -> Option<Stop> {
         Stop::new(
             StopKind::Runner,
             format!(
-                "{what} raised a TLC evaluation error whose class (core exit 75 vs \
-                 standard-module exit 255) could not be settled, so the check stops rather than \
-                 guess TLC's exit code"
+                "{what} encountered an evaluation error. TLC's evaluation order may affect \
+                 whether it raises the error or which exit code it returns (core exit 75 vs \
+                 standard-module exit 255), so the check stops rather than guess TLC's exit code"
             ),
         )
         .with_hint("check this spec with --cpu-backend interp, or with TLC"),
@@ -2125,6 +2125,15 @@ fn prepare_with_generate(
         // TLC's Init check order (e.g. --simulate checks invariants before a CONSTRAINT error)
         Err(f) => {
             refuse_init_cut(opts, f.init_cut)?;
+            if f.init_cut.before_first && report.mode == Mode::Exhaustive {
+                report.stopped_bfs = Some(StopTotals::Compiled(BfsTotals {
+                    depth: 0,
+                    generated: 0,
+                    distinct: 0,
+                    queue: 0,
+                    init: None,
+                }));
+            }
             report.set_startup_prints(
                 check_generator
                     .startup
