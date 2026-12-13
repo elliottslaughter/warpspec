@@ -1507,9 +1507,19 @@ Inv == SubSeq({seq}, 1, {bound}) = <<>>
     };
     features.insert(feature);
     let _ = writeln!(body, "Inv == {inv}");
+    let alias = if rng.chance(1, 4) {
+        features.insert("trace_string_order");
+        body.push_str(
+            r#"Show == [x |-> x, q |-> q, names |-> {"z" \o ToString(x), ToString(q)}]
+"#,
+        );
+        "ALIAS Show\n"
+    } else {
+        ""
+    };
     TextSpec {
         module: wrap("", &body),
-        cfg: cfg(&[], &["Inv".into()], "", false),
+        cfg: cfg(&[], &["Inv".into()], alias, false),
         features,
     }
 }
@@ -2200,7 +2210,7 @@ mod tests {
                     let (key, rest) = line.split_once(' ').expect("a cfg line has a value");
                     let used: Vec<&str> = match key {
                         "INVARIANT" | "CONSTRAINT" | "ACTION_CONSTRAINT" | "SYMMETRY" | "VIEW"
-                        | "POSTCONDITION" | "_POSSIBLE" | "INIT" | "NEXT" | "SPECIFICATION"
+                        | "POSTCONDITION" | "_POSSIBLE" | "ALIAS" | "INIT" | "NEXT" | "SPECIFICATION"
                         | "PROPERTY" => {
                             vec![rest]
                         }
