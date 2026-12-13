@@ -657,6 +657,17 @@ fn handed_on(v: &Verdict, mode: Mode) -> Option<(String, FallbackTrigger)> {
                 )
             })
         }
+        _ if mode == Mode::Exhaustive => {
+            let (_, replay) = v.stopping_replay()?;
+            let why = match replay {
+                InvariantReplay::Unknown(why) | InvariantReplay::Unclassed { why, .. } => why,
+                _ => return None,
+            };
+            Some((
+                format!("the compiled pipeline cannot determine TLC's replay exit: {why}"),
+                FallbackTrigger::InvariantReplay,
+            ))
+        }
         _ => None,
     }
 }
@@ -665,6 +676,9 @@ fn handed_on(v: &Verdict, mode: Mode) -> Option<(String, FallbackTrigger)> {
 /// TLC raises it
 fn same_error(trigger: FallbackTrigger, v: &Verdict, found: &Verdict) -> bool {
     match (trigger, v, found) {
+        (FallbackTrigger::InvariantReplay, _, _) if matches!((v.stopping_replay(), found.stopping_replay()), (Some((n, _)), Some((m, _))) if n == m) => {
+            true
+        }
         (
             FallbackTrigger::NextErrorClass,
             Verdict::Error(EvalError::Next { .. }),
@@ -675,11 +689,6 @@ fn same_error(trigger: FallbackTrigger, v: &Verdict, found: &Verdict) -> bool {
             Verdict::Error(EvalError::ActionProperty { property: p, .. }),
             Verdict::Error(EvalError::ActionProperty { property: q, .. }),
         ) => p == q,
-        (
-            FallbackTrigger::InvariantReplay,
-            Verdict::Error(EvalError::Invariant { name: n, .. }),
-            Verdict::Error(EvalError::Invariant { name: m, .. }),
-        ) => n == m,
         (
             FallbackTrigger::InvariantReplay,
             Verdict::Error(EvalError::ContinuedInvariant { name: n, .. }),
@@ -1570,18 +1579,21 @@ fn run(
         | warpspec_interp::Verdict::LivenessError { .. }
         | warpspec_interp::Verdict::SpecError { .. }
         | warpspec_interp::Verdict::Continued(_) => false,
-        // without --tlc-ints the compiled pipeline reports an overflow as another error
         // the compiled runners trace an incomplete successor only up to the state it came
         // from, where TLC and the interpreter trace the successor too
         warpspec_interp::Verdict::NextError {
             cause: warpspec_interp::NextCause::Incomplete,
             ..
         } => false,
+        // without --tlc-ints, hand 32-bit overflows to the compiled pipeline (which reports
+        // them as module errors, exit 255, or an encoding overflow if a narrower layout stops
+        // first)
         warpspec_interp::Verdict::NextError { cause, .. } if cause.constraint() => {
             cause.overflow() && opts.generator.ints != Ints::Tlc
         }
         warpspec_interp::Verdict::NextError { cause, .. } => {
-            !cause.module() || (cause.overflow() && opts.generator.ints != Ints::Tlc)
+            cause.raised() != RaisedKind::Module
+                || (cause.overflow() && opts.generator.ints != Ints::Tlc)
         }
         warpspec_interp::Verdict::InitError {
             at: warpspec_interp::InitStep::Incomplete,
@@ -1924,9 +1936,6 @@ fn verdict(
             name: invariant,
             replay: InvariantReplay::of_outcome(replay),
         }),
-        // TLC exits 14 for a false Assert computing a successor, 255 for a standard-module
-        // EvalException (e.g. `\div` by 0 in Next or VIEW), and 75 for another error; an
-        // overflow is TLC's 255 only under --tlc-ints, as the compiled pipeline reports it
         // TLC's EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT (exit 75)
         V::NextError {
             action,
@@ -1938,6 +1947,10 @@ fn verdict(
             cause: warpspec_interp::NextCause::Composed,
             ..
         } => Verdict::Error(EvalError::Composed { action }),
+        // TLC exits 14 for a false Assert computing a successor, 255 for a standard-module
+        // EvalException (including `\div` by 0 in Next or VIEW and 32-bit integer overflow,
+        // which both TLC and the compiled pipeline emit as a module error regardless of
+        // `--tlc-ints`), and 75 for another error
         V::NextError {
             action,
             cause,
@@ -1945,13 +1958,7 @@ fn verdict(
             ..
         } => Verdict::Error(EvalError::Next {
             action,
-            raised: if cause.assert() {
-                Raised::Assert
-            } else if cause.module() && (ints == Ints::Tlc || !cause.overflow()) {
-                Raised::Module
-            } else {
-                Raised::Error
-            },
+            raised: Raised::of_kind(cause.raised()),
             stage: match cause.pruner() {
                 None => CheckStage::Next,
                 Some(warpspec_interp::Pruner::Constraint) => CheckStage::Constraint,
@@ -1996,13 +2003,7 @@ fn verdict(
             property,
             // both TLC and the compiled pipeline emit 32-bit arithmetic overflow in a
             // `[][A]_v` property as a module error (exit 255) regardless of `--tlc-ints`
-            raised: if cause.assert() {
-                Raised::Assert
-            } else if cause.module() {
-                Raised::Module
-            } else {
-                Raised::Error
-            },
+            raised: Raised::of_kind(cause.raised()),
             keep_call_stack,
         }),
         V::TemporalError { property, failure } => Verdict::Error(EvalError::Temporal {
@@ -2101,13 +2102,7 @@ fn verdict(
                                 };
                                 crate::outcome::Failure::Next {
                                     action,
-                                    raised: if cause.assert() {
-                                        Raised::Assert
-                                    } else if cause.module() {
-                                        Raised::Module
-                                    } else {
-                                        Raised::Error
-                                    },
+                                    raised: Raised::of_kind(cause.raised()),
                                     stage,
                                 }
                             }
