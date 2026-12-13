@@ -3,7 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write;
 
-type Fault = (u32, Option<u32>, u64, Vec<u64>);
+type Fault = (u32, u32, u64, Vec<u64>);
 
 #[derive(Default)]
 pub struct Row {
