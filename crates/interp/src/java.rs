@@ -77,8 +77,16 @@ pub use warpspec_sema::overrides::OverrideEffect as Reach;
 // the interpreter implements a subset of the catalog plus two projections of IOEnv
 macro_rules! implemented {
     ($($op:ident),* $(,)?) => {
+        /// Java operations implemented by the interpreter
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum Java { IoEnvField, IoEnvHas, $($op,)* }
+        pub enum Java {
+            /// Read one field of IOEnv
+            IoEnvField,
+            /// Test for a field of IOEnv
+            IoEnvHas,
+            $(#[doc = concat!("Implementation of the catalog entry ", stringify!($op))]
+            $op,)*
+        }
         impl Java {
             fn id(self) -> Id {
                 match self {
@@ -163,6 +171,7 @@ implemented! {
 }
 
 impl Java {
+    /// Returns the native implementation and arity for a method without a source fallback
     pub fn of(module: &str, op: &str) -> Option<(Java, usize)> {
         let id = Id::lookup(module, op)?;
         if id.has_fallback() {
@@ -177,6 +186,7 @@ impl Java {
         })
     }
 
+    /// Whether any implemented Java method has this unqualified name
     pub fn has_op_name(op: &str) -> bool {
         Id::ALL
             .iter()
@@ -188,6 +198,7 @@ impl Java {
         (!matches!(self, Self::IoEnvField | Self::IoEnvHas)).then_some((op.module, op.name))
     }
 
+    /// The module-qualified operator name
     pub fn name(self) -> String {
         let op = self.id().operator();
         format!("{}!{}", op.module, op.name)
@@ -235,6 +246,7 @@ impl Java {
             )
     }
 
+    /// The effects and external dependencies that constrain evaluation order and reuse
     pub fn reach(self) -> Reach {
         self.id().operator().effect
     }
