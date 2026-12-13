@@ -426,7 +426,7 @@ fn an_error_computing_a_later_successor_raises_in_the_replay() {
         ..case("NextLater", "One \\/ ByZero", &[CORE], (255, 255))
     };
     let module = Case {
-        runs: ("TTTTTT", "TTRR"),
+        runs: ("TTTRRT", "TTRR"),
         ..case(
             "NextModule",
             "x' = 1 \\/ x' = x \\div 0",
@@ -435,7 +435,7 @@ fn an_error_computing_a_later_successor_raises_in_the_replay() {
         )
     };
     let assert = Case {
-        runs: ("TTTTTT", "TTRR"),
+        runs: ("TTTRRT", "TTRR"),
         ..case(
             "NextAssert",
             "x' = 1 \\/ (Assert(FALSE, \"b\") /\\ x' = 2)",
@@ -443,6 +443,7 @@ fn an_error_computing_a_later_successor_raises_in_the_replay() {
             (14, 14),
         )
     };
+    // compact and spill exclude tier 0, so it cannot confirm the ambiguous boundary
     for c in [module, later, core, assert] {
         assert_case(&c, None);
     }

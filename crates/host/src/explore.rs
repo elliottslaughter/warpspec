@@ -27,7 +27,7 @@ use crate::coverage::Coverage;
 use crate::dump::{DumpWriter, Format};
 use crate::witness::WitnessLog;
 use crate::generated::{
-    Fault, GenArgs, GenSink, NextOverflow, OverflowAction, Raised, RecoveryCheck, Spec, Stopped, TraceRebuild, check, first_failure, init_error,
+    Fault, GenArgs, GenSink, NextOverflow, OverflowAction, Raised, Spec, Stopped, TraceRebuild, check, first_failure, init_error,
     summary,
 };
 use crate::trace::{self, FpMap, FpSet, PropertyKind, PrunedChecks};
@@ -755,7 +755,7 @@ impl<St> FirstStop<St> {
     }
 
     /// `e`, the run's stop at this, with why TLC fails (or may fail) printing its trace
-    fn with_rebuild(&self, e: Report, recovery: RecoveryCheck) -> Report {
+    fn with_rebuild(&self, e: Report) -> Report {
         let e = match self {
             Self::Placed(Stop { keep, .. }) => with_keep_call_stack(e, *keep),
             _ => e,
@@ -769,7 +769,6 @@ impl<St> FirstStop<St> {
         match e.downcast::<Stopped>() {
             Ok(mut s) => {
                 s.rebuild = rebuild;
-                s.recovery = recovery;
                 Report::new(s)
             }
             Err(e) => e,
@@ -1088,22 +1087,9 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
     let at_stop = dump.first.at();
     let d = diagnostics(cov.as_ref(), dump)?;
     match (live, res?) {
-        (live, Ended::Action { out, fail, from, to, at, keep, behavior }) => {
-            // the pass reports the level's first step that fails a conjunct, this one, unless
-            // it ranked a later failure of the level first
-            let status = match fail {
-                ActionFail::Violated(_) => "property_violated",
-                ActionFail::Error(_) => "property_error",
-            };
-            if let Some(Ok(mut o)) = live
-                && o["status"] == status
-                && o["kind"] == "action"
-                && o["property"] == fail.property::<P>()
-            {
-                o["stopped_bfs"] = at.json();
-                return Ok(merged(o, &d));
-            }
-            action_verdict::<P>(out, fail, &from, to, at, keep, (!args.trace.no_trace).then_some(behavior))
+        // only the labeled pass proves the path to the first action failure in TLC order
+        (_, Ended::Action { out, fail, from, to, at, keep, behavior }) => {
+            action_verdict::<P>(out, fail, (&from, to), at, keep, behavior, args.trace)
                 .map(|out| merged(out, &d))
                 .map_err(|e| with_diag(e, d, None))
         }
@@ -1122,12 +1108,13 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
 fn action_verdict<P: Spec>(
     mut out: Value,
     fail: ActionFail,
-    from: &P::St,
-    to: StepTo<P::St>,
+    step: (&P::St, StepTo<P::St>),
     at: AtStop,
     keep: KeepCallStack,
-    behavior: Option<Result<Vec<P::St>>>,
+    behavior: Result<Vec<P::St>>,
+    display: crate::generated::TraceArgs,
 ) -> Result<Value> {
+    let (from, to) = step;
     let (status, head) = fail.verdict::<P>(|| match to {
         StepTo::Kept(t) => Fault::from_code(P::step_fault(from, &t)),
         // the pruned step's code says which error the conjunct raised
@@ -1140,7 +1127,7 @@ fn action_verdict<P: Spec>(
     if keep == KeepCallStack::Cleared {
         out["keep_call_stack"] = json!(KeepCallStack::CLEARED_WIRE);
     }
-    if let Some(behavior) = behavior {
+    {
         let target = trace::Target::Property(PropertyKind::Action, fail.property::<P>());
         let path = behavior.and_then(|mut states| match to {
             StepTo::Kept(t) => {
@@ -1149,12 +1136,18 @@ fn action_verdict<P: Spec>(
             }
             StepTo::Pruned { code, .. } => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
         });
-        match path.and_then(|p| trace::render_step_failure::<P>(&head, &p)) {
-            Ok(r) => {
-                eprint!("{}", r.text);
-                out["trace"] = r.json;
-            }
-            Err(e) => eprintln!("no counterexample trace: {e}"),
+        let path = path.map_err(trace::unsupported)?;
+        let search = trace::SearchRecovery::Bfs(None, warpspec_abi::trace_recovery::StorageMode::Exact);
+        let recovery = trace::decide::<P>(&path, None, display, search);
+        if recovery.outcome() != warpspec_abi::trace_recovery::TraceRecoveryOutcome::Succeeded {
+            return Err(crate::HostStop::trace_recovery("cannot confirm TLC's recovery of the action property trace").into());
+        }
+        if !display.no_trace && path.len() as u64 > display.trace_limit {
+            eprintln!("no counterexample trace: the trace search passed --trace-limit ({})", display.trace_limit);
+        } else if !display.no_trace {
+            let rendered = trace::render_step_failure::<P>(&head, &path).map_err(trace::unsupported)?;
+            eprint!("{}", rendered.text);
+            out["trace"] = rendered.json;
         }
     }
     Ok(out)
@@ -1276,15 +1269,7 @@ fn search<P: Spec>(
     }
 
     let mut bits = Vec::new();
-    let mut over_cap = false;
     while !level.is_empty() && bound.levels.is_none_or(|b| tot.depth < b) {
-        // only earlier levels supply the steps TLC recovers by fingerprint. A failure
-        // expanding an initial state has no such step
-        let recovery = if over_cap || (tot.depth > 0 && (P::meta().view || P::meta().symmetry) && tot.gen_all > tot.gen_in) {
-            RecoveryCheck::Required
-        } else {
-            RecoveryCheck::Unneeded
-        };
         tot.depth += 1;
         // TLCGet("level") reads it, as in the plain search
         crate::rt::set_level(tot.depth);
@@ -1327,7 +1312,6 @@ fn search<P: Spec>(
                         }
                     };
                     tot.gen_all += e.gen_all;
-                    over_cap |= e.gen_all > max_set_size;
                     tot.gen_in += e.gen_in;
                     if let Some(c) = cov.as_deref_mut() {
                         c.pruned(e.gen_all - e.gen_in - e.failed);
@@ -1550,7 +1534,7 @@ fn search<P: Spec>(
         // failure TLC stops at, so the verdict, its trace and the totals at the stop agree
         let (stop_err, stop_inv) = dump.first.reported(err, inv);
         if let Err(e) = check::<P>(stop_err, stop_inv) {
-            return Ok(Ended::Spec(dump.first.with_rebuild(e, recovery)));
+            return Ok(Ended::Spec(dump.first.with_rebuild(e)));
         }
         level = next;
     }

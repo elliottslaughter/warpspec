@@ -1044,3 +1044,365 @@ fn confirming_an_invariant_error_requires_a_repeatable_walk() {
         }
     }
 }
+fn java_tlc(dir: &std::path::Path, name: &str, continued: bool, exit: i32) -> Option<String> {
+    let jar = crate::harness::repo().join("tools/tla2tools.jar");
+    if !jar.is_file() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("java");
+    cmd.current_dir(dir)
+        .arg("-cp")
+        .arg(jar)
+        .args(["tlc2.TLC", "-workers", "1", "-fp", "0"]);
+    if continued {
+        cmd.arg("-continue");
+    }
+    let output = cmd.arg(name).output().expect("Java TLC");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(exit), "{text}");
+    Some(text)
+}
+
+#[test]
+fn recovery_reads_the_initial_register_again() {
+    let dir = tempfile::tempdir().unwrap();
+    write_spec(
+        dir.path(),
+        "InitRead",
+        r#"---- MODULE InitRead ----
+EXTENDS Naturals, TLC
+VARIABLE x
+ASSUME TLCSet(1, 0)
+Init == x = TLCGet(1)
+Next == x < 2 /\ x' = x + 1
+Inv == x # 2
+====
+"#,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    );
+    let check_trace = |text: &str| {
+        let states: Vec<_> = text.lines().filter(|l| l.starts_with("x = ")).collect();
+        assert_eq!(states, ["x = 0", "x = 1", "x = 2"], "{text}");
+        assert!(
+            text.contains("3 states generated, 3 distinct states found, 0 states left on queue."),
+            "{text}"
+        );
+    };
+    if let Some(text) = java_tlc(dir.path(), "InitRead", false, 12) {
+        check_trace(&text);
+    }
+    let (code, text) = tlc(dir.path(), "interp", &["InitRead"]);
+    assert_eq!(code, Some(12), "{text}");
+    check_trace(&text);
+}
+
+#[test]
+fn register_reads_use_the_worker_state_during_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, initial, next) in [("I2", "x", 0), ("I2b", "1", 1)] {
+        let (p, c) = write_spec(
+            dir.path(),
+            name,
+            &format!(
+                r#"---- MODULE {name} ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0 /\ TLCSet(1, {initial})
+Next == x < 1 /\ TLCGet(1) = {next} /\ TLCSet(1, {next} + 1) /\ x' = x + 1
+Inv == x # 1
+====
+"#
+            ),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        );
+        if let Some(text) = java_tlc(dir.path(), name, false, 12) {
+            assert!(
+                text.contains("NullPointerException")
+                    && text.contains("2 states generated, 2 distinct states found")
+                    && !text.contains("State 2:"),
+                "{text}"
+            );
+        }
+        // TLC does not check a missing successor of an initial state. The contract
+        // refuses that case instead of inventing the state after the exception
+        for flags in [vec![], vec!["--no-trace".into()]] {
+            let (code, v) = check(&p, &c, "interp", &flags);
+            assert_eq!(code, Some(1), "{name}: {v}");
+            assert_eq!(v["result"], "stopped", "{v}");
+            assert!(v["trace"].is_null(), "{v}");
+        }
+    }
+}
+
+#[test]
+fn a_pruned_symmetry_twin_stops_recovery_under_every_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, c) = write_spec(
+        dir.path(),
+        "SymRec",
+        r#"---- MODULE SymRec ----
+EXTENDS Naturals, TLC
+CONSTANTS a, b
+VARIABLES x, y
+Init == x = 0 /\ y = b
+Next == \/ x = 0 /\ x' = 1 /\ y' \in {a, b}
+        \/ x \in 1..2 /\ y = b /\ x' = x + 1 /\ y' = y
+C == ~(x = 1 /\ y = a)
+Inv == x # 3
+Perms == Permutations({a, b})
+====
+"#,
+        "CONSTANTS a = a\n b = b\nINIT Init\nNEXT Next\nINVARIANT Inv\nCONSTRAINT C\nSYMMETRY Perms\nCHECK_DEADLOCK FALSE\n",
+    );
+    for continued in [false, true] {
+        if let Some(text) = java_tlc(dir.path(), "SymRec", continued, 1) {
+            assert!(
+                text.contains("Failed to recover")
+                    && text.contains("y = a")
+                    && !text.contains("State 3:"),
+                "{text}"
+            );
+        }
+        for b in CONTINUE {
+            for storage in crate::support::modes(dir.path(), b) {
+                for display in [&["--no-trace"][..], &["--trace-limit", "1"]] {
+                    let mut flags = storage.clone();
+                    flags.extend(display.iter().map(|v| v.to_string()));
+                    if continued {
+                        flags.push("--continue".into());
+                    }
+                    let (code, v) = check(&p, &c, b, &flags);
+                    assert_eq!(code, Some(1), "{b} {flags:?}: {v}");
+                    assert_eq!(v["result"], "stopped", "{b} {flags:?}: {v}");
+                    assert!(v["trace"].is_null(), "{v}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn hidden_continued_traces_keep_the_violation_and_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "ContinueHidden";
+    let (p, c) = write_spec(
+        dir.path(),
+        name,
+        &module(name, "Next == x < 2 /\\ x' = x + 1", "x # 2"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+    );
+    if let Some(text) = java_tlc(dir.path(), name, true, 0) {
+        assert!(
+            text.contains("Invariant Inv is violated")
+                && text.contains("State 3:")
+                && text.contains("3 states generated, 3 distinct states found"),
+            "{text}"
+        );
+    }
+    for backend in CONTINUE {
+        for display in [&["--no-trace"][..], &["--trace-limit", "1"]] {
+            let mut flags = vec!["--continue".to_string()];
+            flags.extend(display.iter().map(|s| s.to_string()));
+            let (code, v) = check(&p, &c, backend, &flags);
+            assert_eq!(code, Some(12), "{backend} {flags:?}: {v}");
+            assert_eq!(v["stats"]["generated"], 3, "{v}");
+            assert_eq!(v["stats"]["distinct"], 3, "{v}");
+            let violations = v["violations"].as_array().unwrap();
+            assert_eq!(violations.len(), 1, "{v}");
+            assert_eq!(violations[0]["kind"], "invariant", "{v}");
+            assert!(violations[0]["trace"].is_null(), "{v}");
+        }
+    }
+}
+
+#[test]
+fn verification_needs_an_eligible_interpreter_even_when_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "VerifyReplay";
+    let (p, c) = write_spec(
+        dir.path(),
+        name,
+        &module(
+            name,
+            "Next == x' = 1 \\/ x' = x \\div 0",
+            "IF x = 1 THEN <<1>>[2] = 1 ELSE TRUE",
+        ),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    );
+    if let Some(text) = java_tlc(dir.path(), name, false, 255) {
+        assert_two_states(&text);
+    }
+    for storage in crate::support::modes(dir.path(), "verify") {
+        for display in [&["--no-trace"][..], &["--trace-limit", "1"]] {
+            let mut flags = storage.clone();
+            flags.extend(display.iter().map(|s| s.to_string()));
+            let (code, v) = check(&p, &c, "jit", &flags);
+            assert!(
+                v["trace"].is_null() && v["runner"].get("verification_trace").is_none(),
+                "{v}"
+            );
+            if storage.is_empty() {
+                assert_eq!(code, Some(255), "{flags:?}: {v}");
+                assert_eq!(v["error"]["invariant"], "Inv", "{v}");
+            } else {
+                assert_eq!(code, Some(1), "{flags:?}: {v}");
+                assert_eq!(v["runner"]["trace_rebuild"], "unknown", "{v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn recovery_prints_and_register_writes_survive_hidden_traces() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "RecoverPrint";
+    let (p, c) = write_spec(
+        dir.path(),
+        name,
+        r#"---- MODULE RecoverPrint ----
+EXTENDS Naturals, TLC
+VARIABLE x
+ASSUME TLCSet(1, 0)
+Init == x = 0
+Next == x < 4 /\ PrintT(<<"next", x, TLCGet(1)>>) /\ TLCSet(1, TLCGet(1) + 1) /\ x' = x + 1
+Inv == x # 2
+====
+"#,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+    );
+    let stopped = [0, 1, 0, 1, 0, 1]
+        .into_iter()
+        .enumerate()
+        .map(|(register, x)| format!("<<\"next\", {x}, {register}>>"))
+        .collect::<Vec<_>>();
+    let expected = [0, 1, 0, 1, 2, 3]
+        .into_iter()
+        .enumerate()
+        .map(|(register, x)| format!("<<\"next\", {x}, {register}>>"))
+        .collect::<Vec<_>>();
+    if let Some(text) = java_tlc(dir.path(), name, false, 12) {
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with("<<\"next\""))
+                .collect::<Vec<_>>(),
+            stopped,
+            "{text}"
+        );
+    }
+    for backend in CONTINUE {
+        for display in [&[][..], &["--no-trace"], &["--trace-limit", "1"]] {
+            let mut flags = vec!["--threads".into(), "1".into()];
+            flags.extend(display.iter().map(|s| s.to_string()));
+            let (code, v) = check(&p, &c, backend, &flags);
+            if matches!(backend, "jit" | "rustc") {
+                assert_eq!(code, Some(1), "{backend}: {v}");
+                assert_eq!(v["result"], "stopped", "{backend}: {v}");
+                assert!(
+                    v.to_string().contains("trace recovery effects"),
+                    "{backend}: {v}"
+                );
+            } else {
+                assert_eq!(code, Some(12), "{backend}: {v}");
+                assert_eq!(v["prints"], serde_json::json!(stopped), "{v}");
+                assert_eq!(v["stopped_bfs"]["generated"], 3, "{v}");
+                assert_eq!(v["stopped_bfs"]["distinct"], 3, "{v}");
+            }
+        }
+    }
+    if let Some(text) = java_tlc(dir.path(), name, true, 0) {
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with("<<\"next\""))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    for display in [&[][..], &["--no-trace"], &["--trace-limit", "1"]] {
+        let mut flags = ["--continue", "--threads", "1"].map(String::from).to_vec();
+        flags.extend(display.iter().map(|s| s.to_string()));
+        let (code, v) = check(&p, &c, "interp", &flags);
+        assert_eq!(code, Some(12), "{v}");
+        assert_eq!(v["prints"], serde_json::json!(expected), "{v}");
+        assert_eq!(v["stats"]["generated"], 5, "{v}");
+        assert_eq!(v["stats"]["distinct"], 5, "{v}");
+    }
+}
+
+#[test]
+fn liveness_atom_error_recovers_the_expanded_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "LiveDepth";
+    write_spec(
+        dir.path(),
+        name,
+        r#"---- MODULE LiveDepth ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x' = x + 1
+Spec == Init /\ [][Next]_x
+StepProp == []<><<x = 1 /\ x' = 2 /\ (1 \div (x - 1) = 0)>>_x
+====
+"#,
+        "SPECIFICATION Spec\nPROPERTY StepProp\n",
+    );
+    let verify = |text: &str| {
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with("x = "))
+                .collect::<Vec<_>>(),
+            ["x = 0", "x = 1"],
+            "{text}"
+        );
+        assert!(
+            text.contains("3 states generated, 3 distinct states found, 1 states left on queue."),
+            "{text}"
+        );
+    };
+    if let Some(text) = java_tlc(dir.path(), name, false, 255) {
+        verify(&text);
+    }
+    let (exit, text) = tlc(dir.path(), "interp", &[name]);
+    assert_eq!(exit, Some(255), "{text}");
+    verify(&text);
+}
+
+#[test]
+fn random_init_replays_the_same_draw() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "DrawInit";
+    write_spec(
+        dir.path(),
+        name,
+        r#"---- MODULE DrawInit ----
+EXTENDS Naturals, Randomization
+VARIABLES x, y
+Init == x = 0 /\ y = RandomSubset(1, 1..10000)
+Next == x < 2 /\ x' = x + 1 /\ UNCHANGED y
+Inv == x # 2
+====
+"#,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    );
+    let verify = |text: &str| {
+        let draws: Vec<_> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("/\\ y = "))
+            .collect();
+        assert_eq!(draws.len(), 3, "{text}");
+        assert!(draws.iter().all(|d| *d == draws[0]), "{text}");
+        assert!(
+            text.contains("3 states generated, 3 distinct states found"),
+            "{text}"
+        );
+    };
+    if let Some(text) = java_tlc(dir.path(), name, false, 12) {
+        verify(&text);
+    }
+    let (exit, text) = tlc(dir.path(), "interp", &[name]);
+    assert_eq!(exit, Some(12), "{text}");
+    verify(&text);
+}

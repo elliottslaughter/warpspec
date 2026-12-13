@@ -66,12 +66,41 @@
 
 use crate::check_order::CheckMode;
 
+/// The slot interface available to a trace walker. A missing callback cannot
+/// prove that no pruned successor failed a check
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceSlots {
+    /// Only kept successors and failed builds
+    Kept,
+    /// Also report failures on pruned successors
+    WithPruned,
+}
+
+impl TraceSlots {
+    /// Parse the lowered interface before a trace adapter emits or executes a walk
+    pub const fn from_model(
+        checks: bool,
+        lowered: bool,
+        callback: bool,
+    ) -> Result<Self, &'static str> {
+        match (checks && lowered, callback) {
+            (true, false) => Err("trace recovery needs the missing pruned successor callback"),
+            (_, true) if lowered => Ok(Self::WithPruned),
+            _ => Ok(Self::Kept),
+        }
+    }
+
+    /// The mask and shift used by each slot walker, including the zero-count sentinel
+    pub const PACKING: (u32, u32) = (crate::OUTCOME_MASK, crate::COUNT_SHIFT);
+}
+
 /// How the fingerprint set of a warpspec search stores the states it has seen. It is part of
 /// the context so every storage meets the same plan: nothing TLC's recovery takes depends on
 /// it, and how the engine comes by the trace's states is [`StateSource`]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StorageMode {
     /// The exact set, holding each state
+    #[default]
     Exact,
     /// `--compact`, holding fingerprints only
     Compact,
@@ -627,7 +656,37 @@ pub const fn plan_trace_recovery(context: &RecoveryContext) -> RecoveryPlan {
     }
 }
 
+/// How Worker.doPostCondition reconstructs the counterexample after printing it,
+/// even when the configuration names no postcondition
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CounterexampleRecovery {
+    /// The worker recovers the prefix by fingerprint and rebuilds the final successor
+    KeptSuccessor,
+    /// A pruned successor or deadlock has no further trace record. The worker
+    /// matches the last expanded state by equality, or regenerates it from Init
+    HeldParent,
+}
+
 impl RecoveryPlan {
+    /// The separate walk made by Worker.doNextSetErr. Continued violations go
+    /// directly to printTrace, while deadlocks still go through doNextSetErr
+    pub const fn counterexample(&self, pruned: bool) -> Option<CounterexampleRecovery> {
+        use CounterexampleRecovery::{HeldParent, KeptSuccessor};
+        match (self.context.mode, self.context.failure) {
+            (
+                CheckMode::Bfs,
+                TraceFailure::Invariant(InvariantSite::Successor(_))
+                | TraceFailure::ActionProperty(_),
+            ) => Some(if pruned { HeldParent } else { KeptSuccessor }),
+            (
+                CheckMode::Bfs | CheckMode::Continue,
+                TraceFailure::Deadlock(_)
+                | TraceFailure::EvalError(EvalErrorSite::Expansion(_, DeadlockAfterError::Reported)),
+            ) => Some(HeldParent),
+            _ => None,
+        }
+    }
+
     /// The context the plan was made for
     pub const fn context(&self) -> RecoveryContext {
         self.context
@@ -687,6 +746,11 @@ impl RecoveryPlan {
         self.requirements.takes(RecoveryPhase::PrefixRecovery)
             || self.requirements.takes(RecoveryPhase::LastStateRecovery)
             || self.requirements.takes(RecoveryPhase::FinalActionRebuild)
+    }
+
+    /// Whether printing or building the worker counterexample can run visible effects
+    pub const fn evaluates_effects(&self) -> bool {
+        self.tlc_evaluates() || self.counterexample(false).is_some()
     }
 
     /// Whether an engine must give evidence of what TLC meets in `phase`, in each pass, before
@@ -1072,6 +1136,25 @@ pub struct DecidedRecovery {
 }
 
 impl DecidedRecovery {
+    /// Apply a display limit after recovery without changing the evidence or outcome
+    pub const fn emission_for(
+        mut self,
+        display: TraceDisplayPolicy,
+        past_limit: bool,
+    ) -> TraceEmission {
+        self.plan.context.display = display;
+        if past_limit
+            && matches!(display, TraceDisplayPolicy::Truncated)
+            && matches!(
+                self.path,
+                PathEvidence::SearchStates | PathEvidence::TlcRecoveredStates
+            )
+        {
+            self.path = PathEvidence::OverTraceLimit;
+        }
+        trace_emission(&self)
+    }
+
     /// The plan the outcome was decided under
     pub const fn plan(&self) -> RecoveryPlan {
         self.plan
@@ -1222,7 +1305,7 @@ pub const fn decide_recovery_outcome(
     {
         return Unresolved(Why::EffectsUnordered);
     }
-    if plan.tlc_evaluates() && matches!(observation.effects, EffectEvidence::NotReplayed) {
+    if plan.evaluates_effects() && matches!(observation.effects, EffectEvidence::NotReplayed) {
         return Unresolved(Why::EffectsNotReplayed);
     }
     if first.other.is_some() && !matches!(observation.path, PathEvidence::TlcRecoveredStates) {
@@ -1545,6 +1628,19 @@ mod tests {
             },
             TraceDisplayPolicy::Omitted => TraceEmission::Suppressed,
         }
+    }
+
+    #[test]
+    fn a_lowered_check_needs_its_callback() {
+        assert_eq!(
+            TraceSlots::from_model(true, true, true),
+            Ok(TraceSlots::WithPruned)
+        );
+        assert!(TraceSlots::from_model(true, true, false).is_err());
+        assert_eq!(
+            TraceSlots::from_model(false, false, false),
+            Ok(TraceSlots::Kept)
+        );
     }
 
     #[test]

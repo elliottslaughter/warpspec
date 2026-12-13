@@ -124,7 +124,7 @@ pub(crate) struct Succ<'a>(&'a [Option<Value>]);
 
 impl<'a> Succ<'a> {
     /// The successor in `next`, when every variable is assigned
-    fn complete(next: &'a [Option<Value>]) -> Option<Self> {
+    pub(crate) fn complete(next: &'a [Option<Value>]) -> Option<Self> {
         next.iter().all(Option::is_some).then_some(Succ(next))
     }
 
@@ -162,11 +162,15 @@ impl<'a> Succ<'a> {
     }
 }
 
+type RecoveryVisit<'a> = dyn FnMut(&[Option<Value>], &Act) -> R<bool> + 'a;
+
 /// Receives what an enumeration finds; returns false to stop it
 pub(crate) enum Sink<'s> {
     /// Each successor, every variable assigned: the next state, the action's name, and what
     /// the enumeration asked of its CONSTRAINT
     Succ(&'s mut dyn FnMut(Succ<'_>, &Act, &Known) -> R<bool>),
+    /// Finish the matching action without entering another action during TLC recovery
+    Recovery(&'s std::cell::Cell<Option<u64>>, &'s mut RecoveryVisit<'s>),
     /// Each ENABLED witness: the successor as far as the action assigned it, which TLC's
     /// `enabled` takes whatever it left unassigned
     Witness(&'s mut dyn FnMut(St<'_>) -> R<bool>),
@@ -362,6 +366,7 @@ pub(crate) fn enumerate_named<'p>(
     start: &str,
     sink: &mut Sink<'_>,
 ) -> Result<u64, NextFault> {
+    let recovering = matches!(sink, Sink::Recovery(..));
     let mut e = Enum {
         m,
         s: St::Full(s),
@@ -371,11 +376,7 @@ pub(crate) fn enumerate_named<'p>(
         failed_in: None,
         failed_split: None,
         partial: None,
-        early: m
-            .prog
-            .conjuncts
-            .first()
-            .is_some_and(|c| c.early.is_some())
+        early: (!recovering && m.prog.conjuncts.first().is_some_and(|c| c.early.is_some()))
             .then_some(Known::NONE),
         fork: None,
         skipping: false,
@@ -916,6 +917,12 @@ impl<'m, 'p, 's, 'k> Enum<'m, 'p, 's, 'k> {
                 self.m.next_level.set(Some(self.m.level.get() + 1));
                 return Ok(true);
             }
+            // Tool.getState collects the action even when the worker rejected a partial state
+            Sink::Recovery(_, emit) => {
+                return self
+                    .m
+                    .with_levels(self.outer_level, None, || emit(self.next, act));
+            }
             Sink::Succ(emit) => emit,
         };
         let Some(t) = Succ::complete(self.next) else {
@@ -985,6 +992,11 @@ impl<'m, 'p, 's, 'k> Enum<'m, 'p, 's, 'k> {
     }
 
     fn go(&mut self, e: &'p Expr, env: &Env<'p>, k: Option<&Cont<'_, 'p>>, act: &Act) -> R<bool> {
+        if let Sink::Recovery(matched, _) = &self.sink
+            && matched.get().is_some_and(|split| split != act.split)
+        {
+            return Ok(false);
+        }
         let r = self.step(e, env, k, act);
         if r.is_err() && self.failed_in.is_none() {
             self.failed_in = Some(act.name.clone());

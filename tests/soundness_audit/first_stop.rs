@@ -504,13 +504,14 @@ fn a_rebuild_error_does_not_hide_an_earlier_possible_failure() {
     let cfg = "INIT Init\nNEXT Next\nINVARIANT I\n_POSSIBLE P\nPOSTCONDITION Post\n";
     for b in BACKENDS {
         let (code, v) = check(d, "WitnessBeforeRebuild", WITNESS_BEFORE_REBUILD, cfg, b);
-        assert!(
-            !v["notes"]
+        assert_eq!(
+            v["notes"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .any(|n| n.as_str().is_some_and(|s| s.contains("rebuilding"))),
-            "{b} WitnessBeforeRebuild: stale rebuild note in {v}"
+            b == AUTO_COLD,
+            "{b} WitnessBeforeRebuild: unexpected rebuild note in {v}"
         );
         if b == AUTO_COLD {
             // tier 0 evaluates P on `x = 1` before checking I, matching TLC's exit 14 and 2/1/0
@@ -555,15 +556,16 @@ fn a_rebuild_error_does_not_hide_an_earlier_possible_failure() {
         );
         assert!(!dump.exists(), "{b} WitnessBeforeRebuild: dump written");
         assert!(
-            !text.contains("Invariant I is violated.")
-                && !text.contains("rebuilding the trace's last step")
-                && !text.contains("[P |->"),
+            !text.contains("Invariant I is violated.") && !text.contains("[P |->"),
             "{b} WitnessBeforeRebuild tlc: {text}"
         );
         if b == AUTO_COLD {
             assert_eq!(code, Some(14), "{b} WitnessBeforeRebuild tlc: {text}");
             assert!(
                 text.contains("first witness fault")
+                    && text.contains("State 1:")
+                    && !text.contains("State 2:")
+                    && text.contains("tlc2.tool.EvalException")
                     && text.contains(
                         "2 states generated, 1 distinct states found, 0 states left on queue."
                     ),

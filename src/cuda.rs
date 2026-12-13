@@ -96,9 +96,7 @@ pub enum Settles {
     /// The GPU search: the CPU runner reruns only for the trace, so the verdict stands
     /// without it
     Gpu,
-    /// The CPU runner: the search's last level failed more than one way, or failed an
-    /// invariant whose code does not name the failure TLC meets first, and only a search in
-    /// TLC's order tells which it is, so the GPU's verdict is none until the CPU names it
+    /// The CPU must identify the first failure or verify recovery when GPU evidence is incomplete
     Cpu,
     /// The CPU runner: the search's last level overflowed its table or buffers beside a spec
     /// fault, leaving some successors unchecked, so the GPU's verdict is incomplete and any
@@ -125,7 +123,7 @@ impl Found {
             Settles::Cpu => Some(Stop {
                 kind: stop.kind,
                 message: format!(
-                    "the {} search's last level failed more than one way or failed an invariant, and the CPU runner, which tells which failure TLC meets first there, stopped before it did: {}",
+                    "the {} search needs the CPU runner to confirm TLC's first failure or recover its trace, but the runner stopped before it did: {}",
                     self.gpu.name(),
                     stop.message
                 ),
@@ -959,22 +957,22 @@ fn search(
         .as_ref()
         .is_some_and(|stop| crate::outcome::gpu_capacity_invalidates_verdict(&model.meta, stop));
     // and so does an invariant's error whose exit TLC's replay of the step decides
-    let ambiguous = same_level(&parsed.verdict, level_overflow)
+    let ambiguous = (opts.generator.max_set_size.is_some()
+        && gpu_trace::settled_by_trace(&parsed.verdict))
+        || same_level(&parsed.verdict, level_overflow)
         || gpu_trace::replay_unsettled(&parsed.verdict, opts.simulate.is_some())
         || ran
             .stop
             .as_ref()
             .is_some_and(|stop| ambiguous_gpu_stop(&model.meta, stop));
-    if !ambiguous
-        && (!violation || !opts.traces(gpu_trace::settled_by_trace(&model.meta, &parsed.verdict)))
-    {
+    if !ambiguous && (!violation || !opts.traces(gpu_trace::settled_by_trace(&parsed.verdict))) {
         report.level_overflow = level_overflow;
         return Ok(Ok(Stage::Done(parsed.verdict)));
     }
     let mut verdict = parsed.verdict;
     let settles = if overflow_unsettled {
         Settles::CpuAfterOverflow
-    } else if ambiguous || gpu_trace::first_failure_unsettled(&model.meta, &verdict) {
+    } else if ambiguous || gpu_trace::settled_by_trace(&verdict) {
         Settles::Cpu
     } else {
         Settles::Gpu
@@ -1040,7 +1038,7 @@ fn search(
         }
         // only a search in TLC's order tells which failed invariant TLC meets first, and so
         // the verdict and its exit code, which the CPU runner's settles past any trace limit
-        Err(NoTrace::Final(note)) if gpu_trace::first_failure_unsettled(&model.meta, &verdict) => {
+        Err(NoTrace::Final(note)) if gpu_trace::settled_by_trace(&verdict) => {
             note_to(report, opts, gpu_trace::settled_on_cpu(&note));
             to_cpu_trace(verdict)
         }

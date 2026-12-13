@@ -22,7 +22,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use serde_json::{Map, Value, json};
 
-use crate::generated::{ExpandFrom, Failed, Fault, GenSink, InitReplay, InvFailure, NextOverflow, OverflowAction, Placed, Spec, Stage};
+use warpspec_abi::trace_recovery::{self as tr, ExpandedState, TraceFailure, EvalErrorSite, RecoveryPhase, StepEvidence, RecoveryFailureKind};
+use warpspec_abi::check_order::CheckMode;
+use crate::generated::{TraceArgs, TraceRebuild, ExpandFrom, Failed, Fault, GenSink, InitReplay, InvFailure, NextOverflow, OverflowAction, Placed, Spec, Stage};
 
 /// The kind of a compound TLA+ value, as a model's `trace::Kind`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,9 +386,11 @@ impl Reach {
 /// fails the rebuild with that error. False where the model cannot tell. Next runs again at
 /// `from`'s TLC level `level`, from the registers `regs` its expansion started with, printing
 /// nothing and leaving the registers as they were
-pub(crate) fn rebuilds_last_step<P: Spec>(from: &P::St, regs: &ExpandFrom, level: u64, k: u32, cap: u64) -> bool {
-    crate::rt::set_thread_level(None);
-    crate::rt::set_level(level);
+fn rebuilds_last_step<P: Spec>(from: &P::St, regs: &ExpandFrom, level: u64, k: u32, cap: u64) -> bool {
+    crate::rt::at_level(level, || action_fits::<P>(from, regs, k, cap))
+}
+
+fn action_fits<P: Spec>(from: &P::St, regs: &ExpandFrom, k: u32, cap: u64) -> bool {
     let names = P::meta().slot_names;
     match regs.again(|| P::next_overflow_action(from, PrunedChecks::Checked)) {
         NextOverflow::None => {}
@@ -436,15 +440,6 @@ pub(crate) fn rebuilds_last_step<P: Spec>(from: &P::St, regs: &ExpandFrom, level
     most.saturating_add(pruned) <= cap
 }
 
-/// Whether TLC surely recovers the states of `p` it recovers by their fingerprints as the
-/// search found them: the first among Init's states where TLC recovers any
-/// ([`Path::fingerprint_steps`]), and each later one from the state before it
-/// ([`Recover::clean`])
-pub(crate) fn tlc_recovers<P: Spec>(p: &Path<P::St>, cap: u64) -> bool {
-    let steps = p.fingerprint_steps();
-    steps.iter().all(|r| r.clean(cap)) && (steps.is_empty() || p.states.first().is_some_and(init_found::<P>))
-}
-
 /// Whether TLC surely recovers the initial state `first` as the search found it. TLC finds it
 /// (`Tool.getState(fp)`) by generating Init's states in order, with no CONSTRAINT, and taking
 /// the first that fingerprints alike: under VIEW or SYMMETRY, an earlier state the CONSTRAINT
@@ -472,30 +467,125 @@ fn init_found<P: Spec>(first: &P::St) -> bool {
     }
 }
 
-/// Whether TLC surely prints `p` as the search found it: it recovers each state it does not
-/// hold by its fingerprint as found ([`tlc_recovers`]) and rebuilds the last step to a
-/// successor an invariant or `[][A]_v` failed on from that successor's action
-/// ([`rebuilds_last_step`]); false where it may fail or print another trace. Next runs again
-/// from the registers as they are
-pub(crate) fn tlc_prints<P: Spec>(p: &Path<P::St>, cap: u64) -> bool {
-    if !tlc_recovers::<P>(p, cap) {
-        return false;
-    }
+/// Check the action that built the held successor, independent of prefix recovery
+fn final_action<P: Spec>(p: &Path<P::St>, cap: u64, overflow: Option<OverflowAction>) -> bool {
     let regs = ExpandFrom::now::<P>();
     match (&p.pruned, p.target) {
         (Some(PrunedEnd::Successor { slot, .. }), _) => {
             p.states.last().is_some_and(|from| rebuilds_last_step::<P>(from, &regs, p.states.len() as u64, *slot, cap))
         }
-        // TLC prints a failing initial state as it holds it
-        (Some(PrunedEnd::Init(_)), _) | (None, Target::Deadlock | Target::Overflow | Target::Atom(_)) => true,
+        (None, Target::Overflow) => match (p.states.last(), overflow) {
+            (Some(from), Some(OverflowAction::Slot { slot, stage, .. })) if stage.is_pruning() =>
+                rebuilds_last_step::<P>(from, &regs, p.states.len() as u64, slot, cap),
+            _ => false,
+        },
+        (Some(PrunedEnd::Init(_)), _) | (None, Target::Deadlock | Target::Atom(_)) => false,
         (None, Target::Invariant(_) | Target::KeptInvariant(_) | Target::PrunedInvariant(_) | Target::Property(..)) => {
-            match (p.states.len(), p.recover.last(), p.slots.last()) {
-                (0 | 1, ..) => true,
-                (n, Some(last), Some(&k)) => last.found && rebuilds_last_step::<P>(&p.states[n - 2], &regs, (n - 1) as u64, k, cap),
+            match (p.states.len(), p.slots.last()) {
+                (n, Some(&k)) if n >= 2 => rebuilds_last_step::<P>(&p.states[n - 2], &regs, (n - 1) as u64, k, cap),
                 _ => false,
             }
         }
     }
+}
+
+/// Budget for hidden evidence, allowing for the frontier, parent links and fingerprint table
+pub(crate) fn recovery_limit<P: Spec>(display: u64) -> u64 {
+    let budget = crate::memory::available().map_or(256 << 20, |n| (n / 8).min(256 << 20));
+    let per_state = 2 * std::mem::size_of::<P::St>() as u64 + 128;
+    display.max(budget / per_state)
+}
+
+/// A model unable to reconstruct or decode the trace can still run on the interpreter
+pub(crate) fn unsupported(e: color_eyre::Report) -> crate::HostStop {
+    crate::HostStop::trace_recovery(format!("cannot recover TLC's trace: {e:#}"))
+}
+
+/// The search owns plain BFS's observation of the final action. Continued search must
+/// check the action again before it can group failures
+pub(crate) enum SearchRecovery {
+    Bfs(Option<TraceRebuild>, tr::StorageMode),
+    Continue(tr::StorageMode),
+}
+
+/// Settle a reconstructed path before formatting it or selecting one example of a kind
+pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery) -> tr::DecidedRecovery {
+    let (mode, storage) = match search {
+        SearchRecovery::Bfs(_, storage) => (CheckMode::Bfs, storage),
+        SearchRecovery::Continue(storage) => (CheckMode::Continue, storage),
+    };
+    let expanded = if p.fingerprint_steps().is_empty() { ExpandedState::Initial } else { ExpandedState::Reached };
+    let overflow = if matches!(p.target, Target::Overflow) {
+        p.states.last().and_then(|s| overflow_and_successor::<P>(s, p.states.len(), PrunedChecks::Checked, false).0)
+    } else {
+        None
+    };
+    let failure = match p.target {
+        Target::Deadlock => TraceFailure::Deadlock(expanded),
+        Target::Overflow if matches!(overflow, Some(OverflowAction::Slot { stage, .. }) if stage.is_pruning()) => {
+            TraceFailure::EvalError(EvalErrorSite::SuccessorConstraint(expanded))
+        }
+        Target::Overflow if matches!(overflow, Some(OverflowAction::Slot { site: Some(warpspec_abi::INCOMPLETE_SITE), .. })) => {
+            TraceFailure::EvalError(EvalErrorSite::SuccessorUnassigned(expanded))
+        }
+        Target::Overflow | Target::Atom(_) => {
+            TraceFailure::EvalError(EvalErrorSite::Expansion(expanded, tr::DeadlockAfterError::NotReported))
+        }
+        Target::Property(..) if p.len() == 1 => TraceFailure::InitialProperty,
+        Target::Property(..) => TraceFailure::ActionProperty(expanded),
+        _ if matches!(inv, Some(InvFailure::EvalError(_))) => {
+            TraceFailure::EvalError(if p.len() == 1 { EvalErrorSite::InitialState } else { EvalErrorSite::SuccessorCheck(expanded) })
+        }
+        _ => TraceFailure::Invariant(if p.len() == 1 {
+            tr::InvariantSite::InitialState
+        } else {
+            tr::InvariantSite::Successor(expanded)
+        }),
+    };
+    let meta = P::meta();
+    let plan = tr::plan_trace_recovery(&tr::RecoveryContext {
+        mode,
+        storage,
+        failure,
+        engine_states: tr::StateSource::RecoveredFromFingerprint,
+        // generated models do not distinguish the two kinds of pruning
+        features: tr::SpecFeatures {
+            view: meta.view,
+            symmetry: meta.symmetry,
+            constraint: meta.pruned_checks || meta.init_generated > P::init().len() as u64,
+            action_constraint: meta.pruned_checks,
+        },
+        display: if t.no_trace { tr::TraceDisplayPolicy::Omitted } else { tr::TraceDisplayPolicy::Truncated },
+    });
+    let mut pass = tr::PassEvidence::NOT_REQUIRED;
+    let checked = |ok| if ok { StepEvidence::Clean } else { StepEvidence::NotGathered };
+    if plan.performs(RecoveryPhase::PrefixRecovery)
+        && let Some((last, prefix)) = p.fingerprint_steps().split_last()
+    {
+        pass.prefix = checked(p.states.first().is_some_and(init_found::<P>) && prefix.iter().all(|r| r.clean(t.max_set_size)));
+        pass.last_state = checked(last.clean(t.max_set_size));
+    }
+    if plan.performs(RecoveryPhase::FinalActionRebuild) {
+        pass.final_step = match search {
+            SearchRecovery::Bfs(Some(TraceRebuild::Raised(_)), _) => StepEvidence::FailsLikeTlc(RecoveryFailureKind::EvalFault),
+            SearchRecovery::Bfs(Some(TraceRebuild::TooManyNextStates), _) => {
+                StepEvidence::FailsLikeTlc(RecoveryFailureKind::TooManyNextStates)
+            }
+            SearchRecovery::Bfs(Some(_), _) => StepEvidence::NotGathered,
+            SearchRecovery::Bfs(None, _) | SearchRecovery::Continue(_) => checked(final_action::<P>(p, t.max_set_size, overflow)),
+        };
+    }
+    // a deterministic model with no runtime effects repeats exactly the same walk
+    let effects = if plan.evaluates_effects() && meta.runtime.is_some_and(|r| r.one_worker || r.prints) {
+        tr::EffectEvidence::NotReplayed
+    } else {
+        tr::EffectEvidence::NoEffects
+    };
+    let second = match plan.passes() {
+        tr::RecoveryPasses::Once => tr::PassEvidence::NOT_REQUIRED,
+        tr::RecoveryPasses::Twice(_) => pass,
+    };
+    tr::decide_recovery(&plan, tr::RecoveryObservation { path: tr::PathEvidence::SearchStates, effects, first: pass, second })
 }
 
 /// A variable of the pruned successor a trace ends at that warpspec cannot print, which
@@ -3036,6 +3126,8 @@ pub(crate) mod tests {
 
     #[test]
     fn trace_limit() {
+        // hiding the trace must not lower the default search capacity
+        assert_eq!(recovery_limit::<trace_deadlock::Params>(1 << 26), 1 << 26);
         type P = trace_deadlock::Params;
         // the deadlock is at depth 2, and its trace needs no state past it
         let kept = |limit| {

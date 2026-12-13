@@ -57,6 +57,8 @@ The depth of the complete state graph search is 5.
 
 Long interpreter searches report progress even when you redirect output. Use `WARPSPEC_PROGRESS_INTERVAL=5` for reports every 5 seconds. See [progress and interruption](docs/cli.md#output).
 
+When a check fails, `--no-trace` hides the counterexample. The checker still runs the recovery checks that can affect TLC’s result. If it cannot establish that result, it stops with exit code 1.
+
 ## Commands
 
 ```bash

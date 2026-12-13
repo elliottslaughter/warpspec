@@ -7,9 +7,12 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
+use warpspec_abi::trace_recovery::{
+    self as tr, ExpandedState, RecoveryPhase, StepEvidence, TraceFailure,
+};
 use warpspec_lir::ir::VisitOp;
 use warpspec_lir::meta::{InvFailure, ModelMeta, PrunedFail, Stop as KernelStop};
-use warpspec_trace::search::Error as SearchError;
+use warpspec_trace::search::{Error as SearchError, RecoveryCounts};
 use warpspec_trace::{
     End, Expand, Failure, InvKind, Layout, Path as TracePath, PrunedEnd, Rendered, Val,
 };
@@ -102,22 +105,12 @@ pub fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &KernelStop) -> Option
     }
 }
 
-/// Whether the GPU traces a search's `verdict` even under `--no-trace`, as only its trace
-/// settles it: an overflow computing a successor, whose action, site and fault pick what a
-/// wider layout moves and TLC's exit code, and a failed invariant TLC may meet another
-/// failure before ([`first_failure_unsettled`])
-pub fn settled_by_trace(meta: &ModelMeta, verdict: &Verdict) -> bool {
-    matches!(verdict, Verdict::EncodingLimit(OverflowSite::Next { .. }))
-        || first_failure_unsettled(meta, verdict)
-}
-
-/// Whether the failed invariant `verdict` may not be the first failure TLC meets: the kernels
-/// report a level's lowest invariant code, while TLC stops at the first state in its order
-/// that fails any invariant, kept or pruned, which also decides TLC's exit code for an
-/// evaluation error. The lowest is that first one where the model fails with one code only
-/// and checks no pruned state
-pub fn first_failure_unsettled(meta: &ModelMeta, verdict: &Verdict) -> bool {
-    invariant_failure(verdict) && (!meta.inv_one_code || meta.pruned.codes().is_some())
+/// Failures that require a recovery check even when trace output is disabled
+pub fn settled_by_trace(verdict: &Verdict) -> bool {
+    matches!(
+        verdict,
+        Verdict::Deadlock | Verdict::EncodingLimit(OverflowSite::Next { .. })
+    ) || invariant_failure(verdict)
 }
 
 /// Whether `verdict` is an invariant's error on a successor whose exit TLC's replay of the
@@ -314,17 +307,118 @@ pub fn search<X: Expand>(
             failure.clone(),
         ),
     };
-    let initial = match &path.end {
-        End::Pruned(PrunedEnd::Init(_)) => true,
-        End::Last => path.states.len() == 1,
-        End::Pruned(PrunedEnd::Successor { .. }) | End::Overflow(..) => false,
-    };
+    let initial = check_recovery(meta, &path, &failure, x.recovery_counts())?;
     Ok(Traced {
         rendered: finish(layout, &path, &failure, rs)?,
         end: path.end,
         failure,
         initial,
     })
+}
+
+fn check_recovery(
+    meta: &ModelMeta,
+    path: &TracePath,
+    failure: &Failure,
+    counts: Option<RecoveryCounts>,
+) -> Result<bool, NoTrace> {
+    let initial = match &path.end {
+        End::Pruned(PrunedEnd::Init(_)) => true,
+        End::Last => path.states.len() == 1,
+        End::Pruned(PrunedEnd::Successor { .. }) | End::Overflow(..) => false,
+    };
+    let successor = matches!(failure, Failure::Invariant { .. }) && !initial;
+    let expanded = if path.len() > 1 + usize::from(successor) {
+        ExpandedState::Reached
+    } else {
+        ExpandedState::Initial
+    };
+    let site = match failure {
+        Failure::Deadlock => TraceFailure::Deadlock(expanded),
+        Failure::Invariant {
+            kind: InvKind::EvalError,
+            ..
+        } => TraceFailure::EvalError(if initial {
+            tr::EvalErrorSite::InitialState
+        } else {
+            tr::EvalErrorSite::SuccessorCheck(expanded)
+        }),
+        Failure::Invariant { .. } => TraceFailure::Invariant(if initial {
+            tr::InvariantSite::InitialState
+        } else {
+            tr::InvariantSite::Successor(expanded)
+        }),
+        Failure::Overflow | Failure::Raised(_) => TraceFailure::EvalError(
+            tr::EvalErrorSite::Expansion(expanded, tr::DeadlockAfterError::NotReported),
+        ),
+    };
+    // an incomplete successor belongs in the trace, but the kernel returns only its parent
+    if matches!(
+        path.end,
+        End::Overflow(_, Some(warpspec_abi::INCOMPLETE_SITE))
+    ) {
+        return Err(NoTrace::Gpu(
+            "the GPU cannot recover an incomplete successor".into(),
+        ));
+    }
+    // the overflow search stops at the first failing expansion. Its parent is the
+    // last state to recover, so TLC never rebuilds the failing action itself
+    let expansion_fault = matches!(path.end, End::Overflow(..));
+    let pruned = counts.is_none_or(|c| c.pruned)
+        || meta.init_generated > (meta.init.len() / meta.words.max(1)) as u64;
+    let features = tr::SpecFeatures {
+        symmetry: meta.symmetry,
+        view: meta.view,
+        constraint: pruned,
+        action_constraint: pruned,
+    };
+    let plan = tr::plan_trace_recovery(&tr::RecoveryContext {
+        mode: warpspec_abi::check_order::CheckMode::Bfs,
+        storage: tr::StorageMode::Exact,
+        engine_states: tr::StateSource::RecoveredFromFingerprint,
+        features,
+        failure: site,
+        display: tr::TraceDisplayPolicy::Full,
+    });
+    let evidence = |phase: RecoveryPhase| {
+        if !plan.performs(phase) {
+            StepEvidence::NotRequired
+        } else if phase.matches_by_fingerprint()
+            && plan.requirements().pruned_twins() == tr::PrunedTwinRisk::Present
+        {
+            StepEvidence::Undetermined(tr::Uncertainty::PrunedTwin)
+        } else if counts.is_none_or(|c| {
+            (!expansion_fault && c.failed)
+                || u64::from(c.maximum) > warpspec_interp::DEFAULT_MAX_SET_SIZE
+        }) {
+            StepEvidence::NotGathered
+        } else {
+            StepEvidence::Clean
+        }
+    };
+    let decided = tr::decide_recovery(
+        &plan,
+        tr::RecoveryObservation {
+            path: tr::PathEvidence::SearchStates,
+            effects: if meta.runtime.is_some() {
+                tr::EffectEvidence::NotReplayed
+            } else {
+                tr::EffectEvidence::NoEffects
+            },
+            first: tr::PassEvidence {
+                prefix: evidence(RecoveryPhase::PrefixRecovery),
+                last_state: evidence(RecoveryPhase::LastStateRecovery),
+                final_step: evidence(RecoveryPhase::FinalActionRebuild),
+            },
+            second: tr::PassEvidence::NOT_REQUIRED,
+        },
+    );
+    if let tr::TraceEmission::StopUnresolved(why) = tr::trace_emission(&decided) {
+        return Err(NoTrace::Gpu(format!(
+            "the GPU cannot verify TLC trace recovery ({why:?})"
+        )));
+    }
+    Ok(initial)
 }
 
 /// The counterexample of a random walk through `states` that failed as `failure` says, each
@@ -551,6 +645,45 @@ fn val_of(ops: &[VisitOp]) -> Option<Val> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn jit_trace_refuses_a_missing_pruned_callback() {
+        let mut model =
+            warpspec_lir::rust::lower_checking_pruned(include_str!("../model/gen/trace_pruned.rs"))
+                .unwrap();
+        model.funcs.retain(|f| f.name != "pruned");
+        let err = warpspec_cranelift::TracedModel::compile(&model)
+            .err()
+            .unwrap();
+        assert!(
+            err.reason.contains("missing pruned successor callback"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_fault_on_the_expanded_state_does_not_invalidate_its_prefix() {
+        let module = warpspec_lir::lower(include_str!("../model/gen/trace_overflow.rs")).unwrap();
+        let meta = ModelMeta::new("overflow", &module, None);
+        let mut path = TracePath {
+            states: vec![vec![0], vec![1], vec![2]],
+            slots: vec![0, 0],
+            end: End::Overflow(1, Some(0)),
+        };
+        let counts = Some(RecoveryCounts {
+            maximum: 1,
+            pruned: false,
+            failed: true,
+        });
+        assert_eq!(
+            check_recovery(&meta, &path, &Failure::Overflow, counts),
+            Ok(false)
+        );
+        path.end = End::Overflow(1, Some(warpspec_abi::INCOMPLETE_SITE));
+        assert!(check_recovery(&meta, &path, &Failure::Overflow, counts).is_err());
+        path.end = End::Last;
+        assert!(check_recovery(&meta, &path, &Failure::Deadlock, counts).is_err());
+    }
+
     /// Under a VIEW, a trace search that keeps another state for a view and so never reaches
     /// the failure leaves the violation standing with a note, as the CPU, in Next's order
     /// too, would not reach it either; without one it is a bug the CPU runner may trace past
@@ -591,31 +724,13 @@ mod tests {
         );
     }
 
-    /// The kernels' lowest failed invariant code is TLC's first failure only where the model
-    /// fails one way and checks no pruned state, so only there the GPU skips the settling
-    /// trace; an overflow in Next always needs its trace
+    /// A single failure code still needs recovery evidence under --no-trace
     #[test]
-    fn only_a_one_code_model_skips_the_settling_trace() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("model/gen");
-        let text = std::fs::read_to_string(dir.join("trace_familycut.rs")).expect("read the model");
-        let m = warpspec_lir::lower(&text).expect("lowers");
-        let mut meta = ModelMeta::new("familycut", &m, None);
-        let violated = Verdict::Violated {
-            property: "Inv".into(),
-        };
-        let deadlock = Verdict::Deadlock;
-        meta.inv_one_code = true;
-        meta.pruned = warpspec_lir::meta::Pruned::None;
-        assert!(!settled_by_trace(&meta, &violated));
-        assert!(!settled_by_trace(&meta, &deadlock));
-        meta.pruned = warpspec_lir::meta::Pruned::Skipped;
-        assert!(!settled_by_trace(&meta, &violated));
-        meta.pruned = warpspec_lir::meta::Pruned::Checked(Default::default());
-        assert!(settled_by_trace(&meta, &violated));
-        meta.pruned = warpspec_lir::meta::Pruned::None;
-        meta.inv_one_code = false;
-        assert!(settled_by_trace(&meta, &violated));
-        assert!(!settled_by_trace(&meta, &deadlock));
+    fn even_a_single_failure_needs_recovery_evidence() {
+        assert!(settled_by_trace(&Verdict::Violated {
+            property: "Inv".into()
+        }));
+        assert!(settled_by_trace(&Verdict::Deadlock));
     }
 
     #[test]

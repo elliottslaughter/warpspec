@@ -210,6 +210,8 @@ pub enum StopReason {
     /// into actions or whether TLC prints a counterexample as the search found it, so the
     /// runner gives no verdict.
     Unsettled,
+    /// The model cannot establish how TLC recovers the trace
+    TraceRecovery,
     /// Any other runner error.
     RunnerError,
 }
@@ -233,6 +235,7 @@ impl StopReason {
             Self::Usage => "usage",
             Self::NeedSkipLiveness => "need_skip_liveness",
             Self::Unsettled => "unsettled",
+            Self::TraceRecovery => "trace_recovery",
             Self::RunnerError => "runner_error",
         }
     }
@@ -254,6 +257,7 @@ impl StopReason {
             "usage" => Some(Self::Usage),
             "need_skip_liveness" => Some(Self::NeedSkipLiveness),
             "unsettled" => Some(Self::Unsettled),
+            "trace_recovery" => Some(Self::TraceRecovery),
             "runner_error" => Some(Self::RunnerError),
             _ => None,
         }

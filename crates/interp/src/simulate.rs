@@ -1036,6 +1036,7 @@ fn render_sim_trace(
         steps.push(step);
     }
     Ok(Trace {
+        recovery: None,
         text: text.trim_end().to_string(),
         json: json!({
             "trace": steps,
