@@ -507,6 +507,9 @@ pub struct SanyParityArgs {
 /// `cargo xtask verify-conformance`
 #[derive(Debug, Args)]
 pub struct VerifyConformanceArgs {
+    /// CPU comparison to run directly against TLC
+    #[arg(long, value_enum, default_value = "auto-cold")]
+    pub backend: conformance::Backend,
     /// Run these suites, each fetched at its pinned upstream revision; repeatable
     #[arg(long, value_enum)]
     pub suite: Vec<SuiteName>,
@@ -748,6 +751,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
             };
             let cm = util::community_modules(&root);
             let opts = ConformanceOpts {
+                backend: a.backend,
                 suites,
                 jar: tools.join("tla2tools.jar"),
                 community_modules_dir: cm.is_dir().then_some(cm),
