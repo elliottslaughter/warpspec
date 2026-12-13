@@ -786,10 +786,13 @@ impl<'p> Machine<'p> {
                 let models = self.all_models();
                 crate::tlc_bin::decode(&bytes, *compressed, i, &models, budget)
             }
-            (Java::RandomSubset, [k, s]) => self.random_subset(k, s),
-            (Java::RandomSetOfSubsets, [k, n, s]) => {
-                self.random_set_of_subsets("RandomSetOfSubsets", k, n, s)
+            (Java::RandomSubset, [k, s]) => {
+                self.record_draw("RandomSubset", self.random_subset(k, s)?)
             }
+            (Java::RandomSetOfSubsets, [k, n, s]) => self.record_draw(
+                "RandomSetOfSubsets",
+                self.random_set_of_subsets("RandomSetOfSubsets", k, n, s)?,
+            ),
             (Java::RandomSubsetSet, [k, p, s]) => self.random_subset_set(k, p, s),
             (Java::And, [Value::Int(a), Value::Int(b), Value::Int(_), Value::Int(_)]) => {
                 Ok(Value::Int(i64::from((*a as i32) & (*b as i32))))

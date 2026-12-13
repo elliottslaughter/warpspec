@@ -1949,6 +1949,7 @@ fn prepare_with_generate(
         bundled: bundled.clone(),
         cache: cache.clone(),
         assumed_io: None,
+        startup_draws: None,
         stored_sets: None,
         regs: None,
     });

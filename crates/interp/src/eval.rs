@@ -794,6 +794,9 @@ pub(crate) struct Machine<'p> {
     rng: Cell<u64>,
     /// Choices a second evaluation may make differently
     pub(crate) draws: Cell<Draws>,
+    pub(crate) enumerable: Cell<warpspec_sema::jvm::EnumerableRandom>,
+    pub(crate) init_diagnostic: RefCell<Option<crate::check::InitDiagnostic>>,
+    pub(crate) startup_draws: RefCell<Vec<(&'static str, String)>>,
     /// Nesting depth of active lazy `App` / `DOMAIN` evaluations
     lazy_depth: Cell<u32>,
     /// TLC carries KeepLazy into expressions nested in the target of an application
@@ -963,7 +966,7 @@ impl<'p> Machine<'p> {
         memory: MemoryLimit,
         stack: usize,
     ) -> Self {
-        let run_seed = prog.seed.unwrap_or_else(|| {
+        let run_seed = prog.simulation_seed.or(prog.seed).unwrap_or_else(|| {
             use std::hash::{BuildHasher, Hasher};
             std::collections::hash_map::RandomState::new()
                 .build_hasher()
@@ -1005,6 +1008,9 @@ impl<'p> Machine<'p> {
             run_seed,
             rng: Cell::new(run_seed),
             draws: Cell::new(Draws::None),
+            enumerable: Cell::new(warpspec_sema::jvm::EnumerableRandom::new(run_seed)),
+            init_diagnostic: RefCell::default(),
+            startup_draws: RefCell::default(),
             lazy_depth: Cell::new(0),
             keep_lazy: Cell::new(false),
             cyclic_frames: RefCell::new(Vec::new()),
@@ -1047,6 +1053,15 @@ impl<'p> Machine<'p> {
 
     pub(crate) fn set_rng_state(&self, state: u64) {
         self.rng.set(state);
+    }
+
+    pub(crate) fn record_draw(&self, op: &'static str, value: Value) -> R<Value> {
+        if self.stage.get() == Stage::Startup {
+            self.startup_draws
+                .borrow_mut()
+                .push((op, value.to_tla_string(self.budget())?));
+        }
+        Ok(value)
     }
 
     /// A later search choice must not hide an earlier startup draw

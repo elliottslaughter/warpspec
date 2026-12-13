@@ -961,6 +961,7 @@ pub(crate) fn run_startup<'a>(
     }
     run(&root)?;
     g.startup_pending.borrow_mut().clear();
+    g.builtins.check_draw_order().map_err(|m| eyre!(m))?;
     Ok(per_use)
 }
 
@@ -1035,6 +1036,9 @@ fn startup_plan<'g>(
     let mut used: Option<BTreeSet<&str>> = None;
     let mut writes = None;
     for m in of {
+        if m.independent_draws && g.builtins.seeded() {
+            return Err("seeded RandomElement in a parameter-free INSTANCE needs TLC’s module-table startup order".into());
+        }
         let mut subs = Vec::new();
         for c in &m.constants {
             let first = modules.iter().find(|x| x.constants.contains(c));
@@ -1095,7 +1099,7 @@ fn startup_plan<'g>(
             subs.iter()
                 .map(|&(_, by, _)| StartupStep::Substitute { by }),
         );
-        for d in &m.defs {
+        for d in m.startup_defs() {
             // a definition a later module overrides is not the one TLC computes under its name,
             // and a theorem's or assumption's statement is no operator definition, which alone
             // TLC computes
