@@ -304,6 +304,7 @@ fn interpreter_reports_panics_fuel_and_malformed_ir() {
     let mut b = case::builder(&[]);
     let i = Ty::Int(Int::I32);
     let u = Ty::Int(Int::U32);
+    let wide = Ty::Int(Int::I64); b.func("floor", wide.clone(), false, |f| { let a = f.param("a", wide.clone(), Pass::Value)?; let d = f.param("b", wide, Pass::Value)?; f.body().ret(V::intrinsic(warpspec_lir::ir::Intrinsic::DivEuclid, vec![a.get(), d.get()])?) }).unwrap();
     b.func("div", i.clone(), false, |f| {
         let a = f.param("a", i.clone(), Pass::Value)?;
         let d = f.param("b", i, Pass::Value)?;
@@ -334,6 +335,11 @@ fn interpreter_reports_panics_fuel_and_malformed_ir() {
     let m = b.finish().unwrap();
     let it = Interp::new(&m).unwrap().with_fuel(10_000);
     let i32_ = |v: i128| Value::Int(warpspec_lir::ir::Int::I32, v);
+    let i64_ = |v: i64| Value::Int(warpspec_lir::ir::Int::I64, i128::from(v));
+    let overflow = it
+        .call("floor", &mut [i64_(i64::MIN), i64_(-1)], None)
+        .unwrap_err();
+    assert!(overflow.to_string().contains("overflow"), "{overflow}");
     let e = it.call("div", &mut [i32_(1), i32_(0)], None).unwrap_err();
     assert!(e.to_string().contains("divide by zero"), "{e}");
     let e = it

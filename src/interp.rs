@@ -36,7 +36,7 @@ use crate::check::{CheckOptions, Inputs};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::generator::{self, AfterCheck, GenFlags, Ints, Lowering};
 use crate::outcome::{
-    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, Failure, InitTotals,
+    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, Failure, InitTotals, IntError, OverflowAt,
     InvariantReplay, KeepCallStack, Lasso, PrunedCause, Raised, SearchStats, Settled, Stats, Stop,
     StopKind, StopTotals, Verdict,
 };
@@ -210,8 +210,11 @@ impl Replays {
         use crate::postcondition::Plan;
         let mode = Mode::of(opts.simulate.is_some(), opts.dfid.is_some());
         // the interpreter already checked _POSSIBLE witnesses during its search
+        let tlc_ints = opts.generator.ints == Ints::Tlc;
         let needed = (trace && self.trace)
-            || crate::explain::applies(verdict, stopped_bfs, opts.generator.ints == Ints::Tlc)
+            || crate::explain::needs_class(verdict)
+            || ((tlc_ints || (trace && !changed_world && draws != Draws::Startup))
+                && crate::explain::applies(verdict, stopped_bfs, tlc_ints))
             || Plan::for_run(
                 mode,
                 verdict,
@@ -404,7 +407,7 @@ pub(crate) fn dispute_warm(opts: &CheckOptions, flags: &GenFlags) {
 }
 
 /// The generator and inputs that evaluate the check's ALIAS over the counterexample `trace`
-/// shows, its POSTCONDITIONs and, under `--tlc-ints`, the integer error behind `verdict`
+/// shows, its POSTCONDITIONs and the integer error behind `verdict`
 /// once it is done, as for a compiled check; `None` when the check needs none of them, so a
 /// plain check, one with an ALIAS and no trace to show, or one under `--tlc-ints` that ends
 /// in no error, never looks for the generator
@@ -1974,6 +1977,12 @@ fn verdict(
         } => Verdict::Error(EvalError::InitUnexpected(message)),
         // TLC's error computing the initial states (exit 75), in its words
         V::InitError { message, .. } => {
+            if let Some(error) = IntError::parse(&message) {
+                return Verdict::Error(EvalError::Int {
+                    at: OverflowAt::Init,
+                    error,
+                });
+            }
             Verdict::Error(EvalError::Init(message.trim_end_matches('.').to_string()))
         }
         V::Assumption { message } => Verdict::Error(EvalError::Assumption(message)),

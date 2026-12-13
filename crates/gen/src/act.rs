@@ -405,7 +405,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
     ) -> R<()> {
         // under --tlc-ints an error of TLC's integer arithmetic in an action (an overflow,
         // 0^0, a negative exponent) is TLC's error, never a gap in the staging
-        let overflow = self.tlc_ints && !br.init && crate::stage::is_int_error(&m);
+        let overflow = !br.init && crate::stage::is_int_error(&m);
         // an Init branch that raises ends there, as TLC finds the states before it first
         let in_init = br.when == crate::rt::When::Init;
         // a primed variable read before Next assigns it is the spec's error wherever the read

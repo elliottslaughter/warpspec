@@ -663,10 +663,10 @@ fn load(
         );
         let expanded = uses
             .let_overrides
-            .check_context(&inst, own, &group)
-            .and_then(|_| match &ps {
-                Some(ps) => pinst::expand(&inst, ps, &group),
-                None => pinst::check_group(&inst, &group)
+            .check_context(&inst, &group)
+            .and_then(|_| match inst.params.is_empty() {
+                false => pinst::expand(&inst, &group),
+                true => pinst::check_group(&inst, &group)
                     .and_then(|()| warpspec_syntax::lower::expand(&inst, &group)),
             });
         match expanded {
