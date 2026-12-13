@@ -97,6 +97,10 @@ on:
         description: Existing published release tag to publish to npm and crates.io, such as v0.2.0
         required: true
         type: string
+      use_cloudlease:
+        description: Also build the published tag on Linux Spot
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -107,6 +111,29 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: symbols
 
 jobs:
+  choose-runner:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.pick.outputs.runs-on }}
+    steps:
+      - id: pick
+        env:
+          OPT_IN: >-
+            ${{ github.repository == 'praveenperera/warpspec' &&
+                github.actor == 'praveenperera' &&
+                github.triggering_actor == 'praveenperera' &&
+                ((github.event_name == 'workflow_dispatch' && inputs.use_cloudlease == true) ||
+                 (vars.CLOUDLEASE_RELEASE_CI == 'true' &&
+                  github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+                  !github.event.deleted)) }}
+        run: |
+          if [ "$OPT_IN" = true ]; then
+            echo 'runs-on=["self-hosted","linux","cloudlease-16c"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runs-on=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+          fi
+
   # the crates and the npm packages must carry one version, and on a tag or a manual run,
   # the tag's
   check-versions:
@@ -181,6 +208,138 @@ jobs:
           # the tag's CHANGELOG.md entry becomes the release notes; a tag without one fails
           changelog: CHANGELOG.md
 
+  build-linux:
+    needs: [check-versions, choose-runner]
+    if: github.event_name != 'workflow_dispatch' && needs.check-versions.outputs.tested-sha != ''
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.check-versions.outputs.tested-sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2
+        with:
+          tool: cargo-zigbuild@0.24.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.0
+          use-cache: false
+      - run: |
+          set -euo pipefail
+          cargo zigbuild --locked --release --bin warpspec --target x86_64-unknown-linux-gnu.2.28
+          tar -czf archive.tar.gz LICENSE THIRD_PARTY_LICENSES.md -C target/x86_64-unknown-linux-gnu/release warpspec
+          sha256sum archive.tar.gz > archive.sha256
+      - name: Install Linux check tools
+        if: runner.environment == 'self-hosted'
+        run: sudo apt-get update && sudo apt-get install -y jq binutils
+      - name: Check glibc floor and libraries
+        shell: bash
+        env:
+          ARCHIVE: archive.tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/archive"
+          bin="$RUNNER_TEMP/archive/warpspec"
+          newest="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+          echo "$(basename "$bin"): newest glibc symbol $newest"
+          test "$(printf '%s\n2.28\n' "$newest" | sort -V | tail -n 1)" = 2.28
+          needed="$(objdump -p "$bin" | awk '$1 == "NEEDED" { print $2 }')"
+          echo "$needed"
+          if grep -Ev '^(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux-(x86-64|aarch64))\.so\.[0-9]+$' <<< "$needed"; then
+            echo "$bin links a library outside glibc" >&2
+            exit 1
+          fi
+
+      - name: Check specs with the archived binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          bin="$RUNNER_TEMP/archive/warpspec$exe"
+          work="$RUNNER_TEMP/specs"
+          mkdir -p "$work"
+          cp skills/warpspec/examples/Lock.tla skills/warpspec/examples/Lock.cfg \
+            tests/specs/Jugs.tla tests/specs/Jugs.cfg "$work/"
+          cd "$work"
+          "$bin" --version
+          for backend in interp jit; do
+            args=(--cpu --json --cache-dir "$RUNNER_TEMP/cache")
+            if [ "$backend" = jit ]; then args+=(--cpu-backend jit); fi
+            "$bin" check Lock.tla "${args[@]}" > "lock-$backend.json"
+            cat "lock-$backend.json"
+            jq -e --arg b "$backend" '.result == "ok" and .stats.distinct == 20 and .stats.generated == 49 and .stats.depth == 5 and .cpu_backend == $b' "lock-$backend.json"
+            status=0
+            "$bin" check Jugs.tla "${args[@]}" > "jugs-$backend.json" || status=$?
+            cat "jugs-$backend.json"
+            test "$status" = 12
+            jq -e --arg b "$backend" '.violation.property == "NotSolved" and .cpu_backend == $b' "jugs-$backend.json"
+          done
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # the archive's binaries go into this target's npm package, which is packed and installed
+      # beside the packed warpspec package, then run through npx, the shim and npm install -g
+      - name: Check the npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          node npm/scripts/npm.mjs stage "x86_64-unknown-linux-gnu" "$RUNNER_TEMP/archive"
+          node npm/scripts/npm.mjs smoke --cache-dir "$RUNNER_TEMP/cache"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-x64
+          path: |
+            archive.tar.gz
+            archive.sha256
+          if-no-files-found: error
+
+  attach-linux:
+    needs: [build-linux, create-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-x64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(sha256sum archive.tar.gz)" = "$(cat archive.sha256)"
+          asset="warpspec-$GITHUB_REF_NAME-x86_64-unknown-linux-gnu.tar.gz"
+          mv archive.tar.gz "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+
+  manual-linux-build:
+    needs: [check-versions, choose-runner]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      fromJSON(needs.choose-runner.outputs.runs-on)[0] == 'self-hosted'
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.check-versions.outputs.tested-sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - run: cargo build --locked --release --bin warpspec
+
   upload-assets:
     name: upload-assets (${{ matrix.target }})
     needs: [check-versions, create-release]
@@ -195,11 +354,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            # the .2.28 suffix asks cargo-zigbuild for that glibc floor
-            build-target: x86_64-unknown-linux-gnu.2.28
-            build-tool: cargo-zigbuild
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             build-target: aarch64-unknown-linux-gnu.2.28
@@ -424,12 +578,12 @@ jobs:
     uses: ./.github/workflows/soundness-audit.yml
 
   release-record:
-    needs: [check-versions, upload-assets, upload-install-script, soundness-audit]
+    needs: [check-versions, upload-assets, attach-linux, upload-install-script, soundness-audit]
     if: >-
       !cancelled() && needs.check-versions.result == 'success'
       && needs.check-versions.outputs.tested-sha != ''
       && (github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'push' && needs.upload-assets.result == 'success'
+          (github.event_name == 'push' && needs.attach-linux.result == 'success' && needs.upload-assets.result == 'success'
            && needs.upload-install-script.result == 'success' && needs.soundness-audit.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
@@ -488,8 +642,8 @@ jobs:
         run: python3 scripts/verify_release_runs.py "$RUNNER_TEMP/release-record.json"
 
   publish-release:
-    needs: release-record
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.release-record.result == 'success' }}
+    needs: [release-record, attach-linux]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.attach-linux.result == 'success' && needs.release-record.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

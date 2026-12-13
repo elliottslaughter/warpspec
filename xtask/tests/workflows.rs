@@ -289,3 +289,56 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered ou
     assert_eq!(run(&["1/18"]).status.code(), Some(1));
     assert!(!report.exists());
 }
+
+#[test]
+fn linux_release_builds_have_no_publish_access() {
+    let release =
+        yaml_rust2::YamlLoader::load_from_str(include_str!("../../.github/workflows/release.yml"))
+            .unwrap();
+    let jobs = &release[0]["jobs"];
+    for name in ["build-linux", "manual-linux-build"] {
+        let job = &jobs[name];
+        assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
+        assert_eq!(job["permissions"].as_hash().unwrap().len(), 1);
+        assert_eq!(
+            job["steps"][0]["with"]["ref"].as_str(),
+            Some("${{ needs.check-versions.outputs.tested-sha }}")
+        );
+        assert_eq!(
+            job["steps"][0]["with"]["persist-credentials"].as_bool(),
+            Some(false)
+        );
+    }
+    let attach = &jobs["attach-linux"];
+    assert_eq!(attach["runs-on"].as_str(), Some("ubuntu-24.04"));
+    assert_eq!(attach["permissions"]["contents"].as_str(), Some("write"));
+    let build = jobs["build-linux"]["steps"]
+        .as_vec()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(build["with"]["name"].as_str(), Some("linux-x64"));
+    assert_eq!(attach["steps"][0]["with"]["name"], build["with"]["name"]);
+    for (job, required) in [
+        ("attach-linux", "build-linux"),
+        ("release-record", "attach-linux"),
+        ("publish-release", "release-record"),
+    ] {
+        assert!(
+            jobs[job]["needs"]
+                .as_vec()
+                .unwrap()
+                .iter()
+                .any(|dep| dep.as_str() == Some(required))
+        );
+    }
+    let targets = jobs["upload-assets"]["strategy"]["matrix"]["include"]
+        .as_vec()
+        .unwrap();
+    assert_eq!(targets.len(), 4);
+    assert!(
+        targets
+            .iter()
+            .all(|row| row["target"].as_str().unwrap() != "x86_64-unknown-linux-gnu")
+    );
+}

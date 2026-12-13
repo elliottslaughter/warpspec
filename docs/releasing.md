@@ -2,6 +2,14 @@
 
 A version tag runs `.github/workflows/release.yml`. It builds the release archives, publishes the GitHub release, then npm (npm/README.md), then crates.io. Both tag pushes and manual registry runs require a verified release record.
 
+The Linux x86-64 build runs with read access. A GitHub runner checks the SHA-256
+checksum and attaches the archive to the draft before release verification.
+In `praveenperera/warpspec`, set `CLOUDLEASE_RELEASE_CI` to `true` to use a GCP Spot
+runner for this build on version tag pushes. Both the original actor and the
+person who starts a rerun must be `praveenperera`. On manual registry runs,
+`use_cloudlease` adds a read-only build of the checked tag. It does not replace
+the published files. The release audit always uses GitHub runners.
+
 ## Verify the candidate
 
 Run CI, Soundness audit and FuzzTLA stock matrix on the exact release commit.

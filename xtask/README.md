@@ -301,6 +301,13 @@ Run the affected tests only after the selector succeeds. CI always runs the fast
 checks for evaluation errors, trace values, state counts and repeated effects.
 The nightly workflow runs all 18 shards and the TLC differential campaigns.
 
+Linux jobs use GitHub runners by default. In `praveenperera/warpspec`,
+`praveenperera` can select GCP Spot runners with `use_cloudlease` on a manual
+run or with the `cloudlease-ci` label on their own same-repository pull request.
+Both the original actor and the person who starts a rerun must be `praveenperera`.
+The label also starts the full soundness audit. Standard builds use 16 cores.
+Host tests, cache eviction and individual audit shards use 8 cores.
+
 To enforce CI before merging, add `ci-required` as a required status check in
 the GitHub ruleset for `master`. Enable the merge queue in the ruleset to run
 the same checks on merge groups. The workflow alone does not change these settings.

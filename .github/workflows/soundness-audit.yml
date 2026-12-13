@@ -1,8 +1,6 @@
 # Pre-release soundness_audit suite, sharded across Linux runners by scripts/ci_tests.py.
 #
-# Kept out of pull requests and pushes to master so PR CI stays fast; called automatically
-# nightly and by release.yml on v* tags (gating publish-release, npm and crates.io) and runnable on
-# demand via workflow_dispatch before tagging a release.
+# Run all shards for labelled pull requests, manual runs, nightly checks and release tags
 
 name: Soundness audit
 
@@ -11,11 +9,21 @@ permissions:
 
 on:
   workflow_call:
+  pull_request:
+    branches: [master]
+    types: [labeled, unlabeled, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      use_cloudlease:
+        description: Use Linux Spot runners
+        type: boolean
+        default: false
 
 concurrency:
-  group: soundness-audit-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: soundness-audit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' &&
+        (!github.event.label || github.event.label.name == 'cloudlease-ci') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,7 +31,44 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  choose-runner:
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+      github.event.label.name == 'cloudlease-ci'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.pick.outputs.ci }}
+      small: ${{ steps.pick.outputs.small }}
+      audit: ${{ steps.pick.outputs.audit }}
+    steps:
+      - id: pick
+        env:
+          OPT_IN: >-
+            ${{ github.repository == 'praveenperera/warpspec' &&
+                github.actor == 'praveenperera' &&
+                github.triggering_actor == 'praveenperera' &&
+                ((github.event_name == 'pull_request' &&
+                  github.event.pull_request.head.repo.full_name == github.repository &&
+                  github.event.pull_request.user.login == 'praveenperera' &&
+                  contains(github.event.pull_request.labels.*.name, 'cloudlease-ci')) ||
+                 (github.event_name == 'workflow_dispatch' && inputs.use_cloudlease == true)) }}
+        run: |
+          if [ "$OPT_IN" = true ]; then
+            echo 'ci=["self-hosted","linux","cloudlease-16c"]'
+            echo 'small=["self-hosted","linux","cloudlease-8c"]'
+            echo 'audit=["self-hosted","linux","cloudlease-8c"]'
+          else
+            echo 'ci=["ubuntu-24.04"]'
+            echo 'small=["ubuntu-24.04"]'
+            echo 'audit=["ubuntu-24.04"]'
+          fi >> "$GITHUB_OUTPUT"
+
   plan:
+    needs: choose-runner
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'cloudlease-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -38,11 +83,11 @@ jobs:
 
   shards:
     name: test (${{ matrix.name }})
-    needs: plan
+    needs: [plan, choose-runner]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.audit) }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -85,7 +130,7 @@ jobs:
 
   inventory:
     needs: [plan, shards]
-    if: always()
+    if: always() && needs.plan.result != 'skipped'
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.plan.result }}" = success && test "${{ needs.shards.result }}" = success
