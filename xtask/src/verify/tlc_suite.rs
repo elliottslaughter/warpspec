@@ -518,7 +518,7 @@ pub fn tlc_run(exit: i32, output: &str) -> Run {
         .unwrap_or_default();
     let observed = Observed {
         property: super::conformance::violated_property(output),
-        states: super::traces::parse_trace(output, true)
+        states: super::traces::parse_tlc_trace(output)
             .into_iter()
             .map(|step| {
                 step.vars
