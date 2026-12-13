@@ -226,7 +226,7 @@ the first two. `--only` takes substrings of model names.
 FuzzTLA: it generates its own specs (records, variant records, sequences, functions with
 `EXCEPT`, `CHOOSE`, `LOCAL` definitions, quantifiers, `\div` and `%` on negative values,
 CONSTRAINT and ACTION_CONSTRAINT), or with `--template` draws from an adversarial family
-(`override`, `module-overrides`, `symmetry`, `hostile-text`, `multiplicity`, `runtime-set-tuple`,
+(`override`, `module-overrides`, `symmetry`, `hostile-text`, `multiplicity`, `runtime-set-tuple`, `set-quantifier`,
 `lazy-function`, `infinite-compare`, `subseq`, `temporal`, `tlcget-key`,
 `runtime-class-set`, `continued-deadlock`, `mixed-failures`, `community-io`,
 `statement-cache`, `simulation-order`). The checks compare TLC with the interpreter,

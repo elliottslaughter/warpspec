@@ -37,6 +37,7 @@
 //!   that reads a register after writing it, startup register defaults, cached random
 //!   values, disjunctions of register writes in Init, named writes and stop requests
 //!   before a later invariant violation under `--continue`
+//! - `set-quantifier`: competing faults and decisions in packed and sparse sets
 //! - `runtime-class-set`: a filter over a state variable's set, which TLC builds where the set
 //!   it holds is built and keeps lazy where it is not, joined with built and lazy sets under an
 //!   `IF` a cfg constant or the state decides, with pure, failing or printing predicates, then
@@ -123,6 +124,7 @@ pub enum Template {
     StatementCache,
     MixedFailures,
     SimulationOrder,
+    SetQuantifier,
 }
 
 /// Why a template skips a check before running it
@@ -134,7 +136,7 @@ pub struct SkipReason {
 
 impl Template {
     /// The adversarial families, without the random generator
-    pub const ADVERSARIAL: [Template; 17] = [
+    pub const ADVERSARIAL: [Template; 18] = [
         Template::Override,
         Template::ModuleOverrides,
         Template::Symmetry,
@@ -152,6 +154,7 @@ impl Template {
         Template::StatementCache,
         Template::MixedFailures,
         Template::SimulationOrder,
+        Template::SetQuantifier,
     ];
 
     pub fn label(self) -> &'static str {
@@ -174,6 +177,7 @@ impl Template {
             Template::Temporal => "temporal",
             Template::TlcgetKey => "tlcget-key",
             Template::RuntimeClassSet => "runtime-class-set",
+            Template::SetQuantifier => "set-quantifier",
         }
     }
 
@@ -201,7 +205,7 @@ impl Template {
             | Template::StatementCache
             | Template::MixedFailures
             | Template::SimulationOrder
-            | Template::RuntimeClassSet => &[],
+            | Template::SetQuantifier | Template::RuntimeClassSet => &[],
         }
     }
 
@@ -274,6 +278,7 @@ impl Template {
             Template::Temporal => temporal_spec(&mut rng),
             Template::TlcgetKey => tlcget_key_spec(&mut rng),
             Template::RuntimeClassSet => runtime_class_set_spec(&mut rng),
+            Template::SetQuantifier => set_quantifier_spec(&mut rng),
         })
     }
 }
@@ -1781,6 +1786,55 @@ fn runtime_class_set_spec(rng: &mut Rng) -> TextSpec {
     }
 }
 
+/// The first bound advances before the second, so swapping them changes which event wins
+fn set_quantifier_spec(rng: &mut Rng) -> TextSpec {
+    let (width, storage) = if rng.chance(1, 2) {
+        (200, "packed")
+    } else {
+        (10000, "sparse")
+    };
+    if rng.chance(1, 8) {
+        let body = format!(
+            r"VARIABLES s, f
+F == [i \in SUBSET {{1}}, j \in {{1}} |-> 0]
+Init == s = {{1, 2}} /\ f = <<>>
+Next == /\ (\A x \in s : F[<<{{}}, 1, x>>] = 0) = TRUE
+        /\ f' = <<F>> /\ UNCHANGED s
+TypeOK == s \subseteq 1..{width}
+"
+        );
+        return TextSpec {
+            module: wrap("", &body),
+            cfg: cfg(&[], &["TypeOK".into()], "", true),
+            features: BTreeSet::from([storage, "lazy_before_store"]),
+        };
+    }
+    let k = rng.range(65, 150);
+    let (first, second, order) = if rng.chance(1, 2) {
+        ("x", "y", "decide_first")
+    } else {
+        ("y", "x", "fault_first")
+    };
+    let (op, decision, test) = if rng.chance(1, 2) {
+        ("A", "FALSE", "0")
+    } else {
+        ("E", "TRUE", "1")
+    };
+    let body = format!(
+        r"VARIABLE s
+Init == s = {{1, {k}, 199}}
+Next == UNCHANGED s
+TypeOK == s \subseteq 1..{width}
+Inv == \{op} x, y \in s : IF {first} = {k} THEN {decision} ELSE 1 \div ({k} - {second}) = {test}
+"
+    );
+    TextSpec {
+        module: wrap("", &body),
+        cfg: cfg(&[], &["TypeOK".into(), "Inv".into()], "", true),
+        features: BTreeSet::from([storage, order]),
+    }
+}
+
 /// Temporal properties covering phase/classification parity (`L :: []P` vs `[]P`, `[][](P)`,
 /// `[](~<>(P))`, `~<>(P)`, `[](~[]~(P))`, `<>[]P`, `[]<>P`, `P ~> Q`), constant-folding
 /// `IF` branches and boolean absorption with undefined atoms, nested `IF`s with temporal
@@ -2376,6 +2430,16 @@ mod tests {
                     "constraint",
                     "action_constraint",
                     "init",
+                ][..],
+            ),
+            (
+                Template::SetQuantifier,
+                &[
+                    "packed",
+                    "sparse",
+                    "decide_first",
+                    "fault_first",
+                    "lazy_before_store",
                 ][..],
             ),
             (
