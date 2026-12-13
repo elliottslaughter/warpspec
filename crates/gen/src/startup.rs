@@ -1829,7 +1829,7 @@ fn substituted_copies(modules: &[Module], uses: &Uses) -> HashSet<String> {
 }
 
 /// The stager over `modules`, with the cfg's constants and substitutions, which stops
-/// past `max_temps` temporaries
+/// at the staging limits
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn new_gen<'a>(
     modules: &'a [Module],
@@ -1839,7 +1839,7 @@ pub(crate) fn new_gen<'a>(
     cdot: bool,
     order: stage::TlcOrder,
     builtins: const_eval::EffectBuiltins,
-    max_temps: usize,
+    limits: stage::StageLimits,
 ) -> Gen<'a> {
     let CfgValues {
         scoped: scoped_values,
@@ -2004,7 +2004,7 @@ pub(crate) fn new_gen<'a>(
             assigned_shortcut: true,
             expr_loc: None,
             shared_sets: act::shared::SharedSetUses::scan(modules, cfg),
-            max_temps,
+            limits,
         },
         builtins,
     )
@@ -2021,7 +2021,7 @@ pub(crate) fn new_option_gen<'a>(
     values: CfgValues<'_>,
     order: stage::TlcOrder,
     builtins: const_eval::EffectBuiltins,
-    max_temps: usize,
+    limits: stage::StageLimits,
 ) -> Gen<'a> {
     // the root scope's Java-method and skipped-module names are the root's own, which a
     // module loaded beside it does not see
@@ -2246,7 +2246,7 @@ pub(crate) fn new_option_gen<'a>(
             assigned_shortcut: true,
             expr_loc: None,
             shared_sets: act::shared::SharedSetUses::scan(&opt.modules, cfg),
-            max_temps,
+            limits,
         },
         builtins,
     )
