@@ -2334,7 +2334,7 @@ Prop == {prop}
         }
         2 => {
             features.insert("startup_draw_replay");
-            body.push_str("Draw == RandomElement(1..1000)\nASSUME TLCSet(1, Draw)\nAfter == TLCGet(1) = Draw\n");
+            body.push_str("Draw == RandomElement(1..1000)\nOther == RandomElement(1001..2000)\nASSUME TLCSet(1, <<Draw, Other>>)\nAfter == TLCGet(1) = <<Draw, Other>>\n");
             ""
         }
         3 => {

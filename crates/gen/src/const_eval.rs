@@ -29,6 +29,8 @@ use warpspec_sema::jvm::JvmPropertyError;
 pub use warpspec_sema::{CDOT_PROPERTY, JvmProfile, JvmProperties};
 use warpspec_sema::{model_type, name_cmp};
 use warpspec_trace::gen_meta::Effect;
+use warpspec_value::draw::{DrawCall, Input, StartupDraw};
+use warpspec_value::{Budget, Interner};
 
 /// What `TLCGet("config")` reports and where file operators resolve relative paths
 #[derive(Clone, Debug)]
@@ -917,7 +919,7 @@ impl EffectBuiltins {
         self.0.borrow_mut().record_print(line);
     }
 
-    pub(crate) fn replay_draws(&self, draws: Vec<(String, CV)>) {
+    pub(crate) fn replay_draws(&self, draws: Vec<StartupDraw<CV>>) {
         self.0.borrow_mut().enumerable = DrawStream::Replay(draws.into());
     }
 
@@ -1045,7 +1047,7 @@ pub fn failed_io() -> Option<Io> {
 enum DrawStream {
     Ready(warpspec_sema::jvm::EnumerableRandom),
     Lost(String),
-    Replay(std::collections::VecDeque<(String, CV)>),
+    Replay(std::collections::VecDeque<StartupDraw<CV>>),
 }
 
 impl Default for DrawStream {
@@ -2122,20 +2124,31 @@ impl Builtins {
         })
     }
 
-    fn replay_draw(&mut self, op: &'static str) -> R<Option<CV>> {
+    fn replay_draw(&mut self, call: DrawCall<&CV>) -> R<Option<CV>> {
         let draws = match &mut self.enumerable {
             DrawStream::Replay(draws) => draws,
             DrawStream::Ready(_) => return Ok(None),
             DrawStream::Lost(reason) => return Err(reason.clone().into()),
         };
-        match draws.pop_front() {
-            Some((name, v)) if op == name => {
+        let op = call.name();
+        let Some(draw) = draws.front() else {
+            return Err(self.miss(format!("an exhausted random draw stream at {op}")).into());
+        };
+        let expected = draw.call.name();
+        if expected != op {
+            return Err(self.miss(format!("a call to {op} instead of the recorded {expected}")).into());
+        }
+        let interner = Interner::default();
+        let budget = Budget::OUTSIDE_EVAL;
+        let identity = call.identity(|v| Input::new(&v.to_value(&interner, budget)?, budget));
+        match identity {
+            Ok(inputs) if draw.call == inputs => {
+                let draw = draws.pop_front().expect("matched the front draw");
                 self.mark_drawn(op);
-                Ok(Some(v))
+                Ok(Some(draw.result))
             }
-            _ => Err(self
-                .miss(format!("a different startup draw for {op}"))
-                .into()),
+            Ok(_) => Err(self.miss(format!("different input arguments for {op}")).into()),
+            Err(e) => Err(self.miss(format!("an unidentified input for {op} ({e})")).into()),
         }
     }
 
@@ -2147,7 +2160,7 @@ impl Builtins {
             )
             .into());
         }
-        if let Some(v) = self.replay_draw("RandomElement")? {
+        if let Some(v) = self.replay_draw(DrawCall::RandomElement(s))? {
             return Ok(v);
         }
         let v = match (self.config.seed, s) {
@@ -2961,9 +2974,14 @@ impl Builtins {
             }
             ("IOUtils!Serialize", [v, dest, opts]) => self.serialize(v, dest, opts)?,
             ("IOUtils!Deserialize", [src, opts]) => self.deserialize(src, opts)?,
+            ("Randomization!RandomSubsetSet", [k, p, s]) if self.in_frame() => {
+                return self
+                    .replay_draw(DrawCall::RandomSubsetSet(k, p, s))
+                    .transpose();
+            }
             ("Randomization!RandomSubset", [k, s]) => self.random_subset(k, s),
             ("Randomization!RandomSetOfSubsets", [k, n, s]) => {
-                self.random_set_of_subsets("RandomSetOfSubsets", k, n, s)
+                self.random_set_of_subsets(DrawCall::RandomSetOfSubsets, k, n, s)
             }
             ("TLCExt!TLCModelValue", [CV::Str(m)]) => {
                 self.made_models.insert(m.clone());
@@ -4045,7 +4063,7 @@ impl Builtins {
     /// of them when `k` is larger; samples lazily over intervals, products, function sets,
     /// record sets and power sets without enumerating them.
     fn random_subset(&mut self, k: &CV, s: &CV) -> R<CV> {
-        if let Some(v) = self.replay_draw("RandomSubset")? {
+        if let Some(v) = self.replay_draw(DrawCall::RandomSubset(k, s))? {
             return Ok(v);
         }
         let CV::Int(k) = k else {
@@ -4158,8 +4176,16 @@ impl Builtins {
 
     /// RandomSetOfSubsets(k, n, S): `k` subsets of `S`, each holding each member of `S` with
     /// probability `n / Cardinality(S)`, as a set, so duplicates count once
-    fn random_set_of_subsets(&mut self, op: &'static str, k: &CV, n: &CV, s: &CV) -> R<CV> {
-        if let Some(v) = self.replay_draw(op)? {
+    fn random_set_of_subsets<'a>(
+        &mut self,
+        operation: impl FnOnce(&'a CV, &'a CV, &'a CV) -> DrawCall<&'a CV>,
+        k: &'a CV,
+        n: &'a CV,
+        s: &'a CV,
+    ) -> R<CV> {
+        let call = operation(k, n, s);
+        let op = call.name();
+        if let Some(v) = self.replay_draw(call)? {
             return Ok(v);
         }
         let (CV::Int(k), CV::Int(n)) = (k, n) else {
@@ -6234,6 +6260,47 @@ mod tests {
         };
         let tags: Vec<CV> = out.iter().map(|x| x.apply(&CV::Int(2)).unwrap()).collect();
         assert_eq!(tags, vec![s("b"), s("c"), s("a")]);
+    }
+
+    #[test]
+    fn replay_checks_subset_count_and_expected_size_even_for_the_same_domain() {
+        let domain = CV::set(vec![CV::Int(1), CV::Int(2)]);
+        let result = CV::set(vec![CV::set(vec![CV::Int(2)])]);
+        let key = |n| Input::new(&warpspec_value::Value::Int(n), Budget::OUTSIDE_EVAL).unwrap();
+        let call = DrawCall::RandomSetOfSubsets(
+            key(1),
+            key(1),
+            Input::new(
+                &warpspec_value::Value::Lazy(warpspec_value::Lazy::Interval(1, 2).into()),
+                Budget::OUTSIDE_EVAL,
+            )
+            .unwrap(),
+        );
+        for (count, size) in [(1, 1), (2, 1), (1, 2)] {
+            let mut b = Builtins::new(Config::default(), TlcOrder::default());
+            b.enter(FrameKind::Assume, "ASSUME");
+            b.enumerable = DrawStream::Replay(
+                [StartupDraw {
+                    call: call.clone(),
+                    result: result.clone(),
+                }]
+                .into(),
+            );
+            let trial = b
+                .java(
+                    "Randomization!RandomSetOfSubsets",
+                    &[CV::Int(count), CV::Int(size), domain.clone()],
+                    &[],
+                    &[],
+                )
+                .unwrap();
+            if (count, size) == (1, 1) {
+                assert_eq!(trial.unwrap(), result);
+            } else {
+                assert!(trial.is_err());
+                assert!(b.take_missed().is_some());
+            }
+        }
     }
 
     #[test]
