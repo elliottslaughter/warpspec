@@ -2185,11 +2185,7 @@ fn verdict(
                 return missing_init();
             };
             match found {
-                Some(found) => Verdict::Violations {
-                    found,
-                    stats,
-                    after: crate::outcome::AfterContinue::Held,
-                },
+                Some(found) => Verdict::continued(found, stats),
                 None => Verdict::Passed(stats),
             }
         }
