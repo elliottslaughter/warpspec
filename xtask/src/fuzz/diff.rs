@@ -1545,7 +1545,7 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
         a.timeout,
     )?;
     if a.template == Template::ModuleOverrides { oracles.tlc.community = Some(crate::verify::suites::community_jar(root)?); }
-    if matches!(a.template, Template::CommunityIo | Template::StatementCache | Template::ModuleOverrides) {
+    if matches!(a.template, Template::CommunityIo | Template::StatementCache | Template::Community) {
         let deps = oracles.tlc.jar.with_file_name("CommunityModules-deps.jar");
         if !deps.is_file() {
             bail!("{} requires {}", a.template.label(), deps.display());
@@ -1718,6 +1718,7 @@ fn summarize(
         "mismatches": mismatches,
         "warpspec": oracles.warpspec.bin.path(),
         "tla2tools": oracles.tlc.jar,
+        "community_modules": oracles.tlc.community,
         "seconds": elapsed.as_secs_f64().round(),
     })
 }
