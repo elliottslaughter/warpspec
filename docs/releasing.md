@@ -8,6 +8,17 @@ Run CI, Soundness audit and FuzzTLA stock matrix on the exact release commit.
 Follow [Release records](../xtask/README.md#release-records) to collect the suite
 outputs and separate direct PTX, NVRTC and Metal measurements. Compare both CPU modes with the previous stable release. Schema 2 requires the complete suite inventories.
 
+For a local or cloud run, use the [audit runner](../xtask/README.md#run-soundness-audit-shards):
+
+```bash
+cargo xtask audit-shards 1/18 2/18 --workers 4 --json-out local.json
+cargo xtask audit-shards --all --workers 60 --json-out audit.json
+```
+
+Copy the complete run's `soundness_audit` object into the evidence file. For
+separate machines, combine their `soundness_audit.shards` arrays, keeping
+`total_shards` at 18. The local results do not replace the required workflow runs.
+
 Push the version tag. Wait for all five archives and their checksum files on the
 draft. From a clean checkout with the tag fetched, use an empty directory for the assets.
 
