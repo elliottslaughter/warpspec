@@ -342,3 +342,35 @@ fn linux_release_builds_have_no_publish_access() {
             .all(|row| row["target"].as_str().unwrap() != "x86_64-unknown-linux-gnu")
     );
 }
+
+#[test]
+fn label_changes_cannot_replace_required_checks_with_skips() {
+    let [ci, audit] = [
+        include_str!("../../.github/workflows/ci.yml"),
+        include_str!("../../.github/workflows/soundness-audit.yml"),
+    ]
+    .map(|source| {
+        yaml_rust2::YamlLoader::load_from_str(source)
+            .unwrap()
+            .remove(0)
+    });
+    for workflow in [&ci, &audit] {
+        // the default pull request events exclude label changes
+        let trigger = &workflow["on"]["pull_request"];
+        assert_eq!(trigger["branches"][0].as_str(), Some("master"));
+        assert!(trigger["types"].is_badvalue());
+    }
+    let required = &ci["jobs"]["ci-required"];
+    assert_eq!(required["if"].as_str(), Some("always()"));
+    assert!(
+        required["needs"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .any(|job| job.as_str() == Some("choose-runner"))
+    );
+    assert_eq!(
+        audit["jobs"]["inventory"]["if"].as_str(),
+        Some("always() && needs.choose-runner.result != 'skipped'")
+    );
+}

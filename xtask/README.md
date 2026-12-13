@@ -305,7 +305,10 @@ Linux jobs use GitHub runners by default. In `praveenperera/warpspec`,
 `praveenperera` can select GCP Spot runners with `use_cloudlease` on a manual
 run or with the `cloudlease-ci` label on their own same-repository pull request.
 Both the original actor and the person who starts a rerun must be `praveenperera`.
-The label also starts the full soundness audit. Standard builds use 16 cores.
+GitHub reads the label when the pull request opens, reopens or gets new commits.
+At those times the label also selects the full soundness audit. Changing labels
+alone does not start or cancel checks. To run now, use a manual run.
+Standard builds use 16 cores.
 Host tests, cache eviction and individual audit shards use 8 cores.
 
 To enforce CI before merging, add `ci-required` as a required status check in

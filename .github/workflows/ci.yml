@@ -40,7 +40,6 @@ on:
   merge_group:
   pull_request:
     branches: [master]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [master]
   workflow_dispatch:
@@ -56,9 +55,7 @@ on:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id)) || github.sha }}
-  cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' &&
-        (!github.event.label || github.event.label.name == 'cloudlease-ci') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -74,9 +71,6 @@ env:
 
 jobs:
   choose-runner:
-    if: >-
-      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-      github.event.label.name == 'cloudlease-ci'
     runs-on: ubuntu-24.04
     permissions: {}
     outputs:
@@ -524,7 +518,7 @@ jobs:
 
   ci-required:
     needs: [choose-runner, lint, test-plan, tests, soundness, host, macos, windows, action]
-    if: always() && needs.choose-runner.result == 'success'
+    if: always()
     runs-on: ubuntu-24.04
     steps:
       - env:
