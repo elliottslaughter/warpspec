@@ -630,17 +630,6 @@ fn handed_on(v: &Verdict, mode: Mode) -> Option<(String, FallbackTrigger)> {
                 .to_string(),
             FallbackTrigger::NextErrorClass,
         )),
-        // a replay the generator can classify is settled after the search
-        Verdict::Error(EvalError::Invariant {
-            replay: InvariantReplay::Unknown(why),
-            ..
-        }) if mode == Mode::Exhaustive => Some((
-            format!(
-                "the compiled pipeline cannot tell what TLC's replay of the step an invariant \
-                 failed to evaluate on raises, which gives TLC's exit: {why}"
-            ),
-            FallbackTrigger::InvariantReplay,
-        )),
         // TLC's -continue exits with the class of what its replay of the stop raises first;
         // classes the generator can settle are classified after the search
         Verdict::Error(EvalError::ContinuedInvariant { name, raised })
