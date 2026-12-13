@@ -14,6 +14,8 @@ A check prints only the output of the run that supplied its verdict. If the stat
 
 Arithmetic overflow and division by zero in a successor have TLC’s module exit code (255). An untaken branch cannot raise an arithmetic error. If warpspec cannot determine when TLC evaluates a function body that can fail, it stops without a verdict.
 
+For a temporal property, warpspec checks specification assumptions before it checks the property. See [Liveness](docs/architecture.md#liveness) for when each type of property runs.
+
 Beta. The CLI and supported TLA+ subset are still changing.
 
 ## Install
