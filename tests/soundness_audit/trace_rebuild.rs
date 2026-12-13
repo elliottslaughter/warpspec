@@ -1629,6 +1629,27 @@ Valid == IF x = 1 THEN Assert(FALSE, "boom") ELSE TRUE
                 prints
             );
         }
+        // a deadlock supersedes the error only under -continue. Otherwise the
+        // diagnostic expansion raises again and prints its own trace
+        let (exit, repeated) = if deadlock {
+            (11, [0, 1, 0, 0, 0])
+        } else {
+            (14, [0, 1, 0, 1, 0])
+        };
+        let repeated = repeated.map(|x| format!(r#"<<"n", {x}>>"#));
+        if let Some(text) = java_tlc(dir.path(), name, true, exit) {
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.starts_with("<<"))
+                    .collect::<Vec<_>>(),
+                repeated
+            );
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            let (code, v) = check(&p, &c, backend, &["--continue".into()]);
+            assert_eq!(code, Some(exit), "{backend}: {v}");
+            assert_eq!(v["prints"], serde_json::json!(repeated), "{backend}: {v}");
+        }
         for backend in BACKENDS {
             for flags in [vec![], vec!["--compact".into(), "16".into()]] {
                 if backend == AUTO_COLD && !flags.is_empty() {

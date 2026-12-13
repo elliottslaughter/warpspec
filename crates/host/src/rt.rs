@@ -595,6 +595,8 @@ static PRINT_LOG: Mutex<Option<PrintLog>> = Mutex::new(None);
 static COLLECTING: AtomicBool = AtomicBool::new(false);
 
 impl PrintLog {
+    pub(crate) fn into_lines(self) -> Vec<String> { self.lines }
+
     pub(crate) fn collect<T>(enabled: bool, run: impl FnOnce() -> T) -> (T, Self) {
         if !enabled { return (run(), Self::default()); }
         struct Capture;

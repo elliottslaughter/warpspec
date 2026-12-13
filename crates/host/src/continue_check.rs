@@ -547,6 +547,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, t: TraceArgs,
         }
     };
     let mut walks = BTreeMap::new();
+    let mut stack_prints = Vec::new();
     let sites = std::mem::take(&mut found.sites);
     let most = found.most;
     // under VIEW or SYMMETRY, TLC recovering a trace may meet a state the CONSTRAINT pruned,
@@ -692,6 +693,9 @@ pub fn run<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, t: TraceArgs,
                     trace::decide::<P>(&p, inv, t, trace::SearchRecovery::Continue(storage, after))
                 });
                 walks.insert(f, lines);
+                if cutoff.is_some_and(|s| s.failure == f) {
+                    stack_prints = trace::continued_diagnostic::<P>(&p, t, &decision)?;
+                }
                 Ok(decision)
             }).collect()
         })?;
@@ -704,6 +708,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, sizing: &Sizing, t: TraceArgs,
         }
     }
     let mut out = summary::<P>("cpu", &tot, secs, extra);
+    if !stack_prints.is_empty() { out["stack_prints"] = json!(stack_prints); }
     if matches!(end, InitEnd::Fatal(_) | InitEnd::Raised(_)) {
         crate::check_order::Cutoff { generated: tot.gen_all, distinct: tot.distinct }.write_initial_counts(&mut out);
     }

@@ -1204,7 +1204,10 @@ pub enum StackReplay {
     /// No diagnostic expansion
     None,
     /// Next raises again before it finishes
-    Expansion,
+    Expansion {
+        /// With -continue the diagnostic error prints its own trace again
+        recover_again: bool,
+    },
     /// A successor check failed, so the replay can pass it and admit more states
     Successor,
 }
@@ -1215,14 +1218,30 @@ impl DecidedRecovery {
         if !self.outcome.settled()
             || self.outcome.exits_run()
             || !matches!(stack, KeepCallStack::Kept)
-            || !matches!(self.plan.context.mode, CheckMode::Bfs)
         {
+            return StackReplay::None;
+        }
+        if matches!(self.plan.context.mode, CheckMode::Continue) {
+            // a subsequent deadlock replaces the error and clears the call stack
+            return match self.plan.context.failure {
+                TraceFailure::EvalError(EvalErrorSite::Expansion(
+                    _,
+                    DeadlockAfterError::NotReported,
+                )) => StackReplay::Expansion {
+                    recover_again: true,
+                },
+                _ => StackReplay::None,
+            };
+        }
+        if !matches!(self.plan.context.mode, CheckMode::Bfs) {
             return StackReplay::None;
         }
         match self.plan.context.failure {
             TraceFailure::EvalError(site) => match site {
                 EvalErrorSite::InitialState => StackReplay::None,
-                EvalErrorSite::Expansion(..) => StackReplay::Expansion,
+                EvalErrorSite::Expansion(..) => StackReplay::Expansion {
+                    recover_again: false,
+                },
                 EvalErrorSite::SuccessorConstraint(_)
                 | EvalErrorSite::SuccessorUnassigned(_)
                 | EvalErrorSite::SuccessorCheck(_) => StackReplay::Successor,

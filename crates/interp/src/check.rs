@@ -3244,45 +3244,16 @@ impl<'m, 'p> Search<'m, 'p> {
             });
             // TLC's -continue stops at that deadlock, after the error
             let deadlock_after = self.cont.is_some() && then_deadlocked;
-            if self.cont.is_some() {
-                let decision = self.recover_failure(&broken, count == 0)?;
-                let (_, trace) = self.failed_after(broken, Replay::Quiet, decision)?;
-                let mut snap = self.stats.clone();
-                snap.depth = self.depth();
-                let deadlocked = match deadlock_after {
-                    true => Some(self.render(&self.path(&At::Kept(i)), Head::Deadlock)?),
-                    false => None,
-                };
-                let level = self.nodes[i as usize].level;
-                let mut cont = self.cont.take().expect("checked Some");
-                // the deadlock TLC stops at takes its totals, recorded after the error
-                cont.record(
-                    crate::diag::ContinueKind::NextError {
-                        action: f.action.map(|a| a.to_string()),
-                        cause,
-                    },
-                    level,
-                    (depth, at as u64, count),
-                    deadlocked.is_none().then(|| snap.clone()),
-                    || trace,
-                );
-                if let Some(t) = deadlocked {
-                    cont.record(
-                        crate::diag::ContinueKind::Deadlock,
-                        level,
-                        (depth, at as u64, 0),
-                        Some(snap),
-                        || Some(t),
-                    );
-                }
-                return Ok(Some((Verdict::Continued(cont.finish()), None)));
-            }
             let decision = self.recover_failure(&broken, count == 0)?;
-            let steps = self.stopped_steps(&s, None);
-            let replay =
-                self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
+            let replay = if self.cont.is_some() {
+                Replay::Quiet
+            } else {
+                let steps = self.stopped_steps(&s, None);
+                self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?
+            };
             if prog.visible_replay
-                && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Expansion
+                && let tr::StackReplay::Expansion { recover_again } =
+                    decision.stack_replay(replay_stack(replay))
             {
                 // the worker has already recovered the trace. TLC now expands the parent
                 // for the call stack, without adding its successors to the search
@@ -3319,8 +3290,43 @@ impl<'m, 'p> Search<'m, 'p> {
                 {
                     return Err(recovery("a different failure during the call-stack replay"));
                 }
+                if recover_again {
+                    self.recover_failure(&broken, count == 0)?;
+                }
                 m.stack_prints
                     .replace(m.prints.borrow_mut().split_off(before));
+            }
+            if self.cont.is_some() {
+                let (_, trace) = self.failed_after(broken, Replay::Quiet, decision)?;
+                let mut snap = self.stats.clone();
+                snap.depth = self.depth();
+                let deadlocked = match deadlock_after {
+                    true => Some(self.render(&self.path(&At::Kept(i)), Head::Deadlock)?),
+                    false => None,
+                };
+                let level = self.nodes[i as usize].level;
+                let mut cont = self.cont.take().expect("checked Some");
+                // the deadlock TLC stops at takes its totals, recorded after the error
+                cont.record(
+                    crate::diag::ContinueKind::NextError {
+                        action: f.action.map(|a| a.to_string()),
+                        cause,
+                    },
+                    level,
+                    (depth, at as u64, count),
+                    deadlocked.is_none().then(|| snap.clone()),
+                    || trace,
+                );
+                if let Some(t) = deadlocked {
+                    cont.record(
+                        crate::diag::ContinueKind::Deadlock,
+                        level,
+                        (depth, at as u64, 0),
+                        Some(snap),
+                        || Some(t),
+                    );
+                }
+                return Ok(Some((Verdict::Continued(cont.finish()), None)));
             }
             return self.failed_after(broken, replay, decision).map(Some);
         }

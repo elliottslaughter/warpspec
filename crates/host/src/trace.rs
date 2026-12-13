@@ -570,7 +570,7 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
     if P::meta().runtime.is_some_and(|r| r.prints) || crate::generated::writes_registers::<P>() {
         let verified = match decision.stack_replay(stop.keep_call_stack) {
             tr::StackReplay::None => Some(Vec::new()),
-            tr::StackReplay::Expansion => overflow.and_then(|action| replay_expansion::<P>(p, checks, action)),
+            tr::StackReplay::Expansion { .. } => overflow.and_then(|action| replay_expansion::<P>(p, checks, action)),
             // the worker can have admitted a state before its check failed. TLC skips
             // that invariant on replay and can reach actions the search never visited
             tr::StackReplay::Successor => None,
@@ -602,6 +602,25 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
 /// Settle a reconstructed path before formatting it or selecting one example of a kind
 pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery) -> tr::DecidedRecovery {
     decide_path::<P>(p, inv, t, search, path_overflow::<P>(p, PrunedChecks::Checked))
+}
+
+/// Under -continue the repeated error recovers its trace a second time
+pub(crate) fn continued_diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, decision: &tr::DecidedRecovery) -> Result<Vec<String>> {
+    let unverified = || crate::HostStop::unresolved_recovery(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+    if !P::meta().runtime.is_some_and(|r| r.prints || r.one_worker) { return Ok(Vec::new()); }
+    let tr::StackReplay::Expansion { recover_again } = decision.stack_replay(crate::check_order::KeepCallStack::Kept) else {
+        return Ok(Vec::new());
+    };
+    let checks = PrunedChecks::Checked;
+    let action = path_overflow::<P>(p, checks).ok_or_else(unverified)?;
+    let mut lines = replay_expansion::<P>(p, checks, action).ok_or_else(unverified)?;
+    if recover_again {
+        let search = SearchRecovery::Continue(decision.plan().context().storage, tr::DeadlockAfterError::NotReported);
+        let (again, trace) = crate::rt::PrintLog::collect(true, || decide::<P>(p, None, t, search));
+        if again.outcome() != decision.outcome() { return Err(unverified().into()); }
+        lines.extend(trace.into_lines());
+    }
+    Ok(lines)
 }
 
 fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery, overflow: Option<OverflowAction>) -> tr::DecidedRecovery {
@@ -707,7 +726,8 @@ struct UntilFault {
 
 impl<St> GenSink<St> for UntilFault {
     fn generated(&mut self) {}
-    fn emit(&mut self, _: &St) { self.emitted = true; }
+    // the generated loop can still deliver slots after the first failure
+    fn emit(&mut self, _: &St) { self.emitted |= !self.raised; }
     fn pruned(&mut self, _: u32) {}
     fn overflow(&mut self) {
         self.raised = true;

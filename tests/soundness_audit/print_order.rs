@@ -848,8 +848,7 @@ I == PrintT(100 + x)
 /// state after the failing one prints. TLC (2026.11.28, `-workers 1`, with and without
 /// `-continue`) prints `<<"exp", 0>>` and `<<"exp", 1>>`, then fails on x = 1 with exit 75;
 /// the compiled `--continue` search once went on to print `<<"exp", 2>>`. TLC also prints
-/// `<<"exp", 1>>` again as it replays x = 1 for its error trace, which neither run here
-/// repeats
+/// `<<"exp", 1>>` again when it expands x = 1 for the call stack
 #[test]
 fn continue_prints_nothing_past_an_error_computing_a_successor() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -867,7 +866,7 @@ Next == /\\ PrintT(<<\"exp\", x>>)
         tla,
         "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
     );
-    for b in BACKENDS {
+    for b in ["jit", "rustc", "interp", AUTO_COLD] {
         for extra in [&[][..], &["--continue"][..]] {
             let mut args = vec![
                 "check",
@@ -886,7 +885,7 @@ Next == /\\ PrintT(<<\"exp\", x>>)
             assert_eq!(out.status.code(), Some(75), "{b} {extra:?}: {v}");
             assert_eq!(
                 prints(&v),
-                ["<<\"exp\", 0>>", "<<\"exp\", 1>>"],
+                ["<<\"exp\", 0>>", "<<\"exp\", 1>>", "<<\"exp\", 1>>"],
                 "{b} {extra:?}: {v}"
             );
         }
