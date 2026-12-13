@@ -77,6 +77,16 @@ const RULES: &[(&str, &[&str])] = &[
     ("crates/cachefile/", &["tier0_race"]),
     ("crates/interp/", &["tier0_values", "interp_recursion_ops"]),
     ("crates/intern/", &["intern_order"]),
+    ("crates/value/src/cbor", &["cbor"]),
+    (
+        "crates/tableau/src/product",
+        &[
+            "liveness_atoms",
+            "liveness_after_stop",
+            "view_liveness",
+            "symmetry_liveness",
+        ],
+    ),
     ("crates/value/", &["value_fingerprints", "membership"]),
     (
         "crates/syntax/",
@@ -290,6 +300,7 @@ fn needs_parity(change: &Change<'_>) -> bool {
     let (Change::Present(path) | Change::Deleted(path)) = change;
     [
         "crates/gen/src/emit",
+        "crates/gen/src/plan",
         "crates/gen/src/sym",
         "crates/gen/src/direct_lir",
     ]
@@ -355,6 +366,9 @@ mod tests {
             ("crates/sema/src/overrides.rs", "overrides"),
             ("crates/sema/src/let_instance.rs", "let_instance_params"),
             ("crates/sema/src/liveness.rs", "temporal_shape"),
+            ("crates/value/src/cbor.rs", "cbor"),
+            ("crates/value/src/cbor/runtime.rs", "cbor"),
+            ("crates/tableau/src/product.rs", "liveness_atoms"),
             ("src/effects.rs", "runtime_effects"),
             ("src/outcome.rs", "stop_totals"),
             ("src/zero_rustc/jit.rs", "trace_rebuild"),
@@ -373,6 +387,7 @@ mod tests {
     fn generator_changes_require_both_parity_suites() {
         for path in [
             "emit.rs",
+            "plan.rs",
             "sym/direct.rs",
             "direct_lir.rs",
             "direct_lir/live.rs",

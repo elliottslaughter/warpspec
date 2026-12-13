@@ -427,9 +427,9 @@ impl From<Effects> for Vec<Effect> {
 /// A model the generator wrote, recorded in the cache under its inputs' key so that a check
 /// whose inputs are unchanged skips the generator
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Generated {
-    /// Entry points the generator emitted for this model
-    pub runner: warpspec_trace::gen_meta::RunnerFeatures,
+pub struct Generated<R = warpspec_trace::gen_meta::RunnerFeatures> {
+    /// Entry points the generator emitted, optional only when identifying older cache files
+    pub runner: R,
     /// Lowercase hex SHA-256 of the model's source
     pub digest: String,
     /// The generator's notes, such as liveness skipped

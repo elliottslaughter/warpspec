@@ -603,10 +603,10 @@ fn emitted_rust_handles_hostile_strings_keywords_and_wide_tuples() {
     use warpspec_lir::ir::InitStop;
     let mut m = mb.finish().unwrap();
     for stop in [
-        InitStop::Eval("bad \"init\" \\ \n text".into()),
-        InitStop::Constraint("bad 'constraint' \t \0".into()),
+        InitStop::eval("bad \"init\" \\ \n text").unwrap(),
+        InitStop::constraint("bad 'constraint' \t \0").unwrap(),
     ] {
-        let (name, message) = match &stop {
+        let (name, message): (&str, &str) = match &stop {
             InitStop::Eval(why) => ("INIT_EVAL_ERROR", why),
             InitStop::Constraint(why) => ("INIT_CONSTRAINT_ERROR", why),
             InitStop::View => unreachable!(),

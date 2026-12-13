@@ -898,17 +898,59 @@ pub struct RecoveryEffects {
     pub through: Vec<u32>,
 }
 
+/// A stop message that cannot be mistaken for the host's empty no-error sentinel
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct InitMessage(String);
+
+impl TryFrom<String> for InitMessage {
+    type Error = &'static str;
+
+    fn try_from(message: String) -> Result<Self, Self::Error> {
+        if message.is_empty() {
+            return Err("empty initial stop message");
+        }
+        Ok(Self(message))
+    }
+}
+
+impl std::ops::Deref for InitMessage {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for InitMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
 /// Where TLC stops computing the initial states, after the last of `Meta::init`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InitStop {
     /// Evaluating the cfg's VIEW of the next initial state fails
     View,
     /// The next branch of Init raises TLC's error, worded as the run reports it
-    Eval(String),
+    Eval(InitMessage),
     /// Evaluating a CONSTRAINT on the next initial state raises TLC's error, worded as the run
     /// reports it; unlike an Init branch error, TLC's `-dfid` and `-simulate` check earlier
     /// initial states before stopping on it
-    Constraint(String),
+    Constraint(InitMessage),
+}
+
+impl InitStop {
+    /// A failed Init branch, rejecting the empty no-error sentinel
+    pub fn eval(message: impl Into<String>) -> Result<Self, &'static str> {
+        InitMessage::try_from(message.into()).map(Self::Eval)
+    }
+
+    /// A failed initial constraint, rejecting the empty no-error sentinel
+    pub fn constraint(message: impl Into<String>) -> Result<Self, &'static str> {
+        InitMessage::try_from(message.into()).map(Self::Constraint)
+    }
 }
 
 /// What the host needs besides the code

@@ -46,6 +46,8 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use sha2::{Digest, Sha256};
 use warpspec_cachefile::{CacheDir, ExistingLock, Replace};
 
+use warpspec_trace::gen_meta::RunnerFeatures;
+
 use crate::generator::Generated;
 use crate::zero_rustc::code_cache::{self, CodeCache, CodeEntry};
 
@@ -2372,16 +2374,16 @@ struct InputsEnvelopeRef<'a> {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InputsEnvelope {
+struct InputsEnvelope<R> {
     warpspec_cache: String,
-    generated: Generated,
+    generated: Generated<R>,
     #[serde(default)]
     disputed: bool,
 }
 
 /// A parsed `v1/inputs/<key>.json` record
-struct InputsRecord {
-    generated: Generated,
+struct InputsRecord<R = RunnerFeatures> {
+    generated: Generated<R>,
     /// Whether tier 0 disputed the compiled verdict on these inputs ([`Cache::dispute`])
     disputed: bool,
 }
@@ -2406,8 +2408,8 @@ pub fn lowered_dir_key(lowered: &str) -> &str {
 
 /// Single typed parser for `v1/inputs/<key>.json`, shared by [`Cache::recorded`] and
 /// [`FileFormat::Inputs`]: rejects foreign JSON objects and malformed records alike
-fn parse_inputs_record(bytes: &[u8]) -> Option<InputsRecord> {
-    let env: InputsEnvelope = serde_json::from_slice(bytes).ok()?;
+fn parse_inputs_record<R: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<InputsRecord<R>> {
+    let env: InputsEnvelope<R> = serde_json::from_slice(bytes).ok()?;
     let lowered_ok = env
         .generated
         .lowered
@@ -2522,7 +2524,9 @@ fn owns_inputs(file: &mut File, partial: bool) -> bool {
         return read_head(file, INPUTS_HEAD.len() as u64)
             .is_some_and(|b| starts_as(&b, INPUTS_HEAD, true));
     }
-    read_small(file, MAX_INPUTS_BYTES).is_some_and(|b| parse_inputs_record(&b).is_some())
+    // earlier v1 records predate runner metadata; only maintenance can accept those
+    read_small(file, MAX_INPUTS_BYTES)
+        .is_some_and(|b| parse_inputs_record::<Option<RunnerFeatures>>(&b).is_some())
 }
 
 /// [`FileFormat::Digest`] of `digests/<base>`: complete files must parse through
@@ -2927,6 +2931,29 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{Cache, CacheLimit, DEFAULT_MAX, MODEL_MARKER, parse_bytes, parse_limit};
+
+    #[test]
+    fn legacy_inputs_are_owned_but_never_reused() {
+        use crate::cache_cmd::{CleanSelection, Root, clean};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::for_test(dir.path().join(super::LAYOUT_DIR));
+        let key = "ab".repeat(32);
+        let path = cache.root.join(super::INPUTS).join(format!("{key}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let legacy = serde_json::json!({
+            "warpspec_cache": super::INPUTS_FORMAT,
+            "generated": {"digest": "cd".repeat(32), "notes": [], "summary": null}
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        assert!(cache.recorded(&key).is_none());
+        clean(
+            &Root::Dir(dir.path().to_owned()),
+            &CleanSelection::default().plan(),
+        )
+        .unwrap();
+        assert!(!path.exists());
+    }
 
     /// A dispute lives in the inputs record: a later record of the same inputs keeps it, and
     /// the disputed record is still one warpspec owns, so maintenance evicts it with its model

@@ -805,6 +805,25 @@ mod tests {
     }
 
     #[test]
+    fn decoded_set_does_not_grow_a_value_vec() {
+        let mut budget = Budget::OUTSIDE_EVAL;
+        budget.max_set_size = 10;
+        let bytes = [217, 1, 2, 139, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let value = decode_value(
+            &bytes,
+            "CBORDeserialize",
+            &Interner::default(),
+            &|_| false,
+            budget,
+        )
+        .unwrap();
+        let Value::Set(items) = value else {
+            panic!("expected a set")
+        };
+        assert_eq!(items.as_ref(), (0..=10).map(Value::Int).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn wide_heads_reencode_in_shortest_form() {
         for (n, expected) in [
             (23, &[23][..]),

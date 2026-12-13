@@ -182,3 +182,24 @@ pub fn read_gpu(path: &std::path::Path) -> Result<Module, String> {
     };
     from_str(&read(&path.with_extension("gpu.lir"))?, &read(path)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{from_str, to_string};
+    use crate::build::ModuleBuilder;
+    use crate::ir::InitStop;
+
+    #[test]
+    fn empty_messages_cannot_hide_initial_stops() {
+        assert!(InitStop::eval("").is_err());
+        assert!(InitStop::constraint("").is_err());
+        let module = ModuleBuilder::new().finish().unwrap();
+        let text = to_string(&module, "model").unwrap();
+        assert_eq!(from_str(&text, "model").unwrap().meta.init_stop, None);
+        let mut input: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for kind in ["Eval", "Constraint"] {
+            input["meta"]["init_stop"] = serde_json::json!({(kind): ""});
+            assert!(from_str(&input.to_string(), "model").is_err());
+        }
+    }
+}

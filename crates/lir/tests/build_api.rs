@@ -2459,8 +2459,8 @@ fn wire_preserves_one_initial_stop_and_rejects_conflicts() {
     for stop in [
         None,
         Some(InitStop::View),
-        Some(InitStop::Eval("eval".into())),
-        Some(InitStop::Constraint("constraint".into())),
+        Some(InitStop::eval("eval").unwrap()),
+        Some(InitStop::constraint("constraint").unwrap()),
     ] {
         let mut builder = ModuleBuilder::new();
         builder.set_init(1, vec![0], 1);

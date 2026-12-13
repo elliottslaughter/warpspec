@@ -55,7 +55,8 @@ impl Build<Value> for Reader<'_> {
         Value::seq(xs, self.budget)
     }
     fn set(&self, xs: Vec<Value>) -> R<Value> {
-        Value::set(xs, self.budget, true)
+        // TLC wraps the complete decoded array, so no ValueVec grows
+        Value::set_unsized(xs, self.budget, true)
     }
     fn function(&self, kv: Vec<(Value, Value)>) -> R<Value> {
         Value::fun(kv, Dom::Listed, self.budget)

@@ -1,5 +1,5 @@
 //! CommunityModules CBOR decoding across CPU engines and storage modes
-use crate::support::{Verdict, assert_verdict};
+use crate::support::{BACKENDS, Verdict, assert_verdict, tlc, write_spec};
 
 /// TLC rejects the first incomparable pair while checking the initial invariant
 #[test]
@@ -19,6 +19,30 @@ Inv == FromCBOR(<<217,1,2,152,32,0,1,245,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,1
         &[],
         Verdict::Error(75),
     );
+
+    // the decoder fills a complete array even past TLC's ValueVec growth limit
+    let dir = tempfile::tempdir().unwrap();
+    write_spec(
+        dir.path(),
+        "M",
+        r"---- MODULE M ----
+EXTENDS Naturals, CBOR
+VARIABLE x
+Init == x = 0
+Next == UNCHANGED x
+Inv == FromCBOR(<<217,1,2,139,0,1,2,3,4,5,6,7,8,9,10>>) = x..10
+====
+",
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    );
+    for backend in BACKENDS {
+        let (code, text) = tlc(dir.path(), backend, &["-maxSetSize", "10", "M"]);
+        assert_eq!(code, Some(0), "{backend}: {text}");
+        assert!(
+            text.contains("2 states generated, 1 distinct states found"),
+            "{backend}: {text}"
+        );
+    }
 }
 
 /// The decoder accepts the tuple before the longer record. Comparing the record

@@ -108,12 +108,7 @@ fn bag_keys_built_by_arithmetic_settle_at_the_integer_room() {
     assert!(src.contains("//! - net: [2 keys -> function over a subset of 4 keys -> -3..4]"));
 }
 
-/// EWD998PCal's token passes on q + counter in a bag of messages, which widened until the
-/// round limit, past five minutes; settled, its keys are the payload message and a token of
-/// either color for each q in the default encoding's room. The key count is the check, and a
-/// run still widening at the round limit fails the generator. The time limit only stops a
-/// runaway run, with room for a slow debug build: a settled run takes about 105 s in a debug
-/// build on four cores here, and 270 to 300 s on a GitHub-hosted runner
+/// Each of three bags has a payload and two token colors for each q in -7..7
 #[test]
 fn ewd998_pcal_bag_keys_settle() {
     let dir =
@@ -122,13 +117,22 @@ fn ewd998_pcal_bag_keys_settle() {
         eprintln!("skipped: corpus/examples is not checked out");
         return;
     }
-    let src = generate_within(
-        &dir.join("EWD998PCal.tla"),
-        &dir.join("EWD998PCal.cfg"),
-        None,
-        Duration::from_secs(600),
-    );
-    assert!(src.contains("function over a subset of 65 keys"));
+    let start = Instant::now();
+    let (model, _) = warpspec_gen::direct_lir::stage_model([
+        PathBuf::from("gen"),
+        dir.join("EWD998PCal.tla"),
+        dir.join("EWD998PCal.cfg"),
+        PathBuf::from("model.rs"),
+    ])
+    .unwrap();
+    let (_, network) = model
+        .layout
+        .vars
+        .iter()
+        .find(|(name, _)| name == "network")
+        .unwrap();
+    assert_eq!(network.set_bits(), 3 * (1 + 2 * 15));
+    assert!(start.elapsed() < Duration::from_secs(600));
 }
 
 #[test]
@@ -261,6 +265,10 @@ fn main() {
     }
 }
 "#;
+    run_model(&dir, main)
+}
+
+fn run_model(dir: &Path, main: &str) -> String {
     std::fs::write(dir.join("main.rs"), main).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let built = Command::new(rustc)
@@ -276,7 +284,11 @@ fn main() {
         String::from_utf8_lossy(&built.stderr)
     );
     let ran = Command::new(dir.join("run")).output().unwrap();
-    assert!(ran.status.success());
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
     String::from_utf8(ran.stdout).unwrap()
 }
 
@@ -366,9 +378,7 @@ fn comparisons_whose_order_tlc_keeps_apart_stop_the_run() {
     );
 }
 
-/// Generates `tla` and `cfg`, written as module `name`, and compiles the model on its own;
-/// returns its `invariants_hold`
-fn invariants_src(name: &str, tla: &str, cfg: &str) -> String {
+fn inline_model(name: &str, tla: &str, cfg: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("maps_src")
         .join(name.to_lowercase());
@@ -382,6 +392,12 @@ fn invariants_src(name: &str, tla: &str, cfg: &str) -> String {
     let out = dir.join("model.rs");
     let g = generate(&spec, &conf, &out);
     assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stderr));
+    dir
+}
+
+fn invariants_src(name: &str, tla: &str, cfg: &str) -> String {
+    let dir = inline_model(name, tla, cfg);
+    let out = dir.join("model.rs");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let built = Command::new(rustc)
         .env("RUST_MIN_STACK", RUSTC_STACK)
@@ -418,17 +434,37 @@ const MERGE_CFG: &str = "CONSTANT P = {p1, p2, p3}\nINIT Init\nNEXT Next\nINVARI
 
 #[test]
 fn runtime_singleton_keys_set_their_bit_by_index() {
-    // an enum, a Boolean and an integer key each shift one bit to their index, where
-    // comparing the key with each value it may take would list them all
-    let inv = invariants_src(
+    // all enum and Boolean keys, and integer indices on both sides of a word boundary
+    check_initial_invariants(
         "OneHot",
-        &format!("{MERGE_VARS}Inv == (k :> 4)[k] = 4 /\\ (b :> 1)[b] = 1 /\\ (n :> 4)[n] = 4\n"),
+        r"/\ DOMAIN (k :> 4) = {k} /\ (k :> 4)[k] = 4
+          /\ DOMAIN (b :> 1) = {b} /\ (b :> 1)[b] = 1
+          /\ DOMAIN (n :> 4) = {n} /\ (n :> 4)[n] = 4",
+        "0",
+    );
+}
+
+fn check_initial_invariants(name: &str, invariant: &str, expected: &str) {
+    let dir = inline_model(
+        name,
+        &format!("{MERGE_VARS}Inv == {invariant}\n"),
         MERGE_CFG,
     );
-    assert!(inv.contains("1u64 << "), "{inv}");
-    assert!(!inv.contains(" as u64) << "), "{inv}");
-    // n's 100-odd keys span words, each set only where the index falls in it
-    assert!(inv.contains(">> 6) == 1 { 1u64 << ("), "{inv}");
+    let result = run_model(
+        &dir,
+        &format!(
+            r#"mod model;
+use model::*;
+fn main() {{
+    for state in INIT {{
+        assert_eq!(invariants_hold(&state, &Params), {expected});
+    }}
+    println!("{{}}", INIT.len());
+}}
+"#
+        ),
+    );
+    assert_eq!(result.trim(), "600");
 }
 
 #[test]
@@ -450,22 +486,11 @@ fn merging_with_an_empty_function_adds_no_code() {
 
 #[test]
 fn merges_check_only_key_classes_that_clash() {
-    let errors = |name: &str, f: &str| {
-        let inv = invariants_src(
-            name,
-            &format!("{MERGE_VARS}Inv == (({f} :> 1) @@ (7 :> 2))[7] \\in {{1, 2}}\n"),
-            MERGE_CFG,
-        );
-        // the checks one conjunct raises are joined into the test before its return
-        let lines: Vec<&str> = inv.lines().collect();
-        lines
-            .windows(2)
-            .filter(|w| w[1].contains("return INV_EVAL_ERROR"))
-            .map(|w| w[0].matches(") && (").count() + 1)
-            .sum::<usize>()
-    };
-    // both raise the check that 7 is in the domain; Boolean keys meeting 7 also TLC's
-    // error comparing them, while integer keys compare with it as TLC does
-    assert_eq!(errors("MergeInts", "n"), 1);
-    assert_eq!(errors("MergeMixed", "b"), 2);
+    check_initial_invariants("MergeInts", r"((n :> 1) @@ (7 :> 2))[7] \in {1, 2}", "0");
+    // TLC's CombineFcn compares 7 with the Boolean key before the lookup
+    check_initial_invariants(
+        "MergeMixed",
+        r"((b :> 1) @@ (7 :> 2))[7] \in {1, 2}",
+        "INV_EVAL_ERROR | 1",
+    );
 }

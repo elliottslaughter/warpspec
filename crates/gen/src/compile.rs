@@ -1238,7 +1238,9 @@ fn compile_staged(
             notes.push(
                 "Init raises TLC's error after its first initial states, so the run checks those and then stops on it, as TLC does".to_string(),
             );
-            init_error = Some(InitStop::Eval(format!("{INIT_FAILED}{why}")));
+            init_error = Some(
+                InitStop::eval(format!("{INIT_FAILED}{why}")).expect("nonempty Init error prefix"),
+            );
             cut = Some(i);
             break 'brs;
         }
@@ -1355,7 +1357,10 @@ fn compile_staged(
                 if left_out != InitCut::default() {
                     meta::init_cut(left_out);
                 }
-                init_error = Some(InitStop::Constraint(format!("{INIT_FAILED}{why}")));
+                init_error = Some(
+                    InitStop::constraint(format!("{INIT_FAILED}{why}"))
+                        .expect("nonempty Init error prefix"),
+                );
                 cut = Some(i + 1);
                 break 'brs;
             }
@@ -1393,7 +1398,10 @@ fn compile_staged(
                             whole_init: true,
                             ..InitCut::default()
                         });
-                        init_error = Some(InitStop::Eval(format!("{INIT_FAILED}{why}")));
+                        init_error = Some(
+                            InitStop::eval(format!("{INIT_FAILED}{why}"))
+                                .expect("nonempty Init error prefix"),
+                        );
                         cut = Some(i + 1);
                         break 'brs;
                     }

@@ -754,8 +754,8 @@ pub trait Sink {
     // no blank line before either, so a model without a VIEW, whose checkpoint identity
     // leaves out their `false` lines, hashes as before they were added
     writeln!(o, "/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of\n/// `INIT`, once `INIT` is checked\npub const INIT_ERROR: bool = {};", m.init_error == Some(InitStop::View)).unwrap();
-    let init_eval = match &m.init_error {
-        Some(InitStop::Eval(why)) => why.as_str(),
+    let init_eval: &str = match &m.init_error {
+        Some(InitStop::Eval(why)) => why,
         Some(InitStop::View | InitStop::Constraint(_)) | None => "",
     };
     // the error quotes the spec's values, which reach the code only as a literal `text` writes

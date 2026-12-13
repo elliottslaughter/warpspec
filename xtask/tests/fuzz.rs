@@ -101,16 +101,14 @@ fn adapter_gives_tlc_verdicts() {
     );
     assert_eq!(liveness.exit_code(), 13);
 
-    // `10 \div 0` computing a successor is a standard-module exception, which TLC exits 255
-    // for (tools/tla2tools.jar), in process as on its command line, as both map TLC's error
-    // code to its exit the same way; warpspec tells the failed action apart from a value
-    // outside its encoding, so FuzzTLA compares it
+    // TLC exits 255 on division by zero. The adapter keeps that diagnostic but sends
+    // stock FuzzTLA its evaluation status, since it accepts 255 only for oversized literals
     let eval = check("specs", "EvalError");
     assert!(
         matches!(&eval, Outcome::EvalError { exit: 255, message } if message == "Error: Evaluating Next failed computing a successor with action Next."),
         "{eval:?}"
     );
-    assert_eq!(eval.exit_code(), 255);
+    assert_eq!(eval.exit_code(), 75);
 
     // `f[2]` outside f's domain is TLC's own evaluation error computing a successor: exit 75
     let domain = check("specs", "DomainError");
