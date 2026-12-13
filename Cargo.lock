@@ -1664,6 +1664,7 @@ dependencies = [
 name = "warpspec-value"
 version = "0.4.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "warpspec-intern",
