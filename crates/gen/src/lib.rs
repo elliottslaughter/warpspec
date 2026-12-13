@@ -745,7 +745,14 @@ fn eval_alias(
     let req: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(input)?)?;
     // TLC prints the trace through the values its startup computed, as a POSTCONDITION reads
     // them
-    postcondition::replay_startup(&mut g, &modules, &option_scopes, &mut opt_gens, &req)?;
+    postcondition::replay_startup(
+        &mut g,
+        &modules,
+        &option_scopes,
+        &mut opt_gens,
+        &req,
+        const_eval::ReplayPurpose::Evaluate,
+    )?;
     // the states list every set, so the ALIAS reads each variable as the model read it
     alias::hold_stored_sets(&g, &req)?;
     // TLC's -view prints each state through the cfg's VIEW instead

@@ -177,7 +177,7 @@ struct Replays {
     finalizers: bool,
 }
 
-/// Whether a fresh evaluator can see the same startup as the search
+/// Whether a finished search needs replay. The effect gate owns replay safety
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replay {
     Unneeded,
