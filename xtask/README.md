@@ -60,6 +60,15 @@ in a comment, a quoted argument or a heredoc's body does not count, while cargo 
 wrapper (`env`, `sudo`, `timeout`, `bash -c`, ...), a redirection or a command substitution
 does. It exits 1 on any violation.
 
+## TLC oracle results
+
+`cargo xtask tlc examples-oracle` writes a log for each model. An existing log never
+replaces a check. Set `WARPSPEC_TLC_NO_CACHE=1` to run TLC again and refresh stored
+results. The shared cache tracks embedded configs, all files beside the spec, Java
+overrides in library directories, and the dependencies listed in JAR manifests.
+Models that name `TLCGet` can read the installation path and run without the cache.
+The same applies if `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, or `JDK_JAVA_OPTIONS` is nonempty.
+
 ## Validating counterexamples against TLC
 
 `cargo xtask verify validate-traces` runs `warpspec check --cpu --json` on the regression
