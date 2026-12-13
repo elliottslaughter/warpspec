@@ -685,7 +685,8 @@ Post == PrintT(<<"POST", Pick>>)
 "#;
 
 /// TLC prints `<<"POST", p>>` as it computes the constant POSTCONDITION at startup, then
-/// each step, and stops at `Inv` (exit 12; 3 generated, 3 distinct, 0 left) with every
+/// each step in the search and both recovery walks, and stops at `Inv`
+/// (exit 12; 3 generated, 3 distinct, 0 left) with every
 /// `ALIAS` state reading the same `p`
 #[test]
 fn the_alias_replays_the_startup_draw() {
@@ -711,6 +712,10 @@ fn the_alias_replays_the_startup_draw() {
                     v["prints"],
                     json!([
                         format!("<<\"POST\", {pick}>>"),
+                        "<<\"step\", 0>>",
+                        "<<\"step\", 1>>",
+                        "<<\"step\", 0>>",
+                        "<<\"step\", 1>>",
                         "<<\"step\", 0>>",
                         "<<\"step\", 1>>"
                     ]),
@@ -819,9 +824,9 @@ Next == x < 3 /\ PrintT(<<"n", x>>) /\ Assert(x # 1, "boom") /\ x' = x + 1
 /// - Init's error exits 75 after `Inv` fails on `x = 0` (1 generated, 1 distinct, 1 left),
 ///   whatever the false invariant before it;
 /// - `Inv` fails on `x = 2`, then `x = 1` deadlocks (exit 11; 3 generated, 3 distinct, 1
-///   left) with only `x = 0` and `x = 1` expanded, so only their prints;
+///   left), with a second print at x = 0 while recovering the violation;
 /// - the Assert raised at `x = 1` before any successor, then the deadlock there (exit 11; 2
-///   generated, 2 distinct, 0 left), with no later expansion or print
+///   generated, 2 distinct, 0 left), with two traces and a worker counterexample
 #[test]
 fn a_continued_search_stops_where_tlc_does() {
     let cases = [
@@ -866,7 +871,7 @@ fn a_continued_search_stops_where_tlc_does() {
             result: "deadlock",
             totals: [3, 3, 1],
             trace: &[1],
-            prints: &["<<\"next\", 0>>", "<<\"next\", 1>>"],
+            prints: &["<<\"next\", 0>>", "<<\"next\", 0>>", "<<\"next\", 1>>"],
             before: Some(&["Inv"]),
         },
         ContinuedStop {
@@ -877,7 +882,13 @@ fn a_continued_search_stops_where_tlc_does() {
             result: "deadlock",
             totals: [2, 2, 0],
             trace: &[0, 1],
-            prints: &["<<\"n\", 0>>", "<<\"n\", 1>>"],
+            prints: &[
+                "<<\"n\", 0>>",
+                "<<\"n\", 1>>",
+                "<<\"n\", 0>>",
+                "<<\"n\", 0>>",
+                "<<\"n\", 0>>",
+            ],
             before: Some(&[]),
         },
     ];

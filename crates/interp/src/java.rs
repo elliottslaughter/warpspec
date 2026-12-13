@@ -2886,6 +2886,8 @@ impl<'p> Machine<'p> {
     /// `Randomization!RandomSubsetSet(k, p, S)`: draws `k` subsets of `S`, each including
     /// every element independently with probability `p` (a string double in `[0, 1]`).
     fn random_subset_set(&self, k: &Value, p: &Value, s: &Value) -> R<Value> {
+        // unlike the other draws, the finalizer cannot replay RandomSubsetSet
+        self.observe(EffectEvent::Observe(Observation::Nondeterministic))?;
         self.check_randomization_allowed("Randomization!RandomSubsetSet")?;
         let Value::Int(k) = k else {
             return Err(Fault::eval(format!(
