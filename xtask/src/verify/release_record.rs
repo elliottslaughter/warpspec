@@ -52,7 +52,7 @@ struct PlatformAudits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Platform {
+pub(crate) enum Platform {
     Macos,
     Linux,
 }
@@ -309,6 +309,10 @@ parsed_string!(
 );
 
 impl Sha256Digest {
+    pub(crate) fn from_hasher(hasher: Sha256) -> Self {
+        Self::of(hasher.finalize())
+    }
+
     fn of(digest: impl fmt::LowerHex) -> Self {
         Self(format!("{digest:x}"))
     }
@@ -597,7 +601,7 @@ impl fmt::Display for ShardStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct ShardResult {
-    platform: Platform,
+    pub(crate) platform: Platform,
     pub commit_sha: CommitSha,
     pub tests_sha256: Sha256Digest,
     pub index: u32,

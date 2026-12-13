@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::util::{self, Waited};
 use crate::verify::release_record::{
-    AUDIT_SHARDS, CommitSha, ShardInventory, ShardResult, ShardStatus,
+    AUDIT_SHARDS, CommitSha, Platform, Sha256Digest, ShardInventory, ShardResult, ShardStatus,
 };
 
 /// Selection and resource limits for the soundness audit
@@ -146,12 +146,14 @@ struct Failure {
     test: String,
     exit_code: Option<i32>,
     timed_out: bool,
-    #[serde(serialize_with = "serialize_tail")]
-    output_tail: String,
+    #[serde(rename = "output_tail", serialize_with = "serialize_tail")]
+    output: String,
 }
 
 #[derive(Serialize)]
 struct Summary {
+    #[serde(skip)]
+    tests: Sha256,
     shard: String,
     total: u64,
     passed: u64,
@@ -169,6 +171,7 @@ fn serialize_tail<S: serde::Serializer>(output: &str, serializer: S) -> Result<S
 impl Summary {
     fn new(Shard(k): Shard) -> Self {
         Self {
+            tests: Sha256::new(),
             shard: format!("{k}/{AUDIT_SHARDS}"),
             total: 0,
             passed: 0,
@@ -179,19 +182,20 @@ impl Summary {
         }
     }
 
-    fn evidence(&self, Shard(index): Shard) -> ShardResult {
-        let status = if self.timed_out > 0 {
+    fn schedule(&mut self, name: &str) {
+        // hash in sorted partition order before workers can finish out of order
+        self.tests.update(name.as_bytes());
+        self.tests.update(b"\n");
+        self.total += 1;
+    }
+
+    fn status(&self) -> ShardStatus {
+        if self.timed_out > 0 {
             ShardStatus::TimedOut
         } else if self.total == 0 || self.passed != self.total || self.failed != 0 {
             ShardStatus::Failed
         } else {
             ShardStatus::Passed
-        };
-        ShardResult {
-            index,
-            passed: self.passed,
-            failed: self.failed,
-            status,
         }
     }
 }
@@ -202,7 +206,8 @@ struct ReportFile {
     prebuilt: bool,
     total_tests: usize,
     test_list_sha256: String,
-    soundness_audit: ShardInventory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soundness_audit: Option<ShardInventory>,
     shards: Vec<Summary>,
 }
 
@@ -210,6 +215,40 @@ struct ReportFile {
 struct Checkout {
     commit_sha: CommitSha,
     dirty: bool,
+}
+
+fn evidence(
+    checkout: Option<&Checkout>,
+    prebuilt: bool,
+    summaries: &BTreeMap<Shard, Summary>,
+) -> Result<Option<ShardInventory>> {
+    let Some(Checkout {
+        dirty: false,
+        commit_sha,
+    }) = checkout.filter(|_| !prebuilt)
+    else {
+        return Ok(None);
+    };
+    let platform = match env::consts::OS {
+        "linux" => Platform::Linux,
+        "macos" => Platform::Macos,
+        _ => return Ok(None),
+    };
+    let results = summaries
+        .iter()
+        .map(|(&Shard(index), s)| ShardResult {
+            platform,
+            commit_sha: commit_sha.clone(),
+            tests_sha256: Sha256Digest::from_hasher(s.tests.clone()),
+            index,
+            passed: s.passed,
+            failed: s.failed,
+            status: s.status(),
+        })
+        .collect();
+    ShardInventory::audit(results)
+        .map(Some)
+        .map_err(Report::msg)
 }
 
 fn checkout(root: &Path) -> Option<Checkout> {
@@ -281,6 +320,8 @@ impl Suite<'_> {
         let mut cmd = Command::new(self.bin);
         cmd.current_dir(self.root)
             .args(["--exact", test, "--nocapture"])
+            // the pool already supplies parallelism across cold model builds
+            .env("CARGO_BUILD_JOBS", "1")
             .env_remove("WARPSPEC_CACHE_DIR")
             .env("HOME", home)
             .env("XDG_CACHE_HOME", home.join(".cache"))
@@ -304,7 +345,7 @@ impl Suite<'_> {
             test: test.into(),
             exit_code,
             timed_out,
-            output_tail: output,
+            output,
         }))
     }
 }
@@ -363,7 +404,7 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
     let mut jobs = Vec::new();
     for (shard, test) in partition(&names) {
         if let Some(summary) = summaries.get_mut(&shard) {
-            summary.total += 1;
+            summary.schedule(test);
             jobs.push((shard, test));
         }
     }
@@ -372,6 +413,7 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
         .workers
         .unwrap_or_else(|| thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
         .get()
+        .min(util::GROUP_CAPACITY)
         .min(total);
     eprintln!(
         "{total} tests across {} shards, {workers} workers",
@@ -409,7 +451,7 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
                     test: test.into(),
                     exit_code: None,
                     timed_out: false,
-                    output_tail: format!("{err:?}"),
+                    output: format!("{err:?}"),
                 })
             });
             let label = if let Some(failure) = failure {
@@ -430,11 +472,9 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
         }
     });
 
-    let results: Vec<_> = summaries
-        .iter()
-        .map(|(&shard, s)| s.evidence(shard))
-        .collect();
-    let passed = results.iter().all(|s| s.status == ShardStatus::Passed);
+    let passed = summaries
+        .values()
+        .all(|s| s.status() == ShardStatus::Passed);
     for s in summaries.values() {
         eprintln!(
             "{}: {}/{} passed, {} failed ({} timed out), {:.2}s",
@@ -443,17 +483,17 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
         for f in &s.failures {
             eprintln!(
                 "{} {}: exit {:?}, timed out: {}\n{}",
-                s.shard, f.test, f.exit_code, f.timed_out, f.output_tail
+                s.shard, f.test, f.exit_code, f.timed_out, f.output
             );
         }
     }
     if let Some(path) = opts.json_out {
         let report = ReportFile {
+            soundness_audit: evidence(checkout.as_ref(), prebuilt, &summaries)?,
             checkout,
             prebuilt,
             total_tests: names.len(),
             test_list_sha256: format!("{:x}", Sha256::digest(names.join("\n"))),
-            soundness_audit: ShardInventory::audit(results).map_err(Report::msg)?,
             shards: summaries.into_values().collect(),
         };
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
@@ -464,6 +504,47 @@ pub(crate) fn run(root: &Path, opts: Options) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_counts_require_a_clean_source_build() {
+        let mut checkout = Checkout {
+            commit_sha: "a".repeat(40).parse().unwrap(),
+            dirty: false,
+        };
+        let mut summary = Summary::new(Shard(1));
+        summary.schedule("case01");
+        summary.schedule("case19");
+        summary.passed = 2;
+        let results = BTreeMap::from([(Shard(1), summary)]);
+        if !matches!(env::consts::OS, "linux" | "macos") {
+            assert!(
+                evidence(Some(&checkout), false, &results)
+                    .unwrap()
+                    .is_none()
+            );
+            return;
+        }
+        let counts = evidence(Some(&checkout), false, &results).unwrap().unwrap();
+        let shard = counts.shard(1).unwrap();
+        assert_eq!(shard.passed, 2);
+        assert_eq!(shard.commit_sha, checkout.commit_sha);
+        assert_eq!(
+            serde_json::to_value(shard).unwrap()["platform"],
+            env::consts::OS
+        );
+        assert_eq!(
+            shard.tests_sha256.to_string(),
+            "d41b1f4e990f02500bee6eea5539409c21aea378741d9a566463d5192f526ecd"
+        );
+        assert!(evidence(None, false, &results).unwrap().is_none());
+        assert!(evidence(Some(&checkout), true, &results).unwrap().is_none());
+        checkout.dirty = true;
+        assert!(
+            evidence(Some(&checkout), false, &results)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn matches_ci_sorted_strided_slices() {
