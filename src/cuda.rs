@@ -1663,7 +1663,8 @@ mod tests {
                     view: true,
                     ..found()
                 };
-                failure.settles = settlement(&model, Some(&stop), &failure.verdict, false, false);
+                failure.settles =
+                    settlement(&model, Some(&stop), &failure.verdict, false, false, false);
                 assert_eq!(failure.settles, expected);
                 let error = failure
                     .settle(&cpu)

@@ -5008,13 +5008,11 @@ fn place_stop<P: Spec>(res: Result<Value>, args: &GenArgs, threads: usize, live:
                     Err(Ok(placed)) if placed.cause != stop.cause => "TLC meets another failure first, which warpspec ranks below this one".to_string(),
                     Err(Ok(placed)) if replayed => {
                         stop.rebuild = placed.rebuild;
-                        stop.recovery = placed.recovery;
                         return Err(Report::new(stop));
                     }
                     Err(Ok(placed)) if placed.summary.as_ref().is_some_and(|v| v.get("stopped_bfs").is_some()) => {
                         stop.summary = placed.summary;
                         stop.rebuild = placed.rebuild;
-                        stop.recovery = placed.recovery;
                         return Err(Report::new(stop));
                     }
                     Err(Ok(_)) => "the search placing TLC's stop gave no totals at it".to_string(),

@@ -184,7 +184,6 @@ struct Replays {
 enum Replay {
     Unneeded,
     Generator,
-    ChangedWorld,
     Redraw,
 }
 
@@ -199,7 +198,6 @@ impl Replays {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
         opts: &CheckOptions,
@@ -208,7 +206,6 @@ impl Replays {
         stopped_bfs: Option<&StopTotals>,
         then_deadlocked: bool,
         draws: Draws,
-        changed_world: bool,
     ) -> Replay {
         use crate::postcondition::Plan;
         let mode = Mode::of(opts.simulate.is_some(), opts.dfid.is_some());
@@ -225,8 +222,6 @@ impl Replays {
             ) == Plan::WitnessAndFinalizers;
         if !needed {
             Replay::Unneeded
-        } else if changed_world {
-            Replay::ChangedWorld
         } else if draws == Draws::Startup {
             Replay::Redraw
         } else {
@@ -423,13 +418,15 @@ fn after_check(
     match replay {
         Replay::Unneeded => return Ok(None),
         Replay::Generator => {}
-        Replay::Redraw => return Err(Stop::new(StopKind::Generation, format!("unsupported by the interpreter: {REDRAW}"))
-            .with_hint("use --cpu-backend auto to compile the search and its later evaluations together")),
-        Replay::ChangedWorld => return Err(Stop::new(
-            StopKind::Generation,
-            "unsupported by the interpreter: an evaluation after the check, which would read the files past what the check's startup wrote or ran".to_string(),
-        )
-        .with_hint("use --cpu-backend auto, which records what its startup read for the evaluations after it")),
+        Replay::Redraw => {
+            return Err(Stop::new(
+                StopKind::Generation,
+                format!("unsupported by the interpreter: {REDRAW}"),
+            )
+            .with_hint(
+                "use --cpu-backend auto to compile the search and its later evaluations together",
+            ));
+        }
     }
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     let _ = generator.get()?;
@@ -1394,26 +1391,13 @@ fn run(
         }
         let v = match r.verdict {
             warpspec_interp::Verdict::Passed => Verdict::Simulated,
-            other => verdict(
-                other,
-                &warpspec_interp::Stats::default(),
-                opts.generator.ints,
-                opts,
-            ),
+            other => verdict(other, &warpspec_interp::Stats::default(), opts),
         };
         *after = after_check(
             opts,
             generator,
             inputs,
-            replays.plan(
-                opts,
-                pending.trace.is_some(),
-                &v,
-                None,
-                false,
-                r.draws,
-                r.changed_world,
-            ),
+            replays.plan(opts, pending.trace.is_some(), &v, None, false, r.draws),
             None,
         )?;
         pending.commit(report, opts)?;
@@ -1467,12 +1451,7 @@ fn run(
         }
         report.stopped_bfs = stopped(&r.verdict, &r.stats).map(StopTotals::Tier0);
         report.trace = r.trace.and_then(|t| t.json.get("trace").cloned());
-        return Ok(Some(verdict(
-            r.verdict,
-            &r.stats,
-            opts.generator.ints,
-            opts,
-        )));
+        return Ok(Some(verdict(r.verdict, &r.stats, opts)));
     }
     let seconds = start.elapsed().as_secs_f64();
     let tier0 = |outcome, reason: Option<String>| Tier0 {
@@ -1628,14 +1607,12 @@ fn run(
         | warpspec_interp::Verdict::TemporalError { .. } => true,
     };
     // the generator cannot explain an error over the interpreter's private draw stream
-    let explain_draw = r.drew_random
+    let explain_draw = r.draws != Draws::None
         && crate::explain::applies(
-            &verdict(
-                r.verdict.clone(),
-                &r.stats,
-                opts.generator.ints,
-                opts.no_trace,
-            ),
+            &verdict(r.verdict.clone(), &r.stats, opts),
+            stopped(&r.verdict, &r.stats)
+                .map(StopTotals::Tier0)
+                .as_ref(),
             opts.generator.ints == Ints::Tlc,
         );
     if matches!(how, Use::SpeculativeCold | Use::SpeculativeRace) && (handed || explain_draw) {
@@ -1644,8 +1621,7 @@ fn run(
             Outcome::Declined,
             "it met an evaluation error, which the compiled pipeline reports".to_string(),
         )?;
-        let exit =
-            verdict(r.verdict.clone(), &r.stats, opts.generator.ints, opts).exit_code(report.mode);
+        let exit = verdict(r.verdict.clone(), &r.stats, opts).exit_code(report.mode);
         let totals = stopped(&r.verdict, &r.stats);
         // When tier 0 drew from an unseeded RandomElement, its error may depend on that draw,
         // whereas the compiled pipeline draws independently and both outcomes are valid TLC runs
@@ -1683,7 +1659,7 @@ fn run(
             ..
         }
     );
-    let v = verdict(r.verdict, &r.stats, opts.generator.ints, opts);
+    let v = verdict(r.verdict, &r.stats, opts);
     // where TLC's -continue stops past Init's states, its verdict, trace and totals there
     // replace the failures the search collected, as a compiled search's do
     let (v, stop_trace) = match v {
@@ -1732,15 +1708,7 @@ fn run(
         || (!opts.no_trace && !past_limit && r.trace.is_some())
         || stop_trace.as_ref().is_some_and(Option::is_some)
         || found_traced;
-    let replay = replays.plan(
-        opts,
-        trace,
-        &v,
-        totals.as_ref(),
-        then_deadlocked,
-        r.draws,
-        r.changed_world,
-    );
+    let replay = replays.plan(opts, trace, &v, totals.as_ref(), then_deadlocked, r.draws);
     // hand off before publishing this attempt's prints, trace or verdict
     if how.speculative() && replay == Replay::Redraw {
         return declined(report, Outcome::CompiledReplay, REDRAW.to_string());
@@ -1914,7 +1882,6 @@ fn emission(trace: &warpspec_interp::Trace, opts: &CheckOptions, distinct: u64) 
 fn verdict(
     v: warpspec_interp::Verdict,
     s: &warpspec_interp::Stats,
-    ints: Ints,
     opts: &CheckOptions,
 ) -> Verdict {
     use warpspec_interp::Verdict as V;

@@ -321,7 +321,6 @@ pub struct HandoffArgs {
     #[arg(long)]
     pub jobs: Option<std::num::NonZeroU32>,
 }
-}
 
 /// `cargo xtask verify release-record`
 #[derive(Debug, Subcommand)]

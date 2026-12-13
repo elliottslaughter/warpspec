@@ -907,7 +907,11 @@ fn confirmed_refusal(
         && meta.finished
         && exit? != 0
         && !meta.withheld
-        && !meta.effects.as_ref()?.iter().any(Effect::skipped)
+        && meta
+            .effects
+            .as_ref()?
+            .iter()
+            .all(|effect| matches!(effect, Effect::Reads(_)))
         && !cancel.is_some_and(crate::proc::Cancel::cancelled))
     .then(|| message.clone())
 }

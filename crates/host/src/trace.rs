@@ -386,7 +386,7 @@ impl Reach {
 /// fails the rebuild with that error. False where the model cannot tell. Next runs again at
 /// `from`'s TLC level `level`, from the registers `regs` its expansion started with, printing
 /// nothing and leaving the registers as they were
-fn rebuilds_last_step<P: Spec>(from: &P::St, regs: &ExpandFrom, level: u64, k: u32, cap: u64) -> bool {
+pub(crate) fn rebuilds_last_step<P: Spec>(from: &P::St, regs: &ExpandFrom, level: u64, k: u32, cap: u64) -> bool {
     crate::rt::at_level(level, || action_fits::<P>(from, regs, k, cap))
 }
 
