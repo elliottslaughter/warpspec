@@ -76,8 +76,8 @@ pub struct SimReport {
     pub changed_world: bool,
     /// Choices an independent run may make differently
     pub draws: Draws,
-    /// Startup draw results in evaluation order for after-check replay
-    pub startup_draws: Vec<crate::StartupDraw>,
+    /// Complete startup draw stream or the reason it cannot be replayed
+    pub startup_draws: Result<Vec<crate::StartupDraw>, String>,
 }
 
 /// SplitMix64 output mixer, identical to `crates/host/src/simulate.rs`.
@@ -162,7 +162,7 @@ fn run_inner<'a>(
             notes: prog.notes.clone(),
             changed_world: m.changed_world.get(),
             draws: m.draws.get(),
-            startup_draws: m.startup_draws.take(),
+            startup_draws: m.take_startup_draws(),
         })
     };
     let Prepared {
@@ -250,7 +250,7 @@ fn run_inner<'a>(
                     notes: prog.notes.clone(),
                     changed_world: m.changed_world.get(),
                     draws: m.draws.get(),
-                    startup_draws: m.startup_draws.take(),
+                    startup_draws: m.take_startup_draws(),
                 })
             }
         };
@@ -353,7 +353,7 @@ fn run_inner<'a>(
                     notes: prog.notes.clone(),
                     changed_world: m.changed_world.get(),
                     draws: m.draws.get(),
-                    startup_draws: m.startup_draws.take(),
+                    startup_draws: m.take_startup_draws(),
                 });
             }
         };
@@ -555,7 +555,7 @@ fn run_inner<'a>(
                             notes: prog.notes.clone(),
                             changed_world: m.changed_world.get(),
                             draws: m.draws.get(),
-startup_draws: m.startup_draws.take(),
+                            startup_draws: m.take_startup_draws(),
                         })
                     }
                 };
@@ -592,7 +592,7 @@ startup_draws: m.startup_draws.take(),
                     notes: prog.notes.clone(),
                     changed_world: m.changed_world.get(),
                     draws: m.draws.get(),
-                    startup_draws: m.startup_draws.take(),
+                    startup_draws: m.take_startup_draws(),
                 });
             }
             if sim.refuse_draws && step_emitted > 1 {
@@ -626,7 +626,7 @@ startup_draws: m.startup_draws.take(),
                         notes: prog.notes.clone(),
                         changed_world: m.changed_world.get(),
                         draws: m.draws.get(),
-                        startup_draws: m.startup_draws.take(),
+                        startup_draws: m.take_startup_draws(),
                     });
                 }
                 break;
@@ -673,7 +673,7 @@ startup_draws: m.startup_draws.take(),
                     notes: prog.notes.clone(),
                     changed_world: m.changed_world.get(),
                     draws: m.draws.get(),
-                    startup_draws: m.startup_draws.take(),
+                    startup_draws: m.take_startup_draws(),
                 });
             }
             temporal = Some(graph.plan);
@@ -724,7 +724,7 @@ startup_draws: m.startup_draws.take(),
         notes: prog.notes.clone(),
         changed_world: m.changed_world.get(),
         draws: m.draws.get(),
-        startup_draws: m.startup_draws.take(),
+        startup_draws: m.take_startup_draws(),
     })
 }
 

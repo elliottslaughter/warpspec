@@ -411,7 +411,7 @@ fn after_check(
     generator: &mut generator::CheckGenerator,
     inputs: &Inputs,
     replay: Replay,
-    draws: Vec<warpspec_interp::StartupDraw>,
+    draws: Result<Vec<warpspec_interp::StartupDraw>, String>,
     regs: Option<std::collections::BTreeMap<i64, String>>,
 ) -> Result<Option<AfterCheck>, Stop> {
     match replay {
@@ -439,7 +439,7 @@ fn after_check(
             .as_ref()
             .map(|(io, _)| io.clone())
             .or_else(|| generator.effects.lock().files.record()),
-        startup_draws: Some(draws),
+        startup_draws: Some(draws.map_err(|m| Stop::new(StopKind::Generation, m))?),
         stored_sets: None,
         regs,
     }))

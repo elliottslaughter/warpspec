@@ -1264,7 +1264,6 @@ pub struct AfterCheck {
 pub enum EvalFailure {
     /// The generator could not answer for this check; the check stops rather than risking a
     /// wrong answer
-    #[allow(dead_code)]
     Generator(Stop),
     /// The generator ran and could not evaluate, which the report states beside the
     /// unevaluated result
@@ -1356,6 +1355,12 @@ impl AfterCheck {
         }
         if res.exit_code.is_none() {
             return Ok(());
+        }
+        if let Some(GenFailure::DrawReplay(reason)) = res.meta.failure {
+            return Err(EvalFailure::Generator(Stop::new(
+                StopKind::Generation,
+                reason,
+            )));
         }
         Err(EvalFailure::Failed(
             match generator_failure(&res.meta, res.stderr.as_bytes(), res.exit_code) {

@@ -925,13 +925,16 @@ impl EffectBuiltins {
 
     pub(crate) fn check_draw_order(&self) -> R<()> {
         match &self.0.borrow().enumerable {
-            DrawStream::Lost(reason) => Err(reason.clone().into()),
+            DrawStream::Lost(reason) | DrawStream::Mismatch(reason) => Err(reason.clone().into()),
             _ => Ok(()),
         }
     }
 
     pub(crate) fn finish_draws(&self) -> R<()> {
         let mut b = self.0.borrow_mut();
+        if let DrawStream::Mismatch(reason) = &b.enumerable {
+            return Err(reason.clone());
+        }
         if let DrawStream::Replay(draws) = &b.enumerable {
             if !draws.is_empty() {
                 return Err("startup replay did not consume every random draw".into());
@@ -1047,6 +1050,7 @@ pub fn failed_io() -> Option<Io> {
 enum DrawStream {
     Ready(warpspec_sema::jvm::EnumerableRandom),
     Lost(String),
+    Mismatch(String),
     Replay(std::collections::VecDeque<StartupDraw<CV>>),
 }
 
@@ -1060,7 +1064,7 @@ impl DrawStream {
     fn index(&mut self, size: usize) -> R<usize> {
         match self {
             Self::Ready(rng) => Ok(rng.index(size)),
-            Self::Lost(reason) => Err(reason.clone().into()),
+            Self::Lost(reason) | Self::Mismatch(reason) => Err(reason.clone().into()),
             Self::Replay(_) => Err("cannot draw from a replay stream".into()),
         }
     }
@@ -2124,19 +2128,25 @@ impl Builtins {
         })
     }
 
+    fn draw_mismatch(&mut self, reason: String) -> String {
+        let message = format!("startup draw replay failed: {reason}");
+        self.enumerable = DrawStream::Mismatch(message.clone());
+        message
+    }
+
     fn replay_draw(&mut self, call: DrawCall<&CV>) -> R<Option<CV>> {
         let draws = match &mut self.enumerable {
             DrawStream::Replay(draws) => draws,
             DrawStream::Ready(_) => return Ok(None),
-            DrawStream::Lost(reason) => return Err(reason.clone().into()),
+            DrawStream::Lost(reason) | DrawStream::Mismatch(reason) => return Err(reason.clone().into()),
         };
         let op = call.name();
         let Some(draw) = draws.front() else {
-            return Err(self.miss(format!("an exhausted random draw stream at {op}")).into());
+            return Err(self.draw_mismatch(format!("an exhausted random draw stream at {op}")).into());
         };
         let expected = draw.call.name();
         if expected != op {
-            return Err(self.miss(format!("a call to {op} instead of the recorded {expected}")).into());
+            return Err(self.draw_mismatch(format!("a call to {op} instead of the recorded {expected}")).into());
         }
         let interner = Interner::default();
         let budget = Budget::OUTSIDE_EVAL;
@@ -2147,8 +2157,8 @@ impl Builtins {
                 self.mark_drawn(op);
                 Ok(Some(draw.result))
             }
-            Ok(_) => Err(self.miss(format!("different input arguments for {op}")).into()),
-            Err(e) => Err(self.miss(format!("an unidentified input for {op} ({e})")).into()),
+            Ok(_) => Err(self.draw_mismatch(format!("different input arguments for {op}")).into()),
+            Err(e) => Err(self.draw_mismatch(format!("an unidentified input for {op} ({e})")).into()),
         }
     }
 
@@ -6298,7 +6308,7 @@ mod tests {
                 assert_eq!(trial.unwrap(), result);
             } else {
                 assert!(trial.is_err());
-                assert!(b.take_missed().is_some());
+                assert!(matches!(b.enumerable, DrawStream::Mismatch(_)));
             }
         }
     }
