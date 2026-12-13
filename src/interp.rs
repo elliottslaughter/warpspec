@@ -1578,16 +1578,8 @@ fn run(
             cause: warpspec_interp::NextCause::Incomplete,
             ..
         } => false,
-        // without --tlc-ints, hand 32-bit overflows to the compiled pipeline (which reports
-        // them as module errors, exit 255, or an encoding overflow if a narrower layout stops
-        // first)
-        warpspec_interp::Verdict::NextError { cause, .. } if cause.constraint() => {
-            cause.overflow() && opts.generator.ints != Ints::Tlc
-        }
-        warpspec_interp::Verdict::NextError { cause, .. } => {
-            cause.raised() != RaisedKind::Module
-                || (cause.overflow() && opts.generator.ints != Ints::Tlc)
-        }
+        warpspec_interp::Verdict::NextError { cause, .. } if cause.constraint() => false,
+        warpspec_interp::Verdict::NextError { cause, .. } => cause.raised() != RaisedKind::Module,
         warpspec_interp::Verdict::InitError {
             at: warpspec_interp::InitStep::Incomplete,
             ..

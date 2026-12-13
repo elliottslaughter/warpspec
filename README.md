@@ -12,6 +12,8 @@ An explicit-state model checker for TLA+ that runs on every CPU core, Apple sili
 
 A check prints only the output of the run that supplied its verdict. If the state encoding must grow, the new run reuses startup observations and does not repeat startup writes or processes. A stopped check discards buffered prints and state dumps. Files already written by an authoritative startup and processes already started cannot be undone.
 
+Arithmetic overflow and division by zero in a successor have TLC’s module exit code (255). An untaken branch cannot raise an arithmetic error. If warpspec cannot determine when TLC evaluates a function body that can fail, it stops without a verdict.
+
 Beta. The CLI and supported TLA+ subset are still changing.
 
 ## Install
