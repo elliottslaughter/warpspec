@@ -87,6 +87,7 @@ const EVALUATED: &[Id] = &[
     Id::Host,
     Id::Clock,
     Id::SetToSeq,
+    Id::FoldLeft,
     Id::KSubset,
 ];
 
@@ -437,7 +438,7 @@ const OVERRIDE_ERROR: &str = "is implemented by TLC in Java";
 
 /// The refused operators taking operator arguments whose Java the evaluator computes, with
 /// its own applications of those arguments
-pub const OPERATOR_ARGUMENTS: &[&str] = &["VectorClocks!CausalOrder"];
+pub const OPERATOR_ARGUMENTS: &[&str] = &["VectorClocks!CausalOrder", "SequencesExt!FoldLeft"];
 
 /// The staging error for a call of refused operator `op` (`Module!Op`) the evaluator does not
 /// compute on these arguments, for the reason `why`
