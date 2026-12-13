@@ -303,6 +303,8 @@ pub struct Tlc {
     pub cache: crate::tlc_cache::TlcCache,
     pub java: PathBuf,
     pub jar: PathBuf,
+    /// Extra Java bindings for module override cases
+    pub community: Option<PathBuf>,
     pub timeout: Duration,
 }
 

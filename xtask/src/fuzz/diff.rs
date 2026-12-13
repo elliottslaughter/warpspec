@@ -914,6 +914,7 @@ pub fn oracles(
             },
             cache: crate::tlc_cache::TlcCache::from_env()?,
             jar,
+            community: None,
             timeout,
         },
         warpspec: Warpspec {
@@ -1532,7 +1533,7 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
         Some(c) => c.clone(),
         None => out.join("warpspec-cache"),
     };
-    let oracles = oracles(
+    let mut oracles = oracles(
         root,
         a.warpspec.as_deref(),
         a.tla2tools.as_deref(),
@@ -1540,7 +1541,7 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
         cache,
         a.timeout,
     )?;
-    if matches!(a.template, Template::CommunityIo | Template::StatementCache) {
+    if matches!(a.template, Template::CommunityIo | Template::StatementCache | Template::ModuleOverrides) {
         let deps = oracles.tlc.jar.with_file_name("CommunityModules-deps.jar");
         if !deps.is_file() {
             bail!("{} requires {}", a.template.label(), deps.display());

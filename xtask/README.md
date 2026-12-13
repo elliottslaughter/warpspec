@@ -226,7 +226,7 @@ the first two. `--only` takes substrings of model names.
 FuzzTLA: it generates its own specs (records, variant records, sequences, functions with
 `EXCEPT`, `CHOOSE`, `LOCAL` definitions, quantifiers, `\div` and `%` on negative values,
 CONSTRAINT and ACTION_CONSTRAINT), or with `--template` draws from an adversarial family
-(`override`, `symmetry`, `hostile-text`, `multiplicity`, `runtime-set-tuple`,
+(`override`, `module-overrides`, `symmetry`, `hostile-text`, `multiplicity`, `runtime-set-tuple`,
 `lazy-function`, `infinite-compare`, `subseq`, `temporal`, `tlcget-key`,
 `runtime-class-set`, `continued-deadlock`, `mixed-failures`, `community-io`,
 `statement-cache`, `simulation-order`). The checks compare TLC with the interpreter,
@@ -234,7 +234,7 @@ cold default, Cranelift and rustc searches, continuation, DFID and seeded walks.
 thread and storage checks compare against rustc. Put `CommunityModules-deps.jar`
 beside `tla2tools.jar` for the I/O and statement cache families. Every mismatch is minimized into a module, cfg and `repro.json` under
 `<out>/mismatches/`, and the command exits 1 when there is any. `cargo xtask fuzz minimize`
-shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.jar`
+shrinks any module and cfg on which a check fails. The `module-overrides` family downloads the pinned CommunityModules jar for TLC. The command needs `java`, `tla2tools.jar`
 (`--tla2tools` or `TLA2TOOLS_JAR`) and a release `warpspec` (`--warpspec` or
 `WARPSPEC_BIN`). `xtask/tests/fuzz_diff.rs` holds the TLC-backed tests, which PR CI leaves
 out and `.github/workflows/fuzztla-nightly.yml` runs each night before a 300-spec campaign.

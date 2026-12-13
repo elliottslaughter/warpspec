@@ -156,6 +156,7 @@ jobs:
       matrix:
         template:
           - override
+          - module-overrides
           - symmetry
           - hostile-text
           - multiplicity
