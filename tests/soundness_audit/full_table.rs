@@ -224,6 +224,17 @@ fn full_stops_halts_level_cleanly_under_symmetry_view_and_runtime() {
                     "{name} {b} t={threads}: {v}"
                 );
             }
+            if name == "SymTblDl" && matches!(b, "jit" | "rustc") {
+                let (code, v) =
+                    check_threads(spec, conf, b, "1", &["--no-auto-widen", "--int-bits", "5"]);
+                assert_eq!(code, Some(1), "{name} {b}: {v}");
+                assert_eq!(v["error"]["kind"], "encoding_overflow", "{name} {b}: {v}");
+                assert_eq!(v["error"]["cause"]["kind"], "same_level", "{name} {b}: {v}");
+                assert!(
+                    v["trace"].is_null() && v["violation"].is_null(),
+                    "{name} {b}: {v}"
+                );
+            }
             // without --slots the same spec finds TLC's Inv violation cleanly
             let (code, v) = check_threads(spec, conf, b, "1", &[]);
             assert_eq!(code, Some(12), "{name} {b} auto: {v}");

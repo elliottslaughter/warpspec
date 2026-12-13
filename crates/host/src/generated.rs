@@ -1732,6 +1732,11 @@ pub(crate) fn traced<P: Spec>(
     // running while its states are explored again
     crate::progress::pause();
     let mut stop = e.downcast::<Stopped>()?;
+    // an overflow beside an invariant leaves the first failure unsettled. The CLI must
+    // widen or stop before a trace can be attributed to that invariant
+    if stop.other & ERR_ENCODING != 0 {
+        return Err(Report::new(stop));
+    }
     // the level reports the lowest invariant code it saw, not where it was raised; TLC
     // stops at the first state in its order that fails any invariant, which decides the
     // invariant, how TLC reports it and its exit code

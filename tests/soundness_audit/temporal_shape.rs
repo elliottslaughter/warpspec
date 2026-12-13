@@ -923,18 +923,6 @@ fn temporal_startup_precedes_assumptions_in_both_modes() {
             let v = startup_case(backend, simulate, "<>(x = 1)", "ASSUME FALSE", 10);
             assert_eq!(v["error"]["kind"], "assumption", "{v}");
             for prop in ["<>(x = 1)", r"(TRUE \/ <>(x = 1)) /\ <>(x = 1)"] {
-                if simulate && backend == "interp" {
-                    let v = startup_case(backend, simulate, prop, "", 1);
-                    assert_eq!(v["result"], "stopped", "{v}");
-                    assert!(
-                        v["error"]["message"]
-                            .as_str()
-                            .unwrap()
-                            .contains("does not check temporal liveness"),
-                        "{v}"
-                    );
-                    continue;
-                }
                 let v = startup_case(backend, simulate, prop, "", 13);
                 assert_eq!(v["violation"]["property"], "Prop", "{v}");
                 assert_eq!(
