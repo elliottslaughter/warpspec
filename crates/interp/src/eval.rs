@@ -139,7 +139,7 @@ enum LazyMode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FunctionBuild {
-    Construct,
+    Construct(Effects),
     Force,
 }
 
@@ -1430,6 +1430,13 @@ impl<'p> Machine<'p> {
             }
             Expr::FuncCons(binds, body) => {
                 let sets = self.bind_sets(binds, env, cx)?;
+                // TLC materializes reducible domains outside KeepLazy. Intervals also
+                // guarantee the same entry order, independently of set normalization
+                if self.lazy_depth.get() == 0
+                    && matches!(sets.as_slice(), [Value::Lazy(l)] if matches!(&**l, Lazy::Interval(..)))
+                {
+                    return self.build_func_cons_eager(binds, &sets, body, env, cx, FunctionBuild::Construct(self.effects.get()));
+                }
                 self.build_func_cons(binds, &sets, body, env, cx)
             }
             Expr::FuncSet(d, r) => {
@@ -2269,7 +2276,7 @@ impl<'p> Machine<'p> {
                 });
             }
         }
-        self.build_func_cons_eager(binds, sets, body, env, cx, FunctionBuild::Construct)
+        self.build_func_cons_eager(binds, sets, body, env, cx, FunctionBuild::Construct(Effects::Deferred(Deferral::FunctionEntries)))
     }
 
     /// Eagerly materializes a function constructor `[binds |-> body]` to a canonical function value
@@ -2297,15 +2304,14 @@ impl<'p> Machine<'p> {
             // an outer label or build keeps its own, stricter mode
             let was = self.effects.get();
             if was == Effects::Run {
-                self.effects
-                    .set(Effects::Deferred(Deferral::FunctionEntries));
+                self.effects.set(match build { FunctionBuild::Construct(effects) => effects, FunctionBuild::Force => Effects::Deferred(Deferral::FunctionEntries) });
             }
             let v = self.eval(body, env, cx);
             self.effects.set(was);
             // Tool.eval leaves recursive functions lazy. A failed speculative entry
             // becomes observable only when the caller actually forces the function
             let v = match v {
-                Err(f) if all_reducible && build == FunctionBuild::Construct && DeferredFault::of(&f).is_some() => {
+                Err(f) if all_reducible && matches!(build, FunctionBuild::Construct(_)) && DeferredFault::of(&f).is_some() => {
                     let recursive = match body {
                         Expr::Call(id, _) => self.prog.ops[*id as usize].rec_dom_owner.is_some(),
                         Expr::CallLocal(s, _) => matches!(lookup(env, *s).0, Binding::Let(d, ..)
