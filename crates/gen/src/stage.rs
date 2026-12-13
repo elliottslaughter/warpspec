@@ -57,6 +57,7 @@ mod stmts;
 pub mod temp;
 pub use cond::Cond;
 pub use expr::StageExpr;
+pub use scalar::Root;
 pub use sparse::SparseHelpers;
 pub use stmts::Stmts;
 pub use words::Word;
@@ -1373,9 +1374,9 @@ pub struct Cx {
     /// inside `e'` for an expression e: variables read their primed values
     pub primed: bool,
     /// guards over the current state
-    pub pre: Vec<String>,
+    pub pre: Vec<Root>,
     /// guards that read primed variables
-    pub post: Vec<String>,
+    pub post: Vec<Root>,
     pub cache: HashMap<String, V>,
     /// Values of lazily bound expressions, definitions and calls with constant arguments
     /// already staged on this branch, so each is staged once (call by need); copy-on-write so
@@ -1677,8 +1678,8 @@ impl Cx {
     pub(crate) fn push_guard_at(&mut self, at: GuardAt, c: String) {
         self.raise_cuts_read_by(&c);
         match at {
-            GuardAt::Enabled => self.pre.push(c),
-            GuardAt::Build => self.post.push(c),
+            GuardAt::Enabled => self.pre.push(c.into()),
+            GuardAt::Build => self.post.push(c.into()),
         }
     }
 
@@ -3958,7 +3959,7 @@ pub enum Mult {
     Const(u32),
     /// A constant factor in `1..=MULT_MAX` and the runtime factors, i64 expressions that
     /// each hold a count the slot's guard keeps positive
-    Runtime(u64, Vec<String>),
+    Runtime(u64, Vec<Root>),
 }
 
 impl Mult {
@@ -3973,7 +3974,7 @@ impl Mult {
                     return Err(format!("a branch count of {n} on a slot that builds").into());
                 }
                 V::C(CV::Int(n)) => c = c.saturating_mul(*n).min(MULT_CAP),
-                V::I(code) => rt.push(code.clone()),
+                V::I(code) => rt.push(code.clone().into()),
                 _ => return Err(format!("expected an integer branch count, got {v:?}").into()),
             }
         }
@@ -3986,7 +3987,7 @@ impl Mult {
     }
 
     /// The expressions the count reads, which its statements must define
-    pub fn roots(&self) -> &[String] {
+    pub fn roots(&self) -> &[Root] {
         match self {
             Mult::Const(_) => &[],
             Mult::Runtime(_, rt) => rt,
@@ -29441,7 +29442,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             }
             let mut g = V::C(CV::Bool(true));
             for c in b.pre.iter().chain(&b.post) {
-                g = self.and(cx, g, V::B(c.clone()))?;
+                g = self.and(cx, g, V::B(c.to_string()))?;
             }
             // over a state held as constants, a branch that fails wherever the search reaches
             // it is TLC's error here, which no check at run time is left to raise
@@ -29496,9 +29497,8 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             conds: cx
                 .conds
                 .iter()
-                .chain(&cx.pre)
-                .chain(&cx.post)
                 .cloned()
+                .chain(cx.pre.iter().chain(&cx.post).map(ToString::to_string))
                 .collect(),
             no_family: true,
             no_merge: cx.no_merge,
@@ -29537,7 +29537,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             cx.effects.absorb(&br.effects);
             let mut g = V::C(CV::Bool(true));
             for c in br.pre.iter().chain(&br.post) {
-                g = self.and(cx, g, V::B(c.clone()))?;
+                g = self.and(cx, g, V::B(c.to_string()))?;
             }
             for (c, k) in self.witness_checks(cx, &br, &g, &reach)? {
                 self.push_check(cx, c, k);
@@ -29598,7 +29598,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             }
             let mut pg = V::C(CV::Bool(true));
             for c in b.pre[..*np].iter().chain(&b.post[..*nq]) {
-                pg = self.and(out, pg, V::B(c.clone()))?;
+                pg = self.and(out, pg, V::B(c.to_string()))?;
             }
             let reached = bv(&self.and(out, pg, open.clone())?)?;
             oks.push((format!("!({reached}) || ({ok})"), k.stopping()));
