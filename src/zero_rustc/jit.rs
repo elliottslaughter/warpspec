@@ -336,7 +336,7 @@ pub fn prepare(
         ready.cached,
         ready.seconds,
         warpspec_trace::gen_meta::RunnerFeatures {
-            one_worker: meta.runtime.map(|r| r.one_worker),
+            one_worker: meta.runtime.as_ref().map(|r| r.one_worker),
             invariant_failed: meta.invariant_failed,
         },
     );
