@@ -10,6 +10,20 @@
 use crate::harness::AUTO_COLD;
 use crate::support::{BACKENDS, check, tlc, write_spec};
 
+// a stopped CLI report discards the runner, so check its reason at the protocol boundary
+fn recovery_detail(p: &std::path::Path, c: &std::path::Path, backend: &str) -> serde_json::Value {
+    let out = crate::support::run_bfs_files(p, c, backend, &["--threads", "1"]);
+    assert!(!out.status.success(), "{out:?}");
+    let text = crate::harness::stdout(&out);
+    let summary: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or_default())
+        .unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!(
+        summary["runner_stop"]["kind"], "trace_recovery",
+        "{summary}"
+    );
+    summary["trace_recovery"].clone()
+}
+
 /// TLC (2026.11.28) exits 12 with 4 generated and 3 distinct, prints x = 0, then raises V's
 /// division by zero on the pruned x = 1 and skips After and the trace dump
 const VIEW: &str = "---- MODULE TraceViewPruned ----
@@ -726,13 +740,14 @@ fn continue_checks_every_trace_tlc_recovers_past_a_pruned_state() {
                     assert_eq!(code, Some(1), "{name} {flags:?} on {b}: {v}");
                     assert_eq!(v["result"], "stopped", "{name} {flags:?} on {b}: {v}");
                     assert!(v["trace"].is_null(), "{name} {flags:?} on {b}: {v}");
-                    if matches!(b, "jit" | "rustc") {
-                        assert_eq!(
-                            v["runner"]["trace_recovery"],
-                            serde_json::json!({"phase":"PrefixRecovery","uncertainty":"PrunedTwin"}),
-                            "{b}: {v}"
-                        );
-                    }
+                    assert!(v["runner"].is_null(), "{b}: {v}");
+                }
+                if matches!(b, "jit" | "rustc") {
+                    assert_eq!(
+                        recovery_detail(&p, &c, b),
+                        serde_json::json!({"phase":"PrefixRecovery","uncertainty":"PrunedTwin"}),
+                        "{b}"
+                    );
                 }
             }
             for flags in [
@@ -1435,7 +1450,8 @@ Small == x < 3
         assert_eq!(v["result"], "stopped", "{v}");
         assert!(v["trace"].is_null() && v["violation"].is_null(), "{v}");
         assert_eq!(
-            v["runner"]["trace_recovery"]["reason"], "EffectsNotReplayed",
+            recovery_detail(&p, &c, backend)["reason"],
+            "EffectsNotReplayed",
             "{v}"
         );
     }
@@ -1446,23 +1462,30 @@ Small == x < 3
 fn recovery_never_prints_past_a_raised_slot() {
     // the trace walks increment the register, so the same failing slot follows a
     // different successor. TLC adds it to the queue during the diagnostic pass
-    let changed = r#"---- MODULE M ----
+    let write = r"TLCSet(1, TLCGet(1) + 1) /\ ";
+    for (init, next, inv) in [
+        (write, "", ""),
+        ("", write, ""),
+        ("", write, "INVARIANT Inv\n"),
+    ] {
+        let changed = format!(
+            r#"---- MODULE M ----
 EXTENDS Naturals, TLC
 VARIABLE x
 ASSUME TLCSet(1, 0)
-Init == x = 0
-A == x = 0 /\ TLCSet(1, TLCGet(1) + 1) /\ x' = 1
+Init == {init}x = 0
+A == x = 0 /\ {next}x' = 1
 G1 == x = 1 /\ TLCGet(1) = 1 /\ x' = 2
 G2 == x = 1 /\ TLCGet(1) > 1 /\ x' = 3
 D == x = 1 /\ Assert(FALSE, "stop") /\ x' = x
 Next == A \/ G1 \/ G2 \/ D
 Inv == PrintT(<<"inv", x>>)
 ====
-"#;
-    for inv in ["", "INVARIANT Inv\n"] {
+"#
+        );
         let dir = tempfile::tempdir().unwrap();
         let cfg = format!("INIT Init\nNEXT Next\n{inv}");
-        write_spec(dir.path(), "M", changed, &cfg);
+        write_spec(dir.path(), "M", &changed, &cfg);
         if let Some(text) = java_tlc(dir.path(), "M", false, 14) {
             assert!(
                 text.contains(
@@ -1473,7 +1496,7 @@ Inv == PrintT(<<"inv", x>>)
             assert_eq!(text.contains(r#"<<"inv", 3>>"#), !inv.is_empty(), "{text}");
         }
         for backend in ["jit", "rustc", "interp", AUTO_COLD] {
-            for (mode, (code, v)) in crate::support::check_modes(changed, &cfg, &[], backend) {
+            for (mode, (code, v)) in crate::support::check_modes(&changed, &cfg, &[], backend) {
                 assert_eq!(code, Some(1), "{mode}: {v}");
                 assert_eq!(v["result"], "stopped", "{mode}: {v}");
                 assert!(v["stats"].is_null() && v["trace"].is_null(), "{mode}: {v}");
@@ -1696,7 +1719,7 @@ Inv == x # 3
         assert_eq!(code, Some(1), "{backend}: {v}");
         assert_eq!(v["result"], "stopped", "{v}");
         assert_eq!(
-            v["runner"]["trace_recovery"],
+            recovery_detail(&p, &c, backend),
             serde_json::json!({"phase":"LastStateRecovery","uncertainty":"RaisedClass"}),
             "{v}"
         );

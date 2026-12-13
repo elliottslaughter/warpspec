@@ -1779,6 +1779,32 @@ Next == \/ x' = x + 1
             features,
         };
     }
+    if rng.chance(1, 12) {
+        // a trace walk changes the register before TLC expands the failed parent again
+        let write = r"TLCSet(1, TLCGet(1) + 1) /\ ";
+        let (init, next, feature) = *rng.pick(&[
+            (write, "", "replay_init_register"),
+            ("", write, "replay_next_register"),
+        ]);
+        features.insert(feature);
+        let n = rng.range(2, 8);
+        let body = format!(
+            r#"VARIABLE x
+ASSUME TLCSet(1, 0)
+Init == {init}x = 0
+A == x = 0 /\ {next}x' = 1
+B == x = 1 /\ TLCGet(1) = 1 /\ x' = {n}
+C == x = 1 /\ TLCGet(1) > 1 /\ x' = {n} + 1
+D == x = 1 /\ Assert(FALSE, "stop") /\ x' = x
+Next == A \/ B \/ C \/ D
+"#
+        );
+        return TextSpec {
+            module: wrap("", &body),
+            cfg: cfg(&[], &[], "", true),
+            features,
+        };
+    }
     if rng.chance(1, 10) {
         features.insert("recovery_register");
         let limit = rng.range(2, 4);
@@ -2864,6 +2890,8 @@ mod tests {
                 &[
                     "post_register",
                     "recovery_register",
+                    "replay_init_register",
+                    "replay_next_register",
                     "startup_default",
                     "substituted_default",
                     "pending_dependency",

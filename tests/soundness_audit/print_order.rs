@@ -3,11 +3,11 @@
 //! successors, so PrintT output and the first violation match TLC's one worker
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
-use crate::harness::{AUTO_COLD, counts, gen_cmd, json, run, stdout};
+use crate::harness::{AUTO_COLD, counts, json, run, stdout};
 use crate::support::{BACKENDS, arg, write_spec};
 
 /// 2000 initial states fanning to 8000 more, far past the 4096 slots the default table
@@ -146,71 +146,7 @@ fn run_bfs_direct(
     extra: &[&str],
 ) -> Output {
     let (spec, conf) = write_spec(dir, name, tla, cfg);
-    match backend {
-        "jit" => {
-            let rs = dir.join(format!("{name}.rs"));
-            let lir = dir.join(format!("{name}.lir"));
-            let desc = dir.join(format!("{name}.json"));
-            let gen_out = gen_cmd()
-                .args([
-                    "--no-effects",
-                    "--emit-lir",
-                    arg(&lir),
-                    arg(&spec),
-                    arg(&conf),
-                    arg(&rs),
-                ])
-                .output()
-                .expect("run tla-gpu-gen");
-            assert!(
-                gen_out.status.success(),
-                "tla-gpu-gen failed for {name}: {}",
-                String::from_utf8_lossy(&gen_out.stderr)
-            );
-            Command::new(env!("CARGO_BIN_EXE_warpspec"))
-                .args([
-                    "__runner",
-                    "--model",
-                    arg(&rs),
-                    "--description",
-                    arg(&desc),
-                    "--",
-                    "gen-cpu-bfs",
-                    "--installed",
-                    "--no-trace",
-                ])
-                .args(extra)
-                .output()
-                .expect("run warpspec __runner")
-        }
-        "rustc" => {
-            let built = run(&[
-                "check",
-                arg(&spec),
-                arg(&conf),
-                "--cpu",
-                "--cpu-backend",
-                "rustc",
-                "--build-only",
-                "--json",
-            ]);
-            let v = json(&built);
-            assert_eq!(built.status.code(), Some(0), "{name} rustc build: {v}");
-            let runner = Path::new(v["cache"]["dir"].as_str().expect("cache dir")).join("runner");
-            Command::new(runner)
-                .args([
-                    "gen-cpu-bfs",
-                    "--model",
-                    "user_spec",
-                    "--skip-liveness",
-                    "--no-trace",
-                ])
-                .args(extra)
-                .output()
-                .expect("run rustc runner")
-        }
-        other => panic!("unexpected backend {other}"),
-    }
+    crate::support::run_bfs_files(&spec, &conf, backend, extra)
 }
 
 /// An auto-sized run that must keep TLC's candidate order — a printing model on one worker,

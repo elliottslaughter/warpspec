@@ -852,3 +852,80 @@ pub fn assert_spill_refuses_prints(at: &str, code: Option<i32>, v: &Value) {
         "{at}: no prints: {v}"
     );
 }
+
+/// Run the compiled model directly to inspect the private runner protocol
+pub fn run_bfs_files(
+    spec: &Path,
+    conf: &Path,
+    backend: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    use crate::harness::gen_cmd;
+    use std::process::Command;
+    let name = arg(spec);
+    match backend {
+        "jit" => {
+            let rs = spec.with_extension("rs");
+            let lir = spec.with_extension("lir");
+            let desc = spec.with_extension("json");
+            let gen_out = gen_cmd()
+                .args([
+                    "--no-effects",
+                    "--emit-lir",
+                    arg(&lir),
+                    arg(spec),
+                    arg(conf),
+                    arg(&rs),
+                ])
+                .output()
+                .expect("run warpspec __gen");
+            assert!(
+                gen_out.status.success(),
+                "warpspec __gen failed for {name}: {}",
+                String::from_utf8_lossy(&gen_out.stderr)
+            );
+            Command::new(env!("CARGO_BIN_EXE_warpspec"))
+                .args([
+                    "__runner",
+                    "--model",
+                    arg(&rs),
+                    "--description",
+                    arg(&desc),
+                    "--",
+                    "gen-cpu-bfs",
+                    "--installed",
+                    "--no-trace",
+                ])
+                .args(extra)
+                .output()
+                .expect("run warpspec __runner")
+        }
+        "rustc" => {
+            let built = run(&[
+                "check",
+                arg(spec),
+                arg(conf),
+                "--cpu",
+                "--cpu-backend",
+                "rustc",
+                "--build-only",
+                "--json",
+            ]);
+            let v = json(&built);
+            assert_eq!(built.status.code(), Some(0), "{name} rustc build: {v}");
+            let runner = Path::new(v["cache"]["dir"].as_str().expect("cache dir")).join("runner");
+            Command::new(runner)
+                .args([
+                    "gen-cpu-bfs",
+                    "--model",
+                    "user_spec",
+                    "--skip-liveness",
+                    "--no-trace",
+                ])
+                .args(extra)
+                .output()
+                .expect("run rustc runner")
+        }
+        other => panic!("unexpected backend {other}"),
+    }
+}
