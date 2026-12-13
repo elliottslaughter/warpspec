@@ -160,7 +160,7 @@ fn rename_module(m: &Module, x: &str, y: &str) -> Option<Module> {
         a.expr = lower::rename(&a.expr, x, y).ok()?;
     }
     for i in &mut out.instances {
-        if i.params.iter().any(|p| p == x || p == y) {
+        if i.params.iter().any(|(p, _)| p == x || p == y) {
             return None;
         }
         for (_, e) in &mut i.subs {

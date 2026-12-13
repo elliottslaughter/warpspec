@@ -63,6 +63,8 @@ Long interpreter searches report progress even when you redirect output. Use `WA
 
 When a check fails, `--no-trace` hides the counterexample. The checker still runs the recovery checks that can affect TLC’s result. If it cannot establish that result, it stops with exit code 1.
 
+A parameterized `INSTANCE` can take operators as arguments. For example, `P(k, F(_, _)) == INSTANCE Sub WITH K <- k, Op <- F` takes a value and a binary operator. The same form works inside `LET`.
+
 ## Commands
 
 ```bash
