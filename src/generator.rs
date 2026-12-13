@@ -14,7 +14,7 @@ use warpspec_interp::AfterAssigned;
 use warpspec_lir::gpu::Blocker;
 
 use crate::eligibility;
-use crate::outcome::{EvalError, OverflowAt, Stop, StopKind, Verdict, generator_failure};
+use crate::outcome::{Stop, StopKind, Verdict, generator_failure};
 use warpspec_trace::gen_meta::{GenFailure, GenMeta, InitCut, StoredSets};
 
 /// How the generator encodes an integer whose type and constraints leave a side open
@@ -1091,12 +1091,6 @@ fn run(
         init_cut: meta.init_cut,
     };
     if !ok {
-        if let (Ints::Tlc, Some(GenFailure::InitInteger(error))) = (flags.ints, &meta.failure) {
-            return Err(Box::new(Verdict::Error(EvalError::Int {
-                at: OverflowAt::Init,
-                error: error.clone(),
-            })));
-        }
         let verdict = generator_failure(&meta, &stderr, exit_code);
         said.refusal = confirmed_refusal(&verdict, &meta, exit_code, cancel);
         return Err(Box::new(verdict));
@@ -1647,7 +1641,7 @@ mod tests {
             ..GenMeta::started()
         };
         let verdict = generator_failure(&meta, b"", Some(1));
-        assert!(matches!(verdict, Verdict::Error(EvalError::Init(_))));
+        assert!(matches!(verdict, Verdict::Error(EvalError::Int { at: crate::outcome::OverflowAt::Init, .. })));
         assert_eq!(confirmed_refusal(&verdict, &meta, Some(1), None), None);
     }
 
