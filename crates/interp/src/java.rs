@@ -1343,6 +1343,7 @@ impl<'p> Machine<'p> {
             self.memory.record_growth(bytes);
             return Ok(());
         }
+        if self.stage.get() != Stage::Startup { self.changes_world(op, &format!("writes {}", path.as_str()))?; }
         self.write_now(op, path.as_str(), &data)
     }
 
@@ -2034,7 +2035,7 @@ impl<'p> Machine<'p> {
                 "Serialize with the open options {open:?}, which change how the file is kept on disk"
             )));
         }
-        if self.stage.get() == Stage::Startup { self.changes_world(op, &format!("writes {path}"))?; }
+        self.changes_world(op, &format!("writes {path}"))?;
         let p = match self.path(path, "Serialize") {
             Ok(p) => p,
             Err(f @ Fault::Unsupported(_)) => return Err(f),
@@ -2942,9 +2943,6 @@ impl<'p> Machine<'p> {
         if op.reach() != Reach::Pure {
             match self.effects.get() {
                 Effects::Run => {}
-                Effects::Label => {
-                    return Err(Fault::eval("a trace label's argument with an effect"));
-                }
                 Effects::Deferred(at) => {
                     return Err(Fault::unsupported(format!(
                         "{} in {}",
