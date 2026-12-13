@@ -861,7 +861,17 @@ fn load_inner(
 
     let clashes = locals::Clashes::of(&sources, checked.root());
     let mut out = Vec::new();
+    let scopes = Scopes::new(&sources, &standard_mods, checked.root());
     let mut scope = LoadScope {
+        let_overrides: scopes.let_overrides(cfg.constants.iter().filter_map(|c| match c {
+            Constant::Replace {
+                name, module: None, ..
+            }
+            | Constant::Point {
+                name, module: None, ..
+            } => Some(name.name.as_str()),
+            _ => None,
+        })),
         sources: &sources,
         standard: &standard_mods,
         clashes: &clashes,
@@ -875,12 +885,12 @@ fn load_inner(
         load_module(&mut scope, POSSIBLE_MODULE, &mut out)?;
     }
     load_module(&mut scope, checked.root(), &mut out)?;
+    scope.let_overrides.install(&mut out, checked.root());
     let scoping = scope.scoping;
     let apart = scope.apart;
     let substitutions = scope.substitutions;
     let instance_params = scope.instance_params;
     let scopes = Scopes::new(&sources, &standard_mods, checked.root());
-    // Follow TLC's per-declaration scoping for unscoped cfg overrides: an INSTANCE copy's
     // internal reference reads the override exactly when it stands for the root's declaration
     {
         let declared: HashSet<&str> = out
@@ -1063,6 +1073,7 @@ type Apart = HashMap<(String, String), BTreeSet<String>>;
 
 /// What [`load_module`] reads across the modules it loads
 struct LoadScope<'s> {
+    let_overrides: warpspec_sema::let_instance::LetOverrides,
     sources: &'s HashMap<String, Result<Module, String>>,
     standard: &'s HashMap<String, (Module, bool)>,
     clashes: &'s locals::Clashes<'s>,
@@ -1145,13 +1156,18 @@ fn load_module(scope: &mut LoadScope<'_>, name: &str, out: &mut Vec<Module>) -> 
         // a parameterized instance's definitions take its parameters first; one of a module
         // with variables is left unexpanded, as a parameter may then stand for a variable,
         // which the substitutions here do not thread through
-        let expanded = if inst.params.is_empty() {
-            lower::expand(&inst, &group)
-        } else if group.iter().any(|g| !g.variables.is_empty()) {
-            Err(format!("INSTANCE {} declares variables", inst.module))
-        } else {
-            lower::pinst::expand(&inst, &group)
-        };
+        let expanded = scope
+            .let_overrides
+            .check_context(&inst, &group)
+            .and_then(|_| {
+                if inst.params.is_empty() {
+                    lower::expand(&inst, &group)
+                } else if group.iter().any(|g| !g.variables.is_empty()) {
+                    Err(format!("INSTANCE {} declares variables", inst.module))
+                } else {
+                    lower::pinst::expand(&inst, &group)
+                }
+            });
         match expanded {
             Ok(x) => {
                 record_apart(&inst, &group, &m, out, &x.defs, &mut scope.apart);
@@ -1311,10 +1327,6 @@ fn expand_let_instances(scope: &mut LoadScope<'_>, m: &mut Module) {
     fn has_let_instance(a: &Ast) -> bool {
         matches!(a, Ast::LetInstance(..)) || lower::children(a).into_iter().any(has_let_instance)
     }
-    fn has_enabled_or_fairness(a: &Ast) -> bool {
-        matches!(a, Ast::Temporal("ENABLED" | "WF" | "SF", _))
-            || lower::children(a).into_iter().any(has_enabled_or_fairness)
-    }
     fn load_group<'g>(
         scope: &mut LoadScope<'_>,
         groups: &'g mut HashMap<String, Option<Vec<Module>>>,
@@ -1357,7 +1369,7 @@ fn expand_let_instances(scope: &mut LoadScope<'_>, m: &mut Module) {
                     .iter()
                     .map(|(x, e)| (x.clone(), walk(scope, groups, e)))
                     .collect();
-                let inst = lower::Instance {
+                let mut inst = lower::Instance {
                     subs,
                     ..(**inst).clone()
                 };
@@ -1371,20 +1383,8 @@ fn expand_let_instances(scope: &mut LoadScope<'_>, m: &mut Module) {
                     scope.scoping.skipped.insert(key);
                     return Ast::Let(Vec::new(), Box::new(body));
                 };
-                let has_vars = group.iter().any(|g| !g.variables.is_empty());
-                let expanded = if inst.params.is_empty() {
-                    lower::expand(&inst, group)
-                } else if has_vars {
-                    Err(format!("INSTANCE {} declares variables", inst.module))
-                } else {
-                    lower::pinst::expand(&inst, group)
-                };
-                match expanded {
-                    Ok(x)
-                        if !(has_vars
-                            && (has_enabled_or_fairness(&body)
-                                || x.defs.iter().any(|d| has_enabled_or_fairness(&d.body)))) =>
-                    {
+                match scope.let_overrides.expand(&mut inst, group, &body) {
+                    Ok(x) => {
                         Ast::Let(x.defs, Box::new(body))
                     }
                     _ => {
@@ -1775,11 +1775,17 @@ impl<'a> Loader<'a> {
     ) -> L<Self> {
         let Scoping { skipped, renamed } = scoping;
         let cfg_overrides =
-            scopes.let_instance_cfg_overrides(cfg.constants.iter().map(|c| match c {
+            scopes.let_instance_cfg_overrides(cfg.constants.iter().filter_map(|c| match c {
+                Constant::Replace {
+                    name, module: None, ..
+                }
+                | Constant::Point {
+                    name, module: None, ..
+                } if scopes.let_operator(&name.name).is_some() => None,
                 Constant::Value { name, module, .. }
                 | Constant::Replace { name, module, .. }
                 | Constant::Point { name, module, .. } => {
-                    (module.as_ref().map(|m| m.name.as_str()), name.name.as_str())
+                    Some((module.as_ref().map(|m| m.name.as_str()), name.name.as_str()))
                 }
             }));
         let mut l = Loader {

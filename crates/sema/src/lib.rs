@@ -19,6 +19,7 @@ pub mod actions;
 pub mod cfg;
 pub mod evaluation;
 pub mod jvm;
+pub mod let_instance;
 pub mod level;
 pub mod liveness;
 pub mod order;
