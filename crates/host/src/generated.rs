@@ -1839,13 +1839,7 @@ pub(crate) fn traced<P: Spec>(
                 if let (Cause::Overflow, true, Some(last)) = (&stop.cause, replay.deadlock, p.states.last()) {
                     stop.then_deadlocked = trace::raised_before_any_successor::<P>(last, p.states.len());
                 }
-                let decision = trace::decide::<P>(
-                    &p,
-                    inv,
-                    t,
-                    trace::SearchRecovery::Bfs(stop.rebuild, replay.storage),
-                );
-                match decision.emission_for(decision.plan().context().display, retry || t.trace_limit == 0) {
+                match trace::bfs_emission::<P>(&p, inv, t, checks, stop.rebuild, replay.storage, retry || t.trace_limit == 0) {
                     TraceEmission::StopUnresolved(reason) if stop.rebuild != Some(TraceRebuild::Unknown) => {
                         let message = match reason {
                             warpspec_abi::trace_recovery::UnresolvedRecoveryReason::EffectsNotReplayed =>

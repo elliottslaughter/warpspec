@@ -516,18 +516,40 @@ pub(crate) enum SearchRecovery {
     Continue(tr::StorageMode),
 }
 
+fn path_overflow<P: Spec>(p: &Path<P::St>, checks: PrunedChecks) -> Option<OverflowAction> {
+    if !matches!(p.target, Target::Overflow) {
+        return None;
+    }
+    overflow_from::<P>(p.states.last()?, p.states.len(), checks)
+}
+
+/// An encoding limit has a diagnostic path, not a counterexample TLC rebuilds
+pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, checks: PrunedChecks, rebuild: Option<TraceRebuild>, storage: tr::StorageMode, limited: bool) -> tr::TraceEmission {
+    let overflow = path_overflow::<P>(p, checks);
+    if matches!(overflow, Some(OverflowAction::Slot { fault: Fault::Overflow, .. })) || matches!(inv, Some(InvFailure::Overflow(_))) {
+        return if t.no_trace {
+            tr::TraceEmission::Suppressed
+        } else if limited {
+            tr::TraceEmission::LimitNotice
+        } else {
+            tr::TraceEmission::Print { extent: tr::TraceExtent::Full, passes: tr::RecoveryPasses::Once }
+        };
+    }
+    let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(rebuild, storage), overflow);
+    decision.emission_for(decision.plan().context().display, limited)
+}
+
 /// Settle a reconstructed path before formatting it or selecting one example of a kind
 pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery) -> tr::DecidedRecovery {
+    decide_path::<P>(p, inv, t, search, path_overflow::<P>(p, PrunedChecks::Checked))
+}
+
+fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery, overflow: Option<OverflowAction>) -> tr::DecidedRecovery {
     let (mode, storage) = match search {
         SearchRecovery::Bfs(_, storage) => (CheckMode::Bfs, storage),
         SearchRecovery::Continue(storage) => (CheckMode::Continue, storage),
     };
     let expanded = if p.fingerprint_steps().is_empty() { ExpandedState::Initial } else { ExpandedState::Reached };
-    let overflow = if matches!(p.target, Target::Overflow) {
-        p.states.last().and_then(|s| overflow_and_successor::<P>(s, p.states.len(), PrunedChecks::Checked, false).0)
-    } else {
-        None
-    };
     let failure = match p.target {
         Target::Deadlock => TraceFailure::Deadlock(expanded),
         Target::Overflow if matches!(overflow, Some(OverflowAction::Slot { stage, .. }) if stage.is_pruning()) => {
