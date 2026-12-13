@@ -483,13 +483,14 @@ impl<'a> Emit<'a, '_> {
                     let Some((_, target)) = kv.iter().find(|(k, _)| *k == k2) else {
                         return Err(format!(
                             "{path}: domain holds {k} but not its symmetric image {k2}"
-                        ));
+                        )
+                        .into());
                     };
                     // a singleton range takes no bits, but its value can still change
                     if k2 != *k && encoding(t) != encoding(target) {
                         return Err(format!(
                             "{path}[{k}]: its type differs from its symmetric image's ({t:?} against {target:?}), so SYMMETRY does not apply"
-                        ));
+                        ).into());
                     }
                     all &= k2 == *k;
                     all &= self.fixed(t, &format!("{path}[{k}]"))?;
@@ -1183,7 +1184,7 @@ fn images<'a>(
                     Lay::Leaf(_, Ty::Seq { .. }) | Lay::Wide(_, Ty::Seq { .. })
                 ) {
                     crate::stage::DYN_WANT.with(|w| {
-                        w.borrow_mut().insert(n.clone(), why.clone());
+                        w.borrow_mut().insert(n.clone(), why.to_string());
                     });
                 }
                 return Err(why);
@@ -1202,7 +1203,8 @@ fn images<'a>(
 
 /// `canon` for a SYMMETRY group, with how it walks the group
 pub struct Canon {
-    handles: Vec<Pos>, sole_variable: bool,
+    handles: Vec<Pos>,
+    sole_variable: bool,
     tables: Tables,
     flat: Vec<u64>,
     group: Vec<Perm>,
@@ -1344,9 +1346,7 @@ pub fn fixed_vars(layout: &Layout, gens: &[Perm]) -> R<BTreeSet<String>> {
 pub fn canon(layout: &Layout, gens: &[Perm]) -> R<Canon> {
     for (name, l) in &layout.vars {
         if l.holds_dyn() && !matches!(l, Lay::Leaf(_, Ty::Dyn)) {
-            return Err(format!(
-                "{name}: SYMMETRY needs the whole variable in the arena"
-            ));
+            return Err(format!("{name}: SYMMETRY needs the whole variable in the arena").into());
         }
     }
     let mut cache = SymCache::default();
@@ -1543,7 +1543,8 @@ fn plan(layout: &Layout, factors: &[Vec<Image>], flat: Vec<u64>) -> Canon {
         }
     };
     Canon {
-        handles: handles(layout).map(|(_, p)| p).collect(), sole_variable: layout.vars.len() == 1,
+        handles: handles(layout).map(|(_, p)| p).collect(),
+        sole_variable: layout.vars.len() == 1,
         tables: t,
         flat,
         group,
@@ -1738,7 +1739,19 @@ impl Canon {
             } else {
                 ""
             };
-            o.push_str(&(if ext { CANON_EXT } else { CANON }).replace("@DYN@", dyn_loop).replace("@COMPARE@", match (ext, interned) { (false, false) => "x > m[w]", (false, true) => "sym_less(m[w], x, w)", (true, false) => "t[w] < m[w]", (true, true) => "sym_less(t[w], m[w], w)" }));
+            o.push_str(
+                &(if ext { CANON_EXT } else { CANON })
+                    .replace("@DYN@", dyn_loop)
+                    .replace(
+                        "@COMPARE@",
+                        match (ext, interned) {
+                            (false, false) => "x > m[w]",
+                            (false, true) => "sym_less(m[w], x, w)",
+                            (true, false) => "t[w] < m[w]",
+                            (true, true) => "sym_less(t[w], m[w], w)",
+                        },
+                    ),
+            );
         } else {
             debug_assert!(!ext && !interned);
             writeln!(
@@ -1963,7 +1976,8 @@ pub fn check_initial(
             if gm::orbit_ok(a, (s[pos.w] >> pos.off) as u32, &perms) != (true, true) {
                 return Err(format!(
                     "{name}: SYMMETRY cannot compare the initial value's symmetric images in TLC"
-                ));
+                )
+                .into());
             }
         }
     }

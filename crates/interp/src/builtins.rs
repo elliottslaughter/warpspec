@@ -925,9 +925,9 @@ impl<'p> Machine<'p> {
                 if self.prog.seed.is_none() {
                     self.record_choice(match self.stage.get() {
                         crate::eval::Stage::Startup => crate::eval::Draws::Startup,
-                        crate::eval::Stage::Init | crate::eval::Stage::Search => {
-                            crate::eval::Draws::Other
-                        }
+                        crate::eval::Stage::Init
+                        | crate::eval::Stage::Ordered
+                        | crate::eval::Stage::Search => crate::eval::Draws::Other,
                     });
                 }
                 self.observe(EffectEvent::Observe(Observation::Nondeterministic))?;

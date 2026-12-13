@@ -3790,7 +3790,7 @@ impl StageLimits {
             return Err(format!(
                 "staged code passed {limit} cloned temporaries across action branches: runtime set operations unroll per element (raise --max-temps above {} to allow more copies)",
                 limit.max(Self::DEFAULT_TEMPS)
-            ));
+            ).into());
         }
         Ok(())
     }
@@ -20547,7 +20547,9 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 if let Some(id) = Id::qualified(op)
                     && id.changes_files()
                     && id.operator().effect == warpspec_sema::overrides::OverrideEffect::Write
-                    && !self.read_builtins(|b| b.performs_effects() || (op == "IOUtils!Serialize" && b.printing_alias()))
+                    && !self.read_builtins(|b| {
+                        b.performs_effects() || (op == "IOUtils!Serialize" && b.printing_alias())
+                    })
                 {
                     if !id.runtime_writer() {
                         return Err(format!("{op} is unsupported during search").into());
@@ -20625,7 +20627,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                             .iter()
                             .any(|c| crate::alias::const_bool(c) != Some(true)))
                 {
-                    return Err(crate::bundled::override_error(op));
+                    return Err(crate::bundled::override_error(op).into());
                 }
                 return match self
                     .with_effects(|b| b.java(op, &vals, &fcns, &held))
@@ -27225,7 +27227,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 // select the domain in each arm before a merge can force recursive entries
                 let d = self.depth.get();
                 if d + hops + 1 >= MAX_CALL_DEPTH {
-                    return Err(format!("calls nest past {MAX_CALL_DEPTH}"));
+                    return Err(format!("calls nest past {MAX_CALL_DEPTH}").into());
                 }
                 self.depth.set(d + hops + 1);
                 if let Some(depth) = intv_depth {
@@ -28375,7 +28377,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             };
             match res {
                 Ok(pair) => Ok(Some(pair)),
-                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                Err(m) if m.is_tlc_error() => {
                     let ok = self.not(cx, cond.clone())?;
                     self.check(cx, bv(&ok)?, Self::eval_error_check_kind(&m));
                     Ok(None)
@@ -30988,7 +30990,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             env2 = bind_with_meta(
                 &env2,
                 &d.name,
-                b,
+                Carried::pure(b),
                 OriginTree::default(),
                 None,
                 None,
@@ -31638,7 +31640,10 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
         if let (V::C(CV::Str(a)), V::C(CV::Str(b))) = (&x, &y) {
             let s = format!("{a}{b}");
             if let Some(at) = self.read_builtins(|b| b.made_at()) {
-                if B::IS_PURE && at != crate::cv::MadeAt::AfterSearch && self.order.rank(&s).is_none() {
+                if B::IS_PURE
+                    && at != crate::cv::MadeAt::AfterSearch
+                    && self.order.rank(&s).is_none()
+                {
                     return Err(crate::const_eval::PURE_EFFECT_REFUSAL.to_string().into());
                 }
                 self.order.intern(&s, at)?;

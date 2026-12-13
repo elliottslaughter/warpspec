@@ -896,7 +896,7 @@ fn slot_body(m: &Model, k: usize, ind: &str, body: Body) -> String {
     // the view's checks name no site
     let shift = warpspec_abi::COUNT_SHIFT;
     if check_orbit {
-        let site = crate::stage::GENERATED_SITE;
+        let site = warpspec_abi::GENERATED_SITE;
         writeln!(o, "{ind}    let sf = sym_fault(t); if sf != 0 {{ t[0] = if sf == FAULT_OVERFLOW {{ NO_SITE }} else {{ {site} }}; break 'b ({kc} << {shift}) | OVERFLOW; }}").unwrap();
     }
     if m.view.as_ref().is_some_and(|v| !v.ok.is_true()) {

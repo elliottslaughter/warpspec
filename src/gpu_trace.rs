@@ -637,9 +637,7 @@ mod tests {
 
     #[test]
     fn jit_trace_refuses_a_missing_pruned_callback() {
-        let mut model =
-            warpspec_lir::rust::lower_checking_pruned(include_str!("../model/gen/trace_pruned.rs"))
-                .unwrap();
+        let mut model = warpspec_gen::fixtures::module("trace_pruned");
         model.funcs.retain(|f| f.name != "pruned");
         let err = warpspec_cranelift::TracedModel::compile(&model)
             .err()
@@ -652,7 +650,7 @@ mod tests {
 
     #[test]
     fn a_fault_on_the_expanded_state_does_not_invalidate_its_prefix() {
-        let module = warpspec_lir::lower(include_str!("../model/gen/trace_overflow.rs")).unwrap();
+        let module = warpspec_gen::fixtures::module("trace_overflow");
         let meta = ModelMeta::new("overflow", &module, None);
         let mut path = TracePath {
             states: vec![vec![0], vec![1], vec![2]],

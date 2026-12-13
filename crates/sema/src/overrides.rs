@@ -592,6 +592,7 @@ pub fn lower_callbacks(module: &mut warpspec_syntax::lower::Module) {
                 op_arity: d.op_arity.clone(),
                 body: Ast::Apply(STRING_CALLBACK.into(), args),
                 in_recursive: d.in_recursive,
+                instance: d.instance,
                 origin: d.origin.clone(),
             });
         }

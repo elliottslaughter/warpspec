@@ -119,7 +119,10 @@ impl<'a> ActionHost<'a> for Host<'_, 'a> {
         let g = self.g;
         let display = self.display(n);
         let body = |name: &str, a: &'a Ast| {
-            if g.substituted_copies.contains(name) || g.let_substituted_copies.contains(name) {
+            if crate::stage::instance_role(env, name).map_or_else(
+                || g.substituted_copies.contains(name),
+                |role| role == warpspec_syntax::lower::InstanceRole::SubstitutedCopy,
+            ) {
                 Body::Substituted(a)
             } else {
                 Body::Plain(a)

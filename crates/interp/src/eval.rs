@@ -12,7 +12,7 @@ use crate::check::MemoryLimit;
 use crate::error::{DeferredFault, Fault, R};
 use crate::ir::{Bi, Bind, Expr, Lambda, LetDef, LetGroup, OpDef, OpId, PathEl, Slot, Temporal};
 use crate::load::Program;
-use crate::memory::Gate;
+use crate::memory::{BudgetedVec, Gate};
 use crate::value::{self, Atom, Cutoff, Dom, Items, Lazy, Listed, Origin, Value};
 
 /// The frames of local names, innermost first
@@ -2313,7 +2313,14 @@ impl<'p> Machine<'p> {
                 });
             }
         }
-        self.build_func_cons_eager(binds, sets, body, env, cx, FunctionBuild::Construct(Effects::Deferred(Deferral::FunctionEntries)))
+        self.build_func_cons_eager(
+            binds,
+            sets,
+            body,
+            env,
+            cx,
+            FunctionBuild::Construct(Effects::Deferred(Deferral::FunctionEntries)),
+        )
     }
 
     /// Eagerly materializes a function constructor `[binds |-> body]` to a canonical function value
@@ -2545,7 +2552,7 @@ impl<'p> Machine<'p> {
         let Expr::Call(id, _) = body else { return None };
         let owner = self.prog.ops[*id as usize].rec_dom_owner?;
         let op = &self.prog.ops[owner as usize];
-        if !op.kept_rec_dom || op.rec_dom.borrow().is_some() {
+        if !op.startup.get().keeps_domain() || op.rec_dom.borrow().is_some() {
             return None;
         }
         self.early_domains.borrow_mut().push((owner, sets.to_vec()));

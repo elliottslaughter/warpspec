@@ -36,9 +36,9 @@ use crate::check::{CheckOptions, Inputs};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::generator::{self, AfterCheck, GenFlags, Ints, Lowering};
 use crate::outcome::{
-    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, Failure, InitTotals, IntError, OverflowAt,
-    InvariantReplay, KeepCallStack, Lasso, PrunedCause, Raised, SearchStats, Settled, Stats, Stop,
-    StopKind, StopTotals, Verdict,
+    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, Failure, InitTotals,
+    IntError, InvariantReplay, KeepCallStack, Lasso, OverflowAt, PrunedCause, Raised, SearchStats,
+    Settled, Stats, Stop, StopKind, StopTotals, Verdict,
 };
 use crate::report::{Draft, Mode};
 use crate::runtime;

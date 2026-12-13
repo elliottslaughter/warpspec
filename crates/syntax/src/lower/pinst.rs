@@ -139,11 +139,7 @@ pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
 }
 
 /// Threads instance parameters through the calls that still name copies after cfg resolution
-pub fn parameterize(
-    inst: &Instance,
-    group: &[Module],
-    x: Expanded,
-) -> Result<Expanded, String> {
+pub fn parameterize(inst: &Instance, group: &[Module], x: Expanded) -> Result<Expanded, String> {
     let ps: Vec<_> = inst.params.iter().map(|(name, _)| name.clone()).collect();
     let m = &inst.module;
     let consts: HashSet<&str> = group

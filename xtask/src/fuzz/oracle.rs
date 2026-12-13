@@ -332,7 +332,9 @@ impl Tlc {
                 .collect::<Result<_>>()?,
             classpath: vec![
                 self.jar.clone(),
-                self.community.clone().unwrap_or_else(|| self.jar.with_file_name("CommunityModules-deps.jar")),
+                self.community
+                    .clone()
+                    .unwrap_or_else(|| self.jar.with_file_name("CommunityModules-deps.jar")),
             ],
             library: Vec::new(),
             tlc,

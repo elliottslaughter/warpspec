@@ -265,6 +265,9 @@ fn build(m: &Model, pruned: Pruned) -> R<Module> {
             )?)
         })?;
     }
+    if let Some(plan) = m.canon.as_ref().filter(|_| !m.interned.is_empty()) {
+        crate::sym::direct::orbit(&mut out, words, plan)?;
+    }
     for mode in [Mode::Build, Mode::Fault] {
         out.func(
             match mode {
@@ -559,6 +562,7 @@ fn slot(
         prune(b, &c.holds)?;
     }
     group(b, plan.stops_action, plan.action_cons)?;
+    let check_orbit = m.canon.is_some() && !m.interned.is_empty();
     if let Some(rt) = m.rt.as_ref().filter(|_| plan.rt_constraint) {
         group(b, plan.ovf, vec![])?;
         write(b, t, &v, &sl.writes)?;
@@ -601,9 +605,24 @@ fn slot(
     } else {
         group(b, plan.stops_fp, plan.fp_cons)?;
         group(b, plan.ovf, vec![])?;
-        if mode == Mode::Build {
+        if mode == Mode::Build || check_orbit {
             write(b, t, &v, &sl.writes)?;
         }
+    }
+    if check_orbit {
+        let fault = b.once("orbit", b.call("sym_fault", vec![Arg::local_ref(t)])?)?;
+        b.if_then(fault.clone().ne(Val::u32(0))?, |b| {
+            if mode == Mode::Fault {
+                return b.ret(fault);
+            }
+            let site = Val::select(
+                fault.eq(Val::u32(abi::FAULT_OVERFLOW))?,
+                Val::u64(abi::NO_SITE),
+                Val::u64(abi::GENERATED_SITE),
+            )?;
+            b.assign(t.place().index(Val::u64(0))?, site)?;
+            b.ret(packed(abi::BuildOutcome::Overflow)?)
+        })?;
     }
     let check_view = m.view.as_ref().is_some_and(|v| !v.ok.is_true());
     if mode == Mode::Fault {

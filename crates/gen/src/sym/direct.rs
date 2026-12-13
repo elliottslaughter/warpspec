@@ -1,5 +1,7 @@
 //! Walk the canonicalizer's tables without expanding the group into code
 use super::Canon;
+use warpspec_abi as abi;
+use warpspec_lir::build::StagedArg as Arg;
 use warpspec_lir::{
     build::{BlockBuilder, BuildResult as R, ModuleBuilder, StagedLocal, StagedVal as V, state},
     ir::{ArenaFn, Int, Pass, Ty},
@@ -20,6 +22,62 @@ fn range(offsets: &V, i: &V) -> R<(V, V)> {
 }
 fn field(src: V, w: V, off: V, mask: V) -> R<V> {
     src.index(w)?.shift_right(off)?.bit_and(mask)
+}
+
+pub(crate) fn orbit(out: &mut ModuleBuilder, words: u64, plan: &Canon) -> R<()> {
+    let ty = Ty::Array(Box::new(Ty::Int(Int::U64)), words);
+    out.func("sym_fault", Ty::Int(Int::U32), false, |f| {
+        let s = f.param("s", ty.clone(), Pass::Ref)?;
+        let mut b = f.body();
+        for p in &plan.handles {
+            let h = s
+                .get()
+                .index(V::u64(p.w as u64))?
+                .shift_right(V::u64(p.off.into()))?
+                .cast(Int::U32)?;
+            let pair = b.once("orbit", V::arena(ArenaFn::OrbitOk, vec![h])?)?;
+            let comparable = pair.clone().field(0)?;
+            let unknown = abi::FAULT_EVAL | abi::FAULT_UNKNOWN;
+            b.guard(pair.field(1)?, |b| {
+                b.ret(V::select(
+                    comparable.clone(),
+                    V::u32(abi::FAULT_OVERFLOW),
+                    V::u32(unknown),
+                )?)
+            })?;
+            b.guard(comparable, |b| {
+                b.ret(V::u32(if plan.sole_variable && plan.group.len() == 1 {
+                    abi::FAULT_EVAL
+                } else {
+                    unknown
+                }))
+            })?;
+        }
+        b.ret(V::u32(0))
+    })?;
+    out.func("sym_less", Ty::Bool, false, |f| {
+        let left = f.param("left", ty.clone(), Pass::Ref)?;
+        let right = f.param("right", ty, Pass::Ref)?;
+        let mut b = f.body();
+        b.for_range_val("word", V::u64(0), V::u64(words), |b, w| {
+            let a = left.get().index(w.clone())?;
+            let z = right.get().index(w.clone())?;
+            b.if_then(a.clone().ne(z.clone())?, |b| {
+                for p in &plan.handles {
+                    b.if_then(w.clone().eq(V::u64(p.w as u64))?, |b| {
+                        let handle = |x: V| x.shift_right(V::u64(p.off.into()))?.cast(Int::U32);
+                        let x = handle(a.clone())?;
+                        let y = handle(z.clone())?;
+                        b.if_then(x.clone().ne(y.clone())?, |b| {
+                            b.ret(V::arena(ArenaFn::SymLess, vec![x, y])?)
+                        })
+                    })?;
+                }
+                b.ret(a.lt(z)?)
+            })
+        })?;
+        b.ret(V::bool(false))
+    })
 }
 
 pub(crate) fn canon(out: &mut ModuleBuilder, words: u64, plan: &Canon) -> R<()> {
@@ -188,9 +246,15 @@ pub(crate) fn canon(out: &mut ModuleBuilder, words: u64, plan: &Canon) -> R<()> 
                         let size = b.let_val("size", state::read(image.get(), *at)?)?;
                         sort(b, &image, size.get(), *n, ws, off, masks)?;
                     }
-                    b.if_then(image.get().lt(best.get())?, |b| {
-                        b.assign_local(&best, image.get())
-                    })
+                    let less = if dyns.is_some() {
+                        b.call(
+                            "sym_less",
+                            vec![Arg::local_ref(&image), Arg::local_ref(&best)],
+                        )?
+                    } else {
+                        image.get().lt(best.get())?
+                    };
+                    b.if_then(less, |b| b.assign_local(&best, image.get()))
                 })
             },
         )?;

@@ -27,7 +27,7 @@ fn stage(name: &str) -> crate::Model {
             .collect();
         let (dir, spec, cfg) = match name {
             "view_init_error" => ("specs/regress", "ViewEvalError", "ViewEvalErrorInit"),
-            "variant_msgs" | "view_eval_error" | "view_record" => {
+            "sym_queue_grow" | "variant_msgs" | "view_eval_error" | "view_record" => {
                 ("specs/regress", stem.as_str(), stem.as_str())
             }
             "QuantPacked" | "QuantSparse" | "QuantShapes" | "QuantMaps" => {

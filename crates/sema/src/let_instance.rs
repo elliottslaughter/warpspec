@@ -39,17 +39,13 @@ impl Scopes<'_> {
 
 impl LetOverrides {
     /// Checks the context inherited by local calls inside a module being copied
-    pub fn check_context(
-        &self,
-        inst: &Instance,
-        
-        group: &[Module],
-    ) -> Result<bool, String> {
+    pub fn check_context(&self, inst: &Instance, group: &[Module]) -> Result<bool, String> {
         let contextual = inst
             .subs
             .iter()
             .any(|(n, v)| !matches!(v, Ast::Ident(id) if id == n))
-            || inst.params
+            || inst
+                .params
                 .iter()
                 .any(|(p, _)| group.iter().any(|m| m.constants.contains(p)));
         // a nested LET was expanded before its enclosing instance. Its private
@@ -128,7 +124,8 @@ impl LetOverrides {
                     ),
                     params,
                     op_arity: target.op_arity.clone(),
-                    in_recursive: false, instance: lower::InstanceRole::Plain,
+                    in_recursive: false,
+                    instance: lower::InstanceRole::Plain,
                     origin: None,
                 })
             });
@@ -138,7 +135,8 @@ impl LetOverrides {
                     name: d.name.clone(),
                     params: d.params.clone(),
                     op_arity: d.op_arity.clone(),
-                    in_recursive: d.in_recursive, instance: d.instance,
+                    in_recursive: d.in_recursive,
+                    instance: d.instance,
                     origin: d.origin.clone(),
                     body,
                 });

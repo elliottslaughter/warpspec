@@ -109,6 +109,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
         let mut cursors = Vec::new();
         for (b, set) in bounds.iter().zip(&sets) {
             let rep = self.member_rep(None, env, &b.set, MEMBER_REP_DEPTH);
+            let owed = self.materialization(Some(cx), env, &b.set, 32);
             for group in 0..if b.tuple { 1 } else { b.names.len() } {
                 let id = self.tmp.get();
                 self.tmp.set(id + 1);
@@ -158,6 +159,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     None,
                     &OriginTree::default(),
                     rep,
+                    &owed,
                 )?;
                 cursors.push(Cursor {
                     index,
@@ -190,7 +192,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     b.to_string()
                 }
                 Ok(v) => bv(&v)?,
-                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                Err(m) if m.is_tlc_error() => {
                     self.check(&mut sub, "false".into(), Self::eval_error_check_kind(&m));
                     forall.to_string()
                 }

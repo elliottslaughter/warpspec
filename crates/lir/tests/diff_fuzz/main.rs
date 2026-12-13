@@ -304,7 +304,16 @@ fn interpreter_reports_panics_fuel_and_malformed_ir() {
     let mut b = case::builder(&[]);
     let i = Ty::Int(Int::I32);
     let u = Ty::Int(Int::U32);
-    let wide = Ty::Int(Int::I64); b.func("floor", wide.clone(), false, |f| { let a = f.param("a", wide.clone(), Pass::Value)?; let d = f.param("b", wide, Pass::Value)?; f.body().ret(V::intrinsic(warpspec_lir::ir::Intrinsic::DivEuclid, vec![a.get(), d.get()])?) }).unwrap();
+    let wide = Ty::Int(Int::I64);
+    b.func("floor", wide.clone(), false, |f| {
+        let a = f.param("a", wide.clone(), Pass::Value)?;
+        let d = f.param("b", wide, Pass::Value)?;
+        f.body().ret(V::intrinsic(
+            warpspec_lir::ir::Intrinsic::DivEuclid,
+            vec![a.get(), d.get()],
+        )?)
+    })
+    .unwrap();
     b.func("div", i.clone(), false, |f| {
         let a = f.param("a", i.clone(), Pass::Value)?;
         let d = f.param("b", i, Pass::Value)?;

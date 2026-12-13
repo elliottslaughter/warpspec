@@ -1544,8 +1544,13 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
         cache,
         a.timeout,
     )?;
-    if a.template == Template::ModuleOverrides { oracles.tlc.community = Some(crate::verify::suites::community_jar(root)?); }
-    if matches!(a.template, Template::CommunityIo | Template::StatementCache | Template::Community) {
+    if a.template == Template::ModuleOverrides {
+        oracles.tlc.community = Some(crate::verify::suites::community_jar(root)?);
+    }
+    if matches!(
+        a.template,
+        Template::CommunityIo | Template::StatementCache | Template::Community
+    ) {
         let deps = oracles.tlc.jar.with_file_name("CommunityModules-deps.jar");
         if !deps.is_file() {
             bail!("{} requires {}", a.template.label(), deps.display());

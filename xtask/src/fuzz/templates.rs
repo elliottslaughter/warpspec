@@ -209,7 +209,8 @@ impl Template {
             | Template::StatementCache
             | Template::MixedFailures
             | Template::SimulationOrder
-            | Template::SetQuantifier | Template::RuntimeClassSet => &[],
+            | Template::SetQuantifier
+            | Template::RuntimeClassSet => &[],
         }
     }
 
@@ -2436,8 +2437,8 @@ mod tests {
                     let (key, rest) = line.split_once(' ').expect("a cfg line has a value");
                     let used: Vec<&str> = match key {
                         "INVARIANT" | "CONSTRAINT" | "ACTION_CONSTRAINT" | "SYMMETRY" | "VIEW"
-                        | "POSTCONDITION" | "_POSSIBLE" | "ALIAS" | "INIT" | "NEXT" | "SPECIFICATION"
-                        | "PROPERTY" => {
+                        | "POSTCONDITION" | "_POSSIBLE" | "ALIAS" | "INIT" | "NEXT"
+                        | "SPECIFICATION" | "PROPERTY" => {
                             vec![rest]
                         }
                         // a substitution needs both its constant and its operator

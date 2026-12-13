@@ -9,7 +9,6 @@
 //! enabled mask), guards that read primed variables, and the primed assignments
 
 use crate::cv::{CV, R};
-use crate::stage::Raise;
 use crate::stage::{
     AssignedSet, Bind, CacheId, Cx, Env, FAMILY_COPY_BYTES, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN,
     Fresh, Gen, Kind, MAX_CALL_DEPTH, OriginTree, SetX, V, ViewNorm, WITNESS_ELEMS, bind,

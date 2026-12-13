@@ -441,7 +441,7 @@ impl<'p> Machine<'p> {
         cx: &Ctx,
         taken: Taken,
     ) -> R<Value> {
-        if self.stage.get() == Stage::Startup && op.reach() == Reach::Reads {
+        if self.stage.get() == Stage::Startup && op.reach() == Reach::Read {
             self.observe(EffectEvent::Observe(Observation::World))?;
         }
         // the names' order is fixed at load, so this refuses before any effect
@@ -867,7 +867,7 @@ impl<'p> Machine<'p> {
         match &self.prog.effects {
             EffectPolicy::Checked(owner) => {
                 let effect = match op.reach() {
-                    Reach::Runs => ExternalEffect::PROCESS_RUN,
+                    Reach::Process => ExternalEffect::PROCESS_RUN,
                     _ => ExternalEffect::FILE_WRITE,
                 };
                 owner
@@ -1346,7 +1346,9 @@ impl<'p> Machine<'p> {
             self.memory.record_growth(bytes);
             return Ok(());
         }
-        if self.stage.get() != Stage::Startup { self.changes_world(op, &format!("writes {}", path.as_str()))?; }
+        if self.stage.get() != Stage::Startup {
+            self.changes_world(op, &format!("writes {}", path.as_str()))?;
+        }
         self.write_now(op, path.as_str(), &data)
     }
 
@@ -1418,7 +1420,9 @@ impl<'p> Machine<'p> {
         {
             return Ok(());
         }
-        if self.stage.get() == Stage::Startup { self.changes_world(op, &format!("writes {path}"))?; }
+        if self.stage.get() == Stage::Startup {
+            self.changes_world(op, &format!("writes {path}"))?;
+        }
         if let EffectPolicy::Checked(owner) = &self.prog.effects {
             owner.before_write(&p);
         }

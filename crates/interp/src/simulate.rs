@@ -1193,6 +1193,7 @@ mod tests {
             crate::eval::stack_for(None),
         );
         let sim = SimOptions {
+            startup_seed: 1,
             traces: 512,
             depth: 4,
             seed: 1,

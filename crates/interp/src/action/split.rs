@@ -165,7 +165,10 @@ impl<'p> ActionHost<'p> for Host<'_, 'p> {
                     written: Written::Definition(name.clone()),
                     def: name,
                     params: &d.params,
-                    body: body(d, l.substituted_copy),
+                    body: body(
+                        d,
+                        l.instance == warpspec_syntax::lower::InstanceRole::SubstitutedCopy,
+                    ),
                     env: Some(frame.clone()),
                 })
             }

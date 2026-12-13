@@ -86,7 +86,8 @@ fn staging_limits_include_the_last_branch_copy() {
         assert_eq!(limits.check_branch_work(copies), Ok(()));
         let err = limits.check_branch_work(copies + 1).unwrap_err();
         assert!(
-            err.contains(&format!("{copies} cloned temporaries")),
+            err.message()
+                .contains(&format!("{copies} cloned temporaries")),
             "{err}"
         );
     }
@@ -5122,7 +5123,7 @@ fn runtime_range_checked_subtraction_handles_extreme_bounds() {
         true,
         stage::TlcOrder::default(),
         const_eval::EffectBuiltins::default(),
-        stage::DEFAULT_MAX_TEMPS,
+        stage::StageLimits::default(),
     );
 
     // non-interned ranges must reject spans past the enumeration limit

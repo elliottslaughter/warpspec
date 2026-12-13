@@ -1610,10 +1610,11 @@ fn hash_sized(h: &mut Sha256, file: std::fs::File) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::outcome::EvalError;
     use sha2::{Digest, Sha256};
 
     use super::{
-        Effect, EvalError, GenFailure, GenMeta, Verdict, confirmed_refusal, generator_failure, hex,
+        Effect, GenFailure, GenMeta, Verdict, confirmed_refusal, generator_failure, hex,
         lowering_hash, matches_running_exe,
     };
 
@@ -1653,7 +1654,13 @@ mod tests {
             ..GenMeta::started()
         };
         let verdict = generator_failure(&meta, b"", Some(1));
-        assert!(matches!(verdict, Verdict::Error(EvalError::Int { at: crate::outcome::OverflowAt::Init, .. })));
+        assert!(matches!(
+            verdict,
+            Verdict::Error(EvalError::Int {
+                at: crate::outcome::OverflowAt::Init,
+                ..
+            })
+        ));
         assert_eq!(confirmed_refusal(&verdict, &meta, Some(1), None), None);
     }
 

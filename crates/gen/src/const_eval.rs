@@ -923,7 +923,7 @@ impl EffectBuiltins {
 
     pub(crate) fn check_draw_order(&self) -> R<()> {
         match &self.0.borrow().enumerable {
-            DrawStream::Lost(reason) => Err(reason.clone()),
+            DrawStream::Lost(reason) => Err(reason.clone().into()),
             _ => Ok(()),
         }
     }
@@ -1058,7 +1058,7 @@ impl DrawStream {
     fn index(&mut self, size: usize) -> R<usize> {
         match self {
             Self::Ready(rng) => Ok(rng.index(size)),
-            Self::Lost(reason) => Err(reason.clone()),
+            Self::Lost(reason) => Err(reason.clone().into()),
             Self::Replay(_) => Err("cannot draw from a replay stream".into()),
         }
     }
@@ -2126,14 +2126,16 @@ impl Builtins {
         let draws = match &mut self.enumerable {
             DrawStream::Replay(draws) => draws,
             DrawStream::Ready(_) => return Ok(None),
-            DrawStream::Lost(reason) => return Err(reason.clone()),
+            DrawStream::Lost(reason) => return Err(reason.clone().into()),
         };
         match draws.pop_front() {
             Some((name, v)) if op == name => {
                 self.mark_drawn(op);
                 Ok(Some(v))
             }
-            _ => Err(self.miss(format!("a different startup draw for {op}"))),
+            _ => Err(self
+                .miss(format!("a different startup draw for {op}"))
+                .into()),
         }
     }
 
@@ -4327,7 +4329,7 @@ impl Builtins {
         // Java constructs a StringValue on every return, including nested elements
         if let Some(at) = self.made_at() {
             if pure && at != crate::cv::MadeAt::AfterSearch && self.order.rank(&out).is_none() {
-                return Err(PURE_EFFECT_REFUSAL.to_string());
+                return Err(PURE_EFFECT_REFUSAL.into());
             }
             self.order.intern(&out, at)?;
         }

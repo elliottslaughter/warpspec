@@ -696,7 +696,8 @@ pub(crate) fn lower_let_overrides(m: &mut Module, uses: &Uses) {
             params: d.params.clone(),
             op_arity: d.op_arity.clone(),
             body,
-            in_recursive: d.in_recursive, instance: d.instance,
+            in_recursive: d.in_recursive,
+            instance: d.instance,
             origin: d.origin.clone(),
         });
     }

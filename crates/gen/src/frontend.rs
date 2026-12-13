@@ -1055,7 +1055,10 @@ fn expand_let_instances(
                                 uses.identity.push((m_name.to_string(), x_name.clone()));
                             }
                         }
-                        Ok(Ast::Let(let_bindings(x.defs, &x.internal_refs), Box::new(body)))
+                        Ok(Ast::Let(
+                            let_bindings(x.defs, &x.internal_refs),
+                            Box::new(body),
+                        ))
                     }
                     Err(e) => {
                         meta::note(format!("INSTANCE {} not expanded: {e}", inst.module));

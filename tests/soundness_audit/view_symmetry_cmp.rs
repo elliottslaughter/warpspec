@@ -892,19 +892,12 @@ fn symmetry_lir_uses_values_not_handle_order() {
             self.arena.eval(f, args).map_err(Error::Malformed)
         }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let output = dir.path().join("queue.rs");
     let spec = "specs/regress/SymQueueGrow.tla";
     let cfg = "specs/regress/SymQueueGrow.cfg";
     let report = json(&run(&["check", spec, cfg, "--gpu-report", "--json"]));
     assert_eq!(report["eligible"], false);
     assert_eq!(report["blockers"][0]["kind"], "interned_handle");
-    let gen_out = crate::harness::gen_cmd()
-        .args([spec, cfg, arg(&output)])
-        .output()
-        .unwrap();
-    assert!(gen_out.status.success(), "{gen_out:?}");
-    let module = warpspec_lir::lower(&std::fs::read_to_string(output).unwrap()).unwrap();
+    let module = warpspec_gen::fixtures::module("sym_queue_grow");
     for dialect in [warpspec_lir::Dialect::Msl, warpspec_lir::Dialect::Cuda] {
         let blocker = warpspec_lir::lower_module(module.clone(), "queue", dialect)
             .expect_err("CPU-only arena");

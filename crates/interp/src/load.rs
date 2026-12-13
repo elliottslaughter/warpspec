@@ -1408,9 +1408,7 @@ fn expand_let_instances(scope: &mut LoadScope<'_>, m: &mut Module) {
                     return Ast::Let(Vec::new(), Box::new(body));
                 };
                 match scope.let_overrides.expand(&mut inst, group, &body) {
-                    Ok(x) => {
-                        Ast::Let(x.defs, Box::new(body))
-                    }
+                    Ok(x) => Ast::Let(x.defs, Box::new(body)),
                     _ => {
                         scope.scoping.skipped.insert(key);
                         Ast::Let(Vec::new(), Box::new(body))
@@ -5488,7 +5486,9 @@ fn refuse_effectful_let_inst_subs(e: &mut Expr, effectful: &[bool]) {
     }
     if let Expr::Let(g, _) = e {
         for d in &mut g.defs {
-            if d.instance == lower::InstanceRole::Substitution && d.params.is_empty() && reaches_effect(&d.body, effectful)
+            if d.instance == lower::InstanceRole::Substitution
+                && d.params.is_empty()
+                && reaches_effect(&d.body, effectful)
             {
                 d.body =
                     Expr::Unsupported("an effectful WITH substitution in a LET INSTANCE".into());

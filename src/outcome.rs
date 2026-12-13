@@ -1930,7 +1930,12 @@ pub fn generator_failure(meta: &GenMeta, stderr: &[u8], status: Option<i32>) -> 
             });
         }
         Some(GenFailure::Init(m)) => return Verdict::Error(EvalError::Init(m.clone())),
-        Some(GenFailure::InitInteger(error)) => { return Verdict::Error(EvalError::Int { at: OverflowAt::Init, error: error.clone() }); }
+        Some(GenFailure::InitInteger(error)) => {
+            return Verdict::Error(EvalError::Int {
+                at: OverflowAt::Init,
+                error: error.clone(),
+            });
+        }
         Some(GenFailure::Assumption(m)) => return Verdict::Error(EvalError::Assumption(m.clone())),
         Some(GenFailure::InvariantLevel { invariant }) => {
             return Verdict::Error(EvalError::InvariantLevel(invariant.clone()));
