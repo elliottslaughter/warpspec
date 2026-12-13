@@ -1860,7 +1860,7 @@ pub(crate) fn traced<P: Spec>(
                 if let (Cause::Overflow, true, Some(last)) = (&stop.cause, replay.deadlock, p.states.last()) {
                     stop.then_deadlocked = trace::raised_before_any_successor::<P>(last, p.states.len());
                 }
-                let emission = trace::bfs_emission::<P>(&p, inv, t, checks, &mut stop.rebuild, replay.storage, retry || t.trace_limit == 0);
+                let emission = trace::bfs_emission::<P>(&p, inv, t, checks, &mut stop, replay.storage, retry || t.trace_limit == 0);
                 if t.counterexample && writes_registers::<P>() && !matches!(emission, TraceEmission::StopUnresolved(_)) {
                     stop.recovery_regs = Some(crate::rt::snapshot());
                 }

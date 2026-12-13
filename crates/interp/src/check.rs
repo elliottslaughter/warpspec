@@ -3212,6 +3212,7 @@ impl<'m, 'p> Search<'m, 'p> {
         self.stats.queue = (level_len - at - 1 + queued) as u64;
         buf.iter_mut().for_each(|x| *x = None);
         if let Err(f) = res {
+            let original = f.fault.clone();
             let (message, cause) = match (f.fault, &f.partial) {
                 (f @ (Fault::EffectRequired | Fault::Unsupported(_)), _) => return Err(f),
                 (Fault::MaybeEval(w), _) => return Err(Fault::MaybeEval(w)),
@@ -3277,6 +3278,22 @@ impl<'m, 'p> Search<'m, 'p> {
             let steps = self.stopped_steps(&s, None);
             let replay =
                 self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
+            if decision.replays_expansion(replay_stack(replay))
+                && prog.observe_counterexample == tr::WorkerObservers::Present
+            {
+                // the worker has already recovered the trace. TLC now expands the parent
+                // for the call stack, without adding its successors to the search
+                m.level.set(depth);
+                if prog.uses_random_search {
+                    return Err(recovery("random draws during the call-stack replay"));
+                }
+                let mut emit = |_: Succ<'_>, _: &crate::action::Act, _: &Known| Ok(true);
+                let repeated = enumerate_named(m, &s, buf, &mut Sink::new(&mut emit));
+                if !matches!(repeated, Err(again) if again.fault == original && again.split == f.split)
+                {
+                    return Err(recovery("a different failure during the call-stack replay"));
+                }
+            }
             return self.failed_after(broken, replay, decision).map(Some);
         }
         if let Some(f) = found {
@@ -5720,12 +5737,7 @@ impl<'m, 'p> Search<'m, 'p> {
                         property,
                         message,
                         cause,
-                        keep_call_stack: match replay {
-                            Replay::Skipped => KeepCallStack::Cleared,
-                            Replay::Quiet | Replay::Violated(_) | Replay::Raised { .. } => {
-                                KeepCallStack::Kept
-                            }
-                        },
+                        keep_call_stack: replay_stack(replay),
                     },
                     Some(t),
                 )
@@ -5746,12 +5758,7 @@ impl<'m, 'p> Search<'m, 'p> {
                         cause: b.cause,
                         // TLC's replay of the state raises the error again, so the only
                         // replay that changes its exit is the one its liveness step skipped
-                        keep_call_stack: match replay {
-                            Replay::Skipped => KeepCallStack::Cleared,
-                            Replay::Quiet | Replay::Violated(_) | Replay::Raised { .. } => {
-                                KeepCallStack::Kept
-                            }
-                        },
+                        keep_call_stack: replay_stack(replay),
                         then_deadlocked: b.then_deadlocked,
                     },
                     Some(t),
@@ -6822,6 +6829,13 @@ fn recovery(what: &str) -> Fault {
     Fault::unsupported(format!(
         "{what} where TLC recovers the counterexample's states from their fingerprints"
     ))
+}
+
+fn replay_stack(replay: Replay) -> KeepCallStack {
+    match replay {
+        Replay::Skipped => KeepCallStack::Cleared,
+        Replay::Quiet | Replay::Violated(_) | Replay::Raised { .. } => KeepCallStack::Kept,
+    }
 }
 
 fn expanded(states: usize) -> ExpandedState {

@@ -497,6 +497,19 @@ Next == W /\ UNCHANGED x"#
 }
 
 fn mixed_failures(rng: &mut Rng) -> TextSpec {
+    if rng.below(5) == 0 {
+        let bad = rng.range(1, 4);
+        return small_case(
+            "",
+            format!(
+                r#"Init == x = 0
+Next == PrintT(x) /\ Assert(x # {bad}, "stop") /\ x' = x + 1"#
+            ),
+            "",
+            rng.below(2) == 0,
+            "expansion_replay",
+        );
+    }
     let end = rng.range(2, 10);
     let bad = rng.range(1, end);
     let (later, extra, feature) = match rng.below(4) {
@@ -2699,7 +2712,13 @@ mod tests {
             ),
             (
                 Template::MixedFailures,
-                &["evaluation", "overflow", "action_property", "postcondition"][..],
+                &[
+                    "evaluation",
+                    "overflow",
+                    "action_property",
+                    "postcondition",
+                    "expansion_replay",
+                ][..],
             ),
             (
                 Template::SimulationOrder,

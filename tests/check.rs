@@ -13328,7 +13328,7 @@ mod runtime_builtins {
     }
 
     /// The search stops at the first violation, as TLC's does, so nothing after it prints;
-    /// an error in Next prints its line once, not again as its action is named; and a trace
+    /// trace recovery and the call-stack replay repeat Next's prints, and a trace
     /// step a sibling's register write enables is named as TLC names it
     #[test]
     fn a_failure_prints_and_traces_as_tlcs_does() {
@@ -13361,7 +13361,7 @@ mod runtime_builtins {
             let (out, v) = check("RuntimeViolationFirst", &args);
             assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
             assert_eq!(v["violation"]["property"], "Inv", "{backend}: {v}");
-            assert_eq!(prints(&v), ["<<\"next\", 0>>"], "{backend}");
+            assert_eq!(prints(&v), ["<<\"next\", 0>>"; 3], "{backend}");
             assert_eq!(
                 steps(&v),
                 [("Initial predicate", 0), ("Next", 2)],
@@ -13370,7 +13370,11 @@ mod runtime_builtins {
 
             let (out, v) = check("RuntimeErrorPrint", &args);
             assert_eq!(out.status.code(), Some(14), "{backend}: {v}");
-            assert_eq!(prints(&v), ["<<\"n\", 0>>", "<<\"n\", 1>>"], "{backend}");
+            assert_eq!(
+                prints(&v),
+                [0, 1, 0, 0, 1].map(|x| format!("<<\"n\", {x}>>")),
+                "{backend}"
+            );
 
             // naming the failing action reads TLCGet("level") at the failing state's level
             let (out, v) = check("RuntimeErrorLevel", &args);
@@ -13446,13 +13450,20 @@ mod runtime_builtins {
     }
 
     /// A model whose Next prints checks the invariants on a successor the CONSTRAINT prunes,
-    /// as TLC does, without printing again (`java tlc2.TLC -workers 1` on each fixture)
+    /// then prints each step again on both TLC trace walks, through the matching branch
     #[test]
     fn a_printing_next_checks_its_pruned_successors() {
         let cases: [(&str, &[&str], &str); 2] = [
             (
                 "RuntimePrintPruned",
-                &["<<\"step\", 0>>", "<<\"step\", 1>>"],
+                &[
+                    "<<\"step\", 0>>",
+                    "<<\"step\", 1>>",
+                    "<<\"step\", 0>>",
+                    "<<\"step\", 1>>",
+                    "<<\"step\", 0>>",
+                    "<<\"step\", 1>>",
+                ],
                 "x = 2",
             ),
             (
@@ -13460,6 +13471,13 @@ mod runtime_builtins {
                 &[
                     "<<\"step\", 0, 1>>",
                     "<<\"step\", 0, 2>>",
+                    "<<\"step\", 1, 1>>",
+                    "<<\"step\", 1, 2>>",
+                    // each recovery finds x = 1 on the first branch but x = 3 on the second
+                    "<<\"step\", 0, 1>>",
+                    "<<\"step\", 1, 1>>",
+                    "<<\"step\", 1, 2>>",
+                    "<<\"step\", 0, 1>>",
                     "<<\"step\", 1, 1>>",
                     "<<\"step\", 1, 2>>",
                 ],

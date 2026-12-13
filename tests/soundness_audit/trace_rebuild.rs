@@ -1444,6 +1444,51 @@ Small == x < 3
 /// TLC stops both recovery walks at the Assert, before the fourth print
 #[test]
 fn recovery_never_prints_past_a_raised_slot() {
+    // a failed expansion with no successors also takes the worker's deadlock walk
+    let dir = tempfile::tempdir().unwrap();
+    for (deadlock, steps) in [(true, &[0, 1, 0, 0, 1][..]), (false, &[0, 1, 0, 1][..])] {
+        let name = "RuntimeErrorPrint";
+        let (p, c) = write_spec(
+            dir.path(),
+            name,
+            include_str!("../../specs/regress/RuntimeErrorPrint.tla"),
+            if deadlock {
+                "INIT Init\nNEXT Next\n"
+            } else {
+                "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
+            },
+        );
+        let prints = steps
+            .iter()
+            .map(|x| format!("<<\"n\", {x}>>"))
+            .collect::<Vec<_>>();
+        if let Some(text) = java_tlc(dir.path(), name, false, 14) {
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.starts_with("<<"))
+                    .collect::<Vec<_>>(),
+                prints
+            );
+        }
+        for backend in BACKENDS {
+            for flags in [vec![], vec!["--compact".into(), "16".into()]] {
+                if backend == AUTO_COLD && !flags.is_empty() {
+                    continue;
+                }
+                let (code, v) = check(&p, &c, backend, &flags);
+                assert_eq!(code, Some(14), "{backend}: {v}");
+                assert_eq!(v["prints"], serde_json::json!(prints), "{backend}: {v}");
+                assert_eq!(v["trace"][1]["tla"]["x"], "1", "{backend}: {v}");
+                let totals = v["stopped_bfs"]
+                    .as_object()
+                    .or_else(|| v["compiled_bfs"].as_object())
+                    .unwrap();
+                assert_eq!(totals["generated"], 2);
+                assert_eq!(totals["distinct"], 2);
+            }
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let (p, c) = write_spec(
         dir.path(),

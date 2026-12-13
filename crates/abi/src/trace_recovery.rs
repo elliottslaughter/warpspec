@@ -64,7 +64,7 @@
 //!   counterexample by fingerprint (`ITool.getState(long, TLCStateInfo)`, EC 2117) in every
 //!   mode, a simulation's too (`LiveCheck.checkTrace`)
 
-use crate::check_order::CheckMode;
+use crate::check_order::{CheckMode, KeepCallStack};
 
 /// The slot interface available to a trace walker. A missing callback cannot
 /// prove that no pruned successor failed a check
@@ -1199,6 +1199,18 @@ impl WorkerObservers {
 }
 
 impl DecidedRecovery {
+    /// Whether ModelChecker reruns the failed expansion for the call stack after recovery
+    pub const fn replays_expansion(&self, stack: KeepCallStack) -> bool {
+        self.outcome.settled()
+            && !self.outcome.exits_run()
+            && matches!(stack, KeepCallStack::Kept)
+            && matches!(self.plan.context.mode, CheckMode::Bfs)
+            && matches!(
+                self.plan.context.failure,
+                TraceFailure::EvalError(EvalErrorSite::Expansion(..))
+            )
+    }
+
     /// A failed printer does not prove that the worker also missed the successor
     pub fn with_worker(mut self, worker: PassEvidence) -> Option<Self> {
         use RecoveryFailureKind as K;

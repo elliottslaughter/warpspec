@@ -1,6 +1,6 @@
 ---- MODULE RuntimePrintPrunedFamily ----
 \* RuntimePrintPruned with a family slot that also writes a register: Inv fails on x = 3,
-\* which Con prunes, and each step still prints and writes once
+\* which Con prunes, and both trace walks repeat only the branches through each match
 EXTENDS Naturals, TLC
 VARIABLE x
 Init == x = 0

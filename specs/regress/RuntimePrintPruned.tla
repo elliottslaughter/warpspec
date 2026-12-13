@@ -1,6 +1,6 @@
 ---- MODULE RuntimePrintPruned ----
 \* Next prints, and Inv fails on x = 2, which Con prunes; TLC still checks Inv there, so the
-\* run stops on it, having printed each step once
+\* search stops on it and both trace walks repeat the steps
 EXTENDS Naturals, TLC
 VARIABLE x
 Init == x = 0

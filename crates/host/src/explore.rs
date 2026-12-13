@@ -1125,7 +1125,7 @@ fn action_verdict<P: Spec>(
             StepTo::Pruned { code, .. } => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
         });
         let path = path.map_err(trace::unsupported)?;
-        let search = trace::SearchRecovery::Bfs(None, warpspec_abi::trace_recovery::StorageMode::Exact);
+        let search = trace::SearchRecovery::Bfs(None, warpspec_abi::trace_recovery::StorageMode::Exact, warpspec_abi::trace_recovery::DeadlockAfterError::NotReported);
         let recovery = trace::decide::<P>(&path, None, display, search);
         if recovery.outcome() != warpspec_abi::trace_recovery::TraceRecoveryOutcome::Succeeded {
             return Err(crate::HostStop::trace_recovery("cannot confirm TLC's recovery of the action property trace").into());

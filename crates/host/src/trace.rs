@@ -534,7 +534,7 @@ pub(crate) fn unsupported(e: color_eyre::Report) -> crate::HostStop {
 /// The search owns plain BFS's observation of the final action. Continued search must
 /// check the action again before it can group failures
 pub(crate) enum SearchRecovery {
-    Bfs(Option<TraceRebuild>, tr::StorageMode),
+    Bfs(Option<TraceRebuild>, tr::StorageMode, tr::DeadlockAfterError),
     Continue(tr::StorageMode, tr::DeadlockAfterError),
 }
 
@@ -546,7 +546,7 @@ fn path_overflow<P: Spec>(p: &Path<P::St>, checks: PrunedChecks) -> Option<Overf
 }
 
 /// An encoding limit has a diagnostic path, not a counterexample TLC rebuilds
-pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, checks: PrunedChecks, rebuild: &mut Option<TraceRebuild>, storage: tr::StorageMode, limited: bool) -> tr::TraceEmission {
+pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, checks: PrunedChecks, stop: &mut crate::generated::Stopped, storage: tr::StorageMode, limited: bool) -> tr::TraceEmission {
     let overflow = path_overflow::<P>(p, checks);
     if matches!(overflow, Some(OverflowAction::Slot { fault: Fault::Overflow, .. })) || matches!(inv, Some(InvFailure::Overflow(_))) {
         return if t.no_trace {
@@ -557,7 +557,17 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
             tr::TraceEmission::Print { extent: tr::TraceExtent::Full, passes: tr::RecoveryPasses::Once }
         };
     }
-    let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(*rebuild, storage), overflow);
+    let after = if stop.then_deadlocked { tr::DeadlockAfterError::Reported } else { tr::DeadlockAfterError::NotReported };
+    let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(stop.rebuild, storage, after), overflow);
+    if decision.replays_expansion(stop.keep_call_stack)
+        && let Some(action) = overflow
+        && let Some(runtime) = P::meta().runtime
+        && runtime.prints
+        && !replay_expansion::<P>(p, checks, action, runtime.recovery)
+    {
+        return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+    }
+    let rebuild = &mut stop.rebuild;
     if decision.outcome().exits_run() {
         return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::NotTlcStates);
     }
@@ -583,7 +593,7 @@ pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: Trace
 
 fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery, overflow: Option<OverflowAction>) -> tr::DecidedRecovery {
     let (mode, storage, after) = match search {
-        SearchRecovery::Bfs(_, storage) => (CheckMode::Bfs, storage, tr::DeadlockAfterError::NotReported),
+        SearchRecovery::Bfs(_, storage, after) => (CheckMode::Bfs, storage, after),
         SearchRecovery::Continue(storage, after) => (CheckMode::Continue, storage, after),
     };
     let expanded = if p.fingerprint_steps().is_empty() { ExpandedState::Initial } else { ExpandedState::Reached };
@@ -638,13 +648,13 @@ fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, 
     }
     if plan.performs(RecoveryPhase::FinalActionRebuild) {
         pass.final_step = match search {
-            SearchRecovery::Bfs(Some(TraceRebuild::NullSuccessor | TraceRebuild::RecoveredNull), _) => StepEvidence::FailsLikeTlc(RecoveryFailureKind::NullSuccessor),
-            SearchRecovery::Bfs(Some(TraceRebuild::Raised(r)), _) => StepEvidence::FailsLikeTlc(RecoveryFailureKind::EvalFault(r.kind())),
-            SearchRecovery::Bfs(Some(TraceRebuild::TooManyNextStates), _) => {
+            SearchRecovery::Bfs(Some(TraceRebuild::NullSuccessor | TraceRebuild::RecoveredNull), ..) => StepEvidence::FailsLikeTlc(RecoveryFailureKind::NullSuccessor),
+            SearchRecovery::Bfs(Some(TraceRebuild::Raised(r)), ..) => StepEvidence::FailsLikeTlc(RecoveryFailureKind::EvalFault(r.kind())),
+            SearchRecovery::Bfs(Some(TraceRebuild::TooManyNextStates), ..) => {
                 StepEvidence::FailsLikeTlc(RecoveryFailureKind::TooManyNextStates)
             }
-            SearchRecovery::Bfs(Some(TraceRebuild::Unknown), _) => StepEvidence::Undetermined(tr::Uncertainty::RaisedClass),
-            SearchRecovery::Bfs(None, _) | SearchRecovery::Continue(..) => {
+            SearchRecovery::Bfs(Some(TraceRebuild::Unknown), ..) => StepEvidence::Undetermined(tr::Uncertainty::RaisedClass),
+            SearchRecovery::Bfs(None, ..) | SearchRecovery::Continue(..) => {
                 final_action::<P>(p, t.max_set_size, overflow)
             }
         };
@@ -689,6 +699,22 @@ impl<St> GenSink<St> for UntilFault {
         self.raised = true;
         crate::rt::halt();
     }
+}
+
+/// The diagnostic pass expands the failed parent again, without admitting states
+fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction, fx: Option<crate::rt::RecoveryEffects>) -> bool {
+    let Some(fx) = fx else { return false; };
+    if fx.through.is_empty() { return true; }
+    let (Some(last), OverflowAction::Slot { slot, .. }) = (p.states.last(), action) else { return false; };
+    // recovery can change the registers the failing action reads
+    if crate::generated::writes_registers::<P>() && overflow_from::<P>(last, p.states.len(), checks) != Some(action) {
+        return false;
+    }
+    crate::rt::recover(|| {
+        let mut sink = UntilFault::default();
+        let placed = fx.recover_action(slot, p.states.len() as u64, || { P::successors(last, false, &mut sink); });
+        (placed && sink.raised).then_some(())
+    }).is_some()
 }
 
 /// Replay only TLC's walks, from the registers the previous walk left behind

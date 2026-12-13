@@ -1,5 +1,5 @@
 ---- MODULE RuntimeErrorPrint ----
-\* Next prints, then fails an Assert from x = 1: naming the failing action prints nothing again
+\* Next prints, then fails an Assert from x = 1: the call-stack replay prints x = 1 again
 EXTENDS Naturals, TLC
 VARIABLE x
 Init == x = 0
