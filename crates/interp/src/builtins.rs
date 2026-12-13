@@ -1,9 +1,9 @@
 //! The standard modules' operators, evaluated natively as TLC's Java does
 
 use std::rc::Rc;
-use warpspec_abi::effect_gate::{EffectEvent, ExternalEffect, Observation};
-use warpspec_value::integer::{Division, power};
+use warpspec_abi::effect_gate::{EffectEvent, ExternalEffect};
 use warpspec_value::draw::DrawCall;
+use warpspec_value::integer::{Division, power};
 
 use crate::error::{Fault, R};
 use crate::eval::{Binding, Closure, Ctx, Effects, Env, Machine, Members, Register, lookup};
@@ -931,7 +931,6 @@ impl<'p> Machine<'p> {
                         | crate::eval::Stage::Search => crate::eval::Draws::Other,
                     });
                 }
-                self.observe(EffectEvent::Observe(Observation::Nondeterministic))?;
                 self.record_draw(DrawCall::RandomElement(&s), value)
             }
             Bi::JavaTime | Bi::RandomElement | Bi::Any => Err(Fault::unsupported(format!(

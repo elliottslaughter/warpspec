@@ -1075,6 +1075,15 @@ impl<'p> Machine<'p> {
                 (Err(_), _) => {}
             }
         }
+        if self.stage.get() == Stage::Startup {
+            use warpspec_abi::effect_gate::{EffectEvent, Observation};
+            let observation = if self.startup_draws.borrow().is_ok() {
+                Observation::RecordedDraw
+            } else {
+                Observation::Nondeterministic
+            };
+            self.observe(EffectEvent::Observe(observation))?;
+        }
         Ok(value)
     }
 

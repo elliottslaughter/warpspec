@@ -10,6 +10,9 @@ pub use init::{InitError, InitEvidence, PrunedFail, Seed};
 /// What the host needs to know about a model besides its code
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelMeta {
+    /// The model can test each invariant independently for continued search
+    #[serde(default)]
+    pub invariant_failed: bool,
     /// The model's name, for reports
     pub name: String,
     /// u64 words per state
@@ -552,6 +555,7 @@ impl ModelMeta {
         Self {
             name: name.to_string(),
             words: m.words as usize,
+            invariant_failed: module.func("invariant_failed").is_some(),
             init: m.init.clone(),
             init_generated: m.init_generated,
             check_deadlock: m.check_deadlock,
@@ -727,6 +731,7 @@ mod tests {
             inv_overflow: 1 << 29,
             liveness: None,
             runtime: None,
+            invariant_failed: false,
             pruned: Pruned::None,
             init_at: Vec::new(),
             tlc_action_ids: Vec::new(),
