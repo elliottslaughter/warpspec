@@ -1980,42 +1980,6 @@ impl Builtins {
         }
     }
 
-    /// Whether `op` writes a file or stops TLC and must stop the compiled search
-    /// without a verdict if reached at run time
-    pub fn is_effect(op: &str) -> bool {
-        op == "TLCSet(\"exit\")"
-            || warpspec_sema::overrides::JavaOverride::qualified(op).is_some_and(|id| {
-                id.operator().effect == warpspec_sema::overrides::OverrideEffect::Write
-            })
-    }
-
-    /// Trace rendering and witness checks cannot reproduce TLC's external actions
-    pub fn trace_effect(&self, op: &str) -> bool {
-        self.mode == Replay::AfterCheck
-            && !self.in_post()
-            && (Self::is_effect(op)
-                || matches!(
-                    op,
-                    "CSV!CSVWriteRecord"
-                        | "CBOR!CBORSerialize"
-                        | "IOUtils!IOExec"
-                        | "IOUtils!IOEnvExec"
-                        | "IOUtils!IOExecTemplate"
-                        | "IOUtils!IOEnvExecTemplate"
-                ))
-    }
-
-    /// Notes that evaluating effect `op` for a state stops the run, as the caller raises a
-    /// check there
-    pub fn trap(&mut self, op: &str) {
-        if self.mode == Replay::AfterCheck && !self.in_post() {
-            crate::meta::withheld();
-        }
-        self.note(format!(
-            "If the search reaches {op} for a state, it stops without a verdict because it cannot reproduce that effect."
-        ));
-    }
-
     /// The error for TLC module operator `op` applied to a value known only at run time
     pub fn runtime_refusal(op: &str) -> Option<String> {
         TLC_OPS.contains(&op).then(|| {
