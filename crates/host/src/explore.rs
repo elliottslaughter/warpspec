@@ -27,7 +27,7 @@ use crate::coverage::Coverage;
 use crate::dump::{DumpWriter, Format};
 use crate::witness::WitnessLog;
 use crate::generated::{
-    Fault, GenArgs, GenSink, NextOverflow, OverflowAction, Raised, Spec, Stopped, TraceRebuild, check, first_failure, init_error,
+    Fault, GenArgs, GenSink, NextOverflow, OverflowAction, Raised, RecoveryCheck, Spec, Stopped, TraceRebuild, check, first_failure, init_error,
     summary,
 };
 use crate::trace::{self, FpMap, FpSet, PropertyKind, PrunedChecks};
@@ -755,20 +755,21 @@ impl<St> FirstStop<St> {
     }
 
     /// `e`, the run's stop at this, with why TLC fails (or may fail) printing its trace
-    fn with_rebuild(&self, e: Report) -> Report {
+    fn with_rebuild(&self, e: Report, recovery: RecoveryCheck) -> Report {
         let e = match self {
             Self::Placed(Stop { keep, .. }) => with_keep_call_stack(e, *keep),
             _ => e,
         };
         let rebuild = match self {
-            Self::Placed(Stop { rebuild: Rebuild::Raised(r), .. }) => TraceRebuild::Raised(*r),
-            Self::Placed(Stop { rebuild: Rebuild::TooManyNextStates, .. }) => TraceRebuild::TooManyNextStates,
-            Self::Placed(Stop { rebuild: Rebuild::Unknown, .. }) => TraceRebuild::Unknown,
-            _ => return e,
+            Self::Placed(Stop { rebuild: Rebuild::Raised(r), .. }) => Some(TraceRebuild::Raised(*r)),
+            Self::Placed(Stop { rebuild: Rebuild::TooManyNextStates, .. }) => Some(TraceRebuild::TooManyNextStates),
+            Self::Placed(Stop { rebuild: Rebuild::Unknown, .. }) => Some(TraceRebuild::Unknown),
+            _ => None,
         };
         match e.downcast::<Stopped>() {
             Ok(mut s) => {
-                s.rebuild = Some(rebuild);
+                s.rebuild = rebuild;
+                s.recovery = recovery;
                 Report::new(s)
             }
             Err(e) => e,
@@ -1102,7 +1103,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
                 o["stopped_bfs"] = at.json();
                 return Ok(merged(o, &d));
             }
-            action_verdict::<P>(out, fail, &from, to, at, keep, behavior, !args.trace.no_trace)
+            action_verdict::<P>(out, fail, &from, to, at, keep, (!args.trace.no_trace).then_some(behavior))
                 .map(|out| merged(out, &d))
                 .map_err(|e| with_diag(e, d, None))
         }
@@ -1116,8 +1117,8 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
 }
 
 /// The run's JSON object for a step from `from` to `to` that fails a `[][A]_v` conjunct as
-/// `fail` says, the first failure TLC meets, with TLC's totals `at` it and, when `trace`,
-/// its trace through `behavior`, which goes to stderr as TLC prints it and into the JSON
+/// `fail` says, the first failure TLC meets, with TLC's totals `at` it and, when `behavior` is
+/// `Some`, its trace, which goes to stderr as TLC prints it and into the JSON
 fn action_verdict<P: Spec>(
     mut out: Value,
     fail: ActionFail,
@@ -1125,8 +1126,7 @@ fn action_verdict<P: Spec>(
     to: StepTo<P::St>,
     at: AtStop,
     keep: KeepCallStack,
-    behavior: Result<Vec<P::St>>,
-    trace: bool,
+    behavior: Option<Result<Vec<P::St>>>,
 ) -> Result<Value> {
     let (status, head) = fail.verdict::<P>(|| match to {
         StepTo::Kept(t) => Fault::from_code(P::step_fault(from, &t)),
@@ -1140,7 +1140,7 @@ fn action_verdict<P: Spec>(
     if keep == KeepCallStack::Cleared {
         out["keep_call_stack"] = json!(KeepCallStack::CLEARED_WIRE);
     }
-    if trace {
+    if let Some(behavior) = behavior {
         let target = trace::Target::Property(PropertyKind::Action, fail.property::<P>());
         let path = behavior.and_then(|mut states| match to {
             StepTo::Kept(t) => {
@@ -1276,7 +1276,15 @@ fn search<P: Spec>(
     }
 
     let mut bits = Vec::new();
+    let mut over_cap = false;
     while !level.is_empty() && bound.levels.is_none_or(|b| tot.depth < b) {
+        // only earlier levels supply the steps TLC recovers by fingerprint. A failure
+        // expanding an initial state has no such step
+        let recovery = if over_cap || (tot.depth > 0 && (P::meta().view || P::meta().symmetry) && tot.gen_all > tot.gen_in) {
+            RecoveryCheck::Required
+        } else {
+            RecoveryCheck::Unneeded
+        };
         tot.depth += 1;
         // TLCGet("level") reads it, as in the plain search
         crate::rt::set_level(tot.depth);
@@ -1319,6 +1327,7 @@ fn search<P: Spec>(
                         }
                     };
                     tot.gen_all += e.gen_all;
+                    over_cap |= e.gen_all > max_set_size;
                     tot.gen_in += e.gen_in;
                     if let Some(c) = cov.as_deref_mut() {
                         c.pruned(e.gen_all - e.gen_in - e.failed);
@@ -1476,11 +1485,13 @@ fn search<P: Spec>(
                                     (_, NextOverflow::None) => Rebuild::Clean,
                                     (_, NextOverflow::Unknown) => Rebuild::Unknown,
                                     (Some(k), NextOverflow::Action(OverflowAction::Slot { slot, fault, .. })) => {
-                                        let same = slot <= k || names.get(slot as usize) == names.get(k as usize);
-                                        match (same, Raised::of(Some(fault))) {
-                                            (false, _) => Rebuild::Clean,
-                                            (true, Some(r)) => Rebuild::Raised(r),
-                                            (true, None) => Rebuild::Encoding,
+                                        match (trace::Reach::of(names, slot, k), Raised::of(Some(fault))) {
+                                            (trace::Reach::Skipped, _) => Rebuild::Clean,
+                                            // a narrow-encoding overflow is not a TLC error, so let
+                                            // auto-widen retry in a wider layout rather than refusing
+                                            (_, None) => Rebuild::Encoding,
+                                            (trace::Reach::Unknown, Some(_)) => Rebuild::Unknown,
+                                            (trace::Reach::Built, Some(r)) => Rebuild::Raised(r),
                                         }
                                     }
                                     _ => Rebuild::Encoding,
@@ -1501,6 +1512,10 @@ fn search<P: Spec>(
                         let cap = rebuild_cap(P::meta().slot_names, &chunk.succ[e.first..e.first + e.len], e, stop_slot, max_set_size);
                         if cap != Rebuild::Clean {
                             match stop.failure {
+                                // TLC keeps a false invariant's verdict, but the error it
+                                // throws printing the trace to an invariant's own error ends
+                                // the run before the replay that gives its exit and totals
+                                Failure::Invariant(code) if code & warpspec_abi::INV_EVAL_ERROR != 0 => stop.rebuild = Rebuild::Unknown,
                                 Failure::Invariant(_) => stop.rebuild = cap,
                                 Failure::Action { .. } => {
                                     dump.first = FirstStop::Unplaced;
@@ -1535,7 +1550,7 @@ fn search<P: Spec>(
         // failure TLC stops at, so the verdict, its trace and the totals at the stop agree
         let (stop_err, stop_inv) = dump.first.reported(err, inv);
         if let Err(e) = check::<P>(stop_err, stop_inv) {
-            return Ok(Ended::Spec(dump.first.with_rebuild(e)));
+            return Ok(Ended::Spec(dump.first.with_rebuild(e, recovery)));
         }
         level = next;
     }

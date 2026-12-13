@@ -409,81 +409,138 @@ NextImply == IF (Len(Append(s, 1)) > 15 => FALSE) THEN y = 1 /\ Stay ELSE Flip
 // without a CONSTRAINT cap (`seq_len`) and under `CONSTRAINT Len(s) <= 15` (`cut`). Confirmed
 // against TLC 2.19: `NextCutThenAssert` passes (exit 0, 1 state); all others violate `Inv`
 // (exit 12, depth 2).
-#[test]
-fn cut_short_sequence_beats_disjunction_guards_errors_and_incomplete() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let cases = [
-        ("NextDisjGuard", "", "seq_len", 12),
-        ("NextDisjGuardConcat", "", "seq_len", 12),
-        ("NextRuntimeGuardConj", "", "seq_len", 12),
-        ("NextCutThenAssert", "", "seq_len", 0),
-        ("NextCutThenEval", "", "seq_len", 12),
-        ("NextRhs", "", "seq_len", 12),
-        ("NextIncomplete", "", "seq_len", 12),
-        ("NextAt16", "", "seq_len", 12),
-        ("NextImply", "", "seq_len", 12),
-        ("NextDisjGuard", "CONSTRAINT LenBound\n", "cut", 12),
-        ("NextCutThenAssert", "CONSTRAINT LenBound\n", "cut", 0),
-        ("NextRhs", "CONSTRAINT LenBound\n", "cut", 12),
-        ("NextIncomplete", "CONSTRAINT LenBound\n", "cut", 12),
-        ("NextAt16", "CONSTRAINT LenBound\n", "cut", 12),
-        ("NextImply", "CONSTRAINT LenBound\n", "cut", 12),
-    ];
-    for (next, extra, expected_cause, tlc_code) in cases {
-        let cfg =
-            format!("INIT Init\nNEXT {next}\n{extra}CHECK_DEADLOCK FALSE\nINVARIANT TypeOK Inv\n");
-        let name = format!(
-            "CutOrd_{next}_{}",
-            if extra.is_empty() { "NoCon" } else { "Con" }
-        );
-        let src = CUT_SHORT_ORDERING.replace("CutShortOrdering", &name);
-        let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
-        for backend in ["jit", "rustc"] {
-            let (code, v) = check(
-                &p,
-                &c,
-                backend,
-                &[
-                    "--no-cache".into(),
-                    "--seq-words".into(),
-                    "1".into(),
-                    "--no-auto-widen".into(),
-                ],
-            );
-            assert_eq!(code, Some(1), "{name} no-widen on {backend}: {v}");
-            assert_eq!(v["result"], "stopped", "{name} on {backend}: {v}");
-            assert_eq!(
-                v["error"]["kind"], "encoding_overflow",
-                "{name} on {backend}: {v}"
-            );
-            assert_eq!(
-                v["error"]["cause"]["kind"], expected_cause,
-                "{name} on {backend}: {v}"
-            );
+crate::support::case_tests! {
+    cut_short_sequence_beats_disjunction_guards_errors_and_incomplete, check_cut_order;
+    next_disj_guard => ("NextDisjGuard", "", "seq_len", 12),
+    next_disj_guard_concat => ("NextDisjGuardConcat", "", "seq_len", 12),
+    next_runtime_guard_conj => ("NextRuntimeGuardConj", "", "seq_len", 12),
+    next_cut_then_assert => ("NextCutThenAssert", "", "seq_len", 0),
+    next_cut_then_eval => ("NextCutThenEval", "", "seq_len", 12),
+    next_rhs => ("NextRhs", "", "seq_len", 12),
+    next_incomplete => ("NextIncomplete", "", "seq_len", 12),
+    next_at16 => ("NextAt16", "", "seq_len", 12),
+    next_imply => ("NextImply", "", "seq_len", 12),
+    bounded_next_disj_guard => ("NextDisjGuard", "CONSTRAINT LenBound\n", "cut", 12),
+    bounded_next_cut_then_assert => ("NextCutThenAssert", "CONSTRAINT LenBound\n", "cut", 0),
+    bounded_next_rhs => ("NextRhs", "CONSTRAINT LenBound\n", "cut", 12),
+    bounded_next_incomplete => ("NextIncomplete", "CONSTRAINT LenBound\n", "cut", 12),
+    bounded_next_at16 => ("NextAt16", "CONSTRAINT LenBound\n", "cut", 12),
+    bounded_next_imply => ("NextImply", "CONSTRAINT LenBound\n", "cut", 12),
+}
 
-            let (code, v) = check(
-                &p,
-                &c,
-                backend,
-                &["--no-cache".into(), "--seq-words".into(), "1".into()],
+fn check_cut_order((next, extra, expected_cause, tlc_code): (&str, &str, &str, i32)) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cfg =
+        format!("INIT Init\nNEXT {next}\n{extra}CHECK_DEADLOCK FALSE\nINVARIANT TypeOK Inv\n");
+    let name = format!(
+        "CutOrd_{next}_{}",
+        if extra.is_empty() { "NoCon" } else { "Con" }
+    );
+    let src = CUT_SHORT_ORDERING.replace("CutShortOrdering", &name);
+    let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
+    for backend in ["jit", "rustc"] {
+        let (code, v) = check(
+            &p,
+            &c,
+            backend,
+            &[
+                "--no-cache".into(),
+                "--seq-words".into(),
+                "1".into(),
+                "--no-auto-widen".into(),
+            ],
+        );
+        assert_eq!(code, Some(1), "{name} no-widen on {backend}: {v}");
+        assert_eq!(v["result"], "stopped", "{name} on {backend}: {v}");
+        assert_eq!(
+            v["error"]["kind"], "encoding_overflow",
+            "{name} on {backend}: {v}"
+        );
+        assert_eq!(
+            v["error"]["cause"]["kind"], expected_cause,
+            "{name} on {backend}: {v}"
+        );
+
+        let (code, v) = check(
+            &p,
+            &c,
+            backend,
+            &["--no-cache".into(), "--seq-words".into(), "1".into()],
+        );
+        assert_eq!(code, Some(tlc_code), "{name} widen on {backend}: {v}");
+        if tlc_code == 12 {
+            assert_eq!(v["result"], "violation", "{name} on {backend}: {v}");
+            assert_eq!(
+                v["violation"]["property"], "Inv",
+                "{name} on {backend}: {v}"
             );
-            assert_eq!(code, Some(tlc_code), "{name} widen on {backend}: {v}");
-            if tlc_code == 12 {
-                assert_eq!(v["result"], "violation", "{name} on {backend}: {v}");
-                assert_eq!(
-                    v["violation"]["property"], "Inv",
-                    "{name} on {backend}: {v}"
-                );
-            } else {
-                assert_eq!(v["result"], "ok", "{name} on {backend}: {v}");
-                assert_eq!(v["stats"]["distinct"], 1, "{name} on {backend}: {v}");
-            }
+        } else {
+            assert_eq!(v["result"], "ok", "{name} on {backend}: {v}");
+            assert_eq!(v["stats"]["distinct"], 1, "{name} on {backend}: {v}");
         }
     }
 }
 
-#[test]
-fn cut_short_sequence_in_invariant_pruned_and_liveness_beats_unreachable_error() {
+crate::support::case_tests! {
+    cut_short_sequence_in_invariant_pruned_and_liveness_beats_unreachable_error, check_cut_invariant;
+    // each case verifies that an unreachable error or non-boolean arm reached through a
+    // cut-short sequence condition stops with encoding_overflow under --no-auto-widen (never
+    // falsely exiting 75), and with auto-widen matches TLC's verdict or stays encoding_overflow.
+    // TLC (tla2tools.jar, -workers 1) exits 0 on every case but Memo and AC, which exit 12 on Inv:
+    // `Cut` is `16 > 15`, so the `ELSE` arms are never reached
+    inv => (
+        "Inv",
+        "INIT Init\nNEXT Stay\nINVARIANT TypeOK InlineInv\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+    bad_inv => (
+        "BadInv",
+        "INIT Init\nNEXT Stay\nINVARIANT TypeOK InlineBadInv\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+    pruned => (
+        "Pruned",
+        "INIT Init\nNEXT Flip\nINVARIANT TypeOK InlineInv\nACTION_CONSTRAINT Prune\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+    con_pruned => (
+        "ConPruned",
+        "INIT Init\nNEXT Flip\nINVARIANT TypeOK InlineInv\nCONSTRAINT LenBound\nACTION_CONSTRAINT Prune\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+    memo => (
+        "Memo",
+        "INIT Init\nNEXT MemoNext\nINVARIANT TypeOK Inv\nCHECK_DEADLOCK FALSE\n",
+        Some(12),
+        Some("seq_len"),
+    ),
+    ac => (
+        "AC",
+        "INIT Init\nNEXT Flip\nINVARIANT TypeOK Inv\nCONSTRAINT LenBound\nACTION_CONSTRAINT ACCut\nCHECK_DEADLOCK FALSE\n",
+        Some(12),
+        Some("cut"),
+    ),
+    live => (
+        "Live",
+        "INIT Init\nNEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveProp\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+    live_bad => (
+        "LiveBad",
+        "INIT Init\nNEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveBadProp\nCHECK_DEADLOCK FALSE\n",
+        Some(0),
+        None,
+    ),
+}
+
+fn check_cut_invariant(
+    (tag, cfg, widen_code, expected_cause): (&str, &str, Option<i32>, Option<&str>),
+) {
     const SPEC: &str = r#"---- MODULE CutInvLive ----
 EXTENDS Naturals, Sequences, TLC
 VARIABLES s, y, ok
@@ -505,118 +562,61 @@ LiveBadProp == <>InlineBadInv
 ====
 "#;
     let dir = tempfile::tempdir().unwrap();
-    // Each case verifies that an unreachable error or non-boolean arm reached through a
-    // cut-short sequence condition stops with encoding_overflow under --no-auto-widen (never
-    // falsely exiting 75), and with auto-widen matches TLC's verdict or stays encoding_overflow.
-    // TLC (tla2tools.jar, -workers 1) exits 0 on every case but Memo and AC, which exit 12 on Inv:
-    // `Cut` is `16 > 15`, so the `ELSE` arms are never reached
-    let cases = [
-        (
-            "Inv",
-            "INIT Init\nNEXT Stay\nINVARIANT TypeOK InlineInv\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-        (
-            "BadInv",
-            "INIT Init\nNEXT Stay\nINVARIANT TypeOK InlineBadInv\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-        (
-            "Pruned",
-            "INIT Init\nNEXT Flip\nINVARIANT TypeOK InlineInv\nACTION_CONSTRAINT Prune\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-        (
-            "ConPruned",
-            "INIT Init\nNEXT Flip\nINVARIANT TypeOK InlineInv\nCONSTRAINT LenBound\nACTION_CONSTRAINT Prune\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-        (
-            "Memo",
-            "INIT Init\nNEXT MemoNext\nINVARIANT TypeOK Inv\nCHECK_DEADLOCK FALSE\n",
-            Some(12),
-            Some("seq_len"),
-        ),
-        (
-            "AC",
-            "INIT Init\nNEXT Flip\nINVARIANT TypeOK Inv\nCONSTRAINT LenBound\nACTION_CONSTRAINT ACCut\nCHECK_DEADLOCK FALSE\n",
-            Some(12),
-            Some("cut"),
-        ),
-        (
-            "Live",
-            "INIT Init\nNEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveProp\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-        (
-            "LiveBad",
-            "INIT Init\nNEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveBadProp\nCHECK_DEADLOCK FALSE\n",
-            Some(0),
-            None,
-        ),
-    ];
-    for (tag, cfg, widen_code, expected_cause) in cases {
-        let name = format!("CutInvLive_{tag}");
-        let src = SPEC.replace("CutInvLive", &name);
-        let (p, c) = write_spec(dir.path(), &name, &src, cfg);
-        for backend in ["jit", "rustc"] {
-            let (code, v) = check(
-                &p,
-                &c,
-                backend,
-                &[
-                    "--no-cache".into(),
-                    "--seq-words".into(),
-                    "1".into(),
-                    "--no-auto-widen".into(),
-                ],
-            );
-            assert_eq!(code, Some(1), "{name} no-widen on {backend}: {v}");
-            assert_eq!(v["result"], "stopped", "{name} on {backend}: {v}");
+    let name = format!("CutInvLive_{tag}");
+    let src = SPEC.replace("CutInvLive", &name);
+    let (p, c) = write_spec(dir.path(), &name, &src, cfg);
+    for backend in ["jit", "rustc"] {
+        let (code, v) = check(
+            &p,
+            &c,
+            backend,
+            &[
+                "--no-cache".into(),
+                "--seq-words".into(),
+                "1".into(),
+                "--no-auto-widen".into(),
+            ],
+        );
+        assert_eq!(code, Some(1), "{name} no-widen on {backend}: {v}");
+        assert_eq!(v["result"], "stopped", "{name} on {backend}: {v}");
+        assert_eq!(
+            v["error"]["kind"], "encoding_overflow",
+            "{name} on {backend}: {v}"
+        );
+        if let Some(cause) = expected_cause {
             assert_eq!(
-                v["error"]["kind"], "encoding_overflow",
+                v["error"]["cause"]["kind"], cause,
                 "{name} on {backend}: {v}"
             );
-            if let Some(cause) = expected_cause {
+        }
+
+        let (code, v) = check(
+            &p,
+            &c,
+            backend,
+            &["--no-cache".into(), "--seq-words".into(), "1".into()],
+        );
+        match widen_code {
+            Some(0) => {
+                assert_eq!(code, Some(0), "{name} widen on {backend}: {v}");
+                assert_eq!(v["result"], "ok", "{name} on {backend}: {v}");
+            }
+            Some(12) => {
+                assert_eq!(code, Some(12), "{name} widen on {backend}: {v}");
+                assert_eq!(v["result"], "violation", "{name} on {backend}: {v}");
                 assert_eq!(
-                    v["error"]["cause"]["kind"], cause,
+                    v["violation"]["property"], "Inv",
                     "{name} on {backend}: {v}"
                 );
             }
-
-            let (code, v) = check(
-                &p,
-                &c,
-                backend,
-                &["--no-cache".into(), "--seq-words".into(), "1".into()],
-            );
-            match widen_code {
-                Some(0) => {
-                    assert_eq!(code, Some(0), "{name} widen on {backend}: {v}");
-                    assert_eq!(v["result"], "ok", "{name} on {backend}: {v}");
-                }
-                Some(12) => {
-                    assert_eq!(code, Some(12), "{name} widen on {backend}: {v}");
-                    assert_eq!(v["result"], "violation", "{name} on {backend}: {v}");
-                    assert_eq!(
-                        v["violation"]["property"], "Inv",
-                        "{name} on {backend}: {v}"
-                    );
-                }
-                None => {
-                    assert_eq!(code, Some(1), "{name} widen on {backend}: {v}");
-                    assert_eq!(
-                        v["error"]["kind"], "encoding_overflow",
-                        "{name} on {backend}: {v}"
-                    );
-                }
-                _ => unreachable!(),
+            None => {
+                assert_eq!(code, Some(1), "{name} widen on {backend}: {v}");
+                assert_eq!(
+                    v["error"]["kind"], "encoding_overflow",
+                    "{name} on {backend}: {v}"
+                );
             }
+            _ => unreachable!(),
         }
     }
 }
@@ -654,177 +654,179 @@ enum MixedVerdict {
     },
 }
 
-#[test]
-fn mixed_boolean_value_is_tlc_error_only_where_reached() {
-    use MixedVerdict::{Error, Ok};
-    // `Cut` holds on every state, so the `ELSE 1` arm is never reached
-    let ok = Ok {
-        generated: 2,
-        distinct: 1,
-    };
+const MIXED_OK: MixedVerdict = MixedVerdict::Ok {
+    generated: 2,
+    distinct: 1,
+};
+
+crate::support::case_tests! {
+    mixed_boolean_value_is_tlc_error_only_where_reached, check_mixed_value;
     // (tag, Init's length of s, cfg, TLC's verdict, whether the interpreter refuses it)
-    let cases = [
-        (
-            "Inv",
-            13,
-            "NEXT Grow\nINVARIANT TypeOK Mixed",
-            Error {
-                code: 76,
-                kind: "evaluation",
-                trace: 2,
-            },
-            false,
-        ),
-        (
-            "Pruned",
-            13,
-            "NEXT Grow\nINVARIANT TypeOK Mixed\nACTION_CONSTRAINT Prune",
-            Error {
-                code: 75,
-                kind: "evaluation",
-                trace: 2,
-            },
-            true,
-        ),
-        (
-            "Con",
-            13,
-            "NEXT Grow\nINVARIANT TypeOK\nCONSTRAINT Mixed",
-            Error {
-                code: 75,
-                kind: "next_evaluation",
-                trace: 2,
-            },
-            false,
-        ),
-        (
-            "InitCon",
-            14,
-            "NEXT Grow\nINVARIANT TypeOK\nCONSTRAINT Mixed",
-            Error {
-                code: 75,
-                kind: "init_evaluation",
-                trace: 0,
-            },
-            false,
-        ),
-        (
-            "AC",
-            13,
-            "NEXT Grow\nINVARIANT TypeOK\nACTION_CONSTRAINT Mixed",
-            Error {
-                code: 75,
-                kind: "next_evaluation",
-                trace: 3,
-            },
-            false,
-        ),
-        (
-            "Guard",
-            13,
-            "NEXT MixedGrow\nINVARIANT TypeOK",
-            Error {
-                code: 75,
-                kind: "next_evaluation",
-                trace: 2,
-            },
-            false,
-        ),
-        (
-            "Live",
-            13,
-            "NEXT Grow\nINVARIANT TypeOK\nPROPERTY LiveProp",
-            Error {
-                code: 255,
-                kind: "liveness_evaluation",
-                trace: 1,
-            },
-            true,
-        ),
-        ("CutInv", 15, "NEXT Stay\nINVARIANT TypeOK Mixed", ok, false),
-        (
-            "CutCon",
-            15,
-            "NEXT Stay\nINVARIANT TypeOK\nCONSTRAINT Mixed",
-            ok,
-            false,
-        ),
-        (
-            "CutAC",
-            15,
-            "NEXT Stay\nINVARIANT TypeOK\nACTION_CONSTRAINT Mixed",
-            ok,
-            false,
-        ),
-        (
-            "CutGuard",
-            15,
-            "NEXT MixedStay\nINVARIANT TypeOK",
-            ok,
-            false,
-        ),
-        (
-            "CutLive",
-            15,
-            "NEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveProp",
-            ok,
-            true,
-        ),
-    ];
+    inv => (
+        "Inv",
+        13,
+        "NEXT Grow\nINVARIANT TypeOK Mixed",
+        MixedVerdict::Error {
+            code: 76,
+            kind: "evaluation",
+            trace: 2,
+        },
+        false,
+    ),
+    pruned => (
+        "Pruned",
+        13,
+        "NEXT Grow\nINVARIANT TypeOK Mixed\nACTION_CONSTRAINT Prune",
+        MixedVerdict::Error {
+            code: 75,
+            kind: "evaluation",
+            trace: 2,
+        },
+        true,
+    ),
+    con => (
+        "Con",
+        13,
+        "NEXT Grow\nINVARIANT TypeOK\nCONSTRAINT Mixed",
+        MixedVerdict::Error {
+            code: 75,
+            kind: "next_evaluation",
+            trace: 2,
+        },
+        false,
+    ),
+    init_con => (
+        "InitCon",
+        14,
+        "NEXT Grow\nINVARIANT TypeOK\nCONSTRAINT Mixed",
+        MixedVerdict::Error {
+            code: 75,
+            kind: "init_evaluation",
+            trace: 0,
+        },
+        false,
+    ),
+    ac => (
+        "AC",
+        13,
+        "NEXT Grow\nINVARIANT TypeOK\nACTION_CONSTRAINT Mixed",
+        MixedVerdict::Error {
+            code: 75,
+            kind: "next_evaluation",
+            trace: 3,
+        },
+        false,
+    ),
+    guard => (
+        "Guard",
+        13,
+        "NEXT MixedGrow\nINVARIANT TypeOK",
+        MixedVerdict::Error {
+            code: 75,
+            kind: "next_evaluation",
+            trace: 2,
+        },
+        false,
+    ),
+    live => (
+        "Live",
+        13,
+        "NEXT Grow\nINVARIANT TypeOK\nPROPERTY LiveProp",
+        MixedVerdict::Error {
+            code: 255,
+            kind: "liveness_evaluation",
+            trace: 1,
+        },
+        true,
+    ),
+    // `Cut` holds on every state, so the `ELSE 1` arm is never reached
+    cut_inv => ("CutInv", 15, "NEXT Stay\nINVARIANT TypeOK Mixed", MIXED_OK, false),
+    cut_con => (
+        "CutCon",
+        15,
+        "NEXT Stay\nINVARIANT TypeOK\nCONSTRAINT Mixed",
+        MIXED_OK,
+        false,
+    ),
+    cut_ac => (
+        "CutAC",
+        15,
+        "NEXT Stay\nINVARIANT TypeOK\nACTION_CONSTRAINT Mixed",
+        MIXED_OK,
+        false,
+    ),
+    cut_guard => (
+        "CutGuard",
+        15,
+        "NEXT MixedStay\nINVARIANT TypeOK",
+        MIXED_OK,
+        false,
+    ),
+    cut_live => (
+        "CutLive",
+        15,
+        "NEXT Stay\nINVARIANT TypeOK\nPROPERTY LiveProp",
+        MIXED_OK,
+        true,
+    ),
+}
+
+fn check_mixed_value(
+    (tag, len, cfg, tlc, interp_refuses): (&str, usize, &str, MixedVerdict, bool),
+) {
+    use MixedVerdict::{Error, Ok};
     let dir = tempfile::tempdir().unwrap();
-    for (tag, len, cfg, tlc, interp_refuses) in cases {
-        let name = format!("MixedBool_{tag}");
-        let src = MIXED_BOOL
-            .replace("MixedBool", &name)
-            .replace("LEN", &len.to_string());
-        let cfg = format!("INIT Init\n{cfg}\nCHECK_DEADLOCK FALSE\n");
-        let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
-        for backend in ["interp", AUTO_COLD, "jit", "rustc"] {
-            let compiled = backend == "jit" || backend == "rustc";
-            for widen in [true, false] {
-                let mut extra = vec!["--no-cache".into(), "--seq-words".into(), "1".into()];
-                if !widen {
-                    extra.push("--no-auto-widen".into());
-                }
-                let (code, v) = check(&p, &c, backend, &extra);
-                let at = format!("{name} on {backend} (widen {widen}): {v}");
-                if backend == "interp" && interp_refuses {
-                    // the interpreter has no support for it, and stops rather than guess
+    let name = format!("MixedBool_{tag}");
+    let src = MIXED_BOOL
+        .replace("MixedBool", &name)
+        .replace("LEN", &len.to_string());
+    let cfg = format!("INIT Init\n{cfg}\nCHECK_DEADLOCK FALSE\n");
+    let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
+    for backend in ["interp", AUTO_COLD, "jit", "rustc"] {
+        let compiled = backend == "jit" || backend == "rustc";
+        for widen in [true, false] {
+            let mut extra = vec!["--no-cache".into(), "--seq-words".into(), "1".into()];
+            if !widen {
+                extra.push("--no-auto-widen".into());
+            }
+            let (code, v) = check(&p, &c, backend, &extra);
+            let at = format!("{name} on {backend} (widen {widen}): {v}");
+            if backend == "interp" && interp_refuses {
+                // the interpreter has no support for it, and stops rather than guess
+                assert_eq!(code, Some(1), "{at}");
+                assert_eq!(v["error"]["kind"], "generation", "{at}");
+                continue;
+            }
+            match tlc {
+                // a compiled check with no room to widen stops at the cut-short Append
+                // in `Cut` before it decides the IF
+                Ok { .. } if compiled && !widen => {
                     assert_eq!(code, Some(1), "{at}");
-                    assert_eq!(v["error"]["kind"], "generation", "{at}");
-                    continue;
+                    assert_eq!(v["error"]["kind"], "encoding_overflow", "{at}");
                 }
-                match tlc {
-                    // a compiled check with no room to widen stops at the cut-short Append
-                    // in `Cut` before it decides the IF
-                    Ok { .. } if compiled && !widen => {
-                        assert_eq!(code, Some(1), "{at}");
-                        assert_eq!(v["error"]["kind"], "encoding_overflow", "{at}");
-                    }
-                    // tier 0 checks no liveness, so the compiled check behind it stops at the cut
-                    Ok { .. } if backend == AUTO_COLD && !widen && tag == "CutLive" => {
-                        assert_eq!(code, Some(1), "{at}");
-                        assert_eq!(v["error"]["kind"], "encoding_overflow", "{at}");
-                    }
-                    Ok {
-                        generated,
-                        distinct,
-                    } => {
-                        assert_eq!(code, Some(0), "{at}");
-                        assert_eq!(v["result"], "ok", "{at}");
-                        assert_eq!(v["stats"]["generated"], generated, "{at}");
-                        assert_eq!(v["stats"]["distinct"], distinct, "{at}");
-                    }
-                    Error {
-                        code: c,
-                        kind,
-                        trace,
-                    } => {
-                        assert_eq!(code, Some(c), "{at}");
-                        assert_eq!(v["error"]["kind"], kind, "{at}");
-                        let steps = v["trace"].as_array().map_or(0, Vec::len);
-                        assert_eq!(steps, trace, "{at}");
-                    }
+                // tier 0 checks no liveness, so the compiled check behind it stops at the cut
+                Ok { .. } if backend == AUTO_COLD && !widen && tag == "CutLive" => {
+                    assert_eq!(code, Some(1), "{at}");
+                    assert_eq!(v["error"]["kind"], "encoding_overflow", "{at}");
+                }
+                Ok {
+                    generated,
+                    distinct,
+                } => {
+                    assert_eq!(code, Some(0), "{at}");
+                    assert_eq!(v["result"], "ok", "{at}");
+                    assert_eq!(v["stats"]["generated"], generated, "{at}");
+                    assert_eq!(v["stats"]["distinct"], distinct, "{at}");
+                }
+                Error {
+                    code: c,
+                    kind,
+                    trace,
+                } => {
+                    assert_eq!(code, Some(c), "{at}");
+                    assert_eq!(v["error"]["kind"], kind, "{at}");
+                    let steps = v["trace"].as_array().map_or(0, Vec::len);
+                    assert_eq!(steps, trace, "{at}");
                 }
             }
         }
@@ -904,282 +906,279 @@ HeldIfGrow == x' = 1 /\ s' = (IF Mixed THEN {y \in SUBSET {0} : y = {}} ELSE {{0
 ====
 "#;
 
-#[test]
-fn mixed_boolean_condition_is_checked_where_tlc_evaluates_it() {
-    use MixedVerdict::{Error, Ok};
-    let ok = Ok {
-        generated: 2,
-        distinct: 1,
-    };
-    // TLC's error on the state x = 1, after the initial state x = 0
-    let on_one = |code, kind| Error {
+/// TLC's error on the state x = 1, after the initial state x = 0
+fn on_one(code: i32, kind: &'static str) -> MixedVerdict {
+    MixedVerdict::Error {
         code,
         kind,
         trace: 2,
-    };
-    let (cond, set) = (MIXED_CONDITION, MIXED_SET);
+    }
+}
+
+crate::support::case_tests! {
+    mixed_boolean_condition_is_checked_where_tlc_evaluates_it, check_mixed_condition;
     // (tag, module, cfg after `INIT Init` unless it names its own INIT, TLC's verdict), each
     // from tla2tools.jar with -workers 1
-    let cases = [
-        // TLC never evaluates Mixed on x = 1, which Keep prunes first
-        (
-            "ConstraintOrder",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT Keep Mixed",
-            ok,
-        ),
-        (
-            "Nested",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT Keep Nested",
-            ok,
-        ),
-        // a CONSTRAINT that is never a Boolean, on no state at all
-        (
-            "NeverCon",
-            cond,
-            "INIT Empty\nNEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT NeverBool",
-            Ok {
-                generated: 0,
-                distinct: 0,
-            },
-        ),
-        ("IfNext", cond, "NEXT IfNext\nINVARIANT TypeOK", ok),
-        ("CaseNext", cond, "NEXT CaseNext\nINVARIANT TypeOK", ok),
-        (
-            "IfReach",
-            cond,
-            "NEXT IfReach\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-        (
-            "CaseReach",
-            cond,
-            "NEXT CaseReach\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-        (
-            "CaseInv",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK CaseInv",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "IffInv",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK IffInv",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "IffNever",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK IffNever",
-            on_one(76, "evaluation"),
-        ),
-        ("FoldIf", cond, "NEXT FoldIf\nINVARIANT TypeOK", ok),
-        ("FoldCase", cond, "NEXT FoldCase\nINVARIANT TypeOK", ok),
-        (
-            "FoldImplies",
-            cond,
-            "NEXT FoldImplies\nINVARIANT TypeOK",
-            ok,
-        ),
-        (
-            "FoldIfGrow",
-            cond,
-            "NEXT FoldIfGrow\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-        (
-            "FoldCaseGrow",
-            cond,
-            "NEXT FoldCaseGrow\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-        (
-            "FoldImpliesGrow",
-            cond,
-            "NEXT FoldImpliesGrow\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-        // TLC never reaches the CASE arm that divides by zero
-        (
-            "UnreachedArm",
-            cond,
-            "NEXT UnreachedArm\nINVARIANT TypeOK",
-            ok,
-        ),
-        ("DomainIf", cond, "NEXT Stay\nINVARIANT TypeOK DomainIf", ok),
-        (
-            "DomainCase",
-            cond,
-            "NEXT Stay\nINVARIANT TypeOK DomainCase",
-            ok,
-        ),
-        (
-            "DomainIfGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK DomainIf",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "DomainCaseGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK DomainCase",
-            on_one(76, "evaluation"),
-        ),
-        // TLC never reaches the ELSE arm that divides by zero
-        (
-            "DomainIfDiv",
-            cond,
-            "NEXT Stay\nINVARIANT TypeOK DomainIfDiv",
-            ok,
-        ),
-        ("PickIf", cond, "NEXT Stay\nINVARIANT TypeOK PickIf", ok),
-        ("PickCase", cond, "NEXT Stay\nINVARIANT TypeOK PickCase", ok),
-        (
-            "PickIfGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK PickIf",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "PickCaseGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK PickCase",
-            on_one(76, "evaluation"),
-        ),
-        ("ExceptIf", cond, "NEXT Stay\nINVARIANT TypeOK ExceptIf", ok),
-        (
-            "ExceptCase",
-            cond,
-            "NEXT Stay\nINVARIANT TypeOK ExceptCase",
-            ok,
-        ),
-        (
-            "ExceptIfGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK ExceptIf",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "ExceptCaseGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK ExceptCase",
-            on_one(76, "evaluation"),
-        ),
-        // an arm condition that is never a Boolean, reached only on x = 1
-        (
-            "PickNever",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK PickNever",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "ExceptIfNever",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK ExceptIfNever",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "ExceptCaseNever",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK ExceptCaseNever",
-            on_one(76, "evaluation"),
-        ),
-        ("Filter", cond, "NEXT Stay\nINVARIANT TypeOK Filter", ok),
-        ("Choose", cond, "NEXT Stay\nINVARIANT TypeOK Choose", ok),
-        (
-            "ChooseGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK Choose",
-            on_one(76, "evaluation"),
-        ),
-        ("Quant", cond, "NEXT Stay\nINVARIANT TypeOK Quant", ok),
-        (
-            "QuantGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK Quant",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "Assert",
-            cond,
-            "NEXT Stay\nINVARIANT TypeOK AssertMixed",
-            ok,
-        ),
-        // TLC's Assert fails on any value but TRUE
-        (
-            "AssertGrow",
-            cond,
-            "NEXT Grow\nINVARIANT TypeOK AssertMixed",
-            on_one(76, "evaluation"),
-        ),
-        (
-            "HeldIf",
-            set,
-            "NEXT HeldIf\nINVARIANT TypeOK",
-            Ok {
-                generated: 3,
-                distinct: 2,
-            },
-        ),
-        (
-            "HeldCase",
-            set,
-            "NEXT HeldCase\nINVARIANT TypeOK",
-            Ok {
-                generated: 3,
-                distinct: 2,
-            },
-        ),
-        (
-            "HeldIfGrow",
-            set,
-            "NEXT HeldIfGrow\nINVARIANT TypeOK",
-            on_one(75, "next_evaluation"),
-        ),
-    ];
+    // TLC never evaluates Mixed on x = 1, which Keep prunes first
+    constraint_order => (
+        "ConstraintOrder",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT Keep Mixed",
+        MIXED_OK,
+    ),
+    nested => (
+        "Nested",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT Keep Nested",
+        MIXED_OK,
+    ),
+    // a CONSTRAINT that is never a Boolean, on no state at all
+    never_con => (
+        "NeverCon",
+        MIXED_CONDITION,
+        "INIT Empty\nNEXT Grow\nINVARIANT TypeOK Effect\nCONSTRAINT NeverBool",
+        MixedVerdict::Ok {
+            generated: 0,
+            distinct: 0,
+        },
+    ),
+    if_next => ("IfNext", MIXED_CONDITION, "NEXT IfNext\nINVARIANT TypeOK", MIXED_OK),
+    case_next => ("CaseNext", MIXED_CONDITION, "NEXT CaseNext\nINVARIANT TypeOK", MIXED_OK),
+    if_reach => (
+        "IfReach",
+        MIXED_CONDITION,
+        "NEXT IfReach\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+    case_reach => (
+        "CaseReach",
+        MIXED_CONDITION,
+        "NEXT CaseReach\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+    case_inv => (
+        "CaseInv",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK CaseInv",
+        on_one(76, "evaluation"),
+    ),
+    iff_inv => (
+        "IffInv",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK IffInv",
+        on_one(76, "evaluation"),
+    ),
+    iff_never => (
+        "IffNever",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK IffNever",
+        on_one(76, "evaluation"),
+    ),
+    fold_if => ("FoldIf", MIXED_CONDITION, "NEXT FoldIf\nINVARIANT TypeOK", MIXED_OK),
+    fold_case => ("FoldCase", MIXED_CONDITION, "NEXT FoldCase\nINVARIANT TypeOK", MIXED_OK),
+    fold_implies => (
+        "FoldImplies",
+        MIXED_CONDITION,
+        "NEXT FoldImplies\nINVARIANT TypeOK",
+        MIXED_OK,
+    ),
+    fold_if_grow => (
+        "FoldIfGrow",
+        MIXED_CONDITION,
+        "NEXT FoldIfGrow\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+    fold_case_grow => (
+        "FoldCaseGrow",
+        MIXED_CONDITION,
+        "NEXT FoldCaseGrow\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+    fold_implies_grow => (
+        "FoldImpliesGrow",
+        MIXED_CONDITION,
+        "NEXT FoldImpliesGrow\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+    // TLC never reaches the CASE arm that divides by zero
+    unreached_arm => (
+        "UnreachedArm",
+        MIXED_CONDITION,
+        "NEXT UnreachedArm\nINVARIANT TypeOK",
+        MIXED_OK,
+    ),
+    domain_if => ("DomainIf", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK DomainIf", MIXED_OK),
+    domain_case => (
+        "DomainCase",
+        MIXED_CONDITION,
+        "NEXT Stay\nINVARIANT TypeOK DomainCase",
+        MIXED_OK,
+    ),
+    domain_if_grow => (
+        "DomainIfGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK DomainIf",
+        on_one(76, "evaluation"),
+    ),
+    domain_case_grow => (
+        "DomainCaseGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK DomainCase",
+        on_one(76, "evaluation"),
+    ),
+    // TLC never reaches the ELSE arm that divides by zero
+    domain_if_div => (
+        "DomainIfDiv",
+        MIXED_CONDITION,
+        "NEXT Stay\nINVARIANT TypeOK DomainIfDiv",
+        MIXED_OK,
+    ),
+    pick_if => ("PickIf", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK PickIf", MIXED_OK),
+    pick_case => ("PickCase", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK PickCase", MIXED_OK),
+    pick_if_grow => (
+        "PickIfGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK PickIf",
+        on_one(76, "evaluation"),
+    ),
+    pick_case_grow => (
+        "PickCaseGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK PickCase",
+        on_one(76, "evaluation"),
+    ),
+    except_if => ("ExceptIf", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK ExceptIf", MIXED_OK),
+    except_case => (
+        "ExceptCase",
+        MIXED_CONDITION,
+        "NEXT Stay\nINVARIANT TypeOK ExceptCase",
+        MIXED_OK,
+    ),
+    except_if_grow => (
+        "ExceptIfGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK ExceptIf",
+        on_one(76, "evaluation"),
+    ),
+    except_case_grow => (
+        "ExceptCaseGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK ExceptCase",
+        on_one(76, "evaluation"),
+    ),
+    // an arm condition that is never a Boolean, reached only on x = 1
+    pick_never => (
+        "PickNever",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK PickNever",
+        on_one(76, "evaluation"),
+    ),
+    except_if_never => (
+        "ExceptIfNever",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK ExceptIfNever",
+        on_one(76, "evaluation"),
+    ),
+    except_case_never => (
+        "ExceptCaseNever",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK ExceptCaseNever",
+        on_one(76, "evaluation"),
+    ),
+    filter => ("Filter", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK Filter", MIXED_OK),
+    choose => ("Choose", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK Choose", MIXED_OK),
+    choose_grow => (
+        "ChooseGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK Choose",
+        on_one(76, "evaluation"),
+    ),
+    quant => ("Quant", MIXED_CONDITION, "NEXT Stay\nINVARIANT TypeOK Quant", MIXED_OK),
+    quant_grow => (
+        "QuantGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK Quant",
+        on_one(76, "evaluation"),
+    ),
+    assert => (
+        "Assert",
+        MIXED_CONDITION,
+        "NEXT Stay\nINVARIANT TypeOK AssertMixed",
+        MIXED_OK,
+    ),
+    // TLC's Assert fails on any value but TRUE
+    assert_grow => (
+        "AssertGrow",
+        MIXED_CONDITION,
+        "NEXT Grow\nINVARIANT TypeOK AssertMixed",
+        on_one(76, "evaluation"),
+    ),
+    held_if => (
+        "HeldIf",
+        MIXED_SET,
+        "NEXT HeldIf\nINVARIANT TypeOK",
+        MixedVerdict::Ok {
+            generated: 3,
+            distinct: 2,
+        },
+    ),
+    held_case => (
+        "HeldCase",
+        MIXED_SET,
+        "NEXT HeldCase\nINVARIANT TypeOK",
+        MixedVerdict::Ok {
+            generated: 3,
+            distinct: 2,
+        },
+    ),
+    held_if_grow => (
+        "HeldIfGrow",
+        MIXED_SET,
+        "NEXT HeldIfGrow\nINVARIANT TypeOK",
+        on_one(75, "next_evaluation"),
+    ),
+}
+
+fn check_mixed_condition((tag, module, cfg, tlc): (&str, &str, &str, MixedVerdict)) {
+    use MixedVerdict::{Error, Ok};
     let dir = tempfile::tempdir().unwrap();
-    for (tag, module, cfg, tlc) in cases {
-        let base = if module == set {
-            "MixedSet"
-        } else {
-            "MixedCondition"
-        };
-        let name = format!("{base}_{tag}");
-        let src = module.replace(base, &name);
-        let init = if cfg.starts_with("INIT ") {
-            ""
-        } else {
-            "INIT Init\n"
-        };
-        let cfg = format!("{init}{cfg}\nCHECK_DEADLOCK FALSE\n");
-        let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
-        for backend in ["interp", AUTO_COLD, "jit", "rustc"] {
-            let (code, v) = check(&p, &c, backend, &["--no-cache".into()]);
-            let at = format!("{name} on {backend}: {v}");
-            match tlc {
-                Error {
-                    code: c,
-                    kind,
-                    trace,
-                } => {
-                    assert_eq!(code, Some(c), "{at}");
-                    assert_eq!(v["error"]["kind"], kind, "{at}");
-                    let steps = v["trace"].as_array().map_or(0, Vec::len);
-                    assert_eq!(steps, trace, "{at}");
-                    assert_eq!(v["trace"][1]["tla"]["x"], "1", "{at}");
-                }
-                Ok {
-                    generated,
-                    distinct,
-                } => {
-                    assert_eq!(code, Some(0), "{at}");
-                    assert_eq!(v["result"], "ok", "{at}");
-                    assert_eq!(v["stats"]["generated"], generated, "{at}");
-                    assert_eq!(v["stats"]["distinct"], distinct, "{at}");
-                }
+    let base = if module == MIXED_SET {
+        "MixedSet"
+    } else {
+        "MixedCondition"
+    };
+    let name = format!("{base}_{tag}");
+    let src = module.replace(base, &name);
+    let init = if cfg.starts_with("INIT ") {
+        ""
+    } else {
+        "INIT Init\n"
+    };
+    let cfg = format!("{init}{cfg}\nCHECK_DEADLOCK FALSE\n");
+    let (p, c) = write_spec(dir.path(), &name, &src, &cfg);
+    for backend in ["interp", AUTO_COLD, "jit", "rustc"] {
+        let (code, v) = check(&p, &c, backend, &["--no-cache".into()]);
+        let at = format!("{name} on {backend}: {v}");
+        match tlc {
+            Error {
+                code: c,
+                kind,
+                trace,
+            } => {
+                assert_eq!(code, Some(c), "{at}");
+                assert_eq!(v["error"]["kind"], kind, "{at}");
+                let steps = v["trace"].as_array().map_or(0, Vec::len);
+                assert_eq!(steps, trace, "{at}");
+                assert_eq!(v["trace"][1]["tla"]["x"], "1", "{at}");
+            }
+            Ok {
+                generated,
+                distinct,
+            } => {
+                assert_eq!(code, Some(0), "{at}");
+                assert_eq!(v["result"], "ok", "{at}");
+                assert_eq!(v["stats"]["generated"], generated, "{at}");
+                assert_eq!(v["stats"]["distinct"], distinct, "{at}");
             }
         }
     }
@@ -1256,5 +1255,423 @@ Con == x = 0
             v["stats"]["generated"], 2,
             "PrunedInfiniteLazy on {backend}: {v}"
         );
+    }
+}
+
+/// TLC writes [0] in Init or [3] in Inv and passes with 5 generated, 4 distinct, depth 4.
+/// With TLCSet("exit", TRUE) it stops successfully after generating the second state.
+/// A model that cannot perform these calls must stop at the call before any later failure
+#[test]
+fn runtime_effects_stop_in_evaluation_order() {
+    use crate::harness::{counts, json, warpspec};
+    use crate::support::arg;
+
+    let tla = r#"---- MODULE Effects ----
+EXTENDS Naturals, TLC, Json, CSV, CBOR
+VARIABLE x
+Write == JsonSerialize("late.json", <<x>>)
+Fail == Assert(x < 3, "earlier")
+Init == x = 0
+WriteInit == x = 0 /\ Write
+BadInit == x = 0 /\ Write /\ Assert(x # 0, "later")
+Next == x' = (x + 1) % 4
+Exit == Next /\ TLCSet("exit", TRUE)
+Guarded == Next /\ TLCSet("exit", x = 2) /\ Assert(x # 2, "later")
+Skip == Next /\ TLCSet("exit", FALSE) /\ TLCSet("exit", 1) /\ TLCSet("exit", x)
+Inv == x < 3 \/ Write
+After == x < 3 \/ (Write /\ Fail)
+Before == x < 3 \/ (Fail /\ Write)
+Unreached == x < 4 \/ Write
+Csv == x < 3 \/ CSVWriteRecord([a |-> x], ",", FALSE, "late.csv")
+Cbor == x < 3 \/ CBORSerialize("late.cbor", x)
+Bad == Write /\ Assert(x # 0, "later")
+Prune == x # 0
+====
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let spill = dir.path().join("spill");
+    let compact = ["--compact", "32", "--skip-liveness"];
+    let spilled = [
+        compact.as_slice(),
+        &["--spill", arg(&spill), "--spill-ram", "0"],
+    ]
+    .concat();
+    for (init, next, rest, exit) in [
+        ("WriteInit", "Next", "", 1),
+        ("BadInit", "Next", "", 1),
+        ("Init", "Next", "CONSTRAINT Bad", 1),
+        ("Init", "Next", "VIEW Bad", 1),
+        ("Init", "Next", "CONSTRAINT Prune\nINVARIANT Bad", 1),
+        ("Init", "Next", "INVARIANT Inv", 1),
+        ("Init", "Next", "INVARIANT After", 1),
+        ("Init", "Next", "INVARIANT Before", 76),
+        ("Init", "Next", "INVARIANT Csv", 1),
+        ("Init", "Next", "INVARIANT Cbor", 1),
+        ("Init", "Exit", "", 1),
+        ("Init", "Guarded", "", 1),
+        ("Init", "Skip", "INVARIANT Unreached", 0),
+    ] {
+        let cfg = format!("INIT {init}\nNEXT {next}\n{rest}\n");
+        let (spec, conf) = write_spec(dir.path(), "Effects", tla, &cfg);
+        for (backend, extra) in [
+            (AUTO_COLD, &[][..]),
+            ("jit", &[]),
+            ("rustc", &[]),
+            ("jit", compact.as_slice()),
+            ("jit", spilled.as_slice()),
+        ] {
+            let out = warpspec(&[
+                "check",
+                arg(&spec),
+                arg(&conf),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ])
+            .args(extra)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+            let v = json(&out);
+            let at = format!("{cfg} on {backend} {extra:?}: {v}");
+            assert_eq!(out.status.code(), Some(exit), "{at}");
+            match exit {
+                0 => {
+                    assert_eq!(v["result"], "ok", "{at}");
+                    assert_eq!(counts(&v), (4, 5, 4), "{at}");
+                }
+                1 => {
+                    assert_eq!(v["result"], "stopped", "{at}");
+                    assert!(v["violation"].is_null(), "{at}");
+                }
+                76 => {
+                    assert_eq!(v["error"]["kind"], "evaluation", "{at}");
+                    assert_eq!(v["trace"][3]["tla"]["x"], "3", "{at}");
+                }
+                _ => unreachable!(),
+            }
+            for file in ["late.json", "late.csv", "late.cbor"] {
+                assert!(!dir.path().join(file).exists(), "{file} written: {at}");
+            }
+        }
+    }
+}
+
+// TLC -continue stops at Quit with three generated and three distinct states. It reports
+// Early once and never reaches Late. A full search would count Early again at x = 5
+#[test]
+fn continued_runtime_effects_cut_off_later_results() {
+    use crate::harness::{counts, json, warpspec};
+    use crate::support::arg;
+    let tla = r#"---- MODULE ExitTest ----
+EXTENDS Naturals, TLC, CSV
+VARIABLE x
+ASSUME CSVWrite("%s", <<1>>, "rows.csv")
+Init == x = 0
+Next == x' = (x + 1) % 6
+Quit == x # 2 \/ TLCSet("exit", TRUE)
+NoQuit == x # 2 \/ TLCSet("exit", FALSE)
+Early == x # 1 /\ x # 5
+Late == x # 4
+Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
+====
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("rows.csv");
+    for (invs, extra, earlier) in [
+        ("Quit Late", &[][..], Some(&[][..])),
+        ("Early Quit Late", &[], Some(&["Early"][..])),
+        ("Early Quit Late", &["--no-trace"], Some(&["Early"][..])),
+        ("Early Quit Late", &["--trace-limit", "1"], None),
+        ("NoQuit Late", &[], None),
+    ] {
+        let cfg = format!("INIT Init\nNEXT Next\nINVARIANT {invs}\nPOSTCONDITION Post\n");
+        let (p, c) = write_spec(dir.path(), "ExitTest", tla, &cfg);
+        for backend in [AUTO_COLD, "jit", "rustc"] {
+            let out = warpspec(&[
+                "check",
+                arg(&p),
+                arg(&c),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--threads",
+                "1",
+                "--continue",
+                "--json",
+            ])
+            .args(extra)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+            let v = json(&out);
+            let at = format!("{invs} {extra:?} on {backend}: {v}");
+            assert_eq!(std::fs::read(&csv).unwrap(), b"1\n", "{at}");
+            std::fs::remove_file(&csv).unwrap();
+            if invs == "NoQuit Late" {
+                assert_eq!(out.status.code(), Some(12), "{at}");
+                assert_eq!(v["violation"]["property"], "Late", "{at}");
+                assert_eq!(counts(&v), (6, 7, 6), "{at}");
+                assert_eq!(v["trace"][4]["vars"]["x"], 4, "{at}");
+                continue;
+            }
+            assert_eq!(out.status.code(), Some(1), "{at}");
+            assert_eq!(v["result"], "stopped", "{at}");
+            for field in [
+                "runner",
+                "violation",
+                "violations",
+                "trace",
+                "stats",
+                "auto_widen",
+                "postcondition",
+            ] {
+                assert!(v[field].is_null(), "{field}: {at}");
+            }
+            assert!(!v.to_string().contains("Late"), "{at}");
+            assert!(!v.to_string().contains("AFTER"), "{at}");
+            if let Some(names) = earlier {
+                assert_eq!(
+                    v["invariants_before_stop"],
+                    serde_json::json!(names),
+                    "{at}"
+                );
+                for k in ["depth", "generated", "distinct"] {
+                    assert_eq!(v["compiled_bfs"][k], 3, "{at}");
+                }
+            } else {
+                assert!(v["compiled_bfs"].is_null(), "{at}");
+                assert!(v["invariants_before_stop"].is_null(), "{at}");
+            }
+        }
+    }
+}
+
+// Java stops at Real with x = 0, 1 and at the failed action with x = 0, 1, 2.
+// Reversing the order reaches exit first, before the later assertion or Late
+#[test]
+fn continued_effects_respect_mixed_failure_order() {
+    use crate::support::tlc;
+    let tla = r#"---- MODULE Mixed ----
+EXTENDS Naturals, TLC
+VARIABLE x, f
+Init == x = 0 /\ f = ({1} \X {2})
+Next == x' = (x + 1) % 6 /\ f' = IF x = 5 THEN {} ELSE f
+TypeOK == x \in 0..5 /\ f \in SUBSET ({1} \X {2})
+Real == Assert(x # 1, "first") /\ (x # 2 \/ TLCSet("exit", TRUE)) /\ (x # 3 \/ <<1,2>> \in f)
+Active == Assert(x # 5, "after") /\ (x # 2 \/ TLCSet("exit", TRUE)) /\ (x # 3 \/ <<1,2>> \in f)
+Plain == (x # 2 \/ <<1,2>> \in f) /\ (x # 7 \/ TLCSet("exit", TRUE))
+Before == (x # 2 \/ <<1,2>> \in f) /\ (x # 3 \/ TLCSet("exit", TRUE))
+Late == x # 4
+NextFirst == Next \/ (x = 2 /\ TLCSet("exit", TRUE) /\ UNCHANGED <<x,f>>) \/ (x = 3 /\ Assert(FALSE, "later") /\ UNCHANGED <<x,f>>)
+NextSecond == Next \/ (x = 3 /\ TLCSet("exit", TRUE) /\ UNCHANGED <<x,f>>) \/ (x = 2 /\ Assert(FALSE, "first") /\ UNCHANGED <<x,f>>)
+NextShared == NextSecond \/ (x = 2 /\ 1 \div (x - 2) = 0 /\ UNCHANGED <<x,f>>)
+Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
+====
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let model = |next, inv| {
+        let cfg =
+            format!("INIT Init\nNEXT {next}\nINVARIANT TypeOK {inv} Late\nPOSTCONDITION Post\n");
+        write_spec(dir.path(), "Mixed", tla, &cfg)
+    };
+    let opts = ["--threads", "1", "--continue"].map(String::from);
+    for (next, inv, total, path) in [
+        ("Next", "Real", 2, &[0, 1][..]),
+        ("Next", "Active", 3, &[]),
+        ("NextFirst", "", 4, &[]),
+        ("NextSecond", "", 4, &[0, 1, 2]),
+        ("NextShared", "", 4, &[0, 1, 2]),
+    ] {
+        let (p, c) = model(next, inv);
+        let exit = if path.is_empty() { 1 } else { 14 };
+        for backend in [AUTO_COLD, "jit", "rustc"] {
+            for trace in [true, false] {
+                let mut args = opts.to_vec();
+                if !trace {
+                    args.push("--no-trace".into());
+                }
+                let (code, v) = check(&p, &c, backend, &args);
+                let at = format!("{next} {inv} {backend} {trace}: {v}");
+                assert_eq!(code, Some(exit), "{at}");
+                for k in ["depth", "generated", "distinct"] {
+                    assert_eq!(v["compiled_bfs"][k], total, "{at}");
+                }
+                for k in [
+                    "runner",
+                    "violations",
+                    "stats",
+                    "postcondition",
+                    "auto_widen",
+                ] {
+                    assert!(v[k].is_null(), "{at}");
+                }
+                assert!(!v.to_string().contains("Late"), "{at}");
+                assert!(!v.to_string().contains("AFTER"), "{at}");
+                assert!(!v.to_string().contains("(runtime effect)"), "{at}");
+                if path.is_empty() {
+                    assert_eq!(v["result"], "stopped", "{at}");
+                } else {
+                    assert_eq!(
+                        v["error"]["kind"],
+                        if inv == "Real" {
+                            "evaluation"
+                        } else {
+                            "assert"
+                        },
+                        "{at}"
+                    );
+                }
+                if trace && !path.is_empty() {
+                    let xs: Vec<_> = v["trace"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| s["vars"]["x"].as_i64().unwrap())
+                        .collect();
+                    assert_eq!(xs, path, "{at}");
+                } else {
+                    assert!(v["trace"].is_null(), "{at}");
+                }
+            }
+        }
+        for tool in [false, true] {
+            let mut args = vec!["-continue", "-config", "Mixed.cfg", "Mixed.tla"];
+            if tool {
+                args.insert(0, "-tool");
+            }
+            let (code, text) = tlc(dir.path(), "jit", &args);
+            assert_eq!(code, Some(exit), "{text}");
+            for forbidden in [
+                "Late",
+                "AFTER",
+                "(runtime effect)",
+                "Model checking completed",
+            ] {
+                assert!(!text.contains(forbidden), "{text}");
+            }
+            let xs: Vec<_> = text
+                .lines()
+                .filter_map(|s| s.trim().strip_prefix("/\\ x = "))
+                .map(|x| x.parse::<i64>().unwrap())
+                .collect();
+            assert_eq!(xs, path, "{text}");
+            assert!(
+                text.contains(&format!(
+                    "{total} states generated, {total} distinct states found"
+                )),
+                "{text}"
+            );
+        }
+    }
+    // TLC's -continue finds Late false at x = 4 on both cycles and Plain false at x = 2 on
+    // the second, once f is empty, then runs the POSTCONDITION and exits 0 (13 generated, 12
+    // distinct). The compiled Plain leaves the encoding at x = 2 on the first cycle, which no
+    // wider layout holds. That is where the ordered replay places the first stop it cannot
+    // judge, so the check stops there with exit 1 rather than answer past it
+    let (p, c) = model("Next", "Plain");
+    let (code, v) = check(&p, &c, "jit", &opts);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
+    assert_eq!(v["error"]["invariant"], "Plain", "{v}");
+    assert_eq!(v["compiled_bfs"]["generated"], 3, "{v}");
+    assert_eq!(v["invariants_before_stop"], serde_json::json!([]), "{v}");
+    assert!(v["stats"].is_null() && v["trace"].is_null(), "{v}");
+    assert!(!v.to_string().contains("Late"), "{v}");
+    let (p, c) = model("Next", "Before");
+    let (code, v) = check(&p, &c, "jit", &opts);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["invariant"], "Before", "{v}");
+    assert_eq!(
+        v["auto_widen"]["steps"].as_array().map(Vec::len),
+        Some(3),
+        "{v}"
+    );
+    assert_eq!(v["compiled_bfs"]["generated"], 3, "{v}");
+    let (p, c) = model("Next", "Active");
+    let (code, v) = check(&p, &c, "jit", &[]);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["invariant"], "Active", "{v}");
+    assert_eq!(v["error"]["cause"]["kind"], "invariant_effect", "{v}");
+    assert!(!v.to_string().contains("(runtime effect)"), "{v}");
+    assert!(v["auto_widen"].is_null(), "{v}");
+    let (p, c) = model("NextSecond", "");
+    let mut args = opts.to_vec();
+    args.extend(["--trace-limit", "1"].map(String::from));
+    let (code, v) = check(&p, &c, "jit", &args);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "runner", "{v}");
+    assert!(v["compiled_bfs"].is_null() && v["trace"].is_null(), "{v}");
+}
+
+// A spilled search has no ordered replay. Neither the first action error seen by
+// a worker nor a shorter trace is proof that it preceded an unsupported operation
+#[test]
+fn continued_effects_require_order_after_spill() {
+    use crate::harness::counts;
+    let tla = r#"---- MODULE Spill ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x' = (x + 1) % 600
+NextGroup == Next \/ (x = 510 /\ Assert(FALSE, "earlier") /\ x' = x) \/ (x = 520 /\ TLCSet("exit", TRUE) /\ x' = x)
+Quit == x # 510 \/ TLCSet("exit", TRUE)
+Late == x # 550
+Early == x # 0
+Start == x # 0 \/ TLCSet("exit", TRUE)
+====
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = [
+        "--threads",
+        "1",
+        "--continue",
+        "--int-bits",
+        "12",
+        "--auto-ram",
+        "4096",
+    ]
+    .map(String::from);
+    for (next, inv) in [
+        ("Next", "Late"),
+        ("Next", "Quit Late"),
+        ("NextGroup", "Late"),
+        ("Next", "Early Start Late"),
+    ] {
+        let cfg = format!("INIT Init\nNEXT {next}\nINVARIANT {inv}\n");
+        let (p, c) = write_spec(dir.path(), "Spill", tla, &cfg);
+        let (code, v) = check(&p, &c, "jit", &opts);
+        if next == "Next" && inv == "Late" {
+            assert_eq!(code, Some(12), "{v}");
+            assert_eq!(v["runner"]["extra"]["auto"]["spilled"], true, "{v}");
+            assert_eq!(counts(&v), (600, 601, 600), "{v}");
+            assert_eq!(v["trace"][550]["vars"]["x"], 550, "{v}");
+            continue;
+        }
+        assert_eq!(code, Some(1), "{v}");
+        assert_eq!(v["result"], "stopped", "{v}");
+        for k in ["trace", "runner", "violations", "stats"] {
+            assert!(v[k].is_null(), "{v}");
+        }
+        if inv == "Early Start Late" {
+            assert_eq!(
+                v["invariants_before_stop"],
+                serde_json::json!(["Early"]),
+                "{v}"
+            );
+            for k in ["generated", "distinct", "depth"] {
+                assert_eq!(v["compiled_bfs"][k], 1, "{v}");
+            }
+        } else {
+            assert!(
+                v["compiled_bfs"].is_null() && v["invariants_before_stop"].is_null(),
+                "{v}"
+            );
+            assert!(
+                v["error"]["message"].as_str().unwrap().contains("order"),
+                "{v}"
+            );
+        }
     }
 }

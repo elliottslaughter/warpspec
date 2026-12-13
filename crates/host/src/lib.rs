@@ -467,6 +467,20 @@ impl HostStop {
         }
     }
 
+    /// TLC's verdict hangs on what the model does not record, such as how TLC splits `Next`
+    /// into actions or whether it prints a counterexample as the search found it
+    pub(crate) fn unsettled(message: impl Into<String>) -> Self {
+        Self {
+            reason: warpspec_abi::StopReason::Unsettled,
+            message: message.into(),
+            hint: None,
+            atom: None,
+            initial: false,
+            errors: 0,
+            invariant: None,
+        }
+    }
+
     pub(crate) fn need_skip_liveness(message: impl Into<String>) -> Self {
         Self {
             reason: warpspec_abi::StopReason::NeedSkipLiveness,
@@ -1181,6 +1195,11 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<u8> {
                 // a liveness step that raised on the stopped state, so TLC replays nothing
                 if let (Some(o), check_order::KeepCallStack::Cleared) = (out.as_object_mut(), stop.keep_call_stack) {
                     o.insert("keep_call_stack".into(), check_order::KeepCallStack::CLEARED_WIRE.into());
+                }
+                // a state whose expansion raised before Next generated a successor, which TLC
+                // then checks for a deadlock too, running the POSTCONDITIONs
+                if let (Some(o), true) = (out.as_object_mut(), stop.then_deadlocked) {
+                    o.insert("then_deadlocked".into(), true.into());
                 }
                 // the error TLC raises printing the trace, after the states before its last
                 if let (Some(o), Some(r)) = (out.as_object_mut(), stop.rebuild) {

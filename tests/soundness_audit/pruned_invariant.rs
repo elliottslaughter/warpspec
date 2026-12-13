@@ -83,11 +83,6 @@ fn pruned_invariant_origin_is_independent_of_trace_limit_and_mode() {
         "1".into(),
         "--no-trace".into(),
     ]);
-    bfs_runs.push(vec![
-        "--continue".into(),
-        "--trace-limit".into(),
-        "1".into(),
-    ]);
     // compact + tight trace limit exercises the compact frontier tie-breaker
     bfs_runs.push(vec![
         "--compact".into(),
@@ -102,6 +97,25 @@ fn pruned_invariant_origin_is_independent_of_trace_limit_and_mode() {
             let what = format!("LaterPrunedErr run {i} {extra:?} {backend}: {v}");
             assert_eq!(code, Some(75), "{what}");
         }
+        // TLC's -continue stops at the error too (4 generated, 3 distinct), which a replay of
+        // at most one state cannot place, so the check names neither an order nor counts
+        let short = ["--continue", "--trace-limit", "1"].map(String::from);
+        let (code, v) = check(&tla, &cfg, backend, &short);
+        assert_eq!(code, Some(1), "{backend}: {v}");
+        assert_eq!(v["error"]["kind"], "runner", "{backend}: {v}");
+        let said = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(said.contains("ends at --trace-limit"), "{backend}: {v}");
+        assert!(
+            v["compiled_bfs"].is_null() && v["stopped_bfs"].is_null(),
+            "{backend}: {v}"
+        );
+        let (code, v) = check(&tla, &cfg, backend, &["--continue".to_string()]);
+        assert_eq!(code, Some(75), "{backend}: {v}");
+        assert_eq!(
+            v["invariants_before_stop"],
+            serde_json::json!([]),
+            "{backend}: {v}"
+        );
         // DFID and simulation keep exit 76 on pruned invariant evaluation errors (matching TLC)
         for extra in [
             vec!["--dfid".into(), "5".into()],
@@ -371,6 +385,22 @@ fn pruned_invariant_errors_are_classified_as_tlc_raises_them() {
                 let (code, v) = check(&tla, &cfg, backend, mode);
                 let what = format!("{name} {mode:?} {backend}: {v}");
                 assert_eq!(code, Some(bfs_want), "{what}");
+                // TLC's -continue stops at the Assert with 2 generated and 1 distinct, at depth
+                // 1, and prints x = 0 before it fails recovering the pruned successor; warpspec,
+                // which cannot print its `y` either, keeps the verdict and totals, traceless
+                if name == "PrunedLazy" && mode.iter().any(|a| a == "--continue") {
+                    let s = ["stats", "stopped_bfs", "compiled_bfs"]
+                        .into_iter()
+                        .map(|k| &v[k])
+                        .find(|s| !s.is_null())
+                        .unwrap_or_else(|| panic!("{what}"));
+                    assert_eq!(
+                        (&s["generated"], &s["distinct"], &s["depth"]),
+                        (&2.into(), &1.into(), &1.into()),
+                        "{what}"
+                    );
+                    assert!(v["trace"].is_null(), "{what}");
+                }
             }
             let (code, v) = check(&tla, &cfg, backend, &["--dfid".into(), "2".into()]);
             assert_eq!(code, Some(76), "{name} dfid {backend}: {v}");

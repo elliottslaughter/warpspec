@@ -183,7 +183,7 @@ fn an_initial_invariant_error_stops_init_under_continue() {
             constraint: Some("x # 1"),
             invs: "First Bad Last",
             counts: (1, 2, 1),
-            cont_exit: 12,
+            cont_exit: 75,
             stop_exit: 12,
         },
         // x = 1 kept (no CONSTRAINT), fails First then divides by zero in Bad: 2 gen, 2 dist
@@ -192,7 +192,7 @@ fn an_initial_invariant_error_stops_init_under_continue() {
             constraint: None,
             invs: "First Bad Last",
             counts: (2, 2, 1),
-            cont_exit: 12,
+            cont_exit: 75,
             stop_exit: 12,
         },
         // x = 0 pruned, x = 1 kept by CONSTRAINT, fails First then Bad: 2 gen, 1 dist
@@ -201,7 +201,7 @@ fn an_initial_invariant_error_stops_init_under_continue() {
             constraint: Some("x # 0"),
             invs: "First Bad Last",
             counts: (1, 2, 1),
-            cont_exit: 12,
+            cont_exit: 75,
             stop_exit: 12,
         },
         // only Bad configured on pruned x = 1: check --continue also exits 75
@@ -366,8 +366,7 @@ type Listed = (String, Option<String>, u64, u64, Vec<i64>);
 /// generates the raising branch; on `ReachedInit` Inv is false at x = 1, which -continue goes
 /// past, so Init's walk reaches the branch and its Assert stops TLC after it reports the
 /// violation. Both exit 75 with 2 generated, 2 distinct, 2 left on the queue and depth 1. The
-/// native `--continue` lists exactly the failures reached, and ranks a false invariant first
-/// for its exit code
+/// native `--continue` lists the failures in order and exits 75 in both cases
 #[test]
 fn an_initial_invariant_error_stops_init_before_a_later_raising_branch() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -417,7 +416,7 @@ Inv == {inv}
             75,
             vec![inv("evaluation")],
         ),
-        ("ReachedInit", "x # 1", 12, vec![inv("invariant"), init]),
+        ("ReachedInit", "x # 1", 75, vec![inv("invariant"), init]),
     ];
     for (name, body, exit, want) in cases {
         let (spec, conf) = write_spec(dir.path(), name, &spec(name, body), cfg);
@@ -586,7 +585,7 @@ Last == PrintT(<<\"last\", x>>) /\\ x # 1
 ====
 ",
             cfg: "INIT Init\nNEXT Next\nINVARIANT First\nINVARIANT Bad\nINVARIANT Last\nCHECK_DEADLOCK FALSE\n",
-            exit: 12,
+            exit: 75,
             counts: (2, 2, 1),
             want: vec![f("First", 1, 1, &[1]), f("Bad", 1, 1, &[1])],
             prints: &[
