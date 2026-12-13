@@ -26,6 +26,18 @@ pub struct CpuLowered {
     pub meta: ModelMeta,
 }
 
+/// Reject a state wider than the CPU drivers before constructing its packed operations
+pub fn check_width(words: usize) -> Result<(), Blocker> {
+    if words > MAX_WORDS {
+        return Err(Blocker::new(
+            Kind::Capacity,
+            format!("a state of {words} words, past the {MAX_WORDS} the model ABI's drivers hold"),
+            "narrow the state with bounds in TypeOK or a smaller --int-bits, or check it with the rustc runner",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates and packages an already-constructed [`ir::Module`] for the CPU host drivers
 /// without re-parsing Rust source.
 pub fn lower_cpu_module(module: ir::Module, name: &str) -> Result<CpuLowered, Blocker> {
@@ -41,16 +53,7 @@ pub fn lower_cpu_module(module: ir::Module, name: &str) -> Result<CpuLowered, Bl
         )),
     };
     let meta = ModelMeta::new(name, &module, liveness);
-    if meta.words > MAX_WORDS {
-        return Err(Blocker::new(
-            Kind::Capacity,
-            format!(
-                "a state of {} words, past the {MAX_WORDS} the model ABI's drivers hold",
-                meta.words
-            ),
-            "narrow the state with bounds in TypeOK or a smaller --int-bits, or check it with the rustc runner",
-        ));
-    }
+    check_width(meta.words)?;
     // the runner reads an invariant code's flags at the ABI's bits
     if meta.inv_eval_error != INV_EVAL_ERROR || meta.inv_overflow != INV_OVERFLOW {
         return Err(Blocker::new(

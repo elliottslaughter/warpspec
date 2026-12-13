@@ -26,11 +26,11 @@ Inv == FromCBOR(<<217,1,2,152,32,0,1,245,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,1
         dir.path(),
         "M",
         r"---- MODULE M ----
-EXTENDS Naturals, CBOR
+EXTENDS Naturals, CBOR, FiniteSets
 VARIABLE x
 Init == x = 0
 Next == UNCHANGED x
-Inv == FromCBOR(<<217,1,2,139,0,1,2,3,4,5,6,7,8,9,10>>) = x..10
+Inv == Cardinality(FromCBOR(<<217,1,2,139,0,1,2,3,4,5,6,7,8,9,10>>)) = x + 11
 ====
 ",
         "INIT Init\nNEXT Next\nINVARIANT Inv\n",

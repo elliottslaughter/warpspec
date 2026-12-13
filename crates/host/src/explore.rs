@@ -1025,7 +1025,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
     let live = if P::meta().live.on && !args.skip_liveness {
         let mut tot = Totals::default();
         let spill = live()?;
-        let res = crate::liveness::run_counted::<P>(
+        let res = crate::liveness::candidate::<P>(
             args.inline,
             threads,
             !args.trace.no_trace,
@@ -1084,7 +1084,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs, live: &dyn 
         // a stop the search placed among a level's successors is TLC's, which the pass may
         // have ranked below another failure of the level
         (Some(_), Ended::Spec(e)) if at_stop.is_some() => Err(with_diag(e, d, at_stop)),
-        (Some(res), _) => res.map(|out| merged(out, &d)).map_err(|e| with_diag(e, d, None)),
+        (Some(res), _) => res.map(|out| merged(out.publish(), &d)).map_err(|e| with_diag(e, d, None)),
         (None, Ended::Done(out)) => Ok(merged(out, &d)),
         (None, Ended::Spec(e)) => Err(with_diag(e, d, at_stop)),
     }

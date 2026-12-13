@@ -1198,17 +1198,41 @@ impl WorkerObservers {
     }
 }
 
+/// Work TLC repeats with the call-stack tool after the worker reports an error
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackReplay {
+    /// No diagnostic expansion
+    None,
+    /// Next raises again before it finishes
+    Expansion,
+    /// A successor check failed, so the replay can pass it and admit more states
+    Successor,
+}
+
 impl DecidedRecovery {
-    /// Whether ModelChecker reruns the failed expansion for the call stack after recovery
-    pub const fn replays_expansion(&self, stack: KeepCallStack) -> bool {
-        self.outcome.settled()
-            && !self.outcome.exits_run()
-            && matches!(stack, KeepCallStack::Kept)
-            && matches!(self.plan.context.mode, CheckMode::Bfs)
-            && matches!(
-                self.plan.context.failure,
-                TraceFailure::EvalError(EvalErrorSite::Expansion(..))
-            )
+    /// Which diagnostic expansion follows the worker's recovery walks
+    pub const fn stack_replay(&self, stack: KeepCallStack) -> StackReplay {
+        if !self.outcome.settled()
+            || self.outcome.exits_run()
+            || !matches!(stack, KeepCallStack::Kept)
+            || !matches!(self.plan.context.mode, CheckMode::Bfs)
+        {
+            return StackReplay::None;
+        }
+        match self.plan.context.failure {
+            TraceFailure::EvalError(site) => match site {
+                EvalErrorSite::InitialState => StackReplay::None,
+                EvalErrorSite::Expansion(..) => StackReplay::Expansion,
+                EvalErrorSite::SuccessorConstraint(_)
+                | EvalErrorSite::SuccessorUnassigned(_)
+                | EvalErrorSite::SuccessorCheck(_) => StackReplay::Successor,
+            },
+            TraceFailure::Deadlock(_)
+            | TraceFailure::Invariant(_)
+            | TraceFailure::InitialProperty
+            | TraceFailure::ActionProperty(_)
+            | TraceFailure::Liveness => StackReplay::None,
+        }
     }
 
     /// A failed printer does not prove that the worker also missed the successor

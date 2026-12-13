@@ -99,6 +99,24 @@ pub(crate) fn stage(g: &Gen, cx: &mut Cx, v: &V, out: &mut Vec<Call>) -> crate::
                 out.push(When(s.binary(BinOp::Eq, Root::u64(i)), body));
             }
         }
+        V::Map {
+            keys, dom, vals, ..
+        } => {
+            // only the visitor sees the actual domain and can choose a record or sequence
+            out.push(open(abi::KIND_FUN));
+            for (i, (key, value)) in keys.list.iter().zip(vals).enumerate() {
+                let mut body = vec![];
+                constant(key, &mut body);
+                stage(g, cx, value, &mut body)?;
+                let mask = 1u64 << (i % 64);
+                let present = dom[i / 64]
+                    .0
+                    .binary(BinOp::BitAnd, Root::u64(mask))
+                    .binary(BinOp::Ne, Root::u64(0));
+                out.push(When(present, body));
+            }
+            out.push(Literal(Op::Close));
+        }
         V::Fun(kv) => {
             let shape = Shape::of(&kv.iter().map(|(k, _)| k).collect::<Vec<_>>());
             out.push(open(match shape {

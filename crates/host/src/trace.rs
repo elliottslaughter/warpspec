@@ -204,7 +204,15 @@ impl Builder {
                     kv.push((k, v));
                 }
 
-                Val::Fun(kv)
+                // a runtime domain is known only after all present keys have arrived
+                if kv.iter().all(|(k, _)| matches!(k, Val::Int(i) if *i > 0 && *i as u64 <= kv.len() as u64)) {
+                    kv.sort_by_key(|(k, _)| match k { Val::Int(i) => *i, _ => unreachable!() });
+                    Val::Seq(kv.into_iter().map(|(_, v)| v).collect())
+                } else if kv.iter().all(|(k, _)| matches!(k, Val::Str(n) if warpspec_abi::is_field_name(n))) {
+                    Val::Rec(kv.into_iter().map(|(k, v)| match k { Val::Str(n) => (n, v), _ => unreachable!() }).collect())
+                } else {
+                    Val::Fun(kv)
+                }
             }
         };
         self.push(v);
@@ -559,13 +567,17 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
     }
     let after = if stop.then_deadlocked { tr::DeadlockAfterError::Reported } else { tr::DeadlockAfterError::NotReported };
     let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(stop.rebuild, storage, after), overflow);
-    if decision.replays_expansion(stop.keep_call_stack)
-        && let Some(action) = overflow
-        && let Some(runtime) = P::meta().runtime
-        && runtime.prints
-        && !replay_expansion::<P>(p, checks, action, runtime.recovery)
-    {
-        return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+    if P::meta().runtime.is_some_and(|r| r.prints) {
+        let verified = match decision.stack_replay(stop.keep_call_stack) {
+            tr::StackReplay::None => true,
+            tr::StackReplay::Expansion => overflow.is_some_and(|action| replay_expansion::<P>(p, checks, action)),
+            // the worker can have admitted a state before its check failed. TLC skips
+            // that invariant on replay and can reach actions the search never visited
+            tr::StackReplay::Successor => false,
+        };
+        if !verified {
+            return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+        }
     }
     let rebuild = &mut stop.rebuild;
     if decision.outcome().exits_run() {
@@ -702,18 +714,18 @@ impl<St> GenSink<St> for UntilFault {
 }
 
 /// The diagnostic pass expands the failed parent again, without admitting states
-fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction, fx: Option<crate::rt::RecoveryEffects>) -> bool {
-    let Some(fx) = fx else { return false; };
-    if fx.through.is_empty() { return true; }
-    let (Some(last), OverflowAction::Slot { slot, .. }) = (p.states.last(), action) else { return false; };
+fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction) -> bool {
+    let (Some(last), OverflowAction::Slot { .. }) = (p.states.last(), action) else { return false; };
     // recovery can change the registers the failing action reads
     if crate::generated::writes_registers::<P>() && overflow_from::<P>(last, p.states.len(), checks) != Some(action) {
         return false;
     }
     crate::rt::recover(|| {
         let mut sink = UntilFault::default();
-        let placed = fx.recover_action(slot, p.states.len() as u64, || { P::successors(last, false, &mut sink); });
-        (placed && sink.raised).then_some(())
+        // unlike a trace walk, doNext runs the slot's successor constraints too
+        crate::rt::expand_begin();
+        crate::rt::at_level(p.states.len() as u64, || P::successors(last, false, &mut sink));
+        sink.raised.then_some(())
     }).is_some()
 }
 

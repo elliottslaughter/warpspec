@@ -1660,6 +1660,7 @@ fn lower_cpu(
             )
         })
         .and_then(|layout| {
+            warpspec_lir::cpu::check_width(layout.words())?;
             let module = direct_lir::lower(model)
                 .map_err(|e| Blocker::construct(Target::Cpu.backend(), e))?;
             let low = warpspec_lir::lower_cpu_module(module, name)?;

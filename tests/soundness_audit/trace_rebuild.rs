@@ -1444,6 +1444,84 @@ Small == x < 3
 /// TLC stops both recovery walks at the Assert, before the fourth print
 #[test]
 fn recovery_never_prints_past_a_raised_slot() {
+    // TLC's diagnostic expansion evaluates constraints even on already seen successors
+    for (first, expected) in [
+        ("TRUE", &["con0", "con1", "con1"][..]),
+        (
+            r#"PrintT(<<"a", x>>)"#,
+            &["con0", "a0", "con1", "a0", "con1"][..],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let module = format!(
+            r#"---- MODULE ReplayCon ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+A == {first} /\ x' = x + 1
+B == Assert(x # 0, "stop") /\ x' = x + 10
+Next == A \/ B
+Con == PrintT(<<"con", x>>)
+====
+"#
+        );
+        let (p, c) = write_spec(
+            dir.path(),
+            "ReplayCon",
+            &module,
+            "INIT Init\nNEXT Next\nCONSTRAINT Con\n",
+        );
+        let prints = expected
+            .iter()
+            .map(|s| format!(r#"<<"{}", {}>>"#, &s[..s.len() - 1], &s[s.len() - 1..]))
+            .collect::<Vec<_>>();
+        if let Some(text) = java_tlc(dir.path(), "ReplayCon", false, 14) {
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.starts_with("<<"))
+                    .collect::<Vec<_>>(),
+                prints
+            );
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            let (code, v) = check(&p, &c, backend, &[]);
+            assert_eq!(code, Some(14), "{backend}: {v}");
+            assert_eq!(v["prints"], serde_json::json!(prints), "{backend}: {v}");
+        }
+    }
+    for (check_kind, exit) in [("INVARIANT", 76), ("CONSTRAINT", 14)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = write_spec(
+            dir.path(),
+            "ReplayCheck",
+            r#"---- MODULE ReplayCheck ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == \/ (PrintT(<<"a", x>>) /\ x' = x + 1)
+        \/ (PrintT(<<"b", x>>) /\ x' = x + 10)
+Valid == IF x = 1 THEN Assert(FALSE, "boom") ELSE TRUE
+====
+"#,
+            &format!("INIT Init\nNEXT Next\n{check_kind} Valid\n"),
+        );
+        if let Some(text) = java_tlc(dir.path(), "ReplayCheck", false, exit) {
+            assert_eq!(text.matches(r#"<<"a", 0>>"#).count(), 3);
+            assert_eq!(
+                text.matches(r#"<<"b", 0>>"#).count(),
+                usize::from(check_kind == "INVARIANT")
+            );
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            let (code, v) = check(&p, &c, backend, &[]);
+            assert_eq!(code, Some(1), "{backend}: {v}");
+            assert_eq!(v["result"], "stopped", "{backend}: {v}");
+            assert!(
+                v["stats"].is_null() && v["trace"].is_null(),
+                "{backend}: {v}"
+            );
+        }
+    }
     // a failed expansion with no successors also takes the worker's deadlock walk
     let dir = tempfile::tempdir().unwrap();
     for (deadlock, steps) in [(true, &[0, 1, 0, 0, 1][..]), (false, &[0, 1, 0, 1][..])] {

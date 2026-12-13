@@ -304,6 +304,13 @@ pub fn evaluate(
         Phase::Full => WitnessScope::Search,
     };
     let counts = replay_witnesses(&g, &cfg, &preds, &req, &models, workers, scope);
+    // a withheld search effect is a refusal, never a partial witness report
+    if crate::meta::has_withheld()
+        && let Some(possible::Replay::Stops(stop)) = &counts
+        && stop.cause == possible::Cause::Effects
+    {
+        bail!("_POSSIBLE {}: {}", stop.name, stop.message());
+    }
     if matches!(phase, Phase::WitnessOnly(_)) {
         let results = match counts {
             Some(possible::Replay::Clean(_)) | None => Vec::new(),

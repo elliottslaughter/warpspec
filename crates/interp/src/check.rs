@@ -3278,8 +3278,8 @@ impl<'m, 'p> Search<'m, 'p> {
             let steps = self.stopped_steps(&s, None);
             let replay =
                 self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
-            if decision.replays_expansion(replay_stack(replay))
-                && prog.observe_counterexample == tr::WorkerObservers::Present
+            if prog.visible_replay
+                && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Expansion
             {
                 // the worker has already recovered the trace. TLC now expands the parent
                 // for the call stack, without adding its successors to the search
@@ -3287,7 +3287,29 @@ impl<'m, 'p> Search<'m, 'p> {
                 if prog.uses_random_search {
                     return Err(recovery("random draws during the call-stack replay"));
                 }
-                let mut emit = |_: Succ<'_>, _: &crate::action::Act, _: &Known| Ok(true);
+                let mut n = 0;
+                let mut queued = 0;
+                let mut emit = |t: Succ<'_>, act: &crate::action::Act, known: &Known| {
+                    let stop = self.replayed(
+                        i,
+                        at as u64,
+                        n,
+                        &s,
+                        t.to_list(),
+                        act.label(),
+                        known,
+                        depth,
+                        &mut queued,
+                    )?;
+                    n += 1;
+                    m.level.set(depth);
+                    if stop.is_some() || queued != 0 {
+                        return Err(recovery(
+                            "a different successor during the call-stack replay",
+                        ));
+                    }
+                    Ok(true)
+                };
                 let repeated = enumerate_named(m, &s, buf, &mut Sink::new(&mut emit));
                 if !matches!(repeated, Err(again) if again.fault == original && again.split == f.split)
                 {
@@ -5660,6 +5682,13 @@ impl<'m, 'p> Search<'m, 'p> {
         replay: Replay,
         decision: tr::DecidedRecovery,
     ) -> R<(Verdict, Option<Trace>)> {
+        if self.prog.visible_replay
+            && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Successor
+        {
+            return Err(recovery(
+                "effects during the call-stack replay of a successor check",
+            ));
+        }
         let (verdict, mut trace) = match f {
             Failure::Deadlock(i) => {
                 let path = self.path(&At::Kept(i));

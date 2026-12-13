@@ -1,6 +1,5 @@
 ---- MODULE SymSingleton ----
-\* The marker field holds only a, so swapping a and b takes a record outside its type: refused,
-\* as every image outside the type is, though the field takes no bits
+\* Swapping a and b takes marker outside its packed type. Interned records preserve both images.
 EXTENDS TLC, Naturals, Sequences
 CONSTANTS a, b
 VARIABLE q

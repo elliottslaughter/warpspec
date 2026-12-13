@@ -3353,12 +3353,8 @@ impl<'a> Gen<'a> {
         match a {
             Ast::And(xs) => xs.iter().try_for_each(|x| walk(x, env, parts)),
             Ast::Let(defs, body) => {
-                parts.let_defs.extend(
-                    defs.iter()
-                        .filter(|d| d.params.is_empty())
-                        .map(|d| &d.body as *const Ast),
-                );
-                walk(body, &self.bind_let(env, defs), parts)
+                // a local definition can name the boxed next action as well as an initial predicate
+                walk(body, &self.bind_action_let(env, defs), parts)
             }
             Ast::Temporal("[]", xs) => {
                 match spec_box(&xs[0], |x| crate::level::Levels(self).sany(x, env)) {
@@ -3417,8 +3413,8 @@ impl<'a> Gen<'a> {
                 // TLC takes a LET definition of state level as one initial predicate, as it
                 // does a module's (`LET F == FALSE /\ x = 0 IN F` leaves no initial state),
                 // and reads one of constant level through to its value
-                Some(Bind::Lazy(b, e2, _))
-                    if parts.let_defs.contains(&(*b as *const Ast))
+                Some(Bind::Lazy(b, e2, from))
+                    if from.names_action()
                         && crate::liveness::Live::level(self, b, e2)
                             == crate::liveness::Level::State
                         && crate::liveness::Live::reads_state(self, b, e2, &mut Vec::new()) =>
@@ -3427,8 +3423,8 @@ impl<'a> Gen<'a> {
                 }
                 // TLC's lookup of a LET definition whose body is a numeral or a string
                 // returns the value startup gave the literal, which cannot be a spec
-                Some(Bind::Lazy(b, _, _))
-                    if parts.let_defs.contains(&(*b as *const Ast))
+                Some(Bind::Lazy(b, _, from))
+                    if from.names_action()
                         && let Some(v) = startup_literal(b) =>
                 {
                     Err(Config(format!(
@@ -3617,9 +3613,6 @@ pub struct SpecParts<'a> {
     pub next: Option<Scoped<'a>>,
     /// Its temporal conjuncts, in the order TLC builds its tableau from them
     pub temporal: Vec<SpecTemporal<'a>>,
-    /// The bodies of the LET definitions without parameters the walk has bound, which TLC
-    /// takes as one initial predicate when of state level, as it does a module's definition
-    let_defs: HashSet<*const Ast>,
 }
 
 /// A temporal conjunct of the SPECIFICATION

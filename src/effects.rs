@@ -138,6 +138,9 @@ impl Execution {
     pub(crate) fn speculate(&mut self, run: SpeculativeRun) {
         self.probe = Some(self.gate.speculative_ledger(run));
     }
+    pub(crate) fn discard_probe(&mut self) {
+        self.probe = None;
+    }
 
     pub(crate) fn first(&mut self, owner: FirstOwner) -> Result<(), Stop> {
         let grant = self.gate.grant_live(owner).map_err(refused)?;

@@ -1772,15 +1772,6 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
         Live::Pending | Live::AwaitingPrints => 0,
         Live::Searching { prints } | Live::Counted { prints } => prints,
     };
-    out.0.extend(
-        draft
-            .prints
-            .iter()
-            .take(draft.prints.len() - draft.init_replay)
-            .skip(prints)
-            .cloned()
-            .map(Line::Output),
-    );
     let now = timestamp(clock.finished, ' ');
     // TLC checks the ASSUMEs, sets up the liveness checks, and refuses an INVARIANT above state
     // level and the PROPERTYs it cannot build a tableau for, before it computes any state
@@ -1797,6 +1788,29 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
                         | EvalError::Spec(_)
                 )
         );
+    // ASSUME output precedes the announcement, but Init's own output follows it.
+    // The diagnostic replay is printed separately, immediately before its call stack
+    let before_replay = &draft.prints[..draft.prints.len() - draft.init_replay];
+    let announce = searched
+        && draft.mode == Mode::Exhaustive
+        && matches!(live, Live::Pending | Live::AwaitingPrints);
+    let split = if announce {
+        draft.startup_prints.min(before_replay.len())
+    } else {
+        0
+    };
+    out.0
+        .extend(before_replay[..split].iter().cloned().map(Line::Output));
+    if announce {
+        out.push(init_start());
+    }
+    out.0.extend(
+        before_replay
+            .iter()
+            .skip(prints.max(split))
+            .cloned()
+            .map(Line::Output),
+    );
     let dfid = draft.mode == Mode::Dfid;
     // TLC stops inside Init on a PROPERTY an initial state breaks, as on such an INVARIANT,
     // so it prints neither Init's total nor the search's
@@ -1840,9 +1854,6 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             out.push(dfid_init_done(s.search.init.distinct));
         }
     } else if searched && draft.mode != Mode::Simulate {
-        if matches!(live, Live::Pending | Live::AwaitingPrints) {
-            out.push(init_start());
-        }
         // -continue reports an initial state's failure as Init finds it, before its total
         if let Verdict::Violations { found, .. } = verdict {
             for f in found.tlc_reported().into_iter().filter(|f| at_init(f)) {

@@ -213,6 +213,8 @@ pub struct Program {
     pub(crate) after_assigned: AfterAssigned,
     /// TLC's `-maxSetSize` bound on constructed enumerated sets (default 1,000,000)
     pub(crate) max_set_size: u64,
+    /// Whether the diagnostic expansion can print or perform external work
+    pub(crate) visible_replay: bool,
     pub(crate) observe_counterexample: warpspec_abi::trace_recovery::WorkerObservers,
     /// Collect per-action coverage counts (`--coverage`)
     pub(crate) coverage: bool,
@@ -3951,18 +3953,29 @@ impl<'a> Loader<'a> {
                 .iter()
                 .chain(&action_constraints)
                 .any(calls_runtime);
-        let observe_counterexample =
-            warpspec_abi::trace_recovery::WorkerObservers::from_sources(opts.counterexample, {
-                let visible = |bi: &Bi| {
-                    matches!(bi, Bi::Print | Bi::PrintT)
-                        || matches!(bi, Bi::Java(j) if !j.id().pure())
-                };
-                let hit = ops_reaching(&ops, visible);
-                init.iter()
-                    .chain([&next])
-                    .chain(&view)
-                    .any(|e| expr_reaches(e, &hit, visible))
-            });
+        let (observe_counterexample, visible_replay) = {
+            let visible = |bi: &Bi| {
+                matches!(bi, Bi::Print | Bi::PrintT) || matches!(bi, Bi::Java(j) if !j.id().pure())
+            };
+            let hit = ops_reaching(&ops, visible);
+            let observed = |e: &Expr| expr_reaches(e, &hit, visible);
+            let walk = init.iter().chain([&next]).chain(&view).any(observed);
+            let replay = [&next]
+                .into_iter()
+                .chain(&view)
+                .chain(&constraints)
+                .chain(&action_constraints)
+                .chain(invariants.iter().map(|(_, e)| e))
+                .chain(prop_parts.iter().map(PropPart::expr))
+                .any(observed);
+            (
+                warpspec_abi::trace_recovery::WorkerObservers::from_sources(
+                    opts.counterexample,
+                    walk,
+                ),
+                replay,
+            )
+        };
         let live_runtime = {
             let leaf = |bi: &Bi| {
                 matches!(
@@ -4081,6 +4094,7 @@ impl<'a> Loader<'a> {
             after_assigned: opts.after_assigned,
             max_set_size: opts.max_set_size,
             observe_counterexample,
+            visible_replay,
             coverage: opts.coverage,
             dump: opts.dump.clone(),
             continue_search: opts.continue_search,

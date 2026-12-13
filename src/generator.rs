@@ -1364,7 +1364,10 @@ impl AfterCheck {
         if res.meta.withheld {
             return Err(EvalFailure::Generator(Stop::new(
                 StopKind::Generation,
-                "cannot reproduce external effects during trace evaluation",
+                match res.meta.failure {
+                    Some(GenFailure::Other(reason) | GenFailure::DrawReplay(reason)) => reason,
+                    _ => "cannot reproduce external effects during trace evaluation".into(),
+                },
             )));
         }
         if res.exit_code.is_none() {

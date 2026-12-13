@@ -305,6 +305,79 @@ fn source_hash(src: &[u8], init_at: &[u32], second: SecondHash) -> u64 {
     fnv(&code.join(&b'\n'))
 }
 
+/// Reconstruct the former spelling only on a hash mismatch. Never discard an operand or
+/// operator: the saved frontier and every visited fingerprint belong to that exact program.
+/// The fork diagnostic and action indices describe a failure, past the last saved level
+fn previous_hash<P: Spec>() -> Option<String> {
+    let ModelCode::Generated(src) = P::meta().code else { return None };
+    if P::Fp::BITS != 64 { return None; }
+    let mut old = String::new();
+    for line in std::str::from_utf8(src).ok()?.split_inclusive('\n') {
+        let body = line.trim_start_matches(' ');
+        let indent = &line[..line.len() - body.len()];
+        if body.starts_with("pub const TLC_ACTION_IDS: &[u32] = &[") { continue; }
+        let translated = match body {
+            "if wide && c != OVERFLOW {\n" => "if wide {\n",
+            "if r & 3 == super::OVERFLOW {\n" => "if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {\n",
+            "let site = t[0];\n" => "let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };\n",
+            "} else if r & 3 != super::DISABLED && r >> 2 == 0 {\n" |
+            "f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);\n" => continue,
+            _ => body,
+        };
+        old.push_str(indent);
+        if translated.starts_with("let v")
+            && let Some((binding, expr)) = translated.split_once(" = (")
+            && (binding.ends_with(": i64") || binding.ends_with(": bool"))
+            && let Some(expr) = expr.strip_suffix(");\n")
+            && wrapped(expr)
+        {
+            old.push_str(&format!("{binding} = {expr};\n"));
+        } else if let Some(check) = translated.strip_prefix("if !((")
+            && let Some((expr, rest)) = check.split_once(")) { ")
+            && wrapped(expr)
+        {
+            // signed arithmetic used one conjunction for the two TLC integer bounds
+            let inner = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')).filter(|e| wrapped(e));
+            if let Some((left, right)) = inner.unwrap_or(expr).strip_prefix("((-2147483648i64) <= ")
+                .and_then(|e| e.strip_suffix(" <= 2147483647i64)"))
+                .and_then(|e| e.split_once(") && ("))
+                && left == right && left.strip_prefix('v').is_some_and(|v| v.parse::<u32>().is_ok())
+            {
+                let (open, close) = if inner.is_some() { ("(", ")") } else { ("", "") };
+                old.push_str(&format!("if !(({open}-2147483648i64 <= {left} && {right} <= 2147483647i64{close})) {{ {rest}"));
+                continue;
+            }
+            if expr.starts_with('v') && (expr.contains(" >= ") || expr.contains(" <= ")) {
+                old.push_str(&format!("if !({expr}) {{ {rest}"));
+            } else {
+                old.push_str(translated);
+            }
+        } else {
+            old.push_str(translated);
+        }
+    }
+    let at = match P::meta().init_replay {
+        crate::generated::InitReplay::Indexed(at) => at,
+        crate::generated::InitReplay::AllBeforeFirstCheck => &[],
+    };
+    Some(format!("{:016x}", source_hash(old.as_bytes(), at, SecondHash::Left)))
+}
+
+/// Only strip the enclosing pair when the expression inside it balances independently
+fn wrapped(expr: &str) -> bool {
+    let mut open = 0usize;
+    for b in expr.bytes() {
+        match b {
+            b'(' => open += 1,
+            b')' if open == 0 => return false,
+            b')' => open -= 1,
+            b'"' | b'\\' => return false,
+            _ => {}
+        }
+    }
+    open == 0
+}
+
 /// What must match between the run that saved a checkpoint and the one that resumes it;
 /// `deadlock` is whether the run checks deadlock, which `--no-deadlock` turns off. Nothing in
 /// it depends on how the model was compiled (its name in the runner, or the width the drivers
@@ -838,7 +911,7 @@ fn try_lock(f: &File) -> std::io::Result<bool> {
 /// The checkpoint `dir/manifest.json` names, checked against the model `id` and its files.
 /// Returns whether `totals.init` was absent (a checkpoint written before `init` was recorded),
 /// so `Session::open` can recover it from the loaded model once its arena is restored
-fn load(dir: &Path, id: &Value) -> Result<(Loaded, bool)> {
+fn load<P: Spec>(dir: &Path, id: &Value) -> Result<(Loaded, bool)> {
     let bad = |why: &str| eyre!("--recover {}: {why}", dir.display());
     let text = match fs::read(dir.join(MANIFEST)) {
         Ok(t) => t,
@@ -882,6 +955,7 @@ fn load(dir: &Path, id: &Value) -> Result<(Loaded, bool)> {
         for (k, want) in model.into_iter().chain(run) {
             let got = saved.get(k).unwrap_or(&Value::Null);
             if got != want {
+                if k == "source_hash" && previous_hash::<P>().is_some_and(|h| got == &h) { continue; }
                 let why = match k.as_str() {
                     "source_hash" => "the checkpoint is of a different model: the spec, its cfg, a generator flag such as --int-bits or the --lib library differs from the run that saved it".to_string(),
                     "check_deadlock" => format!("the run that saved the checkpoint had deadlock checking {got}, and this one has it {want}; resume with --no-deadlock exactly when the saving run had it"),
@@ -972,7 +1046,7 @@ impl Session {
             locks.push(lock(r, "--recover")?);
         }
 
-        let mut resume = args.recover.as_deref().map(|d| load(d, &id)).transpose()?;
+        let mut resume = args.recover.as_deref().map(|d| load::<P>(d, &id)).transpose()?;
         let intern = P::meta().intern;
         if let Some((l, init_missing)) = &mut resume {
             restore_arena(l, intern)?;

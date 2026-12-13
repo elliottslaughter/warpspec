@@ -1385,14 +1385,38 @@ pub fn run_counted<P: Spec>(
     sym: SymmetryLiveness,
     tot: &mut Totals,
 ) -> Result<Value> {
+    candidate::<P>(inline, threads, decode, deadlock, spill, sym, tot).map(Candidate::publish)
+}
+
+/// A labeled search may supersede this result. Keep its trace with its verdict until selection
+pub(crate) struct Candidate {
+    out: Value,
+    text: Option<String>,
+}
+
+impl Candidate {
+    pub(crate) fn publish(self) -> Value {
+        if let Some(text) = self.text {
+            eprint!("{text}");
+        }
+        self.out
+    }
+}
+
+/// Run the pass without publishing a counterexample before the first failure is known
+pub(crate) fn candidate<P: Spec>(
+    inline: bool,
+    threads: usize,
+    decode: bool,
+    deadlock: bool,
+    spill: &LiveSpill,
+    sym: SymmetryLiveness,
+    tot: &mut Totals,
+) -> Result<Candidate> {
     let mut text = None;
     let mem = Mem::new(spill);
     let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock, sym, tot, &mem)?;
-    if let Some(text) = text {
-        eprint!("{text}");
-    }
-
-    Ok(out)
+    Ok(Candidate { out, text })
 }
 
 /// `run`, writing the lasso's text to `text` in place of printing it

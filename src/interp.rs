@@ -715,6 +715,7 @@ pub(crate) fn fallback(
             memory: memory_limit(),
             cancel: None,
         };
+        generator.effects.lock().speculate(SpeculativeRun::Recheck);
         if let Ok(Some(found @ Verdict::Error(EvalError::Init(_)))) = run(
             opts,
             generator,
@@ -724,11 +725,13 @@ pub(crate) fn fallback(
             Attempt::ProbeInit,
             limits,
         ) && probe.init_diagnostic.is_some()
+            && generator.effects.lock().interpreter_result(&found).is_ok()
         {
             adopt(report, probe);
             *after = None;
             return found;
         }
+        generator.effects.lock().discard_probe();
     }
     // a later Next error can follow an invariant's own error either in its action or
     // in a separate action. Only the latter prints the full trace. Keep the compiled
@@ -1292,7 +1295,7 @@ fn run(
             .generator
             .max_set_size
             .unwrap_or(warpspec_interp::DEFAULT_MAX_SET_SIZE),
-        effects: if matches!(attempt, Attempt::VerifyTrace | Attempt::ProbeInit) {
+        effects: if matches!(attempt, Attempt::VerifyTrace) {
             None
         } else {
             Some(generator.effects.clone())

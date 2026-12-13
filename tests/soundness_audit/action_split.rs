@@ -50,6 +50,32 @@ fn java(d: &Path, args: &[&str], exit: i32, expected: &[&str]) {
 
 #[test]
 fn order_and_coverage() {
+    let scoped = tempfile::tempdir().unwrap();
+    let (spec, cfg) = write_spec(
+        scoped.path(),
+        "M",
+        r"---- MODULE M ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = 1 - x
+Spec == LET N == Next IN Init /\ [][N]_x
+====
+",
+        "SPECIFICATION Spec\n",
+    );
+    java(
+        scoped.path(),
+        &[],
+        0,
+        &["3 states generated, 2 distinct states found"],
+    );
+    for b in [AUTO_COLD, "jit", "rustc"] {
+        let (code, v) = check(&spec, &cfg, b, &[]);
+        assert_eq!(code, Some(0), "{b}: {v}");
+        assert_eq!(counts(&v), (2, 3, 2), "{b}: {v}");
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let (spec, cfg) = write_spec(d, "M", ORDER, CFG);
