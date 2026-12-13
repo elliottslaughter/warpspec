@@ -19,6 +19,7 @@ mod compile;
 mod const_eval;
 pub use const_eval::StartupFiles;
 mod cv;
+pub mod direct_lir;
 mod emit;
 mod explain;
 mod fp64;
