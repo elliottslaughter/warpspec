@@ -411,6 +411,13 @@ fn exit_value(s: &std::process::ExitStatus) -> i64 {
 /// The line break Java's `System.lineSeparator` gives, which the CSV operators end lines with
 const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
+/// One ordered write whose multiplicity depends on whether TLC recovers a trace
+pub(crate) struct PendingWrite {
+    op: Java,
+    path: Atom,
+    data: Vec<u8>,
+}
+
 /// The refusal of what an argument's error becomes in an operator that turns any exception
 /// into its own result record, whose Java text tier 0 does not reproduce
 fn caught(op: Java, f: Fault) -> Fault {
@@ -557,11 +564,9 @@ impl<'p> Machine<'p> {
             (Java::Atoi, [v]) => Err(Fault::eval(format!("atoi of a non-string {v}"))),
             (Java::DyadicReduce, [p]) => self.dyadic_reduce(p),
             (Java::ConnectedComponents, [g]) => self.connected_components(g),
-            (Java::CsvWrite, [Value::Str(t), v, Value::Str(p)]) => {
-                self.csv_write(t.as_str(), v, p.as_str())
-            }
+            (Java::CsvWrite, [Value::Str(t), v, Value::Str(p)]) => self.csv_write(t.as_str(), v, p),
             (Java::CsvWriteRecord, [r, Value::Str(d), Value::Bool(h), Value::Str(p)]) => {
-                self.csv_write_record(r, d.as_str(), *h, p.as_str())
+                self.csv_write_record(r, d.as_str(), *h, p)
             }
             (Java::CsvRead, [cols, Value::Str(d), Value::Str(p)]) => {
                 self.csv_read(cols, d.as_str(), p.as_str())
@@ -599,7 +604,7 @@ impl<'p> Machine<'p> {
                     )));
                 }
                 let text = formats::json_file_text(v, budget)?;
-                self.write_file(op, p.as_str(), text.as_bytes(), false, true)?;
+                self.write_file(op, p, text.into_bytes())?;
                 Ok(Value::TRUE)
             }
             (Java::NdJsonSerialize, [Value::Str(p), v]) => {
@@ -609,7 +614,7 @@ impl<'p> Machine<'p> {
                     )));
                 }
                 let text = formats::nd_json_file_text(v, budget)?;
-                self.write_file(op, p.as_str(), text.as_bytes(), false, true)?;
+                self.write_file(op, p, text.into_bytes())?;
                 Ok(Value::TRUE)
             }
             (Java::JsonDeserialize, [Value::Str(p)]) => {
@@ -625,7 +630,7 @@ impl<'p> Machine<'p> {
             (Java::CborSerialize, [Value::Str(p), v]) => {
                 // encoded whole first, so a value the Java refuses leaves the file as it was
                 let bytes = cbor::encode(v, "CBORSerialize", budget)?;
-                self.write_file(op, p.as_str(), &bytes, false, true)?;
+                self.write_file(op, p, bytes)?;
                 Ok(Value::TRUE)
             }
             (Java::CborDeserialize, [Value::Str(p)]) => self.cbor_deserialize(p.as_str()),
@@ -771,7 +776,7 @@ impl<'p> Machine<'p> {
             (Java::IoSerialize, [val, Value::Str(path), Value::Bool(compress)]) => {
                 let mv_idx = |name: &str| self.model_index(name);
                 let bytes = crate::tlc_bin::encode(val, &mv_idx, *compress, budget)?;
-                self.write_file(Java::IoSerialize, path.as_str(), &bytes, false, true)?;
+                self.write_file(Java::IoSerialize, path, bytes)?;
                 Ok(Value::TRUE)
             }
             (Java::IoDeserialize, [Value::Str(path), Value::Bool(compressed)]) => {
@@ -1319,9 +1324,38 @@ impl<'p> Machine<'p> {
         Ok(on_disk(&cur))
     }
 
-    /// Writes `data` to `path`, appending or replacing, making its directories when
-    /// `mkdir`, as the Json and CBOR writers do and CSVWrite does not
-    fn write_file(&self, op: Java, path: &str, data: &[u8], append: bool, mkdir: bool) -> R<()> {
+    /// Retains the encoded bytes until trace recovery can no longer repeat the write
+    fn write_file(&self, op: Java, path: &Atom, data: Vec<u8>) -> R<()> {
+        if self.stage.get() == Stage::Ordered {
+            self.changes_world(op, &format!("writes {}", path.as_str()))?;
+            let bytes = data.capacity() as u64;
+            let label = || "pending runtime file writes".to_string();
+            self.memory.admit_value_growth(bytes, label)?;
+            self.pending_writes.borrow_mut().push(
+                PendingWrite {
+                    op,
+                    path: path.clone(),
+                    data,
+                },
+                Some(&self.memory),
+                label,
+            )?;
+            self.memory.record_growth(bytes);
+            return Ok(());
+        }
+        self.write_now(op, path.as_str(), &data)
+    }
+
+    /// Commits each state write once, only after a search that required no trace recovery
+    pub(crate) fn commit_writes(&self) -> R<()> {
+        for w in self.pending_writes.take().iter() {
+            self.write_now(w.op, w.path.as_str(), &w.data)?;
+        }
+        Ok(())
+    }
+
+    fn write_now(&self, op: Java, path: &str, data: &[u8]) -> R<()> {
+        let append = matches!(op, Java::CsvWrite | Java::CsvWriteRecord);
         let name = op.name();
         let short = name.rsplit('!').next().unwrap_or(&name);
         let p = self.path(path, short)?;
@@ -1332,7 +1366,7 @@ impl<'p> Machine<'p> {
         {
             return Ok(());
         }
-        self.changes_world(op, &format!("writes {path}"))?;
+        if self.stage.get() == Stage::Startup { self.changes_world(op, &format!("writes {path}"))?; }
         if let EffectPolicy::Checked(owner) = &self.prog.effects {
             owner.before_write(&p);
         }
@@ -1340,7 +1374,7 @@ impl<'p> Machine<'p> {
             && !dir.as_os_str().is_empty()
             && !dir.is_dir()
         {
-            if !mkdir {
+            if append {
                 return Err(Fault::eval(format!(
                     "{short}: {}: no such directory",
                     p.display()
@@ -1389,6 +1423,11 @@ impl<'p> Machine<'p> {
     /// one that may read it more or fewer times than TLC, would take input TLC or the
     /// pipeline after it reads, so tier 0 refuses one before it opens it
     fn read_was(&self, p: &Path, op: &str) -> R<FileWas> {
+        if !self.pending_writes.borrow().is_empty() {
+            return Err(Fault::unsupported(format!(
+                "{op} after a pending state write may read stale data"
+            )));
+        }
         if is_special(p) {
             return Err(Fault::unsupported(format!(
                 "{op} reading {}, which is no regular file, so reading it takes what it holds from every later reader",
@@ -1417,7 +1456,7 @@ impl<'p> Machine<'p> {
 
     /// CSVWrite: the sequence's members, each as TLC prints it, formatted into the template
     /// and appended as a line
-    fn csv_write(&self, template: &str, v: &Value, path: &str) -> R<Value> {
+    fn csv_write(&self, template: &str, v: &Value, path: &Atom) -> R<Value> {
         let Value::Seq(xs, _) = v else {
             return Err(Fault::eval(format!(
                 "CSVWrite of {v}, which is not a sequence"
@@ -1426,13 +1465,13 @@ impl<'p> Machine<'p> {
         let params: Vec<String> = xs.iter().map(Value::to_string).collect();
         let mut line = formats::java_format(template, &params)?;
         line.push_str(NL);
-        self.write_file(Java::CsvWrite, path, line.as_bytes(), true, false)?;
+        self.write_file(Java::CsvWrite, path, line.into_bytes())?;
         Ok(Value::TRUE)
     }
 
     /// CSVWriteRecord: the record's field names (when `headers` holds) and then its values,
     /// each as TLC prints it, joined by `delim`, appended as lines in TLC's order of the names
-    fn csv_write_record(&self, r: &Value, delim: &str, headers: bool, path: &str) -> R<Value> {
+    fn csv_write_record(&self, r: &Value, delim: &str, headers: bool, path: &Atom) -> R<Value> {
         let fields: Vec<(Atom, Value)> = match r {
             Value::Rec(fs) => fs.to_vec(),
             Value::Seq(xs, _) if xs.is_empty() => Vec::new(),
@@ -1451,7 +1490,7 @@ impl<'p> Machine<'p> {
         let vals: Vec<String> = fields.iter().map(|(_, v)| v.to_string()).collect();
         text.push_str(&vals.join(delim));
         text.push_str(NL);
-        self.write_file(Java::CsvWriteRecord, path, text.as_bytes(), true, false)?;
+        self.write_file(Java::CsvWriteRecord, path, text.into_bytes())?;
         Ok(Value::TRUE)
     }
 
@@ -1947,7 +1986,7 @@ impl<'p> Machine<'p> {
                 "Serialize with the open options {open:?}, which change how the file is kept on disk"
             )));
         }
-        self.changes_world(op, &format!("writes {path}"))?;
+        if self.stage.get() == Stage::Startup { self.changes_world(op, &format!("writes {path}"))?; }
         let p = match self.path(path, "Serialize") {
             Ok(p) => p,
             Err(f @ Fault::Unsupported(_)) => return Err(f),
