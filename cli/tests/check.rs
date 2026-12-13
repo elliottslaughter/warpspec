@@ -634,6 +634,276 @@ fn a_deeply_nested_model_checks_and_traces_on_a_small_main_stack() {
     );
 }
 
+/// The counts in the plain search's line about a level that only ran on to rank its errors:
+/// the states that found no room in the table, those that kept their fingerprints, and those
+/// that waited as states or records from before the level knew it stops
+fn ranked_counts(stderr: &str) -> Option<(u64, u64, u64)> {
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("the table had no room for "))?;
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    // the states, the depth, the kept and the waiting
+    match n[..] {
+        [seen, _, kept, waited] => Some((seen, kept, waited)),
+        _ => None,
+    }
+}
+
+/// `spec` under `cfg`, from cli/tests/specs, generated into `dir` for the zero-rustc runner
+fn rank_model(dir: &Path, spec: &str, cfg: &str) -> PathBuf {
+    let model = dir.join(format!("{cfg}.rs"));
+    let built = Command::new(generator())
+        .arg(repo().join(format!("cli/tests/specs/{spec}.tla")))
+        .arg(repo().join(format!("cli/tests/specs/{cfg}.cfg")))
+        .arg(&model)
+        .arg("--emit-lir")
+        .arg(model.with_extension("lir"))
+        .output()
+        .expect("run the generator");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    model
+}
+
+/// What the zero-rustc runner's `gen-cpu-bfs` of `model` gives with `env` and `args`: whether
+/// it succeeded, its stdout (the counterexample's JSON) and its stderr
+fn rank_run(model: &Path, env: Option<(&str, &str)>, args: &[&str]) -> (bool, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.arg("__runner")
+        .arg("--model")
+        .arg(model)
+        .arg("--description")
+        .arg(model.with_extension("json"))
+        .args(["--", "gen-cpu-bfs", "--installed", "--skip-liveness"])
+        .args(args)
+        .env("WARPSPEC_ARENA_PATH", "1")
+        .env_remove("WARPSPEC_NURSERY")
+        .env_remove("WARPSPEC_SER_FRONTIER");
+    if let Some((k, v)) = env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run the zero-rustc runner");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), stdout(&out), err)
+}
+
+/// What one worker's run of a RankWait spec gives in the line `ranked_counts` reads: more
+/// states found no room than `seen`, `waited` whether some waited from before the level
+/// stopped, and how many copies drop out under the SYMMETRY, their orbit's state having taken
+/// its fingerprint first in the ranking pass; `auto` are the auto-sized table's flags past
+/// `--auto-start 65536`, and `note` a line the run prints
+struct OneWorker {
+    seen: u64,
+    waited: bool,
+    copies: u64,
+    auto: &'static [&'static str],
+    note: &'static str,
+}
+
+/// A level whose errors already stop the run only runs on to rank them: its table neither
+/// grows nor spills. `spec`'s level 1 fails an invariant early, and the rest of the level finds
+/// the table full: each state that finds no room is checked as it comes, none waits as a state
+/// or a record, and the level reports what the fixed table does, with its trace. Under the
+/// SYMMETRY a late copy that fails First comes after a state of its orbit that holds every
+/// invariant and came first, so the copy is never counted and the level reports Second, and
+/// each distinct state that found no room keeps its fingerprint; without the SYMMETRY the copy
+/// is new and the level reports First, and nothing is kept (the unit test
+/// `the_first_state_of_an_orbit_by_time_stands_for_it_whichever_worker_meets_it` sees that no
+/// code is kept either). On one worker the order the states come in is the level's;
+/// `a_ranking_level_keeps_the_first_state_of_an_orbit_on_several_workers` runs several. Each of
+/// `paths` is an environment and the arena path it takes
+fn only_ranking_keeps_no_waiting_state(
+    spec: &str,
+    one: OneWorker,
+    paths: &[(Option<(&str, &str)>, &str)],
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for (cfg, name, sym) in [
+        (spec.to_string(), "Second", true),
+        (format!("{spec}NoSym"), "First", false),
+    ] {
+        let model = rank_model(dir.path(), spec, &cfg);
+        let verdict = format!("checker error: invariant violated: {name}");
+        for &(env, path) in paths {
+            let (ok, fixed, err) = rank_run(&model, env, &["--threads", "1", "--slots", "1048576"]);
+            assert!(!ok && err.contains(&verdict), "{cfg} {env:?}: {err}");
+            assert!(fixed.contains("\"trace\""), "{cfg} {env:?}: {fixed}");
+            assert!(ranked_counts(&err).is_none(), "{cfg} {env:?}: {err}");
+            let threads: &[&str] = if sym { &["1"] } else { &["1", "4"] };
+            for &t in threads {
+                let args = [&["--threads", t, "--auto-start", "65536"][..], one.auto].concat();
+                let (ok, out, err) = rank_run(&model, env, &args);
+                assert!(!ok && err.contains(&verdict), "{cfg} {env:?} on {t}: {err}");
+                assert!(err.contains(path), "{cfg} {env:?} on {t}: {err}");
+                assert_eq!(out, fixed, "{cfg} {env:?} on {t}: {err}");
+                let (seen, kept, waited) =
+                    ranked_counts(&err).unwrap_or_else(|| panic!("{cfg} {env:?} on {t}: {err}"));
+                assert!(seen > 0, "{cfg} {env:?} on {t}: {err}");
+                // on several workers the first pass may run on into the full table; what waits
+                // from then on would count among the states that waited
+                if t == "1" {
+                    assert!(err.contains(one.note), "{cfg} {env:?}: {err}");
+                    assert!(seen > one.seen, "{cfg} {env:?}: {err}");
+                    assert_eq!(waited > 0, one.waited, "{cfg} {env:?}: {err}");
+                    if sym {
+                        assert_eq!(kept, seen - one.copies, "{cfg} {env:?}: {err}");
+                    }
+                }
+                assert!(!err.contains("grown to"), "{cfg} {env:?} on {t}: {err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_level_that_only_ranks_its_errors_keeps_no_waiting_state() {
+    let packed = [(None, "arena path: the model interns no values")];
+    // RankWait's first pass ends after two blocks with nothing waiting, and the rest of the
+    // level, 98,289 successors, finds room for 24,576 at most; the copy drops out
+    let one = OneWorker {
+        seen: 70_000,
+        waited: false,
+        copies: 1,
+        auto: &[],
+        note: "",
+    };
+    only_ranking_keeps_no_waiting_state("RankWait", one, &packed);
+    // RankWaitEarly's first block overflows the table, so the state of the copy's orbit is one
+    // that waited before the level stopped, and the copy, the first of the rest to take its
+    // fingerprint, is looked for after it; the rest of the level, 114,673 successors, finds no
+    // room
+    let one = OneWorker {
+        seen: 100_000,
+        waited: true,
+        copies: 0,
+        auto: &[],
+        note: "",
+    };
+    only_ranking_keeps_no_waiting_state("RankWaitEarly", one, &packed);
+    // on one worker RankWaitHot's table moves its keys to the compact set before Third fails, at
+    // the end of the level's first pass, so the ranking pass looks in the set for each state
+    // first; the rest of the level, 65,535 successors, finds room for 32,768 at most, and the
+    // copy drops out
+    let one = OneWorker {
+        seen: 30_000,
+        waited: false,
+        copies: 1,
+        auto: &["--auto-compact-slots", "65536"],
+        note: "fingerprint table moved to the compact set",
+    };
+    only_ranking_keeps_no_waiting_state("RankWaitHot", one, &packed);
+}
+
+#[test]
+fn an_interned_level_that_only_ranks_its_errors_keeps_no_waiting_record() {
+    let one = OneWorker {
+        seen: 70_000,
+        waited: false,
+        copies: 1,
+        auto: &[],
+        note: "",
+    };
+    only_ranking_keeps_no_waiting_state(
+        "RankWaitIntern",
+        one,
+        &[
+            (None, "plain search with a serialized frontier"),
+            (
+                Some(("WARPSPEC_SER_FRONTIER", "0")),
+                "WARPSPEC_SER_FRONTIER=0 keeps its frontier as handles",
+            ),
+        ],
+    );
+}
+
+/// Under a VIEW, which only the rustc runner takes, a fingerprint stands for the states of a view
+/// as it does for an orbit under a SYMMETRY: RankWait's copy (b, 6000, 1) shares its view
+/// <<6000, 1>> with (a, 6000, 1), which found no room before it, so the copy never counts and the
+/// level reports Second, as the fixed table does, with its trace
+#[test]
+fn under_a_view_a_ranking_level_keeps_the_first_state_of_a_view() {
+    let built = run(&[
+        "check",
+        "cli/tests/specs/RankWait.tla",
+        "cli/tests/specs/RankWaitView.cfg",
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--build-only",
+        "--json",
+    ]);
+    let v = json(&built);
+    assert_eq!(built.status.code(), Some(0), "{v}");
+    let runner = Path::new(v["cache"]["dir"].as_str().expect("a cache dir")).join("runner");
+    let search = |args: &[&str]| {
+        let out = Command::new(&runner)
+            .args(["gen-cpu-bfs", "--model", "user_spec", "--skip-liveness"])
+            .args(args)
+            .output()
+            .expect("run the runner");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), stdout(&out), err)
+    };
+    let verdict = "checker error: invariant violated: Second";
+    let (ok, fixed, err) = search(&["--threads", "1", "--slots", "1048576"]);
+    assert!(!ok && err.contains(verdict), "{err}");
+    assert!(fixed.contains("\"trace\""), "{fixed}");
+    let (ok, out, err) = search(&["--threads", "1", "--auto-start", "65536"]);
+    assert!(!ok && err.contains(verdict), "{err}");
+    assert_eq!(out, fixed, "{err}");
+    let (seen, kept, waited) = ranked_counts(&err).unwrap_or_else(|| panic!("{err}"));
+    assert!(seen > 70_000 && waited == 0 && kept == seen - 1, "{err}");
+}
+
+/// On several workers, the state of an orbit that a level only ranking its errors counts is the
+/// first to find no room by time, as the first to reach a table with room is: RankWaitWide's
+/// copies come 28 and 30 blocks after their orbits' states, so whichever worker takes them,
+/// the level reports Second under the SYMMETRY, as the fixed table does, and its trace leads
+/// there. The orbit state that breaks Third, at the level's bar, stands for its copy all the
+/// same. Without the SYMMETRY the copies are new and the level reports First, and with Dead a
+/// state of the ranking pass deadlocks, which outranks every invariant
+#[test]
+fn a_ranking_level_keeps_the_first_state_of_an_orbit_on_several_workers() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let spec = "RankWaitWide";
+    for (cfg, verdict, runs) in [
+        (
+            "RankWaitWide",
+            "checker error: invariant violated: Second",
+            8,
+        ),
+        (
+            "RankWaitWideNoSym",
+            "checker error: invariant violated: First",
+            2,
+        ),
+        ("RankWaitWideDead", "checker error: deadlock", 2),
+    ] {
+        let model = rank_model(dir.path(), spec, cfg);
+        // one worker, as Init lists the states, so the reference has no race of its own
+        let (ok, fixed, err) = rank_run(&model, None, &["--threads", "1", "--slots", "1048576"]);
+        assert!(!ok && err.contains(verdict), "{cfg}: {err}");
+        assert!(fixed.contains("\"trace\""), "{cfg}: {fixed}");
+        for _ in 0..runs {
+            let args = ["--threads", "3", "--auto-start", "131072"];
+            let (ok, out, err) = rank_run(&model, None, &args);
+            assert!(!ok && err.contains(verdict), "{cfg}: {err}");
+            assert_eq!(out, fixed, "{cfg}: {err}");
+            // the first pass ends at about half load, so nothing waits from before the level
+            // stopped, and nothing waits after it
+            let (seen, kept, waited) =
+                ranked_counts(&err).unwrap_or_else(|| panic!("{cfg}: {err}"));
+            assert!(seen > 10_000 && kept <= seen && waited == 0, "{cfg}: {err}");
+        }
+    }
+}
+
 #[test]
 fn a_level_waiting_on_a_full_table_ends_promptly() {
     // most of the level waits for room in the table, and the states that wait are checked

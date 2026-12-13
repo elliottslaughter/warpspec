@@ -1927,9 +1927,14 @@ struct CpuSink<'a, P: Spec> {
     /// Whether a state the table has no room for waits in `pending` for a bigger table, rather
     /// than stopping the run with `table full`
     keep: bool,
+    /// Set when the level's errors already stop the run, so that it only runs on to rank them:
+    /// its new states go in the table but not in `next`, which is never expanded, and a state
+    /// that finds no room is checked as it comes (`Rank`)
+    rank: Option<Rank<'a>>,
     /// The new states, packed in blocks as they come
     next: Packer,
     pending: Waiting<P::St>,
+    ranked: Ranked,
     gen_all: u64,
     gen_in: u64,
     added: u64,
@@ -1946,9 +1951,10 @@ struct CpuSink<'a, P: Spec> {
 }
 
 impl<'a, P: Spec> CpuSink<'a, P> {
-    fn new(table: &'a FpTable, hot: Option<&'a Shards>, keep: bool, front: Front) -> Self {
+    fn new(table: &'a FpTable, hot: Option<&'a Shards>, keep: bool, rank: Option<Rank<'a>>, front: Front) -> Self {
         // a successor left waiting for room has its invariants checked at the level's end, so
-        // a model that writes registers probes on for room, as a fixed table does
+        // a model that writes registers probes on for room, as a fixed table does (it waits so
+        // even when its level only ranks its errors, `full`)
         let probes = if keep && !writes_registers::<P>() { AUTO_PROBES } else { MAX_PROBE };
         let mut next = Packer::with(P::W, front.codec);
         if front.serial.is_some() {
@@ -1956,7 +1962,7 @@ impl<'a, P: Spec> CpuSink<'a, P> {
         } else if front.sort {
             next = next.sorted();
         }
-        Self { table, hot, probes, keep, next, pending: Waiting::default(), gen_all: 0, gen_in: 0, added: 0, told: 0, told_bytes: 0, err: 0, inv: 0, serial: front.serial, rec: Vec::new() }
+        Self { table, hot, probes, keep, rank, next, pending: Waiting::default(), ranked: Ranked::default(), gen_all: 0, gen_in: 0, added: 0, told: 0, told_bytes: 0, err: 0, inv: 0, serial: front.serial, rec: Vec::new() }
     }
 
     /// Adds `s` to the table and, when it is new, to the next level
@@ -1983,6 +1989,10 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                 if c != 0 {
                     self.fail(ERR_INVARIANT);
                     self.inv = first_failure(self.inv, c);
+                }
+                // the run stops at the level's end, so the next level is never expanded
+                if self.rank.is_some() {
+                    return;
                 }
 
                 match self.serial {
@@ -2013,7 +2023,38 @@ impl<'a, P: Spec> CpuSink<'a, P> {
 
     #[cold]
     fn full(&mut self, s: &P::St, fp: u64) {
-        if self.keep {
+        // a model with TLC's runtime operators waits as below even then: checking each state
+        // as it comes would run an invariant's prints and register reads on every copy of it
+        if let Some(Rank { bar, firsts }) = self.rank
+            && self.keep
+            && P::meta().runtime.is_none()
+        {
+            self.ranked.seen += 1;
+            // a code at or past what this worker already found failing cannot change what the
+            // level reports either, and nothing can after a deadlock
+            let bar = if self.err & ERR_DEADLOCK != 0 { 0 } else if self.inv != 0 { bar.min(self.inv) } else { bar };
+            // a state this worker took shortly before, or one whose fingerprint another state
+            // took first, is decided already; the rest are checked here, in the chunk's
+            // nursery, so that nothing of the state need wait
+            if bar == 0 || self.ranked.repeat(fp) || firsts.is_some_and(|f| !f.insert(fp)) {
+                return;
+            }
+            let code = P::invariants_hold(s);
+            if code == 0 || code >= bar {
+                return;
+            }
+            match firsts {
+                // the state the fingerprint stands for, the first that took it: whether it is new
+                // the level's end tells
+                Some(_) => self.ranked.fails.push((fp, code)),
+                // a fingerprint is one state, so this one is new or was checked when it went in
+                // the table, with this code, and its copies share it: the code counts now
+                None => {
+                    self.fail(ERR_INVARIANT);
+                    self.inv = first_failure(self.inv, code);
+                }
+            }
+        } else if self.keep {
             match self.serial {
                 // a waiting state outlives its chunk's nursery, so it waits written out
                 Some(z) => {
@@ -2066,6 +2107,8 @@ struct Part<St> {
     next_bytes: u64,
     /// Successors the table had no room for, not yet known to be new
     pending: Waiting<St>,
+    /// Successors the table had no room for once the level only ran on to rank its errors
+    ranked: Ranked,
 }
 
 /// Successors waiting for room in the table: states, or for a serialized frontier records,
@@ -2119,6 +2162,106 @@ impl<St: Copy + AsRef<[u64]>> Waiting<St> {
     }
 }
 
+/// What a level that only runs on to rank its errors does with a state that finds no room. Such
+/// a level neither grows its table nor spills, so the state is never admitted: the level's end
+/// only asks whether it is new and, if it is, which invariant it fails. So it is checked as it
+/// comes and keeps nothing of itself. Without a SYMMETRY or VIEW a fingerprint is one state,
+/// which is new or was checked when it went in the table, so its code counts at once. Under them
+/// TLC checks only the first state of an orbit or a view it reaches, which may hold the
+/// invariants a later one fails: the fingerprint goes in `firsts`, where the first state to take
+/// it, by time, stands for it as the first to reach a table with room would, and only that
+/// state's code is kept, for the level's end to count if the table lacks the fingerprint. A code
+/// at or past `bar`, the lowest the level already fails, cannot change what it reports, so it
+/// counts as holding the invariants; after a deadlock (`bar` 0), which outranks every invariant,
+/// nothing is checked or kept. Models with TLC's runtime operators wait as before
+/// (`CpuSink::full`)
+#[derive(Clone, Copy)]
+struct Rank<'a> {
+    bar: u32,
+    /// The fingerprints taken so far, under a SYMMETRY or VIEW
+    firsts: Option<&'a Firsts>,
+}
+
+/// One worker's part of what a level that only ranks its errors found (`Rank`)
+#[derive(Default)]
+struct Ranked {
+    /// The fingerprint and invariant code of each state that took its fingerprint first in
+    /// `Rank::firsts` and fails an invariant below the bar
+    fails: Vec<(u64, u32)>,
+    /// How many found no room
+    seen: u64,
+    /// The fingerprints this worker took last, each at a slot its fingerprint picks
+    /// (`RECENT_BITS`), made with the first: a state comes back in its parent's siblings'
+    /// successors soon after it first came, and needs neither checking nor a lock again
+    recent: Vec<u64>,
+}
+
+/// The bits of `Ranked::recent`'s slot, 64 KiB a worker
+const RECENT_BITS: u32 = 13;
+
+impl Ranked {
+    /// Whether this worker took `fp` shortly before, remembering it if not
+    fn repeat(&mut self, fp: u64) -> bool {
+        if self.recent.is_empty() {
+            self.recent = vec![0; 1 << RECENT_BITS];
+        }
+        let at = (fp.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - RECENT_BITS)) as usize;
+        std::mem::replace(&mut self.recent[at], fp) == fp
+    }
+
+    fn extend(&mut self, o: Ranked) {
+        self.fails.extend(o.fails);
+        self.seen += o.seen;
+    }
+}
+
+/// The bits of the fingerprint that pick a shard of `Firsts`
+const FIRSTS_BITS: u32 = 10;
+
+/// The fingerprints the states that found no room took (`Rank`), in shards a fingerprint's top
+/// bits pick, each locked on its own: only a state that finds no room takes a lock. Its memory
+/// grows with the distinct states that found no room, about 10 to 21 bytes each
+struct Firsts {
+    shards: Vec<std::sync::Mutex<std::collections::HashSet<u64, std::hash::BuildHasherDefault<FpHasher>>>>,
+}
+
+impl Firsts {
+    fn new() -> Self {
+        Self { shards: (0..1 << FIRSTS_BITS).map(|_| Default::default()).collect() }
+    }
+
+    /// Whether `fp` is new to the set, putting it in
+    fn insert(&self, fp: u64) -> bool {
+        let shard = &self.shards[(fp >> (64 - FIRSTS_BITS)) as usize];
+        shard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(fp)
+    }
+
+    fn len(&self) -> u64 {
+        self.shards.iter().map(|s| s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len() as u64).sum()
+    }
+}
+
+/// Hashes a fingerprint, already a hash, by one multiply that spreads it to the top bits a
+/// `HashSet` reads, which within one shard of `Firsts` would all be the same
+#[derive(Default)]
+struct FpHasher(u64);
+
+impl std::hash::Hasher for FpHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    fn write_u64(&mut self, x: u64) {
+        self.0 = x.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 /// Admits the successors that waited for room into `sink`, as if their inserts had waited; a
 /// record is read back into this thread's nursery, a block's worth at a time
 fn readmit<P: Spec>(sink: &mut CpuSink<'_, P>, w: Waiting<P::St>) {
@@ -2143,7 +2286,7 @@ fn readmit<P: Spec>(sink: &mut CpuSink<'_, P>, w: Waiting<P::St>) {
 
 impl<St> Default for Part<St> {
     fn default() -> Self {
-        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, next: Vec::new(), next_bytes: 0, pending: Waiting::default() }
+        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, next: Vec::new(), next_bytes: 0, pending: Waiting::default(), ranked: Ranked::default() }
     }
 }
 
@@ -2158,6 +2301,7 @@ impl<St> Part<St> {
         self.next.extend(blocks);
         self.next_bytes += bytes;
         self.pending.extend(s.pending);
+        self.ranked.extend(s.ranked);
     }
 }
 
@@ -2182,10 +2326,12 @@ fn give_back_free_memory(trims: &mut (u32, f64)) {
 /// Runs `work` on the states of `level.blocks[from..]` across `threads` workers inserting into
 /// `table`, each block taken out of the level, and so freed, by the worker that expands it. Once the
 /// states the workers add reach `trip`, the bytes they pack reach `trip_bytes`, or an insert
-/// finds no room, they stop at the end of their blocks. Returns the workers' sinks and the
+/// finds no room, they stop at the end of their blocks; under `rank` (`CpuSink::rank`) such an
+/// insert stops nothing, since nothing is done with the state before the level's end, unless
+/// the model's runtime operators make it wait as before. Returns the workers' sinks and the
 /// first block left; every block before it ran in full
 #[allow(clippy::too_many_arguments)]
-fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep: bool, front: Front, level: &packed::Level, from: usize, threads: usize, trip: u64, trip_bytes: u64, work: impl Fn(&mut CpuSink<'t, P>, &P::St) + Sync) -> (Vec<CpuSink<'t, P>>, usize) {
+fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep: bool, rank: Option<Rank<'t>>, front: Front, level: &packed::Level, from: usize, threads: usize, trip: u64, trip_bytes: u64, work: impl Fn(&mut CpuSink<'t, P>, &P::St) + Sync) -> (Vec<CpuSink<'t, P>>, usize) {
     let n = level.blocks.len();
     let idx = AtomicUsize::new(from);
     let added = AtomicU64::new(0);
@@ -2193,7 +2339,7 @@ fn expand_packed<'t, P: Spec>(table: &'t FpTable, hot: Option<&'t Shards>, keep:
     let stop = AtomicBool::new(false);
     let workers = threads.min(n.saturating_sub(from)).max(1);
     let run = || {
-        let mut sink = CpuSink::<P>::new(table, hot, keep, front);
+        let mut sink = CpuSink::<P>::new(table, hot, keep, rank, front);
         let mut buf = vec![0u64; P::W];
         while !stop.load(Ordering::Relaxed) {
             let k = idx.fetch_add(1, Ordering::Relaxed);
@@ -2554,6 +2700,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let mut grows = 0u32;
     let mut grow_s = 0.0;
     let st_bytes = std::mem::size_of::<P::St>() as u64;
+    // whether a fingerprint stands for several states, under the cfg's SYMMETRY or VIEW
+    let orbits = crate::spill::orbits::<P>();
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
     let extra = |table: &FpTable, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64, dense: Option<(usize, u64)>, trims: (u32, f64)| {
@@ -2662,17 +2810,36 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
         // whether the level's end has checked the states waiting for room as they are now, so a
         // pass that only writes the frontier to disk does not check them again
         let mut ended = false;
+        // the fingerprints of the states that found no room once the level only ran on to rank
+        // its errors, under a SYMMETRY or VIEW (`Rank`)
+        let mut firsts: Option<Firsts> = None;
         loop {
             // a finished level reports its errors before the table grows or spills, counting the
             // states still waiting for room that are new: under a VIEW or SYMMETRY a waiting state
             // may share its fingerprint with a visited state, or an earlier waiting one, and break
             // an invariant that state holds, and TLC checks only the state it keeps; the next
-            // level grows the table first if it needs to
+            // level grows the table first if it needs to. The first states of their fingerprints
+            // that found no room once the level only ran on to rank its errors (`Rank`) came after
+            // every state still waiting, and only those that fail an invariant are looked for
             if from == nblocks && !ended {
                 ended = true;
-                let fps = part.pending.fps::<P>();
+                let mut fps = part.pending.fps::<P>();
+                let waited = fps.len();
+                let ranked = std::mem::take(&mut part.ranked);
+                if ranked.seen > 0 {
+                    eprintln!(
+                        "the table had no room for {} states at depth {} once the level's errors stopped the run, so each was checked as it came: {} kept their fingerprints for the level's end, and {waited} waited as states or records from before",
+                        ranked.seen,
+                        tot.depth,
+                        firsts.as_ref().map_or(0, Firsts::len)
+                    );
+                }
+                firsts = None;
+                let codes: Vec<u32> = ranked.fails.iter().map(|f| f.1).collect();
+                fps.extend(ranked.fails.iter().map(|f| f.0));
+                drop(ranked);
                 for i in table.lacks(&fps, threads).into_iter().filter(|&i| hot.as_ref().is_none_or(|h| !h.has(fps[i]))) {
-                    let code = part.pending.invariants::<P>(i);
+                    let code = if i < waited { part.pending.invariants::<P>(i) } else { codes[i - waited] };
                     if code != 0 {
                         part.err |= ERR_INVARIANT;
                         part.inv = first_failure(part.inv, code);
@@ -2684,11 +2851,28 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
 
             let (mut trip, mut trip_bytes) = (u64::MAX, u64::MAX);
-            // a level whose errors already stop the run only runs on to rank them: what finds
-            // no room in the table waits for the level's end, as it would before a growth, and
-            // nothing goes to disk, where a failing write could take the failure's place
+            // a level whose errors already stop the run only runs on to rank them: the table
+            // neither grows nor spills, and nothing goes to disk, where a failing write could
+            // take the failure's place. Nothing reads the next level once this one stops, so its
+            // states are dropped and no more are kept, and what finds no room is checked as it
+            // comes (`Rank`): the rest of the level runs in one pass, beside the table in at most
+            // a fingerprint for each distinct state that finds no room
             let stops = part.err != 0 && check::<P>(part.err, part.inv).is_err();
+            if stops && orbits && firsts.is_none() {
+                firsts = Some(Firsts::new());
+            }
+            let rank = stops.then(|| Rank { bar: if part.err & ERR_DEADLOCK != 0 { 0 } else if part.inv != 0 { part.inv } else { u32::MAX }, firsts: firsts.as_ref() });
+            if stops && !part.next.is_empty() {
+                part.next = Vec::new();
+                part.next_bytes = 0;
+                // a compressed level's blocks were sealed in the heaps of the workers that
+                // packed them, which keep their pages
+                if hot.is_some() {
+                    give_back_free_memory(&mut trims);
+                }
+            }
             if let Some(a) = auto.filter(|_| !stops) {
+                debug_assert!(part.ranked.seen == 0, "a level that ranks its errors stops the run");
                 let cap = table.0.len() as u64;
                 // the blocks of this level not yet expanded, the next level's blocks so far and
                 // the states waiting for room
@@ -2746,7 +2930,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         }
                         hot = Some(h);
                         // the states that found no room go in now, as if their inserts had waited
-                        let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
+                        let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, None, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
                         readmit(&mut sink, std::mem::take(&mut part.pending));
                         part.take(sink);
                         ended = false;
@@ -2856,7 +3040,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         grow_s += t.elapsed().as_secs_f64();
                         eprintln!("the compact set folded its warm tier at the {} memory budget at depth {} with {held} states, before spilling: {} keys in {}, from {}", human_bytes(a.ram), tot.depth, h.len(), human_bytes(h.bytes()), human_bytes(hot_bytes));
                         // the states that found no room go in now, as after any pass
-                        let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
+                        let mut sink = CpuSink::<P>::new(&table, hot.as_ref(), keep, None, front_of::<P>(hot.is_some(), dense.map(|d| d.0)));
                         readmit(&mut sink, std::mem::take(&mut part.pending));
                         part.take(sink);
                         ended = false;
@@ -2916,7 +3100,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     let cap = table.0.len() as u64;
                     eprintln!("fingerprint table grown to {} slots ({}) at depth {} with {held} states", pow2(cap), human_bytes(cap * 8), tot.depth);
                     // the states that found no room go in now, as if their inserts had waited
-                    let mut sink = CpuSink::<P>::new(&table, None, keep, front_of::<P>(false, None));
+                    let mut sink = CpuSink::<P>::new(&table, None, keep, None, front_of::<P>(false, None));
                     readmit(&mut sink, std::mem::take(&mut part.pending));
                     part.take(sink);
                     ended = false;
@@ -2936,9 +3120,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             let (sinks, at) = if seed {
                 // Init's states go in on one thread, in the order Init lists them, so under a
                 // SYMMETRY the member of an orbit the search keeps is the one TLC keeps, the first
-                expand_packed::<P>(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)), &cur, from, 1, trip, trip_bytes, |sink, s| sink.emit(s))
+                expand_packed::<P>(&table, hot.as_ref(), keep, rank, front_of::<P>(hot.is_some(), dense.map(|d| d.0)), &cur, from, 1, trip, trip_bytes, |sink, s| sink.emit(s))
             } else {
-                expand_packed::<P>(&table, hot.as_ref(), keep, front_of::<P>(hot.is_some(), dense.map(|d| d.0)), &cur, from, threads, trip, trip_bytes, |sink, s| {
+                expand_packed::<P>(&table, hot.as_ref(), keep, rank, front_of::<P>(hot.is_some(), dense.map(|d| d.0)), &cur, from, threads, trip, trip_bytes, |sink, s| {
                     if P::successors(s, inline, sink) == 0 && deadlock {
                         sink.fail(ERR_DEADLOCK);
                     }
@@ -3296,6 +3480,11 @@ pub mod gpu {
     }
 }
 
+/// The models of the unit tests below
+#[cfg(test)]
+#[allow(dead_code)]
+mod fixture;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3340,6 +3529,105 @@ mod tests {
         // a context kept from block to block packs each block as one made for it would
         for b in &blocks[200..] {
             assert_eq!(packed(frontier_codec(), b), zstd::bulk::compress(b, FRONTIER_LEVEL).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_first_state_of_a_fingerprint_to_find_no_room_stands_for_it() {
+        // several workers take the same fingerprints at once: one take of each wins
+        let firsts = Firsts::new();
+        let fps: Vec<u64> = (1..=4000u64).map(|k| k.wrapping_mul(0x2545_f491_4f6c_dd1d)).collect();
+        let won: u64 = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..4).map(|_| sc.spawn(|| fps.iter().chain(&fps).filter(|&&fp| firsts.insert(fp)).count() as u64)).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        assert_eq!((won, firsts.len()), (4000, 4000));
+        // a worker remembers what it took last, so a repeat needs no lock
+        let mut r = Ranked::default();
+        assert!(!r.repeat(fps[0]) && r.repeat(fps[0]) && !r.repeat(fps[1]));
+        let mut o = Ranked { fails: vec![(fps[2], 3)], seen: 2, recent: Vec::new() };
+        o.extend(Ranked { fails: vec![(fps[3], 1)], seen: 5, recent: Vec::new() });
+        assert_eq!((o.fails, o.seen), (vec![(fps[2], 3), (fps[3], 1)], 7));
+    }
+
+    /// The successors a model emits
+    struct Successors<St>(Vec<St>);
+
+    impl<St: Copy> GenSink<St> for Successors<St> {
+        fn generated(&mut self) {}
+
+        fn emit(&mut self, s: &St) {
+            self.0.push(*s);
+        }
+
+        fn overflow(&mut self) {}
+
+        fn pruned(&mut self, _: u32) {}
+    }
+
+    /// The end of a level that only ranked its errors, the steps `cpu_bfs_of` takes there: the
+    /// states that waited before the level stopped first, then the first states of their
+    /// fingerprints that fail an invariant, each counted where the table lacks its fingerprint
+    fn ranking_level_end<P: Spec>(part: &mut Part<P::St>, table: &FpTable) {
+        let mut fps = part.pending.fps::<P>();
+        let waited = fps.len();
+        let ranked = std::mem::take(&mut part.ranked);
+        let codes: Vec<u32> = ranked.fails.iter().map(|f| f.1).collect();
+        fps.extend(ranked.fails.iter().map(|f| f.0));
+        for i in table.lacks(&fps, 1) {
+            let code = if i < waited { part.pending.invariants::<P>(i) } else { codes[i - waited] };
+            if code != 0 {
+                part.err |= ERR_INVARIANT;
+                part.inv = first_failure(part.inv, code);
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_state_of_an_orbit_by_time_stands_for_it_whichever_worker_meets_it() {
+        type P = fixture::rank_orbit::Params;
+        // Init's (a, 0) steps to (a, 1), which holds Holds, and (b, 1), which fails it: one orbit
+        // under the SYMMETRY, one fingerprint
+        let mut next = Successors(Vec::new());
+        P::successors(&P::init()[0], false, &mut next);
+        let holds = *next.0.iter().find(|s| P::invariants_hold(s) == 0).expect("(a, 1)");
+        let fails = *next.0.iter().find(|s| P::invariants_hold(s) != 0).expect("(b, 1)");
+        let (fp, code) = (P::fingerprint(&holds), P::invariants_hold(&fails));
+        assert_eq!(P::fingerprint(&fails), fp);
+        // in a level that only ranks its errors, beside a table with no room for them, worker 1
+        // meets `first[0]` and then worker 0 `first[1]`, and their parts merge in the workers'
+        // order, as `expand_packed` returns them, a set shared under `orbits`
+        let table = FpTable::new(16);
+        let meet = |first: [<P as Spec>::St; 2], orbits: bool| {
+            let firsts = Firsts::new();
+            let rank = Some(Rank { bar: u32::MAX, firsts: orbits.then_some(&firsts) });
+            let mut workers = [0, 1].map(|_| CpuSink::<P>::new(&table, None, true, rank, Front::PLAIN));
+            workers[1].full(&first[0], fp);
+            workers[0].full(&first[1], fp);
+            let mut part = Part::default();
+            for w in workers {
+                part.take(w);
+            }
+            // nothing waits as a state or a record
+            assert!(part.pending.is_empty());
+            assert_eq!(part.ranked.seen, 2);
+            part
+        };
+        // under the orbits the state that came first by time stands for its fingerprint, though
+        // the worker that met it merges last: the copy that came after it never counts
+        let mut part = meet([holds, fails], true);
+        assert!(part.ranked.fails.is_empty());
+        ranking_level_end::<P>(&mut part, &table);
+        assert_eq!((part.err, part.inv), (0, 0));
+        let mut part = meet([fails, holds], true);
+        assert_eq!(part.ranked.fails, [(fp, code)]);
+        ranking_level_end::<P>(&mut part, &table);
+        assert_eq!((part.err, part.inv), (ERR_INVARIANT, code));
+        // without them a fingerprint is one state, whose code counts at once: nothing is kept
+        for first in [[holds, fails], [fails, holds]] {
+            let part = meet(first, false);
+            assert!(part.ranked.fails.is_empty());
+            assert_eq!((part.err, part.inv), (ERR_INVARIANT, code));
         }
     }
 }

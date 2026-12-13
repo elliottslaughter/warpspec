@@ -204,7 +204,7 @@ pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, th
 }
 
 /// Whether one fingerprint of `P` stands for several states, under the cfg's SYMMETRY or VIEW
-fn orbits<P: Spec>() -> bool {
+pub(crate) fn orbits<P: Spec>() -> bool {
     P::meta().symmetry || P::meta().view
 }
 
