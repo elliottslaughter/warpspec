@@ -1042,6 +1042,7 @@ pub(crate) struct Prepared<'p> {
 pub(crate) enum StartupFail {
     Stop(Stop),
     SubscriptCycle,
+    ActionSplit(String),
     Temporal {
         property: String,
         error: TableauError,
@@ -1067,6 +1068,7 @@ impl StartupFail {
     pub(crate) fn into_verdict(self) -> Result<Verdict, Stop> {
         match self {
             Self::Stop(s) => Err(s),
+            Self::ActionSplit(message) => Ok(Verdict::SpecError { message }),
             Self::SubscriptCycle => Ok(Verdict::SpecError {
                 message: TableauError::STACK_OVERFLOW.into(),
             }),
@@ -1167,6 +1169,11 @@ pub(crate) fn prepare<'p>(m: &Machine<'p>) -> Result<Prepared<'p>, StartupFail> 
     })?;
     constant_checks(m, prog, CheckKind::Constraint)?;
     constant_checks(m, prog, CheckKind::ActionConstraint)?;
+    use crate::action::split::SplitFailure;
+    m.next_actions().map_err(|e| match e {
+        SplitFailure::Startup(message) => StartupFail::ActionSplit(message),
+        SplitFailure::Refused(f) => StartupFail::Stop(stop(f)),
+    })?;
     Ok(Prepared { init, props })
 }
 
@@ -1196,7 +1203,6 @@ pub(crate) fn check_assumptions(m: &Machine<'_>) -> Result<Option<String>, Stop>
         };
         return Ok(Some(message));
     }
-    m.next_actions().map_err(stop)?;
     Ok(None)
 }
 
@@ -1362,7 +1368,6 @@ fn run_with<'a, F: FnMut(Progress)>(
         Some(p) if !perms.is_empty() => (None, Some(p)),
         p => (p.map(|p| Recorder::new(p, prog.view.is_some())), None),
     };
-    m.next_actions().map_err(stop)?;
     let cov = prog
         .coverage
         .then(|| crate::diag::CoverageTracker::new(&crate::diag::next_action_names(m)));
