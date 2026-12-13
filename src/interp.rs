@@ -23,6 +23,7 @@
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use warpspec_abi::check_order::ReplayCheck;
 use warpspec_abi::effect_gate::{FirstOwner, SpeculativeRun};
 
 use serde::Serialize;
@@ -35,7 +36,7 @@ use crate::check::{CheckOptions, Inputs};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::generator::{self, AfterCheck, GenFlags, Ints, Lowering};
 use crate::outcome::{
-    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, InitTotals,
+    BfsTotals, CheckStage, ContinuedRaise, Counter, EvalError, EvaluatedOn, Failure, InitTotals,
     InvariantReplay, KeepCallStack, Lasso, PrunedCause, Raised, SearchStats, Settled, Stats, Stop,
     StopKind, StopTotals, Verdict,
 };
@@ -660,7 +661,7 @@ fn handed_on(v: &Verdict, mode: Mode) -> Option<(String, FallbackTrigger)> {
 /// TLC raises it
 fn same_error(trigger: FallbackTrigger, v: &Verdict, found: &Verdict) -> bool {
     match (trigger, v, found) {
-        (FallbackTrigger::InvariantReplay, _, _) if matches!((v.stopping_replay(), found.stopping_replay()), (Some((n, _)), Some((m, _))) if n == m) => {
+        (FallbackTrigger::InvariantReplay, Verdict::Error(_), Verdict::Error(_)) if matches!((v.stopping_replay(), found.stopping_replay()), (Some((n, _)), Some((m, _))) if n == m) => {
             true
         }
         (
@@ -678,6 +679,20 @@ fn same_error(trigger: FallbackTrigger, v: &Verdict, found: &Verdict) -> bool {
             Verdict::Error(EvalError::ContinuedInvariant { name: n, .. }),
             Verdict::Error(EvalError::ContinuedInvariant { name: m, .. }),
         ) => n == m,
+        (
+            FallbackTrigger::InvariantReplay,
+            Verdict::Violations {
+                found: compiled, ..
+            },
+            Verdict::Violations { found, .. },
+        ) => matches!(
+            (compiled.tlc_stop(), found.tlc_stop()),
+            (Some(a), Some(b)) if a.depth == b.depth && matches!(
+                (&a.failure, &b.failure),
+                (Failure::Evaluation { name: n, on: EvaluatedOn::Later(_) },
+                 Failure::Evaluation { name: m, on: EvaluatedOn::Later(_) }) if n == m
+            )
+        ),
         (
             FallbackTrigger::GeneratorRefused
             | FallbackTrigger::EncodingOverflow
@@ -727,7 +742,7 @@ pub(crate) fn fallback(
             &v,
             Verdict::Error(EvalError::Invariant {
                 replay: InvariantReplay::Raised {
-                    check: warpspec_abi::check_order::ReplayCheck::Next,
+                    check: ReplayCheck::Next,
                     ..
                 },
                 ..
