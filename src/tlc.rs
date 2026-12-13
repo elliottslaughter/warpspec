@@ -1790,7 +1790,10 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
         );
     // ASSUME output precedes the announcement, but Init's own output follows it.
     // The diagnostic replay is printed separately, immediately before its call stack
-    let before_replay = &draft.prints[..draft.prints.len() - draft.init_replay];
+    let (before_replay, diagnostic) = draft
+        .prints
+        .split_at(draft.prints.len() - draft.diagnostic_lines);
+    let mut diagnostic = diagnostic.iter().cloned().map(Line::Output);
     let announce = searched
         && draft.mode == Mode::Exhaustive
         && matches!(live, Live::Pending | Live::AwaitingPrints);
@@ -2034,7 +2037,7 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
                         msg.text.clone_from(message);
                     }
                     out.push(msg);
-                    out.0.extend(draft.prints.iter().rev().take(draft.init_replay).rev().cloned().map(Line::Output));
+                    out.0.extend(diagnostic.by_ref());
                     let stack = stack.iter().enumerate()
                         .map(|(i, s)| format!("{i}. {s}"))
                         .collect::<Vec<_>>().join("\n");
@@ -2062,6 +2065,7 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             &draft.notes,
         ),
     }
+    out.0.extend(diagnostic);
     // TLC prints its own PrintT line for each counterexample file it wrote, which the
     // POSTCONDITIONs' output holds for those written among them
     for w in draft.trace_dumps.iter().filter(|w| !w.announced) {

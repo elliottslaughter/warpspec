@@ -1049,6 +1049,7 @@ fn adopt(report: &mut Draft, tried: Draft) {
     report.threads = tried.threads;
     report.device = None;
     report.prints = tried.prints;
+    report.diagnostic_lines = tried.diagnostic_lines;
     report.pending_writes = tried.pending_writes;
     report.startup_prints = tried.startup_prints;
     report.trace = tried.trace;
@@ -1076,6 +1077,7 @@ struct PendingResult {
     tier0: Tier0,
     /// What the search printed after startup's prints, which the report holds already
     search_prints: Vec<String>,
+    stack_prints: Vec<String>,
     trace: Option<Value>,
     lasso_trace: Option<Value>,
     trace_text: Option<String>,
@@ -1148,6 +1150,7 @@ impl PendingResult {
         Self {
             tier0,
             search_prints,
+            stack_prints: Vec::new(),
             trace: None,
             lasso_trace: None,
             trace_text: None,
@@ -1170,6 +1173,8 @@ impl PendingResult {
         }
         report.tier0 = Some(self.tier0);
         report.prints.extend(self.search_prints);
+        report.diagnostic_lines = self.stack_prints.len();
+        report.prints.extend(self.stack_prints);
         report.then_deadlocked = self.then_deadlocked;
         if self.trace.is_some() {
             report.trace = self.trace;
@@ -1836,6 +1841,7 @@ fn run(
     }
     pending.stopped_bfs = totals;
     pending.init_diagnostic = r.init_diagnostic;
+    pending.stack_prints = print_lines(&r.stack_prints);
     if let Some(cov) = r.coverage {
         pending.diagnostics.coverage = Some(crate::outcome::Coverage {
             actions: cov

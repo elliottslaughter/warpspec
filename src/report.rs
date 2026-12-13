@@ -171,7 +171,8 @@ impl Rebuild {
 pub struct Draft {
     pub(crate) pending_writes: warpspec_interp::PendingWrites,
     pub(crate) finalizer_writes: warpspec_gen::FinalizerWrites,
-    pub(crate) init_replay: usize,
+    /// Suffix of prints that TLC emits at the diagnostic rather than before the error
+    pub(crate) diagnostic_lines: usize,
     /// The spec as given, until it resolves; `None` when the arguments did not parse
     pub spec_arg: Option<PathBuf>,
     pub spec: Option<PathBuf>,
@@ -285,7 +286,7 @@ impl Draft {
             prints: Vec::new(),
             pending_writes: Default::default(),
             finalizer_writes: Default::default(),
-            init_replay: 0,
+            diagnostic_lines: 0,
             gpu_ineligible: None,
             model_summary: None,
             cache: None,
@@ -406,7 +407,7 @@ impl Draft {
         }
         // only the typed fields below can describe a partial search
         self.runner = None;
-        self.init_replay = 0;
+        self.diagnostic_lines = 0;
         self.rebuild = None;
         self.trace_dumps.clear();
         self.stopped_dfid = None;
@@ -439,7 +440,7 @@ impl Draft {
         self.then_deadlocked = false;
         self.stopped_bfs = None;
         self.init_diagnostic = None;
-        self.init_replay = 0;
+        self.diagnostic_lines = 0;
         self.postcondition = None;
         self.trace_dumps.clear();
     }

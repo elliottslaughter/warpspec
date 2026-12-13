@@ -798,6 +798,7 @@ pub(crate) struct Machine<'p> {
     pub(crate) draws: Cell<Draws>,
     pub(crate) enumerable: Cell<warpspec_sema::jvm::EnumerableRandom>,
     pub(crate) init_diagnostic: RefCell<Option<crate::check::InitDiagnostic>>,
+    pub(crate) stack_prints: RefCell<Vec<Vec<String>>>,
     startup_draws: RefCell<Result<DrawRecorder, String>>,
     /// Nesting depth of active lazy `App` / `DOMAIN` evaluations
     lazy_depth: Cell<u32>,
@@ -1012,6 +1013,7 @@ impl<'p> Machine<'p> {
             draws: Cell::new(Draws::None),
             enumerable: Cell::new(warpspec_sema::jvm::EnumerableRandom::new(run_seed)),
             init_diagnostic: RefCell::default(),
+            stack_prints: RefCell::default(),
             startup_draws: RefCell::new(Ok(DrawRecorder::default())),
             lazy_depth: Cell::new(0),
             keep_lazy: Cell::new(false),

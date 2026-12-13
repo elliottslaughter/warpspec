@@ -1444,6 +1444,42 @@ Small == x < 3
 /// TLC stops both recovery walks at the Assert, before the fourth print
 #[test]
 fn recovery_never_prints_past_a_raised_slot() {
+    // the trace walks increment the register, so the same failing slot follows a
+    // different successor. TLC adds it to the queue during the diagnostic pass
+    let changed = r#"---- MODULE M ----
+EXTENDS Naturals, TLC
+VARIABLE x
+ASSUME TLCSet(1, 0)
+Init == x = 0
+A == x = 0 /\ TLCSet(1, TLCGet(1) + 1) /\ x' = 1
+G1 == x = 1 /\ TLCGet(1) = 1 /\ x' = 2
+G2 == x = 1 /\ TLCGet(1) > 1 /\ x' = 3
+D == x = 1 /\ Assert(FALSE, "stop") /\ x' = x
+Next == A \/ G1 \/ G2 \/ D
+Inv == PrintT(<<"inv", x>>)
+====
+"#;
+    for inv in ["", "INVARIANT Inv\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = format!("INIT Init\nNEXT Next\n{inv}");
+        write_spec(dir.path(), "M", changed, &cfg);
+        if let Some(text) = java_tlc(dir.path(), "M", false, 14) {
+            assert!(
+                text.contains(
+                    "3 states generated, 4 distinct states found, 2 states left on queue"
+                ),
+                "{text}"
+            );
+            assert_eq!(text.contains(r#"<<"inv", 3>>"#), !inv.is_empty(), "{text}");
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            for (mode, (code, v)) in crate::support::check_modes(changed, &cfg, &[], backend) {
+                assert_eq!(code, Some(1), "{mode}: {v}");
+                assert_eq!(v["result"], "stopped", "{mode}: {v}");
+                assert!(v["stats"].is_null() && v["trace"].is_null(), "{mode}: {v}");
+            }
+        }
+    }
     // TLC's diagnostic expansion evaluates constraints even on already seen successors
     for (first, expected) in [
         ("TRUE", &["con0", "con1", "con1"][..]),
@@ -1487,6 +1523,28 @@ Con == PrintT(<<"con", x>>)
             let (code, v) = check(&p, &c, backend, &[]);
             assert_eq!(code, Some(14), "{backend}: {v}");
             assert_eq!(v["prints"], serde_json::json!(prints), "{backend}: {v}");
+            let (code, text) = tlc(dir.path(), backend, &["ReplayCon"]);
+            assert_eq!(code, Some(14), "{backend}: {text}");
+            let (worker, replay) = text
+                .split_once("State 1:")
+                .unwrap_or_else(|| panic!("{text}"));
+            let lines = |s: &str| {
+                s.lines()
+                    .filter(|line| line.starts_with("<<"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let suffix = if first == "TRUE" { 1 } else { 2 };
+            assert_eq!(
+                lines(worker),
+                prints[..prints.len() - suffix],
+                "{backend}: {text}"
+            );
+            assert_eq!(
+                lines(replay),
+                prints[prints.len() - suffix..],
+                "{backend}: {text}"
+            );
         }
     }
     for (check_kind, exit) in [("INVARIANT", 76), ("CONSTRAINT", 14)] {

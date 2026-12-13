@@ -714,6 +714,13 @@ impl RecoveryEffects {
 
 /// Commit the entire recovery together, never a partial pass or a diagnostic walk
 pub(crate) fn recover<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
+    let (verified, lines) = capture_recovery(run)?;
+    for line in lines { print_line(&line); }
+    Some(verified)
+}
+
+/// Keep the call-stack pass separate from the worker's earlier prints
+pub(crate) fn capture_recovery<T>(run: impl FnOnce() -> Option<T>) -> Option<(T, Vec<String>)> {
     struct Recovery {
         before: Option<BTreeMap<i64, i64>>,
         was: Mute,
@@ -731,8 +738,7 @@ pub(crate) fn recover<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
     let lines = RECOVERY_LINES.take().expect("recovery captures prints");
     recovery.before = None;
     drop(recovery);
-    for line in lines { print_line(&line); }
-    Some(verified)
+    Some((verified, lines))
 }
 
 /// The runtime as C function pointers, in the order of the model ABI's `ws_runtime`

@@ -1132,6 +1132,7 @@ pub struct Stopped {
     pub(crate) verification_trace: Option<Value>,
     /// The worker's numeric registers after a verified counterexample walk
     pub(crate) recovery_regs: Option<std::collections::BTreeMap<i64, i64>>,
+    pub(crate) stack_prints: Vec<String>,
     /// How the successor that stopped an overflow failed, when no trace names it
     pub fault: Option<Failed>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
@@ -1270,7 +1271,7 @@ pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
             let beside = if matches!(cause, Cause::Invariant { .. }) { err & ERR_ENCODING } else { 0 };
             // `traced` settles where TLC meets an invariant's failure
             let raised_on = if matches!(cause, Cause::Invariant { .. }) { RaisedOn::Unknown } else { RaisedOn::Kept };
-            Err(Report::new(Stopped { cause, verification_trace: None, recovery_regs: None, other: (err & !SPEC_ERRORS) | beside, trace: None, fault: None, summary: None, raised_on, pruned_state: None, rebuild: None, init_item: None, cutoff: None, replay: None, keep_call_stack: Default::default(), then_deadlocked: false }))
+            Err(Report::new(Stopped { cause, verification_trace: None, recovery_regs: None, stack_prints: Vec::new(), other: (err & !SPEC_ERRORS) | beside, trace: None, fault: None, summary: None, raised_on, pruned_state: None, rebuild: None, init_item: None, cutoff: None, replay: None, keep_call_stack: Default::default(), then_deadlocked: false }))
         }
         None => check_err(err),
     }
@@ -1493,7 +1494,7 @@ pub(crate) fn check_init_with<P: Spec>(stop: crate::init_order::Stop<crate::init
             Err(Report::new(Stopped {
                 cause,
                 other: (stop.fail.err & !SPEC_ERRORS) | beside,
-                verification_trace: None, recovery_regs: None,
+                verification_trace: None, recovery_regs: None, stack_prints: Vec::new(),
                 trace: None,
                 fault: None,
                 summary: None,

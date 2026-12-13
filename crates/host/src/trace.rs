@@ -567,17 +567,18 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
     }
     let after = if stop.then_deadlocked { tr::DeadlockAfterError::Reported } else { tr::DeadlockAfterError::NotReported };
     let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(stop.rebuild, storage, after), overflow);
-    if P::meta().runtime.is_some_and(|r| r.prints) {
+    if P::meta().runtime.is_some_and(|r| r.prints) || crate::generated::writes_registers::<P>() {
         let verified = match decision.stack_replay(stop.keep_call_stack) {
-            tr::StackReplay::None => true,
-            tr::StackReplay::Expansion => overflow.is_some_and(|action| replay_expansion::<P>(p, checks, action)),
+            tr::StackReplay::None => Some(Vec::new()),
+            tr::StackReplay::Expansion => overflow.and_then(|action| replay_expansion::<P>(p, checks, action)),
             // the worker can have admitted a state before its check failed. TLC skips
             // that invariant on replay and can reach actions the search never visited
-            tr::StackReplay::Successor => false,
+            tr::StackReplay::Successor => None,
         };
-        if !verified {
+        let Some(lines) = verified else {
             return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
-        }
+        };
+        stop.stack_prints = lines;
     }
     let rebuild = &mut stop.rebuild;
     if decision.outcome().exits_run() {
@@ -701,11 +702,12 @@ fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, 
 #[derive(Default)]
 struct UntilFault {
     raised: bool,
+    emitted: bool,
 }
 
 impl<St> GenSink<St> for UntilFault {
     fn generated(&mut self) {}
-    fn emit(&mut self, _: &St) {}
+    fn emit(&mut self, _: &St) { self.emitted = true; }
     fn pruned(&mut self, _: u32) {}
     fn overflow(&mut self) {
         self.raised = true;
@@ -713,20 +715,22 @@ impl<St> GenSink<St> for UntilFault {
     }
 }
 
-/// The diagnostic pass expands the failed parent again, without admitting states
-fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction) -> bool {
-    let (Some(last), OverflowAction::Slot { .. }) = (p.states.last(), action) else { return false; };
+/// Publish diagnostic effects only when replay cannot admit a new state
+fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction) -> Option<Vec<String>> {
+    let (Some(last), OverflowAction::Slot { .. }) = (p.states.last(), action) else { return None; };
     // recovery can change the registers the failing action reads
     if crate::generated::writes_registers::<P>() && overflow_from::<P>(last, p.states.len(), checks) != Some(action) {
-        return false;
+        return None;
     }
-    crate::rt::recover(|| {
+    crate::rt::capture_recovery(|| {
         let mut sink = UntilFault::default();
         // unlike a trace walk, doNext runs the slot's successor constraints too
         crate::rt::expand_begin();
         crate::rt::at_level(p.states.len() as u64, || P::successors(last, false, &mut sink));
-        sink.raised.then_some(())
-    }).is_some()
+        // a register write can change the successor even when the same slot fails.
+        // the worker's visited set is no longer available to prove it was seen
+        (sink.raised && !(sink.emitted && crate::generated::writes_registers::<P>())).then_some(())
+    }).map(|(_, lines)| lines)
 }
 
 /// Replay only TLC's walks, from the registers the previous walk left behind

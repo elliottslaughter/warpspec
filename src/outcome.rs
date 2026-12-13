@@ -2008,6 +2008,8 @@ pub struct RunnerOutcome {
     pub verification_trace: Option<Value>,
     /// Private inputs for postconditions, never part of the public runner record
     pub recovery_regs: Option<std::collections::BTreeMap<i64, i64>>,
+    /// Lines emitted after the worker trace during diagnostic replay
+    pub stack_prints: Vec<String>,
     /// The states of a safety counterexample
     pub trace: Option<Value>,
     /// The stem, cycle and closing step of a liveness counterexample
@@ -3063,10 +3065,22 @@ pub(crate) fn parse_for_model(
         .as_mut()
         .and_then(Value::as_object_mut)
         .and_then(|o| o.remove("recovery_regs"));
+    let stack_prints = raw
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|o| o.remove("stack_prints"));
     let parsed = match raw.as_ref() {
         Some(v) if v.is_object() && records.next().is_none() => {
             decode_record(success, v, runner_stop.as_ref(), stderr, sites).and_then(|mut record| {
                 let (DecodedRecord::Whole(out) | DecodedRecord::Interrupted(out)) = &mut record;
+                out.stack_prints = stack_prints
+                    .map(serde_json::from_value::<Vec<String>>)
+                    .transpose()
+                    .map_err(|_| protocol_error("invalid diagnostic prints"))?
+                    .unwrap_or_default()
+                    .iter()
+                    .flat_map(|s| s.lines().map(str::to_owned))
+                    .collect();
                 out.recovery_regs = regs
                     .map(serde_json::from_value)
                     .transpose()
@@ -3093,6 +3107,7 @@ pub(crate) fn parse_for_model(
             raw: summary,
             verification_trace: None,
             recovery_regs: None,
+            stack_prints: Vec::new(),
             then_deadlocked: false,
             trace: None,
             lasso_trace: None,
@@ -3246,6 +3261,7 @@ fn decode_record(
         raw: None,
         verification_trace: None,
         recovery_regs: None,
+        stack_prints: Vec::new(),
         trace,
         lasso_trace: v.get("counterexample").cloned(),
         trace_text,
@@ -3745,6 +3761,7 @@ fn stopped_at(at: StoppedAt, pruned: Option<&Value>) -> DecodedRecord {
         raw: pruned.map(|state| serde_json::json!({ "pruned_state": state })),
         verification_trace: None,
         recovery_regs: None,
+        stack_prints: Vec::new(),
         trace: at.trace,
         lasso_trace: None,
         trace_text: at.trace_text,

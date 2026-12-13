@@ -1245,6 +1245,7 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<u8> {
                     eprintln!("no counterexample trace: {e}");
                     out["trace_unprintable"] = json!(true);
                 }
+                if !stop.stack_prints.is_empty() { out["stack_prints"] = json!(stop.stack_prints); }
                 if let Some(regs) = &stop.recovery_regs {
                     out["recovery_regs"] = json!(regs);
                 }

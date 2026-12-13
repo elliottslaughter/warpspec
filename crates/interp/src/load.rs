@@ -213,7 +213,7 @@ pub struct Program {
     pub(crate) after_assigned: AfterAssigned,
     /// TLC's `-maxSetSize` bound on constructed enumerated sets (default 1,000,000)
     pub(crate) max_set_size: u64,
-    /// Whether the diagnostic expansion can print or perform external work
+    /// Whether diagnostic replay can change registers, print or perform external work
     pub(crate) visible_replay: bool,
     pub(crate) observe_counterexample: warpspec_abi::trace_recovery::WorkerObservers,
     /// Collect per-action coverage counts (`--coverage`)
@@ -3960,14 +3960,17 @@ impl<'a> Loader<'a> {
             let hit = ops_reaching(&ops, visible);
             let observed = |e: &Expr| expr_reaches(e, &hit, visible);
             let walk = init.iter().chain([&next]).chain(&view).any(observed);
-            let replay = [&next]
-                .into_iter()
+            let effect = |bi: &Bi| visible(bi) || matches!(bi, Bi::TlcSet);
+            let affected = ops_reaching(&ops, effect);
+            let replay = init
+                .iter()
+                .chain([&next])
                 .chain(&view)
                 .chain(&constraints)
                 .chain(&action_constraints)
                 .chain(invariants.iter().map(|(_, e)| e))
                 .chain(prop_parts.iter().map(PropPart::expr))
-                .any(observed);
+                .any(|e| expr_reaches(e, &affected, effect));
             (
                 warpspec_abi::trace_recovery::WorkerObservers::from_sources(
                     opts.counterexample,

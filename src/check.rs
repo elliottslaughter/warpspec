@@ -1839,7 +1839,10 @@ fn run_ready(
         }
     }
     effects.lock().search_prints(&parsed.prints)?;
+    effects.lock().search_prints(&parsed.stack_prints)?;
     report.prints.extend(parsed.prints);
+    report.diagnostic_lines = parsed.stack_prints.len();
+    report.prints.extend(parsed.stack_prints);
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     report.verification_trace = parsed.verification_trace;

@@ -538,6 +538,8 @@ pub struct Report {
     pub draws: Draws,
     /// Additional messages from TLC's replay of an initial-state error
     pub init_diagnostic: Option<InitDiagnostic>,
+    /// Output from the diagnostic expansion after the worker trace
+    pub stack_prints: Vec<Vec<String>>,
     /// Complete startup draw stream or the reason it cannot be replayed
     pub startup_draws: Result<crate::DrawRecord, String>,
     /// Per-action coverage counts when `Options::coverage` was set
@@ -1003,6 +1005,7 @@ pub fn run<F: FnMut(Progress)>(
         under_symmetry,
         draws: m.draws.get(),
         init_diagnostic: m.init_diagnostic.take(),
+        stack_prints: m.stack_prints.take(),
         startup_draws: m.take_startup_draws(),
         coverage,
         dump,
@@ -3310,11 +3313,14 @@ impl<'m, 'p> Search<'m, 'p> {
                     }
                     Ok(true)
                 };
+                let before = m.prints.borrow().len();
                 let repeated = enumerate_named(m, &s, buf, &mut Sink::new(&mut emit));
                 if !matches!(repeated, Err(again) if again.fault == original && again.split == f.split)
                 {
                     return Err(recovery("a different failure during the call-stack replay"));
                 }
+                m.stack_prints
+                    .replace(m.prints.borrow_mut().split_off(before));
             }
             return self.failed_after(broken, replay, decision).map(Some);
         }

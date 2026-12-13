@@ -2220,12 +2220,18 @@ fn temporal_spec(rng: &mut Rng) -> TextSpec {
             ),
         ]);
         features.insert(feature);
+        let spec = if rng.chance(1, 2) {
+            features.insert("spec_let_next");
+            r"LET LocalNext == Next IN Init /\ [][LocalNext]_x"
+        } else {
+            r"Init /\ [][Next]_x"
+        };
         let body = format!(
             r"VARIABLE x
 {startup}
 Init == x = 0
 Next == x' = 1
-Spec == LET LocalNext == Next IN Init /\ [][LocalNext]_x
+Spec == {spec}
 Prop == {prop}
 "
         );

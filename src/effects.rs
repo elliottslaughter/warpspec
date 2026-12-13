@@ -386,7 +386,7 @@ impl Execution {
         {
             let lines = crate::interp::print_lines(&std::mem::take(prints));
             self.search_prints(&lines)?;
-            draft.init_replay = lines.len();
+            draft.diagnostic_lines = lines.len();
             draft.prints.extend(lines);
         }
         Ok(())
