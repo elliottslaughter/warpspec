@@ -2285,6 +2285,7 @@ echo 'Finished in 00s'
         .unwrap();
         fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
         let tlc = Tlc {
+            community: None,
             java,
             jar: fx.path("tools/tla2tools.jar"),
             timeout: Duration::from_secs(10),

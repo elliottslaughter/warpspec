@@ -996,7 +996,7 @@ fn compile_staged(
                 } if elem.width().is_ok_and(|bits| bits >= 64) => {
                     eyre!(WideSequence {
                         variable: n.clone(),
-                        why: why.to_string()
+                        why: why.message().to_owned()
                     })
                 }
                 _ => e(why),
@@ -3612,7 +3612,7 @@ fn intern_until_generated(
                 // within it
                 args.member_loops = true;
                 loops_why = Some(format!("passes {} temporaries", args.limits.temps()));
-            } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
+            } else if let Some((v, why)) = dyn_candidate(&e)
                 && !args.dyn_vars.contains_key(&v)
             {
                 args.dyn_vars.insert(v, why);
@@ -3671,7 +3671,14 @@ fn temp_candidate(msg: &str) -> Option<String> {
 
 /// The variable a generation error says no packed type holds, with why, when it is one an
 /// interned handle holds instead
-fn dyn_candidate(msg: &str) -> Option<(String, String)> {
+fn dyn_candidate(error: &color_eyre::Report) -> Option<(String, String)> {
+    if let Some(seq) = error.downcast_ref::<WideSequence>() {
+        return Some((seq.variable.clone(), seq.why.clone()));
+    }
+    let detail = format!("{error:#}");
+    let msg = error
+        .downcast_ref::<cv::Fault>()
+        .map_or(detail.as_str(), cv::Fault::message);
     const WIDE: [&str; 5] = [
         "is too wide to pack as a bitset",
         "keys is too wide to pack",
