@@ -23,6 +23,7 @@
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use warpspec_abi::effect_gate::{FirstOwner, SpeculativeRun};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -170,30 +171,6 @@ impl std::fmt::Display for Outcome {
 
 /// How a check uses the interpreter, the role the capability table answers for
 use crate::capability::Tier0Role as Use;
-
-/// Whether a tier-0 check writes files and starts processes. A cold check may hand the spec
-/// on, and the compiled pipeline then performs them, so it declines the spec instead. A
-/// fallback performs them only where the generator run before it performed none, so each
-/// happens once, as under TLC. Neither performs them where the generator may evaluate the
-/// cfg's ALIAS, VIEW or POSTCONDITION after the check (`replays`): it reads the files anew,
-/// past what the writes changed, where TLC reads what its startup saw, and tier 0 keeps no
-/// record of that for it
-fn effect_policy(how: Use, report: &Draft, replays: bool) -> warpspec_interp::EffectPolicy {
-    use warpspec_interp::EffectPolicy::{Decline, Perform, Performed, Withheld};
-    match how {
-        Use::SpeculativeCold | Use::SpeculativeRace => Decline,
-        Use::Fallback
-            if report
-                .generator_effects
-                .as_ref()
-                .is_some_and(|e| e.changed_world()) =>
-        {
-            Performed
-        }
-        Use::Only | Use::Fallback if replays => Withheld,
-        Use::Only | Use::Fallback => Perform,
-    }
-}
 
 /// Evaluations that may need the generator after an interpreted search
 struct Replays {
@@ -464,7 +441,11 @@ fn after_check(
         flags: crate::check::gen_flags(opts),
         bundled,
         cache,
-        assumed_io: None,
+        assumed_io: generator
+            .startup
+            .as_ref()
+            .map(|(io, _)| io.clone())
+            .or_else(|| generator.effects.lock().files.record()),
         stored_sets: None,
         regs,
     }))
@@ -518,7 +499,16 @@ pub(crate) fn before(
             cancel: None,
         },
     };
-    run(opts, generator, report, after, &inputs, attempt, limits)
+    if only {
+        generator.effects.lock().first(FirstOwner::Tier0)?;
+    } else {
+        generator.effects.lock().speculate(SpeculativeRun::Tier0);
+    }
+    let answer = run(opts, generator, report, after, &inputs, attempt, limits)?;
+    if let Some(v) = &answer {
+        generator.effects.lock().interpreter_result(v)?;
+    }
+    Ok(answer)
 }
 
 /// A cold check that passed only its state or time limit, so the interpreter may still check
@@ -574,7 +564,8 @@ pub(crate) fn race(
         cancel: Some(ready),
         ..Default::default()
     };
-    run(
+    generator.effects.lock().speculate(SpeculativeRun::Tier0);
+    let answer = run(
         opts,
         generator,
         report,
@@ -582,7 +573,11 @@ pub(crate) fn race(
         &inputs,
         Attempt::Racing(race),
         limits,
-    )
+    )?;
+    if let Some(v) = &answer {
+        generator.effects.lock().interpreter_result(v)?;
+    }
+    Ok(answer)
 }
 
 /// Why the compiled pipeline's verdict `v` is one the interpreter may answer instead, and
@@ -802,8 +797,14 @@ pub(crate) fn fallback(
     };
     let mut tried = Draft::new(Some(&opts.spec));
     tried.pcal_warnings.clone_from(&report.pcal_warnings);
-    // what the generator did outside the spec decides whether tier 0 may do it again
-    tried.generator_effects = report.generator_effects.clone();
+    if generator
+        .effects
+        .lock()
+        .fallback(recheck.bounded())
+        .is_err()
+    {
+        return v;
+    }
     let mut tried_after = None;
     // the memory bound holds here too, so a search no state limit stops reports rather than
     // aborts where it outgrows the memory
@@ -838,6 +839,8 @@ pub(crate) fn fallback(
     );
     if recheck.bounded() {
         return match found {
+            // a recheck that could not reproduce startup cannot contradict the search
+            Ok(Some(ref found)) if generator.effects.lock().interpreter_result(found).is_err() => v,
             Ok(Some(found)) if same_error(recheck, &v, &found) => {
                 adopt(report, tried);
                 *after = tried_after;
@@ -872,6 +875,9 @@ pub(crate) fn fallback(
     }
     match found {
         Ok(Some(found)) => {
+            if let Err(stop) = generator.effects.lock().interpreter_result(&found) {
+                return stop_compiled(report, after, stop);
+            }
             adopt(report, tried);
             *after = tried_after;
             crate::check::note_to(
@@ -1258,7 +1264,11 @@ fn run(
             .generator
             .max_set_size
             .unwrap_or(warpspec_interp::DEFAULT_MAX_SET_SIZE),
-        effects: effect_policy(how, report, replays.trace || replays.finalizers),
+        effects: if matches!(attempt, Attempt::VerifyTrace) {
+            warpspec_interp::EffectPolicy::Decline
+        } else {
+            warpspec_interp::EffectPolicy::Checked(generator.effects.clone())
+        },
         symmetry_liveness: match opts.symmetry_liveness.map(|r| r.mode) {
             Some(SymmetryLiveness::Orbits) => warpspec_interp::SymmetryLiveness::Orbits,
             Some(SymmetryLiveness::Unreduced) | None => {
@@ -1602,7 +1612,18 @@ fn run(
         | warpspec_interp::Verdict::ActionPropertyError { .. }
         | warpspec_interp::Verdict::TemporalError { .. } => true,
     };
-    if matches!(how, Use::SpeculativeCold | Use::SpeculativeRace) && handed {
+    // the generator cannot explain an error over the interpreter's private draw stream
+    let explain_draw = r.drew_random
+        && crate::explain::applies(
+            &verdict(
+                r.verdict.clone(),
+                &r.stats,
+                opts.generator.ints,
+                opts.no_trace,
+            ),
+            opts.generator.ints == Ints::Tlc,
+        );
+    if matches!(how, Use::SpeculativeCold | Use::SpeculativeRace) && (handed || explain_draw) {
         declined(
             report,
             Outcome::Declined,

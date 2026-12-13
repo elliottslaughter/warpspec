@@ -20382,6 +20382,10 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     self.record_fn_norm(cx, &orig.flatten_conditional())?;
                 }
                 // TLC evaluates the arguments before entering the Java writer
+                if self.read_builtins(|b| b.trace_effect(op)) {
+                    crate::meta::withheld();
+                    return Err(format!("{op} during trace evaluation"));
+                }
                 if crate::const_eval::Builtins::is_effect(op)
                     && !self.read_builtins(|b| b.performs_effects())
                 {
@@ -21112,7 +21116,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             }
             // TLCGetSet tests identity with BoolValue.ValTrue, even for a non-Boolean
             ("TLCSet", [V::C(CV::Str(k)), v])
-                if k == "exit" && !self.read_builtins(|b| b.in_assume()) =>
+                if k == "exit" && !self.read_builtins(|b| b.in_assume() || b.in_post()) =>
             {
                 let skipped = match v {
                     V::C(CV::Bool(true)) => "false".into(),

@@ -3904,7 +3904,7 @@ impl<'a> Loader<'a> {
         let interned_at_load = interner.ranked();
         Ok(Program {
             record_order,
-            effects: opts.effects,
+            effects: opts.effects.clone(),
             fp: opts.fp,
             seed: opts.seed,
             workers: opts.workers,

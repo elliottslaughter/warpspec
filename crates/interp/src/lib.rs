@@ -58,7 +58,7 @@ pub use diag::{
     DumpOption, DumpReport,
 };
 pub use eval::Draws;
-pub use java::EffectPolicy;
+pub use java::{EffectObserver, EffectPolicy, StartupWrite};
 pub use load::{AfterAssigned, DEFAULT_MAX_SET_SIZE, Options, SymmetryLiveness};
 pub use simulate::{SimOptions, SimReport, SimStats};
 pub use warpspec_sema::{JvmProfile, JvmProperties, is_te_spec_file};
