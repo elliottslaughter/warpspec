@@ -1690,6 +1690,7 @@ fn run(
         }
         return Ok(None);
     }
+    let search_prints = startup_first(report, &r.prints, r.startup_prints);
     let past_limit = opts
         .trace_limit
         .is_some_and(|limit| r.stats.distinct > limit);
@@ -1800,7 +1801,7 @@ fn run(
             },
             None,
         ),
-        startup_first(report, &r.prints, r.startup_prints),
+        search_prints,
     );
     pending.then_deadlocked = then_deadlocked;
     let recovery = r.trace.as_ref().and_then(|t| t.recovery);
