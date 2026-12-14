@@ -166,6 +166,27 @@ Inv == x # 10
 fn the_matching_action_sets_the_limit_of_recovery() {
     let dir = tempfile::tempdir().expect("temp dir");
     let d = dir.path();
+    // the first copy violates Safe even though Cap prunes it. TLC builds the
+    // whole action to print that copy and hits the next copy's division by zero
+    write_spec(
+        d,
+        "FamilyCut",
+        include_str!("../specs/FamilyCut.tla"),
+        include_str!("../specs/FamilyCut.cfg"),
+    );
+    for b in CONTINUE {
+        let (code, text) = tlc(d, b, &["FamilyCut"]);
+        assert_eq!(code, Some(12), "{b}: {text}");
+        assert!(
+            text.contains("Invariant Safe is violated")
+                && text.contains("State 1:")
+                && !text.contains("State 2:")
+                && text.contains(
+                    "2 states generated, 1 distinct states found, 0 states left on queue."
+                ),
+            "{b}: {text}"
+        );
+    }
     let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
     write_spec(d, "TraceMaxSetPlain", MAX_SET_PLAIN, cfg);
     write_spec(d, "TraceSameAction", SAME_ACTION, cfg);

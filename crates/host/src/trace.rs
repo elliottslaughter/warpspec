@@ -2037,18 +2037,13 @@ pub(crate) fn first_inv_event<P: Spec>(checks: PrunedChecks, threads: usize, tra
 /// 1-based TLC `level` (Init is 1, its successors are 2, ...), for `--explain-error` when no
 /// trace is rendered; a value the model cannot print is null
 pub(crate) fn pruned_state_tla<P: Spec>(parent: &P::St, code: u32, level: u64) -> Option<Value> {
-    let mut found: Option<(u32, Vec<u64>)> = None;
     let regs = crate::rt::snapshot();
     let writes = crate::generated::writes_registers::<P>();
     let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
     crate::rt::set_thread_level(None);
     crate::rt::set_level(level.saturating_sub(1));
     crate::rt::expand_begin();
-    P::traced_pruned(parent, &mut |k, c, it| {
-        if found.is_none() && c == code {
-            found = Some((k, it.to_vec()));
-        }
-    });
+    let found = first_pruned::<P, _>(parent, code, |slot, it| (slot, it.to_vec()));
     // a variable the model cannot print, such as a set TLC cannot enumerate, is null, so the
     // error is still classified where the invariant never reads it
     let res = found.map(|(slot, it)| {
@@ -2165,10 +2160,20 @@ fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<us
     Ok(Path { expansion, target, states, slots, end, pruned: None, recover: recovers })
 }
 
+/// Selects the same failing copy for stop placement and trace rendering
+pub(crate) fn first_pruned<P: Spec, T>(from: &P::St, code: u32, select: impl Fn(u32, &[u64]) -> T) -> Option<T> {
+    let mut found = None;
+    P::traced_pruned(from, &mut |slot, c, cursor| {
+        if found.is_none() && c == code {
+            found = Some(select(slot, cursor));
+        }
+    });
+    found
+}
+
 /// `path` extended past its last state to the first pruned successor that fails with `code`
 pub fn ends_pruned<P: Spec>(mut path: Path<P::St>, code: u32) -> Result<Path<P::St>> {
     let last = path.states.last().ok_or_else(|| eyre!("a pruned successor with no state before it"))?;
-    let mut found = None;
     // Next runs again from the registers `path_to` left as the search expanded `last` with,
     // printing nothing a second time and leaving them as they were
     let regs = crate::rt::snapshot();
@@ -2176,11 +2181,7 @@ pub fn ends_pruned<P: Spec>(mut path: Path<P::St>, code: u32) -> Result<Path<P::
     let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
     crate::rt::set_level(path.states.len() as u64);
     crate::rt::expand_begin();
-    P::traced_pruned(last, &mut |k, c, it| {
-        if found.is_none() && c == code {
-            found = Some(PrunedEnd::successor(k, it));
-        }
-    });
+    let found = first_pruned::<P, _>(last, code, PrunedEnd::successor);
     crate::rt::mute(was);
     crate::rt::restore(&regs);
     path.pruned = Some(found.ok_or_else(|| eyre!("no slot builds the pruned successor of trace state {}", path.states.len()))?);

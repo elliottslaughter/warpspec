@@ -75,6 +75,7 @@ fn a_cut_in_an_earlier_action_outranks_a_later_error() {
         // raises its error; the check widens for the cut and reports Safe
         let (out, v) = check("tests/specs/CutFirst.tla", &["--cpu-backend", backend]);
         safe_after_the_cut(&out, &v, "Grow", backend);
+        assert!(v["trace_rebuild"].is_null(), "{backend}: {v}");
 
         let (out, v) = check(
             "tests/specs/CutFirst.tla",
@@ -220,6 +221,11 @@ fn a_family_copy_cut_before_a_later_error_widens_for_the_cut() {
         // by zero in the same action; the check widens for the cut and reports Safe
         let (out, v) = check("tests/specs/FamilyCut.tla", &["--cpu-backend", backend]);
         safe_after_the_cut(&out, &v, "Next", backend);
+        assert_eq!(v["trace_rebuild"], "module", "{backend}: {v}");
+        let bfs = &v["compiled_bfs"];
+        assert_eq!(bfs["distinct"], 1, "{backend}: {v}");
+        assert_eq!(bfs["generated"], 2, "{backend}: {v}");
+        assert_eq!(bfs["depth"], 1, "{backend}: {v}");
     }
 }
 

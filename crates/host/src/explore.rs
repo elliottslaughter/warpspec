@@ -1330,7 +1330,7 @@ fn search<P: Spec>(
                     }
 
                     // whether the first stop is among this state's successors, the slot of the
-                    // kept successor it is on, and whether one after it failed to evaluate or
+                    // successor it is on, and whether one after it failed to evaluate or
                     // left the encoding
                     let (mut here, mut tail) = (false, false);
                     let mut stop_slot = None;
@@ -1428,6 +1428,15 @@ fn search<P: Spec>(
                     {
                         kept.push(*from);
                         stop.keep = keep_call_stack_after::<P>(from, tot.depth == 1, &kept)?;
+                    }
+                    // the pruned event carries only its check code. Recover its slot as
+                    // trace::ends_pruned does, so a later failure in the same TLC action
+                    // is a rebuild error, not an encoding overflow. A live expansion
+                    // cannot be repeated here from its final registers
+                    if (tail || e.gen_all > max_set_size) && here && stop_slot.is_none() && P::meta().runtime.is_none()
+                        && let FirstStop::Placed(Stop { failure: Failure::Invariant(code), .. }) = dump.first
+                    {
+                        stop_slot = trace::first_pruned::<P, _>(from, code, |slot, _| slot);
                     }
                     if tail && let FirstStop::Placed(stop) = &mut dump.first {
                         // TLC rebuilds the trace's last step action by action using Next alone
