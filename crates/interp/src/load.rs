@@ -110,15 +110,6 @@ pub(crate) struct SpecInfo {
     pub(crate) constraints: Option<Vec<SpecEntry>>,
 }
 
-/// Where the diagnostic expansion can have observable effects
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReplayEffects {
-    Silent,
-    InvariantsOnly,
-    OutsideNext,
-    DynamicNext,
-}
-
 /// A spec and its cfg, ready to check
 pub struct Program {
     pub(crate) interner: Interner,
@@ -222,8 +213,6 @@ pub struct Program {
     pub(crate) after_assigned: AfterAssigned,
     /// TLC's `-maxSetSize` bound on constructed enumerated sets (default 1,000,000)
     pub(crate) max_set_size: u64,
-    /// Whether diagnostic replay can change registers, print or perform external work
-    pub(crate) replay_effects: ReplayEffects,
     pub(crate) observe_counterexample: warpspec_abi::trace_recovery::WorkerObservers,
     /// Collect per-action coverage counts (`--coverage`)
     pub(crate) coverage: bool,
@@ -3962,39 +3951,14 @@ impl<'a> Loader<'a> {
                 .iter()
                 .chain(&action_constraints)
                 .any(calls_runtime);
-        let (observe_counterexample, replay_effects) = {
+        let observe_counterexample = {
             let visible = |bi: &Bi| {
                 matches!(bi, Bi::Print | Bi::PrintT) || matches!(bi, Bi::Java(j) if !j.id().pure())
             };
             let hit = ops_reaching(&ops, visible);
             let observed = |e: &Expr| expr_reaches(e, &hit, visible);
             let walk = init.iter().chain([&next]).chain(&view).any(observed);
-            let effect = |bi: &Bi| visible(bi) || matches!(bi, Bi::TlcSet);
-            let affected = ops_reaching(&ops, effect);
-            let affects = |e: &Expr| expr_reaches(e, &affected, effect);
-            let outside_invariants = init
-                .iter()
-                .chain([&next])
-                .chain(&view)
-                .chain(&constraints)
-                .chain(&action_constraints)
-                .chain(prop_parts.iter().map(PropPart::expr))
-                .any(affects);
-            (
-                warpspec_abi::trace_recovery::WorkerObservers::from_sources(
-                    opts.counterexample,
-                    walk,
-                ),
-                if !outside_invariants && !invariants.iter().any(|(_, e)| affects(e)) {
-                    ReplayEffects::Silent
-                } else if reaches_effect(&next, &effectful) {
-                    ReplayEffects::DynamicNext
-                } else if !outside_invariants {
-                    ReplayEffects::InvariantsOnly
-                } else {
-                    ReplayEffects::OutsideNext
-                },
-            )
+            warpspec_abi::trace_recovery::WorkerObservers::from_sources(opts.counterexample, walk)
         };
         let live_runtime = {
             let leaf = |bi: &Bi| {
@@ -4114,7 +4078,6 @@ impl<'a> Loader<'a> {
             after_assigned: opts.after_assigned,
             max_set_size: opts.max_set_size,
             observe_counterexample,
-            replay_effects,
             coverage: opts.coverage,
             dump: opts.dump.clone(),
             continue_search: opts.continue_search,

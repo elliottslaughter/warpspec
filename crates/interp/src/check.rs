@@ -30,9 +30,7 @@ use crate::list::List;
 use crate::live::{
     self, AtomFault, Plan, PlanError, Recorder, ResolvedProps, ScheduleError, resolve_props,
 };
-use crate::load::{
-    CheckKind, ConstantTarget, OnFull, Program, ReplayEffects, SpecConstant, StartupKind,
-};
+use crate::load::{CheckKind, ConstantTarget, OnFull, Program, SpecConstant, StartupKind};
 use crate::memory::{BudgetedTable, BudgetedVec};
 use crate::par::{self, InvResult, ParPool, SendBreach, SendFault, SuccEntry};
 use crate::value::{self, Atom, Budget, Cutoff, Items, Lazy, Value};
@@ -112,18 +110,11 @@ pub struct InitCount {
     pub distinct: u64,
 }
 
-/// Where TLC's replay of a failing step is: checking each successor as it is generated,
-/// with the count it queued so far, or past the successor it stopped at, generating the rest
-/// only for an error computing one
-enum ReplayPhase {
-    Checking { queued: u64 },
-    Draining(ReplayStop),
-}
-
-/// Where TLC's replay of a failing step stopped: what it met and the successors it queued
-struct ReplayStop {
-    met: Replay,
-    queued: u64,
+/// The stopped worker and the diagnostic input it left behind
+struct Diagnostic<'a> {
+    failure: &'a Failure,
+    decision: &'a tr::DecidedRecovery,
+    stack: Replay,
 }
 
 /// How a search ended
@@ -3217,7 +3208,6 @@ impl<'m, 'p> Search<'m, 'p> {
         self.stats.queue = (level_len - at - 1 + queued) as u64;
         buf.iter_mut().for_each(|x| *x = None);
         if let Err(f) = res {
-            let original = f.fault.clone();
             let (message, cause) = match (f.fault, &f.partial) {
                 (f @ (Fault::EffectRequired | Fault::Unsupported(_)), _) => return Err(f),
                 (Fault::MaybeEval(w), _) => return Err(Fault::MaybeEval(w)),
@@ -3250,53 +3240,18 @@ impl<'m, 'p> Search<'m, 'p> {
             let steps = self.stopped_steps(&s, None);
             let replay =
                 self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
-            if prog.replay_effects != ReplayEffects::Silent
-                && let tr::StackReplay::Expansion { recover_again } =
-                    decision.stack_replay(replay_stack(replay))
-            {
-                // the worker has already recovered the trace. TLC now expands the parent
-                // for the call stack, without adding its successors to the search
-                m.level.set(depth);
-                if prog.uses_random_search {
-                    return Err(recovery("random draws during the call-stack replay"));
-                }
-                let mut n = 0;
-                let mut queued = 0;
-                let mut emit = |t: Succ<'_>, act: &crate::action::Act, known: &Known| {
-                    let stop = self.replayed(
-                        i,
-                        at as u64,
-                        n,
-                        &s,
-                        t.to_list(),
-                        act.label(),
-                        known,
-                        depth,
-                        &mut queued,
-                    )?;
-                    n += 1;
-                    m.level.set(depth);
-                    if stop.is_some() || queued != 0 {
-                        return Err(recovery(
-                            "a different successor during the call-stack replay",
-                        ));
-                    }
-                    Ok(true)
-                };
-                let before = m.prints.borrow().len();
-                let repeated = enumerate_named(m, &s, buf, &mut Sink::new(&mut emit));
-                if !matches!(repeated, Err(again) if again.fault == original && again.split == f.split)
-                {
-                    return Err(recovery("a different failure during the call-stack replay"));
-                }
-                if recover_again
-                    && self.recover_failure(&broken, count == 0)?.outcome() != decision.outcome()
-                {
-                    return Err(recovery("a different trace during the call-stack replay"));
-                }
-                m.stack_prints
-                    .replace(m.prints.borrow_mut().split_off(before));
-            }
+            let replay = self.replay(
+                i,
+                at as u64,
+                &s,
+                depth,
+                buf,
+                Diagnostic {
+                    failure: &broken,
+                    decision: &decision,
+                    stack: replay,
+                },
+            )?;
             if self.cont.is_some() {
                 let (_, trace) = self.failed_after(broken, replay, decision)?;
                 let mut snap = self.stats.clone();
@@ -3334,16 +3289,19 @@ impl<'m, 'p> Search<'m, 'p> {
         if let Some(f) = found {
             let decision = self.recover_failure(&f, count == 0)?;
             let steps = self.stopped_steps(&s, f.kept());
-            let replay =
-                match self.liveness_replay(&f, &s, &steps, &next_level[next_level_start..])? {
-                    Replay::Skipped => Replay::Skipped,
-                    _ => match &f {
-                        Failure::Invariant(_, _, Breach::Error { .. }) => {
-                            self.replay(i, at as u64, &s, depth, buf)?
-                        }
-                        _ => Replay::Quiet,
-                    },
-                };
+            let stack = self.liveness_replay(&f, &s, &steps, &next_level[next_level_start..])?;
+            let replay = self.replay(
+                i,
+                at as u64,
+                &s,
+                depth,
+                buf,
+                Diagnostic {
+                    failure: &f,
+                    decision: &decision,
+                    stack,
+                },
+            )?;
             // `-continue` exits for an invariant's error on a kept successor with the class it
             // records again, so that error is a continued failure even as the first; one on a
             // pruned successor stops as it does without `-continue`
@@ -4575,15 +4533,19 @@ impl<'m, 'p> Search<'m, 'p> {
                     let mut fresh = stopped_fresh;
                     fresh.extend(f.kept());
                     let decision = self.recover_failure(&f, false)?;
-                    let replay = match self.liveness_replay(&f, &s, &steps, &fresh)? {
-                        Replay::Skipped => Replay::Skipped,
-                        _ => match &f {
-                            Failure::Invariant(_, _, Breach::Error { .. }) => {
-                                self.replay(parent_id, u64::from(parent_id), &s, depth, buf)?
-                            }
-                            _ => Replay::Quiet,
+                    let stack = self.liveness_replay(&f, &s, &steps, &fresh)?;
+                    let replay = self.replay(
+                        parent_id,
+                        u64::from(parent_id),
+                        &s,
+                        depth,
+                        buf,
+                        Diagnostic {
+                            failure: &f,
+                            decision: &decision,
+                            stack,
                         },
-                    };
+                    )?;
                     return Ok(ParStep::Done(Box::new(
                         self.failed_after(f, replay, decision)?,
                     )));
@@ -5414,18 +5376,9 @@ impl<'m, 'p> Search<'m, 'p> {
         Ok(None)
     }
 
-    /// TLC's replay of the successors of kept state `i`, at depth `depth`, after an invariant
-    /// failed to evaluate on one of them: what it met, with the states it kept counted and
-    /// queued. Each successor is checked as it is generated and kept under the search's own
-    /// memory and state limits, so a replay too large for them stops the search as one would
-    /// rather than report totals it did not reach. Past the successor TLC stops at, the rest
-    /// are generated and dropped, as an error computing one of them is TLC's before it
-    /// checks any. TLC computes each action's successors before it checks them, so an error
-    /// computing a successor is the replay's own only before it kept a new state: past one,
-    /// or past the successor the replay stopped at, which of the two TLC meets first is set
-    /// by how it splits Next into actions, and the replay is refused. So are a value that is
-    /// no Boolean, whose exit no run against TLC has shown, and a print or register write,
-    /// which TLC's replay makes again
+    /// ModelChecker.doNext builds each action's StateVec in full, then checks it
+    /// against the fingerprint set the worker left behind. Only a completed
+    /// action can add states to the queue or run successor checks
     fn replay(
         &mut self,
         i: u32,
@@ -5433,102 +5386,117 @@ impl<'m, 'p> Search<'m, 'p> {
         s: &List<Value>,
         depth: u64,
         buf: &mut Vec<Option<Value>>,
+        diagnostic: Diagnostic<'_>,
     ) -> R<Replay> {
-        let (m, prog) = (self.m, self.prog);
-        let effects = (m.prints.borrow().len(), m.regs.borrow().clone());
-        let saved_outer_rng = m.rng_state();
+        let Diagnostic {
+            failure,
+            decision,
+            stack,
+        } = diagnostic;
+        let tr::StackReplay::Actions(origin) = decision.stack_replay(replay_stack(stack)) else {
+            return Ok(stack);
+        };
+        let m = self.m;
+        let before = m.prints.borrow().len();
+        let rng = m.rng_state();
         m.level.set(depth);
-        if prog.uses_random_search {
+        if self.prog.uses_random_search {
             m.seed_state_rng(s);
         }
-        let mut phase = ReplayPhase::Checking { queued: 0 };
-        let mut step_n = 0u64;
-        let res = {
-            let this = &mut *self;
-            let phase = &mut phase;
-            let mut emit = |t: Succ<'_>, act: &crate::action::Act, known: &Known| -> R<bool> {
-                step_n += 1;
-                if let ReplayPhase::Checking { queued } = phase {
-                    let saved_rng = prog.uses_random_search.then(|| {
+        let actions = m
+            .next_actions()
+            .map_err(|_| recovery("the diagnostic actions"))?;
+        let mut queued = 0;
+        let mut step = 0u64;
+        let met = 'actions: {
+            for index in 0..actions.len() {
+                let mut states = Vec::new();
+                let mut collect = |vars: &[Option<Value>], act: &crate::action::Act| {
+                    if states.len() as u64 >= self.prog.max_set_size {
+                        return Err(recovery("a diagnostic action larger than TLC's StateVec"));
+                    }
+                    if states.len() == states.capacity() {
+                        let growth = states.len().max(4);
+                        m.memory
+                            .admit((growth * std::mem::size_of_val(vars)) as u64, || {
+                                "diagnostic successors".into()
+                            })?;
+                        states
+                            .try_reserve(growth)
+                            .map_err(|_| recovery("diagnostic successor storage"))?;
+                    }
+                    states.push((Succ::complete(vars).map(Succ::to_list), act.label()));
+                    Ok(true)
+                };
+                let built = crate::action::diagnostic_action(m, s, buf, index, &mut collect);
+                buf.fill(None);
+                if let Err(f) = built {
+                    let Some(kind) = Raised::of(&f.fault).and_then(Raised::kind) else {
+                        return Err(f.fault);
+                    };
+                    break 'actions Replay::Raised {
+                        check: ReplayCheck::Next,
+                        kind: Some(kind),
+                    };
+                }
+                for (state, label) in states {
+                    let t = state.ok_or_else(|| recovery("an incomplete diagnostic successor"))?;
+                    step += 1;
+                    let saved = self.prog.uses_random_search.then(|| {
                         let r = m.rng_state();
                         m.set_rng_state(
                             r.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                                ^ step_n.wrapping_mul(0xbf58_476d_1ce4_e5b9),
+                                ^ step.wrapping_mul(0xbf58_476d_1ce4_e5b9),
                         );
                         r
                     });
-                    let stop = this.replayed(
+                    let stop = self.replayed(
                         i,
                         parent_at,
-                        step_n - 1,
+                        step - 1,
                         s,
-                        t.to_list(),
-                        act.label(),
-                        known,
+                        t,
+                        label,
+                        &Known::NONE,
                         depth,
-                        queued,
-                    );
-                    if let Some(r) = saved_rng {
+                        &mut queued,
+                    )?;
+                    if let Some(r) = saved {
                         m.set_rng_state(r);
                     }
-                    let stop = stop?;
                     m.level.set(depth);
-                    match stop {
-                        Some(met) => *phase = ReplayPhase::Draining(met),
-                        None => this.within_limits()?,
+                    self.within_limits()?;
+                    if let Some(stop) = stop {
+                        break 'actions stop;
                     }
                 }
-                Ok(true)
-            };
-            let mut sink = Sink::new(&mut emit);
-            enumerate_named(m, s, buf, &mut sink)
+            }
+            Replay::Quiet
         };
-        m.set_rng_state(saved_outer_rng);
-        buf.iter_mut().for_each(|x| *x = None);
-        if (m.prints.borrow().len(), m.regs.borrow().clone()) != effects {
-            return Err(Fault::unsupported(
-                "a print or register write in TLC's replay of the step an invariant failed to \
-                 evaluate on, which TLC makes again",
-            ));
-        }
-        if let Err(f) = res {
-            let kind = match (&f.fault, &f.partial) {
-                (Fault::Eval(_) | Fault::Sourced(_) | Fault::Undefined(_), None) => {
-                    Some(RaisedKind::Core)
-                }
-                (Fault::Module(_) | Fault::Arithmetic(_, _), _) => Some(RaisedKind::Module),
-                (Fault::Assert(_), _) => Some(RaisedKind::Assert),
-                // an incomplete successor, or a result outside TLC's integers, which no run
-                // against TLC has shown the replay's exit for
-                (Fault::Eval(_) | Fault::Sourced(_) | Fault::Undefined(_), Some(_))
-                | (
-                    Fault::Overflow(_)
-                    | Fault::EffectRequired
-                    | Fault::Unsupported(_)
-                    | Fault::MaybeEval(_),
-                    _,
-                ) => None,
-            };
-            return match (&phase, kind) {
-                (ReplayPhase::Checking { queued: 0 }, Some(kind)) => Ok(Replay::Raised {
-                    check: ReplayCheck::Next,
-                    kind: Some(kind),
-                }),
-                _ => Err(match f.fault {
-                    u if u.is_refusal() => u,
-                    _ => Fault::unsupported(
-                        "an error computing a successor in TLC's replay of the step an \
-                         invariant failed to evaluate on, after a successor TLC may check after \
-                         it, as it orders them by how it splits Next",
-                    ),
-                }),
-            };
-        }
-        let (met, queued) = match phase {
-            ReplayPhase::Checking { queued } => (Replay::Quiet, queued),
-            ReplayPhase::Draining(ReplayStop { met, queued }) => (met, queued),
-        };
+        m.set_rng_state(rng);
         self.stats.queue += queued;
+        // only invariant errors carry a separate diagnostic exit in the report
+        let expected = match failure {
+            Failure::Next(b) => Some(b.cause.raised()),
+            Failure::ActionPropertyError { raised, .. } => raised.kind(),
+            _ => None,
+        };
+        if let Some(kind) = expected
+            && !matches!(met, Replay::Raised { kind: Some(k), .. } if k == kind)
+        {
+            return Err(recovery("a different failure during the call-stack replay"));
+        }
+        if matches!(
+            origin,
+            tr::ReplayOrigin::Expansion {
+                recover_again: true
+            }
+        ) && self.recover_failure(failure, false)?.outcome() != decision.outcome()
+        {
+            return Err(recovery("a different trace during the call-stack replay"));
+        }
+        m.stack_prints
+            .replace(m.prints.borrow_mut().split_off(before));
         Ok(met)
     }
 
@@ -5547,7 +5515,7 @@ impl<'m, 'p> Search<'m, 'p> {
         known: &Known,
         depth: u64,
         queued: &mut u64,
-    ) -> R<Option<ReplayStop>> {
+    ) -> R<Option<Replay>> {
         // an error whose class the interpreter does not tell, which gives TLC's exit
         let refused = |why: &dyn std::fmt::Display| {
             Fault::unsupported(format!(
@@ -5560,23 +5528,24 @@ impl<'m, 'p> Search<'m, 'p> {
             u if u.is_refusal() => u,
             f => refused(&f),
         };
-        let stop = |met| {
-            Ok(Some(ReplayStop {
-                met,
-                queued: *queued,
-            }))
-        };
-        let kept = match self
-            .in_model(Some(s), St::Full(&t), depth + 1, known)
-            .map_err(placed)?
-        {
-            InModel::Kept => true,
-            InModel::Pruned => false,
-            InModel::NotBoolean(..) => {
-                return Err(Fault::unsupported(
-                    "a CONSTRAINT that is not a Boolean in TLC's replay of the step an \
-                     invariant failed to evaluate on",
-                ));
+        let stop = |met| Ok(Some(met));
+        let kept = match self.in_model(Some(s), St::Full(&t), depth + 1, known) {
+            Ok(InModel::Kept) => true,
+            Ok(InModel::Pruned) => false,
+            Ok(InModel::NotBoolean(..)) => {
+                return stop(Replay::Raised {
+                    check: ReplayCheck::Next,
+                    kind: Some(RaisedKind::Core),
+                });
+            }
+            Err(f) => {
+                let Some(kind) = Raised::of(&f).and_then(Raised::kind) else {
+                    return Err(placed(f));
+                };
+                return stop(Replay::Raised {
+                    check: ReplayCheck::Next,
+                    kind: Some(kind),
+                });
             }
         };
         if kept {
@@ -5584,7 +5553,9 @@ impl<'m, 'p> Search<'m, 'p> {
         }
         // TLC checks the invariants of a successor the constraints prune every time
         let mut t = t;
-        let unseen = !kept || {
+        let visit = if !kept {
+            tr::ReplayVisit::pruned()
+        } else {
             let derived = self
                 .derived_key(State::Built(&t), depth + 1)
                 .map_err(placed)?;
@@ -5599,9 +5570,9 @@ impl<'m, 'p> Search<'m, 'p> {
             if let Some(norm) = norm {
                 t = norm;
             }
-            matches!(admitted, Admitted::New(_))
+            tr::ReplayVisit::admitted(matches!(admitted, Admitted::Seen(_)))
         };
-        if unseen {
+        if let Some(check) = visit.invariant() {
             match self.invariants(St::Full(&t), depth + 1).map_err(placed)? {
                 None => {}
                 Some((k, Breach::False)) => match on_false {
@@ -5632,10 +5603,6 @@ impl<'m, 'p> Search<'m, 'p> {
                 },
                 Some((_, Breach::Error { message, raised })) => match raised.kind() {
                     Some(kind) => {
-                        let check = match kept {
-                            true => ReplayCheck::Invariant,
-                            false => ReplayCheck::PrunedInvariant,
-                        };
                         return stop(Replay::Raised {
                             check,
                             kind: Some(kind),
@@ -5662,7 +5629,7 @@ impl<'m, 'p> Search<'m, 'p> {
                 Breach::False => {}
             }
         }
-        if kept && unseen {
+        if visit.enqueue() {
             *queued += 1;
         }
         Ok(None)
@@ -5688,22 +5655,6 @@ impl<'m, 'p> Search<'m, 'p> {
         self.failed_after(f, Replay::Quiet, decision)
     }
 
-    /// ModelChecker.doNext builds a whole action before checking any successor.
-    /// If the only action is deterministic and failed to build during recovery,
-    /// the diagnostic expansion fails there too, before any check can have effects
-    fn replay_stops_before_checks(&self, decision: &tr::DecidedRecovery) -> bool {
-        self.cont.is_none()
-            && self.prog.replay_effects != ReplayEffects::DynamicNext
-            && matches!(decision.outcome(), TraceRecoveryOutcome::FailedLikeTlc(f)
-                if f.phase() == RecoveryPhase::FinalActionRebuild
-                    && matches!(f.kind(), tr::RecoveryFailureKind::EvalFault(_)
-                        | tr::RecoveryFailureKind::TooManyNextStates))
-            && self
-                .m
-                .next_actions()
-                .is_ok_and(|actions| actions.len() == 1)
-    }
-
     /// [`Self::failed`], where TLC's replay of the failing step met `replay`
     fn failed_after(
         &self,
@@ -5711,22 +5662,6 @@ impl<'m, 'p> Search<'m, 'p> {
         replay: Replay,
         decision: tr::DecidedRecovery,
     ) -> R<(Verdict, Option<Trace>)> {
-        // replay already checked the other successors and rejects repeated
-        // effects. TLC skips the invariant on the state it just admitted
-        let checked = self.cont.is_none()
-            && self.prog.replay_effects == ReplayEffects::InvariantsOnly
-            && matches!(f, Failure::Invariant(_, At::Kept(_), Breach::Error { .. }))
-            && matches!(replay, Replay::Quiet)
-            && decision.outcome() == TraceRecoveryOutcome::Succeeded;
-        if !checked
-            && self.prog.replay_effects != ReplayEffects::Silent
-            && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Successor
-            && !self.replay_stops_before_checks(&decision)
-        {
-            return Err(recovery(
-                "effects during the call-stack replay of a successor check",
-            ));
-        }
         let (verdict, mut trace) = match f {
             Failure::Deadlock(i) => {
                 let path = self.path(&At::Kept(i));

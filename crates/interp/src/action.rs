@@ -334,6 +334,34 @@ pub(crate) fn enumerate_named<'p>(
     next: &mut Vec<Option<Value>>,
     sink: &mut Sink<'_>,
 ) -> Result<u64, NextFault> {
+    enumerate_actions(m, s, next, sink, None)
+}
+
+/// Collect one StateVec before ModelChecker.doNext starts checking it
+pub(crate) fn diagnostic_action(
+    m: &Machine<'_>,
+    s: &[Value],
+    next: &mut Vec<Option<Value>>,
+    index: usize,
+    emit: &mut RecoveryVisit<'_>,
+) -> Result<u64, NextFault> {
+    let boundary = std::cell::Cell::new(None);
+    enumerate_actions(
+        m,
+        s,
+        next,
+        &mut Sink::Recovery(&boundary, emit),
+        Some(index),
+    )
+}
+
+fn enumerate_actions(
+    m: &Machine<'_>,
+    s: &[Value],
+    next: &mut Vec<Option<Value>>,
+    sink: &mut Sink<'_>,
+    index: Option<usize>,
+) -> Result<u64, NextFault> {
     let recovering = matches!(sink, Sink::Recovery(..));
     let mut e = Enum {
         m,
@@ -360,7 +388,8 @@ pub(crate) fn enumerate_named<'p>(
             split::SplitFailure::Startup(m) => Fault::unsupported(m),
         })
         .and_then(|actions| {
-            for action in actions {
+            let selected = index.map_or(actions, |i| &actions[i..=i]);
+            for action in selected {
                 if !e.go(action.pred, &action.env, None, &action.act)? {
                     break;
                 }

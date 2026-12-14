@@ -495,8 +495,8 @@ fn continue_refuses_a_trace_tlc_recovers_another_way() {
 /// Late false on `x = 2` (exit 0, both invariants violated, 3 generated, 3 distinct, none
 /// left); and in `ContinueRecoveryPrints` Next prints register 1 as 4 and 5 for `x = 2` and
 /// `x = 3`, past the trace. The search once undid the recovery's writes, so it missed Inv's
-/// error and Late and printed 2 and 3. Tier 0 now gives TLC's answer where it can, and
-/// refuses the replay of the step Inv raised on, which writes registers again. The compiled
+/// error and Late and printed 2 and 3. Tier 0 replays the step from the register values
+/// left by recovery and skips Inv on the successor already seen. The compiled
 /// searches, which do not run the recovery, refuse even with `--no-trace`, as TLC recovers
 /// every trace it meets
 #[test]
@@ -516,7 +516,21 @@ fn continue_keeps_the_registers_tlc_s_trace_recovery_writes() {
     );
     for b in CONTINUE {
         let (code, text) = tlc(d, b, &["-continue", writes]);
-        assert_eq!(code, Some(1), "{writes} on {b}: {text}");
+        if matches!(b, "interp" | AUTO_COLD) {
+            assert_eq!(code, Some(255), "{writes} on {b}: {text}");
+            assert!(
+                text.contains(
+                    "3 states generated, 3 distinct states found, 0 states left on queue"
+                ),
+                "{text}"
+            );
+            assert!(
+                text.contains("State 3:") && text.contains("x = 2"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(code, Some(1), "{writes} on {b}: {text}");
+        }
         assert!(
             !text.contains("No error has been found"),
             "{writes} on {b}: {text}"
@@ -1497,6 +1511,18 @@ Inv == PrintT(<<"inv", x>>)
         }
         for backend in ["jit", "rustc", "interp", AUTO_COLD] {
             for (mode, (code, v)) in crate::support::check_modes(&changed, &cfg, &[], backend) {
+                if matches!(backend, "interp" | AUTO_COLD) {
+                    assert_eq!(code, Some(14), "{mode}: {v}");
+                    assert_eq!(crate::support::stopped_counts(&v), (4, 3, 3), "{v}");
+                    assert_eq!(v["stopped_bfs"]["queue"], 2, "{v}");
+                    assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
+                    assert_eq!(
+                        v["prints"].as_array().unwrap().len(),
+                        if inv.is_empty() { 0 } else { 4 },
+                        "{v}"
+                    );
+                    continue;
+                }
                 assert_eq!(code, Some(1), "{mode}: {v}");
                 assert_eq!(v["result"], "stopped", "{mode}: {v}");
                 assert!(v["stats"].is_null() && v["trace"].is_null(), "{mode}: {v}");
@@ -1504,7 +1530,7 @@ Inv == PrintT(<<"inv", x>>)
         }
     }
     // the failing successor is seen, but a later one can change the queue and print
-    for (domain, expected) in [("{1}", 76), ("{1, 2}", 1)] {
+    for (domain, extra) in [("{1}", false), ("{1, 2}", true)] {
         let dir = tempfile::tempdir().unwrap();
         let (p, c) = write_spec(
             dir.path(),
@@ -1522,25 +1548,49 @@ Inv == PrintT(x) /\ Assert(x # 1, "boom")
             "INIT Init\nNEXT Next\nINVARIANT Inv\n",
         );
         if let Some(text) = java_tlc(dir.path(), "ReplaySeen", false, 76) {
-            assert_eq!(
-                text.lines().any(|line| line == "2"),
-                expected == 1,
-                "{text}"
-            );
+            assert_eq!(text.lines().any(|line| line == "2"), extra, "{text}");
         }
-        for backend in BACKENDS {
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
             let (code, v) = check(&p, &c, backend, &[]);
-            assert_eq!(code, Some(expected), "{backend}: {v}");
-            if expected == 76 {
+            if extra && matches!(backend, "interp" | AUTO_COLD) {
+                assert_eq!(code, Some(76), "{backend}: {v}");
+                assert_eq!(v["prints"], serde_json::json!(["0", "1", "2"]), "{v}");
+                assert_eq!(crate::support::stopped_counts(&v), (3, 2, 2), "{v}");
+                assert_eq!(v["stopped_bfs"]["queue"], 1, "{v}");
+                assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
+            } else if !extra {
+                assert_eq!(code, Some(76), "{backend}: {v}");
                 assert_eq!(v["prints"], serde_json::json!(["0", "1"]), "{v}");
                 assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
                 assert_eq!(crate::support::stop_totals(&v)["distinct"], 2, "{v}");
             } else {
+                assert_eq!(code, Some(1), "{backend}: {v}");
                 assert_eq!(v["result"], "stopped", "{v}");
                 assert_eq!(v["prints"], serde_json::json!([]), "{v}");
                 assert!(v["trace"].is_null(), "{v}");
             }
         }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (p, c) = write_spec(
+        dir.path(),
+        "DiagnosticCon",
+        r#"---- MODULE DiagnosticCon ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x = 0 /\ x' = 1
+Con == PrintT(x) /\ Assert(x = 0, "stop")
+====
+"#,
+        "INIT Init\nNEXT Next\nCONSTRAINT Con\n",
+    );
+    for backend in BACKENDS {
+        let (code, v) = check(&p, &c, backend, &[]);
+        assert_eq!(code, Some(14), "{backend}: {v}");
+        assert_eq!(v["prints"], serde_json::json!(["0", "1", "1"]), "{v}");
+        assert_eq!(crate::support::stopped_counts(&v), (1, 2, 1), "{v}");
+        assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
     }
     // TLC's diagnostic expansion evaluates constraints even on already seen successors
     for (first, expected) in [

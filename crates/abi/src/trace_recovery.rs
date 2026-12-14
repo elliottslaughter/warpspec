@@ -64,7 +64,7 @@
 //!   counterexample by fingerprint (`ITool.getState(long, TLCStateInfo)`, EC 2117) in every
 //!   mode, a simulation's too (`LiveCheck.checkTrace`)
 
-use crate::check_order::{CheckMode, KeepCallStack};
+use crate::check_order::{CheckMode, Fate, KeepCallStack, ReplayCheck};
 
 /// The slot interface available to a trace walker. A missing callback cannot
 /// prove that no pruned successor failed a check
@@ -1203,13 +1203,53 @@ impl WorkerObservers {
 pub enum StackReplay {
     /// No diagnostic expansion
     None,
-    /// Next raises again before it finishes
+    /// Build a complete action, then visit its successors in order
+    Actions(ReplayOrigin),
+}
+
+/// Where the worker stopped, not a prediction of where the diagnostic pass stops
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayOrigin {
+    /// The worker failed to build an action
     Expansion {
         /// With -continue the diagnostic error prints its own trace again
         recover_again: bool,
     },
-    /// A successor check failed, so the replay can pass it and admit more states
-    Successor,
+    /// A constraint raised before the worker consulted the fingerprint set
+    Constraint,
+    /// The worker checked a pruned successor or one it had already inserted
+    Check,
+}
+
+/// Work left after doNext applied constraints and consulted the worker's
+/// fingerprint set. Every visit checks action properties before queueing
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayVisit(Fate);
+
+impl ReplayVisit {
+    /// The constraints determine pruning before the fingerprint lookup
+    pub const fn pruned() -> Self {
+        Self(Fate::Pruned)
+    }
+
+    /// The fingerprint set includes the worker's failing state if it was kept
+    pub const fn admitted(seen: bool) -> Self {
+        Self(if seen { Fate::Seen } else { Fate::Kept })
+    }
+
+    /// Which invariant check precedes the action properties, if any
+    pub const fn invariant(self) -> Option<ReplayCheck> {
+        match self.0 {
+            Fate::Seen => None,
+            Fate::Pruned => Some(ReplayCheck::PrunedInvariant),
+            Fate::Kept => Some(ReplayCheck::Invariant),
+        }
+    }
+
+    /// Whether a successor that passed all checks enters the queue
+    pub const fn enqueue(self) -> bool {
+        matches!(self.0, Fate::Kept)
+    }
 }
 
 impl DecidedRecovery {
@@ -1230,15 +1270,20 @@ impl DecidedRecovery {
         };
         match self.plan.context.failure {
             TraceFailure::EvalError(site) => match site {
-                EvalErrorSite::InitialState => StackReplay::None,
-                // only -continue lets a subsequent deadlock replace the error
+                // doNextSetErr records an incomplete successor with keepCallStack false
+                EvalErrorSite::InitialState | EvalErrorSite::SuccessorUnassigned(_) => {
+                    StackReplay::None
+                }
                 EvalErrorSite::Expansion(_, DeadlockAfterError::Reported) if recover_again => {
                     StackReplay::None
                 }
-                EvalErrorSite::Expansion(..) => StackReplay::Expansion { recover_again },
-                EvalErrorSite::SuccessorConstraint(_)
-                | EvalErrorSite::SuccessorUnassigned(_)
-                | EvalErrorSite::SuccessorCheck(_) => StackReplay::Successor,
+                EvalErrorSite::Expansion(..) => {
+                    StackReplay::Actions(ReplayOrigin::Expansion { recover_again })
+                }
+                EvalErrorSite::SuccessorConstraint(_) => {
+                    StackReplay::Actions(ReplayOrigin::Constraint)
+                }
+                EvalErrorSite::SuccessorCheck(_) => StackReplay::Actions(ReplayOrigin::Check),
             },
             TraceFailure::Deadlock(_)
             | TraceFailure::Invariant(_)
@@ -1288,9 +1333,9 @@ impl DecidedRecovery {
         // the registers the worker restored while rebuilding its counterexample
         let diagnostic = matches!(
             self.stack_replay(KeepCallStack::Kept),
-            StackReplay::Expansion {
+            StackReplay::Actions(ReplayOrigin::Expansion {
                 recover_again: false
-            }
+            })
         );
         if (matches!(observed, WorkerObservers::Present) || diagnostic)
             && self.outcome.settled()

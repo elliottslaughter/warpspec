@@ -613,13 +613,45 @@ pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: Trace
 /// A diagnostic pass must preserve the worker's totals in either breadth-first mode
 fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, decision: &tr::DecidedRecovery, stack: crate::check_order::KeepCallStack, action: impl FnOnce() -> Option<OverflowAction>) -> Option<Vec<String>> {
     if !P::meta().runtime.is_some_and(|r| r.prints) && !crate::generated::writes_registers::<P>() { return Some(Vec::new()); }
-    let recover_again = match decision.stack_replay(stack) {
-        tr::StackReplay::None => return Some(Vec::new()),
-        tr::StackReplay::Successor => return replay_seen_successor::<P>(p, decision, t.max_set_size),
-        tr::StackReplay::Expansion { recover_again } => recover_again,
+    let tr::StackReplay::Actions(origin) = decision.stack_replay(stack) else { return Some(Vec::new()); };
+    let meta = P::meta();
+    let mutable = crate::generated::writes_registers::<P>();
+    let (parents, fault) = match origin {
+        tr::ReplayOrigin::Expansion { .. } | tr::ReplayOrigin::Constraint => {
+            let expected @ OverflowAction::Slot { .. } = action()? else { return None; };
+            (p.states.as_slice(), Some(expected))
+        }
+        tr::ReplayOrigin::Check => {
+            let (_, parents) = p.states.split_last()?;
+            (parents, None)
+        }
     };
-    let mut lines = replay_expansion::<P>(p, checks, action()?)?;
-    if recover_again {
+    let from = parents.last()?;
+    // a changed expansion may admit an unseen state. Without the worker's
+    // table only the held path proves membership. A fixed prefix ending in
+    // the same fault has already gone through the worker's checks
+    if let Some(expected) = fault {
+        if mutable && overflow_from::<P>(from, parents.len(), checks) != Some(expected) { return None; }
+    } else if p.pruned.is_some() || meta.live.on || meta.view || mutable
+        || !meta.runtime?.recovery?.through.is_empty() {
+        return None;
+    }
+    let (_, mut lines) = crate::rt::capture_recovery(|| {
+        let membership = if fault.is_some() && !mutable {
+            Membership::WorkerPrefix
+        } else {
+            Membership::Path(&p.states)
+        };
+        let mut sink = DiagnosticPass::new(membership);
+        crate::rt::expand_begin();
+        crate::rt::at_level(parents.len() as u64, || P::successors(from, false, &mut sink));
+        // a pruned state needs its own invariant checks, even if the same
+        // state is already on the path. Never substitute it for a seen state
+        let complete = sink.raised == fault.is_some() && (sink.raised ||
+            (sink.kept > 0 && sink.kept == sink.generated && sink.kept <= t.max_set_size));
+        (complete && !sink.unknown).then_some(())
+    })?;
+    if matches!(origin, tr::ReplayOrigin::Expansion { recover_again: true }) {
         let search = SearchRecovery::Continue(decision.plan().context().storage, tr::DeadlockAfterError::NotReported);
         let (again, trace) = crate::rt::PrintLog::collect(true, || decide::<P>(p, None, t, search));
         if again.outcome() != decision.outcome() { return None; }
@@ -628,40 +660,46 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     Some(lines)
 }
 
-/// TLC marks a kept successor seen before it checks its invariants. On the
-/// diagnostic pass it skips those checks, but still builds every action and
-/// applies the constraints. The path proves membership only for known states
-fn replay_seen_successor<P: Spec>(p: &Path<P::St>, decision: &tr::DecidedRecovery, cap: u64) -> Option<Vec<String>> {
-    let meta = P::meta();
-    let context = decision.plan().context();
-    if context.mode != CheckMode::Bfs || !matches!(context.failure, TraceFailure::EvalError(EvalErrorSite::SuccessorCheck(_)))
-        || p.pruned.is_some() || meta.live.on || meta.view || crate::generated::writes_registers::<P>()
-        || !meta.runtime?.recovery?.through.is_empty() {
-        return None;
+/// Which worker admissions are still provable after recovery
+enum Membership<'a, St> {
+    WorkerPrefix,
+    Path(&'a [St]),
+}
+
+/// Evidence from a generated expansion, whose slots can continue past a fault
+struct DiagnosticPass<'a, St> {
+    membership: Membership<'a, St>,
+    generated: u64,
+    kept: u64,
+    unknown: bool,
+    raised: bool,
+}
+
+impl<'a, St> DiagnosticPass<'a, St> {
+    fn new(membership: Membership<'a, St>) -> Self {
+        Self { membership, generated: 0, kept: 0, unknown: false, raised: false }
     }
-    let [.., from, seen] = p.states.as_slice() else { return None; };
-    struct Seen<'a> {
-        state: &'a [u64],
-        generated: u64,
-        kept: u64,
-        failed: bool,
+}
+
+impl<St: AsRef<[u64]>> GenSink<St> for DiagnosticPass<'_, St> {
+    fn generated(&mut self) {
+        if !self.raised { self.generated = self.generated.saturating_add(1); }
     }
-    impl<St: AsRef<[u64]>> GenSink<St> for Seen<'_> {
-        fn generated(&mut self) { self.generated = self.generated.saturating_add(1); }
-        fn emit(&mut self, s: &St) {
-            self.failed |= s.as_ref() != self.state;
-            self.kept = self.kept.saturating_add(1);
-        }
-        fn overflow(&mut self) { self.failed = true; }
-        fn pruned(&mut self, _: u32) { self.failed = true; }
+    fn emit(&mut self, state: &St) {
+        if self.raised { return; }
+        self.kept = self.kept.saturating_add(1);
+        let seen = match self.membership {
+            Membership::WorkerPrefix => true,
+            Membership::Path(states) => states.iter().any(|s| s.as_ref() == state.as_ref()),
+        };
+        // without membership evidence we cannot rule out an invariant or a queue insertion
+        self.unknown |= tr::ReplayVisit::admitted(seen).invariant().is_some();
     }
-    crate::rt::capture_recovery(|| {
-        let mut sink = Seen { state: seen.as_ref(), generated: 0, kept: 0, failed: false };
-        crate::rt::expand_begin();
-        crate::rt::at_level((p.states.len() - 1) as u64, || P::successors(from, false, &mut sink));
-        // pruned copies can require invariant checks even when no failure code was emitted
-        (!sink.failed && sink.kept > 0 && sink.kept <= cap && sink.kept == sink.generated).then_some(())
-    }).map(|(_, lines)| lines)
+    fn pruned(&mut self, _: u32) { self.unknown |= !self.raised; }
+    fn overflow(&mut self) {
+        self.raised = true;
+        crate::rt::halt();
+    }
 }
 
 /// Under -continue the repeated error recovers its trace a second time
@@ -765,42 +803,6 @@ fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, 
     decide(pass, second, effects)
 }
 
-/// The model keeps building slots after a fault. TLC stops at the first one
-#[derive(Default)]
-struct UntilFault {
-    raised: bool,
-    emitted: bool,
-}
-
-impl<St> GenSink<St> for UntilFault {
-    fn generated(&mut self) {}
-    // the generated loop can still deliver slots after the first failure
-    fn emit(&mut self, _: &St) { self.emitted |= !self.raised; }
-    fn pruned(&mut self, _: u32) {}
-    fn overflow(&mut self) {
-        self.raised = true;
-        crate::rt::halt();
-    }
-}
-
-/// Publish diagnostic effects only when replay cannot admit a new state
-fn replay_expansion<P: Spec>(p: &Path<P::St>, checks: PrunedChecks, action: OverflowAction) -> Option<Vec<String>> {
-    let (Some(last), OverflowAction::Slot { .. }) = (p.states.last(), action) else { return None; };
-    // recovery can change the registers the failing action reads
-    if crate::generated::writes_registers::<P>() && overflow_from::<P>(last, p.states.len(), checks) != Some(action) {
-        return None;
-    }
-    crate::rt::capture_recovery(|| {
-        let mut sink = UntilFault::default();
-        // unlike a trace walk, doNext runs the slot's successor constraints too
-        crate::rt::expand_begin();
-        crate::rt::at_level(p.states.len() as u64, || P::successors(last, false, &mut sink));
-        // a register write can change the successor even when the same slot fails.
-        // the worker's visited set is no longer available to prove it was seen
-        (sink.raised && !(sink.emitted && crate::generated::writes_registers::<P>())).then_some(())
-    }).map(|(_, lines)| lines)
-}
-
 /// Replay only TLC's walks, from the registers the previous walk left behind
 fn replay<P: Spec>(plan: &tr::RecoveryPlan, p: &Path<P::St>, overflow: Option<OverflowAction>, fx: crate::rt::RecoveryEffects, t: TraceArgs, first: &mut tr::PassEvidence, second: &mut tr::PassEvidence) -> Option<tr::DecidedRecovery> {
     use tr::RecoveryVisibility::TlcVisibleEffects;
@@ -826,7 +828,7 @@ fn replay<P: Spec>(plan: &tr::RecoveryPlan, p: &Path<P::St>, overflow: Option<Ov
                 // precise cap crossing, and mutable registers can move the fault
                 if !matches!(kind, RecoveryFailureKind::EvalFault(_)) || P::meta().pruned_checks
                     || crate::generated::writes_registers::<P>() { return false; }
-                let mut sink = UntilFault::default();
+                let mut sink = DiagnosticPass::new(Membership::WorkerPrefix);
                 return fx.recover_action(slot, i as u64 + 1, || {
                     P::successors(&pair[0], false, &mut sink);
                 }) && sink.raised;
