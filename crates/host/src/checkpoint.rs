@@ -305,14 +305,66 @@ fn source_hash(src: &[u8], init_at: &[u32], second: SecondHash) -> u64 {
     fnv(&code.join(&b'\n'))
 }
 
-/// Reconstruct the former spelling only on a hash mismatch. Never discard an operand or
-/// operator: the saved frontier and every visited fingerprint belong to that exact program.
-/// The fork diagnostic and action indices describe a failure, past the last saved level
-fn previous_hash<P: Spec>() -> Option<String> {
-    let ModelCode::Generated(src) = P::meta().code else { return None };
-    if P::Fp::BITS != 64 { return None; }
+/// Restore the former copy of a single invariant only for the exact forwarding body.
+/// Keep the original check in the hash too, including every binding and failure code
+fn inline_invariant(src: &str) -> Option<String> {
+    const HOLD: &str = "\npub fn invariants_hold(s: &State, p: &Params) -> u32 {\n";
+    const FAILED: &str = "\npub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {\n";
+    const CALL: &str = "    if k == 1 {\n        return invariants_hold(s, p);\n    }\n";
+    let (before, failed) = src.split_once(FAILED)?;
+    let after = failed.strip_prefix(CALL)?;
+    if !after.starts_with("    0\n}\n") { return None; }
+    let (_, hold) = before.split_once(HOLD)?;
+    let (body, _) = hold.split_once("    0\n}\n")?;
+    let mut old = String::from(before);
+    old.push_str(FAILED);
+    let mut lines = body.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next_if(|l| l.starts_with("    let ")) {
+        old.push_str(line);
+    }
+    if lines.peek().is_some() {
+        old.push_str("    if k == 1 {\n");
+        for line in lines {
+            old.push_str("    ");
+            old.push_str(line);
+        }
+        old.push_str("    }\n");
+    }
+    old.push_str(after);
+    Some(old)
+}
+
+/// Both comparisons must read the same temporary before eager and lazy bounds agree
+fn signed_bounds<'a>(expr: &'a str, join: &str) -> Option<(&'a str, bool)> {
+    let inner = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')).filter(|e| wrapped(e));
+    let (left, right) = inner.unwrap_or(expr).strip_prefix("((-2147483648i64) <= ")?
+        .strip_suffix(" <= 2147483647i64)")?.split_once(join)?;
+    let index = left.strip_prefix('v')?;
+    (left == right && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+        .then_some((left, inner.is_some()))
+}
+
+/// Restore the signed bounds and the invariant copy before trying older generator formats
+fn prior_source(src: &str) -> String {
+    let expanded = inline_invariant(src);
     let mut old = String::new();
-    for line in std::str::from_utf8(src).ok()?.split_inclusive('\n') {
+    for line in expanded.as_deref().unwrap_or(src).split_inclusive('\n') {
+        if let Some(check) = line.trim_start().strip_prefix("if !((")
+            && let Some((expr, _)) = check.split_once(")) { ")
+            && signed_bounds(expr, ") & (").is_some()
+        {
+            old.push_str(&line.replacen(") & (", ") && (", 1));
+        } else {
+            old.push_str(line);
+        }
+    }
+    old
+}
+
+/// The fork diagnostic and action indices describe a failure, past the last saved level
+fn legacy_source(src: &str) -> String {
+    let mut old = String::new();
+    for line in src.split_inclusive('\n') {
         let body = line.trim_start_matches(' ');
         let indent = &line[..line.len() - body.len()];
         if body.starts_with("pub const TLC_ACTION_IDS: &[u32] = &[") { continue; }
@@ -337,14 +389,9 @@ fn previous_hash<P: Spec>() -> Option<String> {
             && wrapped(expr)
         {
             // signed arithmetic used one conjunction for the two TLC integer bounds
-            let inner = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')).filter(|e| wrapped(e));
-            if let Some((left, right)) = inner.unwrap_or(expr).strip_prefix("((-2147483648i64) <= ")
-                .and_then(|e| e.strip_suffix(" <= 2147483647i64)"))
-                .and_then(|e| e.split_once(") && ("))
-                && left == right && left.strip_prefix('v').is_some_and(|v| v.parse::<u32>().is_ok())
-            {
-                let (open, close) = if inner.is_some() { ("(", ")") } else { ("", "") };
-                old.push_str(&format!("if !(({open}-2147483648i64 <= {left} && {right} <= 2147483647i64{close})) {{ {rest}"));
+            if let Some((v, nested)) = signed_bounds(expr, ") && (") {
+                let (open, close) = if nested { ("(", ")") } else { ("", "") };
+                old.push_str(&format!("if !(({open}-2147483648i64 <= {v} && {v} <= 2147483647i64{close})) {{ {rest}"));
                 continue;
             }
             if expr.starts_with('v') && (expr.contains(" >= ") || expr.contains(" <= ")) {
@@ -356,11 +403,21 @@ fn previous_hash<P: Spec>() -> Option<String> {
             old.push_str(translated);
         }
     }
+    old
+}
+
+/// Compare complete historical spellings only when the current hash did not match
+fn previous_hash_matches<P: Spec>(saved: &Value) -> bool {
+    let ModelCode::Generated(src) = P::meta().code else { return false };
+    let Ok(src) = std::str::from_utf8(src) else { return false };
     let at = match P::meta().init_replay {
         crate::generated::InitReplay::Indexed(at) => at,
         crate::generated::InitReplay::AllBeforeFirstCheck => &[],
     };
-    Some(format!("{:016x}", source_hash(old.as_bytes(), at, SecondHash::Left)))
+    let second = if P::Fp::BITS == 64 { SecondHash::Left } else { SecondHash::Kept };
+    let matches = |s: &str| saved == &format!("{:016x}", source_hash(s.as_bytes(), at, second));
+    let prior = prior_source(src);
+    (prior != src && matches(&prior)) || (second == SecondHash::Left && matches(&legacy_source(&prior)))
 }
 
 /// Only strip the enclosing pair when the expression inside it balances independently
@@ -955,7 +1012,7 @@ fn load<P: Spec>(dir: &Path, id: &Value) -> Result<(Loaded, bool)> {
         for (k, want) in model.into_iter().chain(run) {
             let got = saved.get(k).unwrap_or(&Value::Null);
             if got != want {
-                if k == "source_hash" && previous_hash::<P>().is_some_and(|h| got == &h) { continue; }
+                if k == "source_hash" && previous_hash_matches::<P>(got) { continue; }
                 let why = match k.as_str() {
                     "source_hash" => "the checkpoint is of a different model: the spec, its cfg, a generator flag such as --int-bits or the --lib library differs from the run that saved it".to_string(),
                     "check_deadlock" => format!("the run that saved the checkpoint had deadlock checking {got}, and this one has it {want}; resume with --no-deadlock exactly when the saving run had it"),
@@ -1465,6 +1522,47 @@ pub(crate) fn reported(ck: Option<Session>, out: Value, paused: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forwarded_invariant_preserves_the_whole_saved_check() {
+        let model = r#"
+pub fn invariants_hold(s: &State, p: &Params) -> u32 {
+    let v7: bool = (s[0] <= 20);
+    if !(v7) {
+        return 1;
+    }
+    0
+}
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    if k == 1 {
+        return invariants_hold(s, p);
+    }
+    0
+}
+"#;
+        let saved = model.replace("    if k == 1 {\n        return invariants_hold(s, p);", "    let v7: bool = (s[0] <= 20);\n    if k == 1 {\n        if !(v7) {\n            return 1;\n        }");
+        assert_eq!(prior_source(model), saved);
+        for second in [SecondHash::Left, SecondHash::Kept] {
+            let hash = |s: &str| source_hash(s.as_bytes(), &[], second);
+            for changed in [
+                model.replace("<= 20", "< 20"),
+                model.replace("return 1;", "return INV_EVAL_ERROR | 1;"),
+                model.replace("k == 1", "k == 2"),
+            ] {
+                assert_ne!(hash(&prior_source(&changed)), hash(&saved));
+                assert_ne!(hash(&legacy_source(&prior_source(&changed))), hash(&legacy_source(&saved)));
+            }
+        }
+    }
+
+    #[test]
+    fn only_matching_signed_bounds_recover_the_short_circuit_spelling() {
+        let guard = "    if !((((-2147483648i64) <= v69) & (v69 <= 2147483647i64))) { break 'b FAULT_EVAL; }\n";
+        assert_eq!(prior_source(guard), guard.replace(" & ", " && "));
+        for other in [guard.replace("(v69 <=", "(v70 <="), guard.replace(" & ", " | "), guard.replace("2147483647", "2147483646")] {
+            assert_eq!(prior_source(&other), other);
+        }
+    }
 
     /// A model without a VIEW keeps the identity it had before VIEW support added its two
     /// flags, so a checkpoint an older warpspec saved resumes, while a VIEW model's flags count
