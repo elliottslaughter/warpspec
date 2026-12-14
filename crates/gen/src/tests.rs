@@ -5309,3 +5309,85 @@ C == PrintT(x')"
         assert_eq!(module.meta.recovery.unwrap().through, expected);
     }
 }
+
+#[test]
+fn action_draws_precede_assumes_even_when_generation_retries() {
+    use warpspec_trace::gen_meta::Effect;
+    let body = r#"EXTENDS Naturals, TLC
+VARIABLES s, n
+Init == s = {1,2} /\ n = 1
+Step(v) == n' = 3 - n /\ s' = {((x + n) % 800) + 1 : x \in s}
+Next == Step(Print("split", RandomElement(1..10)))
+ASSUME PrintT(<<"assume", RandomElement(1..10)>>)
+TypeOK == s \subseteq 1..800"#;
+    in_spec_dir(
+        "SplitDraw",
+        &[("Main", body)],
+        "INIT Init\nNEXT Next\nINVARIANT TypeOK\n",
+        &[],
+        |args| {
+            for (limit, dry) in [("3", false), ("1", false), ("1", true)] {
+                let mut argv = vec![
+                    "gen",
+                    args.spec.to_str().unwrap(),
+                    args.cfg.to_str().unwrap(),
+                    args.out.to_str().unwrap(),
+                    "--seed",
+                    "42",
+                    "--max-code-mb",
+                    limit,
+                ];
+                if dry {
+                    argv.push("--no-effects");
+                }
+                let out = crate::run_in_process(argv);
+                assert_eq!(out.exit_code, None, "{out:?}");
+                if dry {
+                    assert!(out.meta.prints.is_empty());
+                    assert!(out.meta.effects.unwrap().contains(&Effect::Prints));
+                } else {
+                    assert_eq!(out.meta.prints, [r#""split"  8"#, r#"<<"assume", 7>>"#]);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn refused_action_argument_keeps_its_print_private() {
+    let body = r#"EXTENDS TLC
+VARIABLE x
+Init == x = 0
+A(v) == x' = 1
+Next == A(PrintT("arg") /\ TLCGet("revision") = "unknown")"#;
+    in_spec_dir(
+        "SplitRefused",
+        &[("Main", body)],
+        "INIT Init\nNEXT Next\n",
+        &[],
+        |args| {
+            for dry in [false, true] {
+                let mut argv = vec![
+                    "gen",
+                    args.spec.to_str().unwrap(),
+                    args.cfg.to_str().unwrap(),
+                    args.out.to_str().unwrap(),
+                ];
+                if dry {
+                    argv.push("--no-effects");
+                }
+                let out = crate::run_in_process(argv);
+                assert_eq!(out.exit_code, Some(1), "{out:?}");
+                assert!(out.meta.prints.is_empty(), "{out:?}");
+                if dry {
+                    assert!(
+                        out.meta
+                            .effects
+                            .unwrap()
+                            .contains(&warpspec_trace::gen_meta::Effect::Prints)
+                    );
+                }
+            }
+        },
+    );
+}

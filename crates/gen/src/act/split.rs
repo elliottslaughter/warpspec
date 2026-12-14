@@ -2,7 +2,7 @@
 
 use crate::cv::{CV, Fault, R};
 use crate::level::{DeclaredLevels, Level, Levels};
-use crate::stage::{Act, ActionMember, Bind, Cx, Env, Gen, PureGen, V, bind, lookup_scoped};
+use crate::stage::{Act, ActionMember, Bind, Cx, Env, Gen, V, bind, lookup_scoped};
 use crate::startup::{StartupBinding, StartupScope};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -60,29 +60,17 @@ impl<'a> Host<'_, 'a> {
         };
         strip_hygiene_suffix(original).to_string()
     }
-    fn probe<T>(
-        &self,
-        a: &'a Ast,
-        env: &Env<'a>,
-        eval: impl FnOnce(&PureGen<'_, 'a>, &mut Cx) -> R<T>,
-    ) -> Result<T> {
+    fn evaluate<T>(&self, eval: impl FnOnce(&Gen<'a>, &mut Cx) -> R<T>) -> Result<T> {
         let g = self.g;
         let reads = g.state_reads.get();
-        let (result, effect) = g.pure_probe(|p| {
-            // TLCState.Empty makes even a read discarded by Len throw immediately
-            let mut cx = Cx::default();
-            let value = eval(p, &mut cx)?;
-            if cx.always_raises().is_some() {
-                return Err(Fault::eval("action evaluation failed"));
-            }
-            if !cx.checks.is_empty() || !cx.effects.run().is_empty() {
-                return Err("runtime checks in a startup expression".into());
-            }
-            Ok(value)
-        });
-        if effect || g.reaches_rt_ops(a, env) {
+        let mut cx = Cx::default();
+        let result = eval(g, &mut cx);
+        if cx.always_raises().is_some() {
+            return Err(HostError::Throws("action evaluation failed".into()));
+        }
+        if !cx.checks.is_empty() || !cx.effects.run().is_empty() {
             return Err(HostError::Refuses(
-                "runtime effects while splitting Next".into(),
+                "runtime checks in a startup expression".into(),
             ));
         }
         if g.state_reads.get() != reads {
@@ -95,10 +83,12 @@ impl<'a> Host<'_, 'a> {
                 "state read during the action split".into(),
             ));
         }
-        result.map_err(fault)
+        let value = result.map_err(fault)?;
+        g.promote_unconditional_fn_norms(&cx);
+        Ok(value)
     }
     fn value(&self, a: &'a Ast, env: &Env<'a>) -> Result<CV> {
-        self.probe(a, env, |p, cx| {
+        self.evaluate(|p, cx| {
             let v = p.ev(cx, env, a)?;
             p.const_cv(&v)
                 .ok_or_else(|| "a nonconstant value during the action split".into())
@@ -156,17 +146,36 @@ impl<'a> ActionHost<'a> for Host<'_, 'a> {
             || g.consts.contains_key(target)
             || g.java_defs.contains(target)
             || g.java_methods.contains_key(n)
-            || g.startup.iter().any(|s| s == target)
+            || matches!(
+                g.startup_done.borrow().get(target),
+                Some(crate::alias::StartupDef::Cached(_))
+            )
             || matches!(target, "TRUE" | "FALSE" | "BOOLEAN" | "STRING")
             || Levels(g).java(n).is_some()
         {
             return Lookup::Opaque(written);
         }
         if let Some(d) = g.defs.get(target) {
-            if matches!(self.startup.binding(g, n), StartupBinding::Builtin(_))
-                || matches!(self.startup.binding(g, n), StartupBinding::ConstantDef(_))
-                    && self.value(&d.body, &None).is_ok()
-            {
+            // lookup must not repeat a definition's startup effects. Only probe deferred
+            // pure values; TLC unfolds definitions whose startup evaluation threw
+            let opaque = match self.startup.binding(g, n) {
+                StartupBinding::Builtin(_) => true,
+                StartupBinding::ConstantDef(_) => {
+                    let cached = g.memo.borrow().contains_key(target);
+                    cached
+                        || !g.startup_done.borrow().contains_key(target)
+                            && g.pure_probe(|p| {
+                                let mut cx = Cx::default();
+                                p.ev(&mut cx, &None, &d.body).is_ok_and(|v| {
+                                    cx.checks.is_empty()
+                                        && cx.effects.run().is_empty()
+                                        && p.const_cv(&v).is_some()
+                                })
+                            }) == (true, false)
+                }
+                StartupBinding::SubstitutedDef | StartupBinding::StateDef => false,
+            };
+            if opaque {
                 return Lookup::Opaque(written);
             }
             if matches!(&d.body,Ast::Ident(v) if crate::cfg::is_def_value_name(v)) {
@@ -207,9 +216,7 @@ impl<'a> ActionHost<'a> for Host<'_, 'a> {
         for b in bs {
             let xs = match out.last() {
                 Some((xs, _)) if b.shares_set => xs.clone(),
-                _ => self
-                    .probe(&b.set, env, |p, cx| p.action_domain(cx, env, b))?
-                    .into(),
+                _ => self.evaluate(|p, cx| p.action_domain(cx, env, b))?.into(),
             };
             out.push((xs, 0));
         }
@@ -288,7 +295,18 @@ pub(crate) fn plan<'a>(
             .collect(),
     };
     let name = name.map(|n| host.display(&n));
-    let actions = actions::split(&mut host, body, env, name).map_err(|e| match e {
+    // Tool.getActions catches evaluation errors without undoing earlier effects
+    const FRAME: &str = "Next action split";
+    g.builtins
+        .enter(crate::const_eval::FrameKind::ActionSplit, FRAME);
+    let actions = actions::split(&mut host, body, env, name);
+    g.builtins
+        .leave(true, FRAME)
+        .map_err(|m| color_eyre::eyre::eyre!(m))?;
+    g.builtins
+        .check_draw_order()
+        .map_err(|m| color_eyre::eyre::eyre!(m))?;
+    let actions = actions.map_err(|e| match e {
         actions::SplitError::Throws(t) => {
             color_eyre::Report::from(crate::Rejected::ActionSplit(t.message(Clone::clone)))
         }

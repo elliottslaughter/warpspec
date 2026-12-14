@@ -523,14 +523,6 @@ fn compile_staged(
         unvalued(&cfg.constraints),
         unvalued(&cfg.action_constraints),
     );
-    check_tableau(
-        &g,
-        &cfg,
-        &cfg_written,
-        &startup_true,
-        &spec_temporal,
-        args.skip_liveness,
-    )?;
     let plan = if no_next || stateless {
         Vec::new()
     } else {
@@ -543,6 +535,15 @@ fn compile_staged(
             &modules,
         )?
     };
+    // Tool constructs the actions before the checker builds its liveness tableau
+    check_tableau(
+        &g,
+        &cfg,
+        &cfg_written,
+        &startup_true,
+        &spec_temporal,
+        args.skip_liveness,
+    )?;
     check_assumes_only(&g, &modules)?;
     g.close_startup().map_err(|m| eyre!(m))?;
     for og in &opt_gens {

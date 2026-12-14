@@ -255,6 +255,8 @@ impl Unknown {
 /// What kind of evaluation a frame is, which decides what `TLCGet` reads there
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
+    /// Tool.getActions evaluates arguments and domains on TLCState.Empty before checker creation
+    ActionSplit,
     /// An ASSUME, which TLC evaluates with constant control: `TLCGet("level")` is 0 there
     Assume,
     /// A definition without parameters, constant when its value is memoized
@@ -1708,7 +1710,13 @@ impl Builtins {
 
     /// Whether TLC has yet to create the checker that owns registers and the queue
     pub fn before_checker(&self) -> bool {
-        self.startup
+        self.startup || self.splitting_actions()
+    }
+
+    fn splitting_actions(&self) -> bool {
+        self.frames
+            .first()
+            .is_some_and(|f| f.kind == FrameKind::ActionSplit)
     }
 
     /// Marks evaluation of definitions before the ASSUMEs
@@ -1728,7 +1736,7 @@ impl Builtins {
             EvaluationPhase::Once
         } else if self.mode == Replay::AfterCheck(ReplayPurpose::Evaluate) {
             EvaluationPhase::Replay
-        } else if self.startup || self.in_assume() {
+        } else if self.before_checker() || self.in_assume() {
             EvaluationPhase::Once
         } else {
             EvaluationPhase::Search
@@ -2366,7 +2374,7 @@ impl Builtins {
     fn get_phase(&self) -> GetPhase {
         if self.in_post() {
             GetPhase::Post
-        } else if self.substituting && !self.in_assume() {
+        } else if self.splitting_actions() || (self.substituting && !self.in_assume()) {
             GetPhase::Parse
         } else {
             GetPhase::Run
@@ -2486,7 +2494,9 @@ impl Builtins {
         match GetKey::of(k) {
             GetKey::Register(i) => undefined(&i.to_string()),
             GetKey::Name(s) => match s {
-                "level" | "duration" => Ok(CV::Int(0)),
+                // TLCState.Empty is a level-one state, unlike a constant-control evaluation
+                "level" => Ok(CV::Int(i64::from(self.splitting_actions()))),
+                "duration" => Ok(CV::Int(0)),
                 // the JVM's properties are set before TLC reads the spec
                 _ if s.starts_with("-D") => self.jvm_get(s),
                 "action" => Ok(unnamed_action()),
@@ -2692,6 +2702,9 @@ impl Builtins {
         }
         if matches!(k, CV::Int(_)) {
             self.fails_at_startup();
+            if self.splitting_actions() {
+                return Err(eval_error("TLCSet before checker creation".into()));
+            }
         }
         if !self.in_assume() && !self.in_post() {
             return Err(per_state(
@@ -4364,7 +4377,7 @@ impl Builtins {
         // SpecProcessor computes constant definitions before a checker or
         // simulator holds registers. Keep that default even after an ASSUME
         // writes the register. A direct read in an ASSUME remains volatile
-        if !register || self.startup {
+        if !register || self.before_checker() {
             return Ok(d.clone());
         }
         if !self.in_assume() {

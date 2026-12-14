@@ -309,7 +309,10 @@ impl<'p> Machine<'p> {
             _ => return Ok(self.actions.get_or_init(Vec::new)),
         };
         let mut host = Host { m: self, sites };
-        let actions = actions::split(&mut host, root, &None, name).map_err(|e| match e {
+        self.splitting_actions.set(true);
+        let actions = self.with_levels(1, None, || actions::split(&mut host, root, &None, name));
+        self.splitting_actions.set(false);
+        let actions = actions.map_err(|e| match e {
             actions::SplitError::Throws(t) => {
                 SplitFailure::Startup(t.message(|f| f.message().to_string()))
             }

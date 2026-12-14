@@ -59,6 +59,9 @@ pub fn explain_error(args: &Args, input: &Path) -> Result<()> {
     let Front {
         modules,
         option_scopes,
+        cfg_written,
+        root_overridden,
+        builtin_substs,
         mut uses,
         cfg,
         scoped_values,
@@ -117,6 +120,12 @@ pub fn explain_error(args: &Args, input: &Path) -> Result<()> {
     // (`req["assumed_io"]`), which performs nothing again
     crate::postcondition::replay_startup(
         &mut g,
+        crate::startup::ReplayActions {
+            cfg: &cfg,
+            written: &cfg_written,
+            root_overridden: &root_overridden,
+            builtin_substs: &builtin_substs,
+        },
         &modules,
         &option_scopes,
         &mut opt_gens,

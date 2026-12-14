@@ -105,6 +105,9 @@ impl Machine<'_> {
     /// directory, any other field and the record as a whole are refused, as tier 0 does not
     /// know every field's value
     pub(crate) fn config_field(&self, name: &str) -> R<Value> {
+        if self.splitting_actions.get() {
+            return Err(Fault::eval("TLCGet(config) was undefined."));
+        }
         match self.effects.get() {
             Effects::Run => {}
             Effects::Deferred(at) => {
@@ -208,6 +211,9 @@ impl Machine<'_> {
     /// Field `name` of `TLCGet("spec")`, matching `TLCGetSet.TLCGetStringValue` (`SPEC`).
     /// Without `--coverage`, each entry carries `[name, location]` (no `coverage` field).
     pub(crate) fn spec_field(&self, name: &str) -> R<Value> {
+        if self.splitting_actions.get() {
+            return Err(Fault::eval("TLCGet(spec) was undefined."));
+        }
         match self.effects.get() {
             Effects::Run => {}
             Effects::Deferred(at) => {
@@ -673,6 +679,19 @@ impl<'p> Machine<'p> {
             // exception (exit 75 in Next) rather than a module EvalException: an argument that
             // is no string or nonnegative integer, and a register never set
             Bi::TlcGet => match ev(0)? {
+                Value::Str(s) if self.splitting_actions.get() && s.as_str() == "duration" => {
+                    Ok(Value::Int(0))
+                }
+                Value::Str(s)
+                    if self.splitting_actions.get()
+                        && !matches!(s.as_str(), "level" | "action" | "revision")
+                        && !s.as_str().starts_with("-D") =>
+                {
+                    Err(Fault::eval(format!(
+                        "TLCGet({}) was undefined.",
+                        s.as_str()
+                    )))
+                }
                 v @ Value::Int(i) if i < 0 => Err(invalid_get_key(&v)),
                 // TLC names a register by the string itself, without quotes, when it is unset
                 k @ (Value::Int(_) | Value::Str(_)) if let Some(r) = Register::of(&k) => {
@@ -743,7 +762,10 @@ impl<'p> Machine<'p> {
                 let v = ev(1)?;
                 match k {
                     Value::Str(ref name) if name.as_str() == "exit" => {
-                        if matches!(v, Value::Bool(true)) && self.startup_at.get().is_none() {
+                        if matches!(v, Value::Bool(true))
+                            && self.startup_at.get().is_none()
+                            && !self.splitting_actions.get()
+                        {
                             use crate::eval::Queue;
                             if self.queue.get() == Queue::Absent {
                                 return Err(Fault::unsupported(
@@ -763,7 +785,7 @@ impl<'p> Machine<'p> {
                         // SpecProcessor computes definitions before a checker or simulator
                         // exists. TLCSet skips a named write then, but a numeric write needs
                         // the missing simulator and leaves the definition to run at each use
-                        if self.startup_at.get().is_some() {
+                        if self.startup_at.get().is_some() || self.splitting_actions.get() {
                             return match r {
                                 Register::Named(_) => Ok(Value::TRUE),
                                 Register::Index(_) => Err(Fault::eval(

@@ -756,6 +756,8 @@ pub(crate) struct Machine<'p> {
     /// The step of TLC's startup being computed ([`crate::load::Startup`]), where a
     /// definition may make a new string, or `None` outside startup
     pub(crate) startup_at: Cell<Option<u32>>,
+    /// Tool.getActions uses TLCState.Empty before any checker owns registers
+    pub(crate) splitting_actions: Cell<bool>,
     early_domains: RefCell<Vec<(OpId, Vec<Value>)>>,
     /// Whether TLC is still computing what it computes once at startup, where a file write
     /// or a process runs once, or searching, where it would run for each state
@@ -996,6 +998,7 @@ impl<'p> Machine<'p> {
             effects: Cell::new(Effects::Run),
             shared_cups: RefCell::default(),
             startup_at: Cell::new(None),
+            splitting_actions: Cell::new(false),
             early_domains: RefCell::default(),
             stage: StageCell::default(),
             queue: Cell::new(Queue::Absent),

@@ -124,6 +124,7 @@ fn is_constant_postcondition(g: &stage::Gen, levels: &HashMap<String, Level>, na
 /// whose values the replay keeps, so evaluating one later neither prints nor reads again
 pub(crate) fn replay_startup<'a>(
     g: &mut stage::Gen<'a>,
+    actions: crate::startup::ReplayActions<'a>,
     modules: &'a [Module],
     option_scopes: &'a [OptionScope],
     opt_gens: &mut [stage::Gen<'a>],
@@ -157,7 +158,7 @@ pub(crate) fn replay_startup<'a>(
     }
     let performed = g.builtins.replaying(seen);
     let printed = g.builtins.take_io();
-    let assumed = crate::check_assumes(g, modules, option_scopes, opt_gens);
+    let assumed = crate::check_assumes(g, actions, modules, option_scopes, opt_gens);
     g.builtins.replace_io(printed);
     g.builtins.replayed(performed, purpose);
     g.builtins
@@ -191,6 +192,9 @@ pub fn evaluate(
     let Front {
         modules,
         option_scopes,
+        cfg_written,
+        root_overridden,
+        builtin_substs,
         mut uses,
         cfg,
         scoped_values,
@@ -259,6 +263,12 @@ pub fn evaluate(
     }
     replay_startup(
         &mut g,
+        crate::startup::ReplayActions {
+            cfg: &cfg,
+            written: &cfg_written,
+            root_overridden: &root_overridden,
+            builtin_substs: &builtin_substs,
+        },
         &modules,
         &option_scopes,
         &mut opt_gens,

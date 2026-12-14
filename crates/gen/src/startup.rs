@@ -1404,6 +1404,14 @@ fn string_source(n: &str, g: &Gen, seen: &mut HashMap<String, bool>, unknown_onl
     r
 }
 
+/// The original action scope for replaying startup draws before the ASSUMEs
+pub(crate) struct ReplayActions<'a> {
+    pub(crate) cfg: &'a cfg::Base,
+    pub(crate) written: &'a HashMap<String, Rc<Def>>,
+    pub(crate) root_overridden: &'a HashSet<String>,
+    pub(crate) builtin_substs: &'a HashSet<String>,
+}
+
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
 /// refused with TLC's words; so is one whose evaluation fails as TLC's does. Any other ASSUME
@@ -1412,11 +1420,37 @@ fn string_source(n: &str, g: &Gen, seen: &mut HashMap<String, bool>, unknown_onl
 /// without it could pass where TLC fails
 pub(crate) fn check_assumes<'a>(
     g: &Gen<'a>,
+    actions: ReplayActions<'a>,
     modules: &'a [Module],
     option_scopes: &'a [OptionScope],
     opt_gens: &mut [Gen<'a>],
 ) -> Result<()> {
     run_startup(g, modules, option_scopes, opt_gens)?.check()?;
+    // Tool consumes the same startup stream as the ASSUMEs. Never draw again
+    // or publish the reconstructed actions' prints during replay
+    let cfg = actions.cfg;
+    let next = if let Some(spec) = &cfg.spec {
+        g.spec_parts(spec)
+            .map_err(|_| eyre!("cannot replay actions of {spec}"))?
+            .next
+    } else {
+        cfg.next
+            .as_deref()
+            .and_then(|n| cfg_def_written(g, actions.written, n))
+            .map(|d| (&d.body, None))
+    };
+    if let Some((ast, env)) = next {
+        let scope = StartupScope {
+            held: modules
+                .iter()
+                .flat_map(|m| &m.constants)
+                .chain(actions.root_overridden)
+                .map(String::as_str)
+                .collect(),
+            builtin_substs: actions.builtin_substs,
+        };
+        crate::act::split::plan(g, ast, &env, cfg.next.as_deref(), &scope, modules)?;
+    }
     check_assumes_only(g, modules)
 }
 

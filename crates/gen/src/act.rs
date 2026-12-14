@@ -2504,8 +2504,10 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<crate::sta
                 let mut argl = Vec::new();
                 for a in args.iter() {
                     let mut probe = b.clone();
-                    match self.ev(&mut probe, env, a) {
-                        Ok(V::C(c)) => argl.push(c.to_string()),
+                    // a label is not a use of a lazy argument. In particular it must not
+                    // give an unused TLCSet a place in the model's register history
+                    match self.pure_probe(|g| g.ev(&mut probe, env, a)) {
+                        (Ok(V::C(c)), false) => argl.push(c.to_string()),
                         _ => argl.push("_".into()),
                     }
                 }

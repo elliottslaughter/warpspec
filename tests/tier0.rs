@@ -1905,7 +1905,7 @@ fn engine_disagreement_clears_the_rejected_compiled_trace_in_json_and_text() {
     assert!(v["lasso_trace"].is_null(), "{v}");
     assert!(v["stopped_bfs"].is_null(), "{v}");
     assert!(v["compiled_bfs"].is_null(), "{v}");
-    assert!(v["runner"].is_object(), "raw runner diagnostics kept: {v}");
+    assert!(v["runner"].is_null(), "rejected runner leaked: {v}");
 
     let auto_text = tier0(&[
         "check",
@@ -2394,7 +2394,7 @@ fn default_cold_cpu_32bit_overflow_in_next_and_constraints_exits_255() {
             assert_eq!(out.status.code(), Some(255), "{at}");
             assert_eq!(v["exit_code"], 255, "{at}");
             assert_eq!(v["result"], "error", "{at}");
-            assert_eq!(v["error"]["kind"], "next_evaluation", "{at}");
+            assert_eq!(v["error"]["kind"], "int_overflow", "{at}");
             assert_eq!(v["error"]["action"], "Next", "{at}");
             let trace = v["trace"].as_array().expect("trace");
             assert_eq!(trace.len(), want_trace_len, "{at}");
@@ -2402,5 +2402,144 @@ fn default_cold_cpu_32bit_overflow_in_next_and_constraints_exits_255() {
                 assert_eq!(trace[1]["pruned"], true, "{at}");
             }
         }
+    }
+}
+
+/// Tool.getActions evaluates arguments and domains before ASSUME. An exception leaves
+/// the call unsplit, without undoing the effects that preceded it
+#[test]
+fn action_split_uses_the_empty_state_before_the_checker_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("Split.tla");
+    std::fs::write(
+        dir.path().join("Split.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    )
+    .unwrap();
+    let assume = r#"ASSUME PrintT("assume")"#;
+    let inv = "x = 0";
+    for (next, setup, invariant, code, prints, call) in [
+        (
+            r#"A(PrintT(<<"level", TLCGet("level")>>))"#,
+            assume,
+            inv,
+            12,
+            vec![r#"<<"level", 1>>"#, r#""assume""#],
+            Some("A(TRUE)"),
+        ),
+        (
+            r#"\E i \in Print("domain", {1,2}) : x' = i"#,
+            assume,
+            inv,
+            12,
+            vec![r#""domain"  {1, 2}"#, r#""assume""#],
+            None,
+        ),
+        (
+            r#"A(PrintT("arg") /\ Assert(FALSE, "boom"))"#,
+            assume,
+            inv,
+            12,
+            vec![r#""arg""#, r#""assume""#],
+            None,
+        ),
+        (
+            "A(C)",
+            "C == PrintT(\"def\")\nASSUME PrintT(\"assume\")",
+            inv,
+            12,
+            vec![r#""def""#, r#""assume""#],
+            Some("A(TRUE)"),
+        ),
+        (
+            "A(TLCSet(0,1))",
+            "",
+            r"x = 0 \/ TLCGet(0) = 1",
+            76,
+            vec![],
+            None,
+        ),
+    ] {
+        std::fs::write(&spec, format!("---- MODULE Split ----\nEXTENDS Integers, TLC\nVARIABLE x\n{setup}\nA(v) == x' = 1\nInit == x = 0\nNext == {next}\nInv == {invariant}\n====\n")).unwrap();
+        for backend in ["auto", "interp", "jit", "rustc"] {
+            let out = tier0(&[
+                "check",
+                spec.to_str().unwrap(),
+                "--cpu",
+                "--no-cache",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+            let v = json(&out);
+            let at = format!("{next} {backend}: {v}");
+            assert_eq!(out.status.code(), Some(code), "{at}");
+            assert_eq!(v["prints"], serde_json::json!(prints), "{at}");
+            assert_eq!(v["trace"][1]["call"], serde_json::json!(call), "{at}");
+            assert_eq!(v["trace"][0]["vars"]["x"], 0, "{at}");
+            assert_eq!(v["trace"][1]["vars"]["x"], 1, "{at}");
+            let totals = if v["compiled_bfs"].is_object() {
+                &v["compiled_bfs"]
+            } else {
+                &v["stopped_bfs"]
+            };
+            for key in ["depth", "distinct", "generated"] {
+                assert_eq!(totals[key], 2, "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn postcondition_replays_split_draws_before_assumes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("DrawPost.tla"),
+        r#"---- MODULE DrawPost ----
+EXTENDS Naturals, TLC
+VARIABLE x
+A(v) == x' = v
+Init == x = 0
+Next == A(Print("split", RandomElement(1..10)))
+ASSUME TLCSet("s:k", RandomElement(1..10))
+Post == PrintT(TLCGet("all:named")["s:k"][1])
+Inv == x = 0
+===="#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("DrawPost.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nPOSTCONDITION Post\n",
+    )
+    .unwrap();
+    for backend in ["interp", "jit"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args(["tlc", "-workers", "1", "-seed", "42", "DrawPost"])
+            .env("WARPSPEC_CACHE_DIR", harness::cache_dir())
+            .current_dir(dir.path())
+            .env("WARPSPEC_NO_GPU", "1")
+            .env("WARPSPEC_CPU_BACKEND", backend)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(12),
+            "{backend}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            text.matches("\"split\"  8\n").count(),
+            1,
+            "{backend}: {text}"
+        );
+        assert!(text.contains("x = 8\n"), "{backend}: {text}");
+        assert_eq!(
+            text.lines().filter(|line| *line == "7").count(),
+            1,
+            "{backend}: {text}"
+        );
     }
 }
