@@ -1819,28 +1819,22 @@ Valid == IF x = 2 THEN Assert(FALSE, "boom") ELSE TRUE
         }
         for backend in ["jit", "rustc", "interp", AUTO_COLD] {
             let (code, v) = check(&p, &c, backend, &["--continue".into()]);
-            if kind == "CONSTRAINT" || matches!(backend, "interp" | AUTO_COLD) {
-                assert_eq!(code, Some(14), "{kind} {backend}: {v}");
-                let prints = steps.map(|x| format!(r#"<<"n", {x}>>"#));
-                assert_eq!(v["prints"], serde_json::json!(prints), "{v}");
-                let totals = if v["stopped_bfs"].is_null() {
-                    &v["compiled_bfs"]
-                } else {
-                    &v["stopped_bfs"]
-                };
-                assert_eq!(totals["generated"], 3, "{v}");
-                assert_eq!(
-                    totals["distinct"],
-                    if kind == "CONSTRAINT" { 2 } else { 3 },
-                    "{v}"
-                );
-                assert_eq!(totals["queue"], 0, "{v}");
-                assert_eq!(v["trace"][2]["vars"]["x"], 2, "{v}");
-                continue;
-            }
-            assert_eq!(code, Some(1), "{kind} {backend}: {v}");
-            assert_eq!(v["result"], "stopped", "{v}");
-            assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
+            assert_eq!(code, Some(14), "{kind} {backend}: {v}");
+            let prints = steps.map(|x| format!(r#"<<"n", {x}>>"#));
+            assert_eq!(v["prints"], serde_json::json!(prints), "{v}");
+            let totals = if v["stopped_bfs"].is_null() {
+                &v["compiled_bfs"]
+            } else {
+                &v["stopped_bfs"]
+            };
+            assert_eq!(totals["generated"], 3, "{v}");
+            assert_eq!(
+                totals["distinct"],
+                if kind == "CONSTRAINT" { 2 } else { 3 },
+                "{v}"
+            );
+            assert_eq!(totals["queue"], 0, "{v}");
+            assert_eq!(v["trace"][2]["vars"]["x"], 2, "{v}");
         }
     }
     // a failed expansion with no successors also takes the worker's deadlock walk
