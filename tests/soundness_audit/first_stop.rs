@@ -480,7 +480,7 @@ fn same_action_fault_stops_before_printing_the_last_step() {
             assert_eq!(code, Some(12), "{b} {name}: {v}");
             assert_eq!(v["violation"]["property"], "I", "{b} {name}: {v}");
             assert_eq!(stopped(&v), json!([2, 2, 0, 2]), "{b} {name}: {v}");
-            assert_eq!(v["runner"]["trace_rebuild"], "assert", "{b} {name}: {v}");
+            assert_eq!(v["trace_rebuild"], "assert", "{b} {name}: {v}");
             assert_eq!(v["postcondition"], Value::Null, "{b} {name}: {v}");
 
             let dump = d.join(format!("{name}.{b}.trace.json"));
@@ -512,16 +512,8 @@ fn a_rebuild_error_does_not_hide_an_earlier_possible_failure() {
     let cfg = "INIT Init\nNEXT Next\nINVARIANT I\n_POSSIBLE P\nPOSTCONDITION Post\n";
     for b in BACKENDS {
         let (code, v) = check(d, "WitnessBeforeRebuild", WITNESS_BEFORE_REBUILD, cfg, b);
-        assert_eq!(
-            v["notes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|n| n.as_str().is_some_and(|s| s.contains("rebuilding"))),
-            b == AUTO_COLD,
-            "{b} WitnessBeforeRebuild: unexpected rebuild note in {v}"
-        );
         if b == AUTO_COLD {
+            assert_eq!(v["trace_rebuild"], "assert", "{b}: {v}");
             // tier 0 evaluates P on `x = 1` before checking I, matching TLC's exit 14 and 2/1/0
             assert_eq!(code, Some(14), "{b} WitnessBeforeRebuild: {v}");
             assert_eq!(v["result"], "error", "{b} WitnessBeforeRebuild: {v}");
@@ -541,6 +533,7 @@ fn a_rebuild_error_does_not_hide_an_earlier_possible_failure() {
             );
         } else {
             assert_eq!(code, Some(1), "{b} WitnessBeforeRebuild: {v}");
+            assert!(v.get("trace_rebuild").is_none(), "{b}: {v}");
             assert_eq!(v["result"], "stopped", "{b} WitnessBeforeRebuild: {v}");
             assert_eq!(v["violation"], Value::Null, "{b} WitnessBeforeRebuild: {v}");
             assert_eq!(v["trace"], Value::Null, "{b} WitnessBeforeRebuild: {v}");
@@ -695,7 +688,7 @@ Post == PrintT(<<\"REBUILD-POST\", TLCGet(\"level\")>>)
         assert_eq!(v["violation"]["property"], "Inv", "{b}: {v}");
         assert_eq!(stopped(&v), json!([2, 2, 0, 2]), "{b}: {v}");
         assert_eq!(
-            v["runner"]["trace_rebuild"], "assert",
+            v["trace_rebuild"], "assert",
             "{b} RebuildPruneThenNext: {v}"
         );
         assert_eq!(
@@ -1183,7 +1176,7 @@ After == PrintT(<<\"POST-AFTER-FAILED-TRACE\", TLCGet(\"level\")>>)
         let v = json(&out);
         assert_eq!(out.status.code(), Some(12), "over check {b}: {v}");
         assert_eq!(
-            v["runner"]["trace_rebuild"], "too_many_next_states",
+            v["trace_rebuild"], "too_many_next_states",
             "over check {b}: {v}"
         );
         assert_eq!(v["postcondition"], Value::Null, "over check {b}: {v}");
@@ -1236,10 +1229,7 @@ After == PrintT(<<\"POST-AFTER-FAILED-TRACE\", TLCGet(\"level\")>>)
         let out = run(&args);
         let v = json(&out);
         assert_eq!(out.status.code(), Some(12), "{mode}: {v}");
-        assert_eq!(
-            v["runner"]["trace_rebuild"], "too_many_next_states",
-            "{mode}: {v}"
-        );
+        assert_eq!(v["trace_rebuild"], "too_many_next_states", "{mode}: {v}");
         assert_eq!(v["postcondition"], Value::Null, "{mode}: {v}");
     }
 }

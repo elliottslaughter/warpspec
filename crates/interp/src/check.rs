@@ -30,7 +30,9 @@ use crate::list::List;
 use crate::live::{
     self, AtomFault, Plan, PlanError, Recorder, ResolvedProps, ScheduleError, resolve_props,
 };
-use crate::load::{CheckKind, ConstantTarget, OnFull, Program, SpecConstant, StartupKind};
+use crate::load::{
+    CheckKind, ConstantTarget, OnFull, Program, ReplayEffects, SpecConstant, StartupKind,
+};
 use crate::memory::{BudgetedTable, BudgetedVec};
 use crate::par::{self, InvResult, ParPool, SendBreach, SendFault, SuccEntry};
 use crate::value::{self, Atom, Budget, Cutoff, Items, Lazy, Value};
@@ -3248,7 +3250,7 @@ impl<'m, 'p> Search<'m, 'p> {
             let steps = self.stopped_steps(&s, None);
             let replay =
                 self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
-            if prog.visible_replay
+            if prog.replay_effects != ReplayEffects::Silent
                 && let tr::StackReplay::Expansion { recover_again } =
                     decision.stack_replay(replay_stack(replay))
             {
@@ -5686,6 +5688,22 @@ impl<'m, 'p> Search<'m, 'p> {
         self.failed_after(f, Replay::Quiet, decision)
     }
 
+    /// ModelChecker.doNext builds a whole action before checking any successor.
+    /// If the only action is deterministic and failed to build during recovery,
+    /// the diagnostic expansion fails there too, before any check can have effects
+    fn replay_stops_before_checks(&self, decision: &tr::DecidedRecovery) -> bool {
+        self.cont.is_none()
+            && self.prog.replay_effects == ReplayEffects::OutsideNext
+            && matches!(decision.outcome(), TraceRecoveryOutcome::FailedLikeTlc(f)
+                if f.phase() == RecoveryPhase::FinalActionRebuild
+                    && matches!(f.kind(), tr::RecoveryFailureKind::EvalFault(_)
+                        | tr::RecoveryFailureKind::TooManyNextStates))
+            && self
+                .m
+                .next_actions()
+                .is_ok_and(|actions| actions.len() == 1)
+    }
+
     /// [`Self::failed`], where TLC's replay of the failing step met `replay`
     fn failed_after(
         &self,
@@ -5693,8 +5711,9 @@ impl<'m, 'p> Search<'m, 'p> {
         replay: Replay,
         decision: tr::DecidedRecovery,
     ) -> R<(Verdict, Option<Trace>)> {
-        if self.prog.visible_replay
+        if self.prog.replay_effects != ReplayEffects::Silent
             && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Successor
+            && !self.replay_stops_before_checks(&decision)
         {
             return Err(recovery(
                 "effects during the call-stack replay of a successor check",

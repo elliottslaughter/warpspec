@@ -110,6 +110,14 @@ pub(crate) struct SpecInfo {
     pub(crate) constraints: Option<Vec<SpecEntry>>,
 }
 
+/// Where the diagnostic expansion can have observable effects
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayEffects {
+    Silent,
+    OutsideNext,
+    DynamicNext,
+}
+
 /// A spec and its cfg, ready to check
 pub struct Program {
     pub(crate) interner: Interner,
@@ -214,7 +222,7 @@ pub struct Program {
     /// TLC's `-maxSetSize` bound on constructed enumerated sets (default 1,000,000)
     pub(crate) max_set_size: u64,
     /// Whether diagnostic replay can change registers, print or perform external work
-    pub(crate) visible_replay: bool,
+    pub(crate) replay_effects: ReplayEffects,
     pub(crate) observe_counterexample: warpspec_abi::trace_recovery::WorkerObservers,
     /// Collect per-action coverage counts (`--coverage`)
     pub(crate) coverage: bool,
@@ -3953,7 +3961,7 @@ impl<'a> Loader<'a> {
                 .iter()
                 .chain(&action_constraints)
                 .any(calls_runtime);
-        let (observe_counterexample, visible_replay) = {
+        let (observe_counterexample, replay_effects) = {
             let visible = |bi: &Bi| {
                 matches!(bi, Bi::Print | Bi::PrintT) || matches!(bi, Bi::Java(j) if !j.id().pure())
             };
@@ -3976,7 +3984,13 @@ impl<'a> Loader<'a> {
                     opts.counterexample,
                     walk,
                 ),
-                replay,
+                if !replay {
+                    ReplayEffects::Silent
+                } else if reaches_effect(&next, &effectful) {
+                    ReplayEffects::DynamicNext
+                } else {
+                    ReplayEffects::OutsideNext
+                },
             )
         };
         let live_runtime = {
@@ -4097,7 +4111,7 @@ impl<'a> Loader<'a> {
             after_assigned: opts.after_assigned,
             max_set_size: opts.max_set_size,
             observe_counterexample,
-            visible_replay,
+            replay_effects,
             coverage: opts.coverage,
             dump: opts.dump.clone(),
             continue_search: opts.continue_search,
@@ -5492,37 +5506,37 @@ fn op_volatile(ops: &[OpDef]) -> Vec<bool> {
     ops_reaching(ops, |bi| bi.effect_source().is_some_and(|id| id.per_use()))
 }
 
+fn direct_effect(e: &Expr) -> bool {
+    match e {
+        Expr::Enabled(_) | Expr::Temporal(..) | Expr::Unsupported(_) | Expr::CallLocal(..) => true,
+        Expr::Builtin(bi, _) => bi.impure(),
+        _ => false,
+    }
+}
+
+fn reaches_effect(e: &Expr, effectful: &[bool]) -> bool {
+    if direct_effect(e) {
+        return true;
+    }
+    if let Expr::Call(id, _) | Expr::OpRef(id) = e
+        && effectful.get(*id as usize).copied().unwrap_or(false)
+    {
+        return true;
+    }
+    let mut hit = false;
+    e.each_child(&mut |c| {
+        if !hit && reaches_effect(c, effectful) {
+            hit = true;
+        }
+    });
+    hit
+}
+
 /// Only nullary substitutions share a LET cache. Refuse a cached substitution that
 /// can reach an effect, register read, or local operator call with [`Expr::Unsupported`]:
 /// TLC builds a separate `SubstInNode` per instantiated definition rather than sharing one
 /// `LET` cache across `I!D` and `I!E`, so sharing an effectful substitution would diverge
 fn refuse_effectful_let_inst_subs(e: &mut Expr, effectful: &[bool]) {
-    fn direct_effect(e: &Expr) -> bool {
-        match e {
-            Expr::Enabled(_) | Expr::Temporal(..) | Expr::Unsupported(_) | Expr::CallLocal(..) => {
-                true
-            }
-            Expr::Builtin(bi, _) => bi.impure(),
-            _ => false,
-        }
-    }
-    fn reaches_effect(e: &Expr, effectful: &[bool]) -> bool {
-        if direct_effect(e) {
-            return true;
-        }
-        if let Expr::Call(id, _) | Expr::OpRef(id) = e
-            && effectful.get(*id as usize).copied().unwrap_or(false)
-        {
-            return true;
-        }
-        let mut hit = false;
-        e.each_child(&mut |c| {
-            if !hit && reaches_effect(c, effectful) {
-                hit = true;
-            }
-        });
-        hit
-    }
     if let Expr::Let(g, _) = e {
         for d in &mut g.defs {
             if d.instance == lower::InstanceRole::Substitution

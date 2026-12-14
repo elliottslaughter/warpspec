@@ -889,6 +889,17 @@ pub enum TraceRebuild {
 }
 
 impl TraceRebuild {
+    /// The failure in the public report, independent of the search backend
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NullSuccessor => "null_successor",
+            Self::RecoveredNull => "recovered_null",
+            Self::Raised(r) => r.kind().as_wire(),
+            Self::TooManyNextStates => "too_many_next_states",
+            Self::Unknown => "unknown",
+        }
+    }
+
     /// Whether the worker cannot build the counterexample for postconditions
     pub fn blocks_finalizers(self) -> bool {
         use warpspec_abi::RecoveryFailureKind as Kind;

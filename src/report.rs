@@ -657,6 +657,9 @@ impl Report {
             "runner": self.draft.runner,
             "auto_widen": self.widened().map_or(Value::Null, |(log, room)| log.to_json(*room)),
         });
+        if let Some(rebuild) = &self.draft.rebuild {
+            out["trace_rebuild"] = rebuild.kind.name().into();
+        }
         if let Some(a) = &self.draft.alias {
             out["alias"] = a.to_json();
         }

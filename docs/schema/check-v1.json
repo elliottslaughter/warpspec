@@ -57,6 +57,10 @@
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/trace" }],
       "description": "The counterexample of an invariant violation, deadlock, action property or evaluation error"
     },
+    "trace_rebuild": {
+      "enum": ["assert", "error", "module", "undefined", "unknown", "too_many_next_states", "null_successor", "recovered_null"],
+      "description": "What TLC encountered rebuilding the final trace step, omitted on success"
+    },
     "lasso_trace": {
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/lasso_trace" }],
       "description": "A liveness counterexample: a stem, a cycle, and the step that closes it"
