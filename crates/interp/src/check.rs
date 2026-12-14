@@ -5516,6 +5516,15 @@ impl<'m, 'p> Search<'m, 'p> {
         depth: u64,
         queued: &mut u64,
     ) -> R<Option<Replay>> {
+        // constraints and fingerprinting (including VIEW and symmetry) are
+        // part of admitting a successor, before any invariant is evaluated
+        let admission_error = |f: Fault| match Raised::of(&f).and_then(Raised::kind) {
+            Some(kind) => Ok(Some(Replay::Raised {
+                check: ReplayCheck::Next,
+                kind: Some(kind),
+            })),
+            None => Err(f),
+        };
         // an error whose class the interpreter does not tell, which gives TLC's exit
         let refused = |why: &dyn std::fmt::Display| {
             Fault::unsupported(format!(
@@ -5538,15 +5547,7 @@ impl<'m, 'p> Search<'m, 'p> {
                     kind: Some(RaisedKind::Core),
                 });
             }
-            Err(f) => {
-                let Some(kind) = Raised::of(&f).and_then(Raised::kind) else {
-                    return Err(placed(f));
-                };
-                return stop(Replay::Raised {
-                    check: ReplayCheck::Next,
-                    kind: Some(kind),
-                });
-            }
+            Err(f) => return admission_error(f),
         };
         if kept {
             self.room(None)?;
@@ -5556,9 +5557,10 @@ impl<'m, 'p> Search<'m, 'p> {
         let visit = if !kept {
             tr::ReplayVisit::pruned()
         } else {
-            let derived = self
-                .derived_key(State::Built(&t), depth + 1)
-                .map_err(placed)?;
+            let derived = match self.derived_key(State::Built(&t), depth + 1) {
+                Ok(key) => key,
+                Err(f) => return admission_error(f),
+            };
             let norm = derived.state.clone();
             let admitted = self.admit(
                 State::Built(&t),
