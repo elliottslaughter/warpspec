@@ -1603,6 +1603,40 @@ Valid == IF x = 1 THEN Assert(FALSE, "boom") ELSE TRUE
             );
         }
     }
+    // under -continue the call-stack pass can skip a seen invariant but not a constraint
+    for (kind, steps) in [
+        ("INVARIANT", [0, 1, 0, 1, 0, 1, 1]),
+        ("CONSTRAINT", [0, 1, 0, 1, 1, 0, 1]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = write_spec(
+            dir.path(),
+            "ReplayLater",
+            r#"---- MODULE ReplayLater ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == PrintT(<<"n", x>>) /\ x' = x + 1
+Valid == IF x = 2 THEN Assert(FALSE, "boom") ELSE TRUE
+====
+"#,
+            &format!("INIT Init\nNEXT Next\n{kind} Valid\n"),
+        );
+        if let Some(text) = java_tlc(dir.path(), "ReplayLater", true, 14) {
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.starts_with("<<"))
+                    .collect::<Vec<_>>(),
+                steps.map(|x| format!(r#"<<"n", {x}>>"#))
+            );
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            let (code, v) = check(&p, &c, backend, &["--continue".into()]);
+            assert_eq!(code, Some(1), "{kind} {backend}: {v}");
+            assert_eq!(v["result"], "stopped", "{v}");
+            assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
+        }
+    }
     // a failed expansion with no successors also takes the worker's deadlock walk
     let dir = tempfile::tempdir().unwrap();
     for (deadlock, steps) in [(true, &[0, 1, 0, 0, 1][..]), (false, &[0, 1, 0, 1][..])] {

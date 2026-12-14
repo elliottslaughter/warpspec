@@ -567,19 +567,10 @@ pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t:
     }
     let after = if stop.then_deadlocked { tr::DeadlockAfterError::Reported } else { tr::DeadlockAfterError::NotReported };
     let decision = decide_path::<P>(p, inv, t, SearchRecovery::Bfs(stop.rebuild, storage, after), overflow);
-    if P::meta().runtime.is_some_and(|r| r.prints) || crate::generated::writes_registers::<P>() {
-        let verified = match decision.stack_replay(stop.keep_call_stack) {
-            tr::StackReplay::None => Some(Vec::new()),
-            tr::StackReplay::Expansion { .. } => overflow.and_then(|action| replay_expansion::<P>(p, checks, action)),
-            // the worker can have admitted a state before its check failed. TLC skips
-            // that invariant on replay and can reach actions the search never visited
-            tr::StackReplay::Successor => None,
-        };
-        let Some(lines) = verified else {
-            return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
-        };
-        stop.stack_prints = lines;
-    }
+    let Some(lines) = diagnostic::<P>(p, t, checks, &decision, stop.keep_call_stack, || overflow) else {
+        return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+    };
+    stop.stack_prints = lines;
     let rebuild = &mut stop.rebuild;
     if decision.outcome().exits_run() {
         return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::NotTlcStates);
@@ -604,23 +595,30 @@ pub(crate) fn decide<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: Trace
     decide_path::<P>(p, inv, t, search, path_overflow::<P>(p, PrunedChecks::Checked))
 }
 
-/// Under -continue the repeated error recovers its trace a second time
-pub(crate) fn continued_diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, decision: &tr::DecidedRecovery) -> Result<Vec<String>> {
-    let unverified = || crate::HostStop::unresolved_recovery(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
-    if !P::meta().runtime.is_some_and(|r| r.prints || r.one_worker) { return Ok(Vec::new()); }
-    let tr::StackReplay::Expansion { recover_again } = decision.stack_replay(crate::check_order::KeepCallStack::Kept) else {
-        return Ok(Vec::new());
+/// A diagnostic pass must preserve the worker's totals in either breadth-first mode
+fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, decision: &tr::DecidedRecovery, stack: crate::check_order::KeepCallStack, action: impl FnOnce() -> Option<OverflowAction>) -> Option<Vec<String>> {
+    if !P::meta().runtime.is_some_and(|r| r.prints) && !crate::generated::writes_registers::<P>() { return Some(Vec::new()); }
+    let recover_again = match decision.stack_replay(stack) {
+        tr::StackReplay::None => return Some(Vec::new()),
+        // TLC can skip a previously checked invariant and admit unseen successors
+        tr::StackReplay::Successor => return None,
+        tr::StackReplay::Expansion { recover_again } => recover_again,
     };
-    let checks = PrunedChecks::Checked;
-    let action = path_overflow::<P>(p, checks).ok_or_else(unverified)?;
-    let mut lines = replay_expansion::<P>(p, checks, action).ok_or_else(unverified)?;
+    let mut lines = replay_expansion::<P>(p, checks, action()?)?;
     if recover_again {
         let search = SearchRecovery::Continue(decision.plan().context().storage, tr::DeadlockAfterError::NotReported);
         let (again, trace) = crate::rt::PrintLog::collect(true, || decide::<P>(p, None, t, search));
-        if again.outcome() != decision.outcome() { return Err(unverified().into()); }
+        if again.outcome() != decision.outcome() { return None; }
         lines.extend(trace.into_lines());
     }
-    Ok(lines)
+    Some(lines)
+}
+
+/// Under -continue the repeated error recovers its trace a second time
+pub(crate) fn continued_diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, decision: &tr::DecidedRecovery) -> Result<Vec<String>> {
+    let checks = PrunedChecks::Checked;
+    diagnostic::<P>(p, t, checks, decision, crate::check_order::KeepCallStack::Kept, || path_overflow::<P>(p, checks))
+        .ok_or_else(|| crate::HostStop::unresolved_recovery(tr::UnresolvedRecoveryReason::EffectsNotReplayed).into())
 }
 
 fn decide_path<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, search: SearchRecovery, overflow: Option<OverflowAction>) -> tr::DecidedRecovery {

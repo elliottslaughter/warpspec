@@ -3245,12 +3245,9 @@ impl<'m, 'p> Search<'m, 'p> {
             // TLC's -continue stops at that deadlock, after the error
             let deadlock_after = self.cont.is_some() && then_deadlocked;
             let decision = self.recover_failure(&broken, count == 0)?;
-            let replay = if self.cont.is_some() {
-                Replay::Quiet
-            } else {
-                let steps = self.stopped_steps(&s, None);
-                self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?
-            };
+            let steps = self.stopped_steps(&s, None);
+            let replay =
+                self.liveness_replay(&broken, &s, &steps, &next_level[next_level_start..])?;
             if prog.visible_replay
                 && let tr::StackReplay::Expansion { recover_again } =
                     decision.stack_replay(replay_stack(replay))
@@ -3290,14 +3287,16 @@ impl<'m, 'p> Search<'m, 'p> {
                 {
                     return Err(recovery("a different failure during the call-stack replay"));
                 }
-                if recover_again {
-                    self.recover_failure(&broken, count == 0)?;
+                if recover_again
+                    && self.recover_failure(&broken, count == 0)?.outcome() != decision.outcome()
+                {
+                    return Err(recovery("a different trace during the call-stack replay"));
                 }
                 m.stack_prints
                     .replace(m.prints.borrow_mut().split_off(before));
             }
             if self.cont.is_some() {
-                let (_, trace) = self.failed_after(broken, Replay::Quiet, decision)?;
+                let (_, trace) = self.failed_after(broken, replay, decision)?;
                 let mut snap = self.stats.clone();
                 snap.depth = self.depth();
                 let deadlocked = match deadlock_after {

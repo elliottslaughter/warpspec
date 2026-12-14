@@ -1221,27 +1221,21 @@ impl DecidedRecovery {
         {
             return StackReplay::None;
         }
-        if matches!(self.plan.context.mode, CheckMode::Continue) {
-            // a subsequent deadlock replaces the error and clears the call stack
-            return match self.plan.context.failure {
-                TraceFailure::EvalError(EvalErrorSite::Expansion(
-                    _,
-                    DeadlockAfterError::NotReported,
-                )) => StackReplay::Expansion {
-                    recover_again: true,
-                },
-                _ => StackReplay::None,
-            };
-        }
-        if !matches!(self.plan.context.mode, CheckMode::Bfs) {
-            return StackReplay::None;
-        }
+        let recover_again = match self.plan.context.mode {
+            CheckMode::Continue => true,
+            CheckMode::Bfs => false,
+            CheckMode::Dfid | CheckMode::Simulate | CheckMode::Generate | CheckMode::Conform => {
+                return StackReplay::None;
+            }
+        };
         match self.plan.context.failure {
             TraceFailure::EvalError(site) => match site {
                 EvalErrorSite::InitialState => StackReplay::None,
-                EvalErrorSite::Expansion(..) => StackReplay::Expansion {
-                    recover_again: false,
-                },
+                // only -continue lets a subsequent deadlock replace the error
+                EvalErrorSite::Expansion(_, DeadlockAfterError::Reported) if recover_again => {
+                    StackReplay::None
+                }
+                EvalErrorSite::Expansion(..) => StackReplay::Expansion { recover_again },
                 EvalErrorSite::SuccessorConstraint(_)
                 | EvalErrorSite::SuccessorUnassigned(_)
                 | EvalErrorSite::SuccessorCheck(_) => StackReplay::Successor,
