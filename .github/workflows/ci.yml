@@ -198,7 +198,7 @@ jobs:
       matrix: ${{ fromJSON(needs.test-plan.outputs.matrix) }}
     runs-on: >-
       ${{ fromJSON(
-            (matrix.part == 'cache_eviction' || matrix.part == 'soundness_audit') &&
+            (matrix.part == 'cache_eviction' || matrix.part == 'check' || matrix.part == 'soundness_audit') &&
             needs.choose-runner.outputs.small ||
             needs.choose-runner.outputs.runs-on
           ) }}
@@ -254,7 +254,7 @@ jobs:
 
   soundness:
     needs: choose-runner
-    runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.small) }}
     timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
