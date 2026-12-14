@@ -1210,13 +1210,11 @@ pub enum StackReplay {
 /// Where the worker stopped, not a prediction of where the diagnostic pass stops
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayOrigin {
-    /// The worker failed to build an action
-    Expansion {
+    /// Building an action or checking its constraints raised before admission
+    BeforeAdmission {
         /// With -continue the diagnostic error prints its own trace again
         recover_again: bool,
     },
-    /// A constraint raised before the worker consulted the fingerprint set
-    Constraint,
     /// The worker checked a pruned successor or one it had already inserted
     Check,
 }
@@ -1277,11 +1275,8 @@ impl DecidedRecovery {
                 EvalErrorSite::Expansion(_, DeadlockAfterError::Reported) if recover_again => {
                     StackReplay::None
                 }
-                EvalErrorSite::Expansion(..) => {
-                    StackReplay::Actions(ReplayOrigin::Expansion { recover_again })
-                }
-                EvalErrorSite::SuccessorConstraint(_) => {
-                    StackReplay::Actions(ReplayOrigin::Constraint)
+                EvalErrorSite::Expansion(..) | EvalErrorSite::SuccessorConstraint(_) => {
+                    StackReplay::Actions(ReplayOrigin::BeforeAdmission { recover_again })
                 }
                 EvalErrorSite::SuccessorCheck(_) => StackReplay::Actions(ReplayOrigin::Check),
             },
@@ -1333,7 +1328,7 @@ impl DecidedRecovery {
         // the registers the worker restored while rebuilding its counterexample
         let diagnostic = matches!(
             self.stack_replay(KeepCallStack::Kept),
-            StackReplay::Actions(ReplayOrigin::Expansion {
+            StackReplay::Actions(ReplayOrigin::BeforeAdmission {
                 recover_again: false
             })
         );

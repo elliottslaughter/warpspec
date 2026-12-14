@@ -617,7 +617,7 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     let meta = P::meta();
     let mutable = crate::generated::writes_registers::<P>();
     let (parents, fault) = match origin {
-        tr::ReplayOrigin::Expansion { .. } | tr::ReplayOrigin::Constraint => {
+        tr::ReplayOrigin::BeforeAdmission { .. } => {
             let expected @ OverflowAction::Slot { .. } = action()? else { return None; };
             (p.states.as_slice(), Some(expected))
         }
@@ -651,7 +651,7 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
             (sink.kept > 0 && sink.kept == sink.generated && sink.kept <= t.max_set_size));
         (complete && !sink.unknown).then_some(())
     })?;
-    if matches!(origin, tr::ReplayOrigin::Expansion { recover_again: true }) {
+    if matches!(origin, tr::ReplayOrigin::BeforeAdmission { recover_again: true }) {
         let search = SearchRecovery::Continue(decision.plan().context().storage, tr::DeadlockAfterError::NotReported);
         let (again, trace) = crate::rt::PrintLog::collect(true, || decide::<P>(p, None, t, search));
         if again.outcome() != decision.outcome() { return None; }

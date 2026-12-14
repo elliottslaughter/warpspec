@@ -5488,7 +5488,7 @@ impl<'m, 'p> Search<'m, 'p> {
         }
         if matches!(
             origin,
-            tr::ReplayOrigin::Expansion {
+            tr::ReplayOrigin::BeforeAdmission {
                 recover_again: true
             }
         ) && self.recover_failure(failure, false)?.outcome() != decision.outcome()

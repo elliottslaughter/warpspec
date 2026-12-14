@@ -1684,6 +1684,25 @@ Valid == IF x = 1 THEN Assert(FALSE, "boom") ELSE TRUE
         }
         for backend in ["jit", "rustc", "interp", AUTO_COLD] {
             let (code, v) = check(&p, &c, backend, &[]);
+            if check_kind == "CONSTRAINT" || matches!(backend, "interp" | AUTO_COLD) {
+                assert_eq!(code, Some(exit), "{backend}: {v}");
+                let mut prints = vec![r#"<<"a", 0>>"#; 3];
+                let (distinct, depth, queue) = if check_kind == "INVARIANT" {
+                    prints.push(r#"<<"b", 0>>"#);
+                    (3, 2, 1)
+                } else {
+                    (1, 1, 0)
+                };
+                assert_eq!(v["prints"], serde_json::json!(prints), "{v}");
+                assert_eq!(
+                    crate::support::stopped_counts(&v),
+                    (distinct, 2, depth),
+                    "{v}"
+                );
+                assert_eq!(crate::support::stop_totals(&v)["queue"], queue, "{v}");
+                assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
+                continue;
+            }
             assert_eq!(code, Some(1), "{backend}: {v}");
             assert_eq!(v["result"], "stopped", "{backend}: {v}");
             assert!(
@@ -1721,6 +1740,25 @@ Valid == IF x = 2 THEN Assert(FALSE, "boom") ELSE TRUE
         }
         for backend in ["jit", "rustc", "interp", AUTO_COLD] {
             let (code, v) = check(&p, &c, backend, &["--continue".into()]);
+            if kind == "CONSTRAINT" || matches!(backend, "interp" | AUTO_COLD) {
+                assert_eq!(code, Some(14), "{kind} {backend}: {v}");
+                let prints = steps.map(|x| format!(r#"<<"n", {x}>>"#));
+                assert_eq!(v["prints"], serde_json::json!(prints), "{v}");
+                let totals = if v["stopped_bfs"].is_null() {
+                    &v["compiled_bfs"]
+                } else {
+                    &v["stopped_bfs"]
+                };
+                assert_eq!(totals["generated"], 3, "{v}");
+                assert_eq!(
+                    totals["distinct"],
+                    if kind == "CONSTRAINT" { 2 } else { 3 },
+                    "{v}"
+                );
+                assert_eq!(totals["queue"], 0, "{v}");
+                assert_eq!(v["trace"][2]["vars"]["x"], 2, "{v}");
+                continue;
+            }
             assert_eq!(code, Some(1), "{kind} {backend}: {v}");
             assert_eq!(v["result"], "stopped", "{v}");
             assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
