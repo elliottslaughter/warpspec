@@ -315,7 +315,8 @@ fn inline_invariant(src: &str) -> Option<String> {
     let after = failed.strip_prefix(CALL)?;
     if !after.starts_with("    0\n}\n") { return None; }
     let (_, hold) = before.split_once(HOLD)?;
-    let (body, _) = hold.split_once("    0\n}\n")?;
+    let (body, tail) = hold.split_once("    0\n}")?;
+    if !tail.is_empty() && !tail.starts_with('\n') { return None; }
     let mut old = String::from(before);
     old.push_str(FAILED);
     let mut lines = body.split_inclusive('\n').peekable();
