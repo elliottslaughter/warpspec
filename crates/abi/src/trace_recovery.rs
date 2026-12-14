@@ -1284,7 +1284,15 @@ impl DecidedRecovery {
         pruned: bool,
         observed: WorkerObservers,
     ) -> Option<CounterexampleRecovery> {
-        if matches!(observed, WorkerObservers::Present)
+        // even without prints or finalizers, the diagnostic expansion can read
+        // the registers the worker restored while rebuilding its counterexample
+        let diagnostic = matches!(
+            self.stack_replay(KeepCallStack::Kept),
+            StackReplay::Expansion {
+                recover_again: false
+            }
+        );
+        if (matches!(observed, WorkerObservers::Present) || diagnostic)
             && self.outcome.settled()
             && !self.outcome.exits_run()
         {
@@ -2715,6 +2723,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn diagnostic_expansion_observes_the_deadlock_walk() {
+        let plan = plan_for(
+            CheckMode::Bfs,
+            NONE,
+            TraceFailure::EvalError(EvalErrorSite::Expansion(
+                Initial,
+                DeadlockAfterError::Reported,
+            )),
+            TraceDisplayPolicy::Full,
+        );
+        let decision = decide_recovery(&plan, clean_for(&plan));
+        assert_eq!(
+            decision.counterexample(false, WorkerObservers::None),
+            Some(CounterexampleRecovery::HeldParent)
+        );
     }
 
     #[test]
