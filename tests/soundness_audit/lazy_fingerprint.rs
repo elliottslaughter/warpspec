@@ -25,6 +25,8 @@ enum Want {
     Passes(u64, u64),
     /// It stops with an evaluation error (exit 75) warpspec reports as this kind
     Raises(&'static str),
+    /// The constraint raises before admission and the successor cannot be displayed
+    ConstraintError,
     /// The invariant `Inv` is violated (exit 12) in a successor whose `y` cannot be printed
     Violated,
 }
@@ -95,7 +97,7 @@ fn a_lazy_set_raises_only_in_a_successor_the_constraints_keep() {
             next(CAP),
             "CONSTRAINT Keep",
             "Keep == y = {} /\\ x = 0",
-            Want::Raises("next_evaluation"),
+            Want::ConstraintError,
         ),
         (
             "KeptInitCap",
@@ -136,6 +138,15 @@ fn a_lazy_set_raises_only_in_a_successor_the_constraints_keep() {
                     Want::Raises(kind) => {
                         assert_eq!(code, Some(75), "{what}");
                         assert_eq!(v["error"]["kind"], kind, "{what}");
+                    }
+                    Want::ConstraintError => {
+                        assert_eq!(code, Some(75), "{what}");
+                        assert_eq!(v["error"]["kind"], "next_evaluation", "{what}");
+                        assert_eq!(stopped_counts(&v), (1, 2, 1), "{what}");
+                        if !v["runner"].is_null() {
+                            assert_eq!(v["runner"]["trace_unprintable"], true, "{what}");
+                            assert!(v["trace"].is_null(), "{what}");
+                        }
                     }
                     Want::Violated => {
                         assert_eq!(code, Some(12), "{what}");

@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Map, Value, json};
 
 use warpspec_abi::trace_recovery::{self as tr, ExpandedState, TraceFailure, EvalErrorSite, RecoveryPhase, StepEvidence, RecoveryFailureKind};
@@ -224,9 +224,21 @@ impl Builder {
             bail!("decoder left {} values open", self.stack.len());
         }
 
-        self.done.ok_or_else(|| eyre!("decoder produced no value"))
+        self.done.ok_or_else(|| MissingValue.into())
     }
 }
+
+/// A lazy value can fail before the decoder emits its first event
+#[derive(Debug)]
+struct MissingValue;
+
+impl std::fmt::Display for MissingValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("decoder produced no value")
+    }
+}
+
+impl std::error::Error for MissingValue {}
 
 /// The fingerprints are hashes already, so a set uses them as they are: a 64-bit key is its
 /// own hash, and a 128-bit key's is its low word turned half way round beside its high word,
@@ -923,7 +935,7 @@ impl RenderOutcome {
     }
 }
 
-/// A variable of the pruned successor a trace ends at that warpspec cannot print, which
+/// A variable of the successor a trace ends at that warpspec cannot print, which
 /// leaves no trace to show
 #[derive(Debug)]
 pub struct Unprintable {
@@ -933,7 +945,7 @@ pub struct Unprintable {
 
 impl std::fmt::Display for Unprintable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the pruned successor's {} cannot be printed", self.var)
+        write!(f, "the successor's {} cannot be printed", self.var)
     }
 }
 
@@ -2324,7 +2336,7 @@ fn overflow_from<P: Spec>(last: &P::St, n: usize, checks: PrunedChecks) -> Optio
 
 /// The action that overflows from a state, and the variables of the successor TLC's trace
 /// ends at when one was asked for and the action raised its error on it
-type OverflowSuccessor = (Option<OverflowAction>, Option<Result<Vec<Val>>>);
+type OverflowSuccessor = (Option<OverflowAction>, Option<Result<RenderOutcome<Vec<Val>>>>);
 
 /// [`overflow_from`], and with `successor`, for an error TLC raised in a CONSTRAINT or
 /// ACTION_CONSTRAINT check on a successor Next built, that successor's variables, decoded under
@@ -2343,13 +2355,17 @@ fn overflow_and_successor<P: Spec>(last: &P::St, n: usize, checks: PrunedChecks,
     let action = P::overflow_action(last, checks);
     let raised_in_pruning = matches!(action, Some(OverflowAction::Slot { fault: Fault::Assert | Fault::Eval | Fault::Module | Fault::Undefined | Fault::Unknown, stage, .. }) if stage.is_pruning());
     let vals = (successor && raised_in_pruning).then(|| {
-        (0..P::meta().var_names.len())
-            .map(|i| {
-                crate::rt::restore(&regs);
-                crate::rt::expand_begin();
-                P::decode_overflow_var(last, checks, i).wrap_err_with(|| format!("the successor whose CONSTRAINT or ACTION_CONSTRAINT check failed cannot print its {}", P::meta().var_names[i]))
-            })
-            .collect()
+        let mut values = Vec::new();
+        for (i, &var) in P::meta().var_names.iter().enumerate() {
+            crate::rt::restore(&regs);
+            crate::rt::expand_begin();
+            match P::decode_overflow_var(last, checks, i) {
+                Ok(value) => values.push(value),
+                Err(e) if e.is::<MissingValue>() => return Ok(RenderOutcome::Unprintable(Unprintable { var })),
+                Err(e) => return Err(e.wrap_err(format!("cannot decode the successor's {var}"))),
+            }
+        }
+        Ok(RenderOutcome::Rendered(values))
     });
     crate::rt::mute(was);
     crate::rt::restore(&regs);
@@ -2477,7 +2493,10 @@ fn render_with<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>, checks: Pru
                     raised_class = crate::generated::Raised::of(Some(fault));
                     let a = op_name(slot_name::<P>(slot));
                     if let Some(vals) = vals {
-                        raised = Some((vals?, slot));
+                        match vals? {
+                            RenderOutcome::Rendered(values) => raised = Some((values, slot)),
+                            RenderOutcome::Unprintable(e) => return Ok(RenderOutcome::Unprintable(e)),
+                        }
                     }
                     if raised_class.is_some() || st.is_pruning() {
                         stage = Some(st);
