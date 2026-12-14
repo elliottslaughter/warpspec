@@ -110,3 +110,171 @@ fn helper_text_in_a_sparse_trace_prints_as_tlc() {
         );
     }
 }
+
+#[test]
+fn string_functions_use_record_syntax_only_for_names() {
+    let tla = r#"---- MODULE M ----
+EXTENDS TLC, Naturals
+VARIABLE x
+r == [k \in {"", "$x"} |-> 0]
+Keys == {"sp_build_9_9(", "", "$x"}
+ASSUME PrintT([a |-> 1, b |-> 2])
+ASSUME PrintT([k \in {"a", "b"} |-> 1])
+ASSUME PrintT(r)
+ASSUME PrintT("a" :> 1)
+ASSUME PrintT("" :> 0)
+ASSUME PrintT([r EXCEPT ![""] = 1])
+Init == x = [k \in Keys |-> 0]
+Next == UNCHANGED x
+TypeOK == x \in [Keys -> 0..1]
+Inv == x[""] = 1
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK Inv\n";
+    for backend in BACKENDS.into_iter().chain(["interp"]) {
+        for (at, (code, v)) in crate::support::check_modes(tla, cfg, &[], backend) {
+            assert_eq!(code, Some(12), "{at}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{at}: {v}");
+            assert_eq!(
+                v["prints"],
+                json!([
+                    "[a |-> 1, b |-> 2]",
+                    "[a |-> 1, b |-> 1]",
+                    r#"("" :> 0 @@ "$x" :> 0)"#,
+                    "[a |-> 1]",
+                    r#"("" :> 0)"#,
+                    r#"("" :> 1 @@ "$x" :> 0)"#
+                ]),
+                "{at}: {v}"
+            );
+            assert_eq!(v["trace"].as_array().unwrap().len(), 1, "{at}: {v}");
+            assert_eq!(
+                v["trace"][0]["tla"]["x"], r#"("" :> 0 @@ "$x" :> 0 @@ "sp_build_9_9(" :> 0)"#,
+                "{at}: {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn external_records_with_non_name_keys_stop_before_printing() {
+    for (module, read, data) in [
+        (
+            "Json",
+            r#"JsonDeserialize("data")"#,
+            br#"{"":1,"a b":2}"#.as_slice(),
+        ),
+        (
+            "Json",
+            r#"ndJsonDeserialize("data")"#,
+            b"1\n{\"ok\":[{\"a b\":2}]}\n",
+        ),
+        ("CSV", r#"CSVRead(<<"", "a b">>, ",", "data")"#, b"1,2\n"),
+        ("CBOR", "FromCBOR(<<161, 96, 1>>)", b""),
+        // TLC's IOSerialize(JsonDeserialize("data"), "r.vos", TRUE) on the first JSON input
+        (
+            "IOUtils",
+            r#"IODeserialize("data", TRUE)"#,
+            include_bytes!("fixtures/non_name_fields.vos"),
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("data");
+        std::fs::write(&path, data).unwrap();
+        let read = read.replace("\"data\"", &format!("\"{}\"", path.display()));
+        let tla = format!(
+            "---- MODULE M ----\nEXTENDS TLC, {module}\nVARIABLE x\nASSUME PrintT({read})\nInit == x = 0\nNext == UNCHANGED x\n====\n"
+        );
+        for backend in BACKENDS.into_iter().chain(["interp"]) {
+            for (at, (code, v)) in
+                crate::support::check_modes(&tla, "INIT Init\nNEXT Next\n", &[], backend)
+            {
+                assert_eq!(code, Some(1), "{read} {at}: {v}");
+                assert_eq!(v["result"], "stopped", "{read} {at}: {v}");
+                assert_eq!(v["prints"], json!([]), "{read} {at}: {v}");
+                assert_eq!(v["stats"], json!(null), "{read} {at}: {v}");
+                assert_eq!(v["trace"], json!(null), "{read} {at}: {v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_invalid_environment_field_only_blocks_the_whole_record() {
+    let dir = tempdir().unwrap();
+    for (expr, exit, prints) in [
+        ("IOEnv.WS_FIELD", 0, json!(["\"value\""])),
+        (
+            r#"IF "WS_N" \in DOMAIN IOEnv THEN atoi(IOEnv.WS_N) ELSE 3"#,
+            0,
+            json!(["17"]),
+        ),
+        (r#""a b" \in DOMAIN IOEnv"#, 0, json!(["TRUE"])),
+        ("IOEnv", 1, json!([])),
+    ] {
+        let tla = format!(
+            "---- MODULE M ----\nEXTENDS IOUtils, TLC\nVARIABLE x\nASSUME PrintT({expr})\nInit == x = 0\nNext == UNCHANGED x\n====\n"
+        );
+        let (spec, cfg) = write_spec(dir.path(), "M", &tla, "INIT Init\nNEXT Next\n");
+        for backend in BACKENDS.into_iter().chain(["interp"]) {
+            let out = crate::harness::warpspec(&[
+                "check",
+                arg(&spec),
+                arg(&cfg),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ])
+            .env("a b", "other")
+            .env("WS_FIELD", "value")
+            .env("WS_N", "17")
+            .output()
+            .unwrap();
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(exit), "{expr} {backend}: {v}");
+            assert_eq!(v["prints"], prints, "{expr} {backend}: {v}");
+            if exit == 0 {
+                assert_eq!(v["stats"]["distinct"], 1, "{v}");
+                assert_eq!(v["stats"]["generated"], 2, "{v}");
+            } else {
+                assert_eq!(v["result"], "stopped", "{v}");
+                assert_eq!(v["stats"], json!(null), "{v}");
+                assert_eq!(v["trace"], json!(null), "{v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn compiled_environment_domain_includes_non_field_names() {
+    let dir = tempdir().unwrap();
+    let tla = r#"---- MODULE M ----
+EXTENDS Integers, FiniteSets, IOUtils, TLC
+VARIABLE x
+ASSUME PrintT(Cardinality(DOMAIN IOEnv) > 0)
+Init == x = 0
+Next == UNCHANGED x
+====
+"#;
+    let (spec, cfg) = write_spec(dir.path(), "M", tla, "INIT Init\nNEXT Next\n");
+    for backend in ["jit", "rustc"] {
+        let out = crate::harness::warpspec(&[
+            "check",
+            arg(&spec),
+            arg(&cfg),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+        .env("a b", "other")
+        .output()
+        .unwrap();
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{backend}: {v}");
+        assert_eq!(v["prints"], json!(["TRUE"]), "{backend}: {v}");
+        assert_eq!(v["stats"]["distinct"], 1, "{v}");
+        assert_eq!(v["stats"]["generated"], 2, "{v}");
+    }
+}

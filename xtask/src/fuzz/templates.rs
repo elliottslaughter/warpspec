@@ -2072,7 +2072,7 @@ fn runtime_class_set_spec(rng: &mut Rng) -> TextSpec {
     features.insert(pred_feature);
     let filter = format!("{{p \\in s : {pred}}}");
     let flag = rng.chance(1, 2);
-    let (rhs, rhs_feature) = match rng.below(7) {
+    let (rhs, rhs_feature) = match rng.below(8) {
         0 => (format!("{filter} \\cup {{<<n, n>>}}"), "filter_cup"),
         1 => (
             format!("(IF Flag THEN {filter} ELSE s) \\cup {{<<n, 0>>}}"),
@@ -2094,13 +2094,21 @@ fn runtime_class_set_spec(rng: &mut Rng) -> TextSpec {
             format!("{filter} \\cup ({{n}} \\X {{0, 1}})"),
             "filter_cup_lazy",
         ),
+        6 => (format!(r"UNION {{{filter}, {{<<n, 1>>}}}}"), "filter_union"),
         _ => (filter.clone(), "filter_alone"),
     };
     features.insert(rhs_feature);
-    let (later, later_feature) = match rng.below(4) {
+    let (later, later_feature) = match rng.below(8) {
         0 => ("\\E q \\in s' : t' = q[1]", "later_exists"),
         1 => ("t' \\in {q[2] : q \\in s'}", "later_map"),
         2 => ("t' = Cardinality(s') % 5", "later_count"),
+        3 => (r"\E q \in SUBSET s' : t' = 0", "later_subset"),
+        4 => (r"s' \subseteq s' /\ t' = 0", "later_subseteq"),
+        5 => (r"\E q \in s' \X {1} : t' = 0", "later_product"),
+        6 => (
+            r"s' \in SUBSET ((0..4) \X (0..4)) /\ t' = 0",
+            "later_member",
+        ),
         _ => ("t' = t", "later_none"),
     };
     features.insert(later_feature);
@@ -2157,6 +2165,91 @@ Inv == \A p \in s : ("low" \in DOMAIN p) = (p.tag = "open")
             features: BTreeSet::from(["runtime_class_set", "guarded_filter"]),
         };
     }
+    if rng.chance(1, 5) {
+        let (set, op, feature) = *rng.pick(&[
+            ("F", r"C \subseteq C", "constant_filter"),
+            ("SUBSET F", r"\E q \in C : TRUE", "constant_filter"),
+            (r"F \X {1}", r"C \subseteq C", "constant_filter"),
+            (
+                r"{x \in SUBSET F : TRUE}",
+                "Cardinality(C) = 1",
+                "filter_subset",
+            ),
+            (
+                r"{x \in F \X {1} : TRUE}",
+                r"C \subseteq C",
+                "filter_product",
+            ),
+            (
+                "SUBSET F",
+                r"\E q \in (C \cup {}) : TRUE",
+                "cup_empty_right",
+            ),
+            (
+                r"F \cup {<<0,1>>}",
+                r"Cardinality({} \cup C) = 1",
+                "cup_empty_left",
+            ),
+        ]);
+        let (defs, op, view, feature) = if feature == "constant_filter" && rng.chance(1, 2) {
+            (
+                format!("VARIABLES s, n\nView == n\nInit == n = 0 /\\ s = {set}"),
+                r"s' = s /\ \E q \in s : TRUE",
+                "VIEW View\n",
+                "carried_filter",
+            )
+        } else {
+            (
+                format!("VARIABLE n\nC == {set}\nInit == n = 0"),
+                op,
+                "",
+                feature,
+            )
+        };
+        let body = format!(
+            r"F == {{p \in (0..1) \X (0..1) : 6 \div p[1] > 0}}
+{defs}
+Next == n = 0 /\ n' = 1 /\ {op}
+"
+        );
+        return TextSpec {
+            module: wrap("", &body),
+            cfg: cfg(&[], &[], view, false),
+            features: BTreeSet::from(["runtime_class_set", feature]),
+        };
+    }
+    let lazy_family = rng.chance(1, 4);
+    // an indirect set may have lost its source, but the same compiled test
+    // must still accept a member and reject a nonmember without raising
+    if rng.chance(1, 3) {
+        let receiver = rng.pick(&[
+            "C",
+            "D",
+            "Wrap(C)",
+            "<<C>>[1]",
+            "[a |-> C].a",
+            r"(C \cup {})",
+            r"({} \cup C)",
+        ]);
+        let body = format!(
+            r"VARIABLE n
+C == Nat \X {{1}}
+Wrap(S) == S
+Mem(x, S) == x \in S
+Init == n = 0
+Next == LET D == C IN
+        /\ n <= {steps}
+        /\ Mem(<<n, 1 + n \div {steps}>>, {receiver})
+        /\ n' = n + 1
+Inv == n <= {steps}
+"
+        );
+        return TextSpec {
+            module: wrap("", &body),
+            cfg: cfg(&[], &["Inv".into()], "", false),
+            features: BTreeSet::from(["runtime_class_set", "indirect_member"]),
+        };
+    }
     let mut body = String::new();
     let _ = writeln!(body, "CONSTANTS Flag\nVARIABLES s, n, t");
     let _ = writeln!(body, "View == <<n, t>>");
@@ -2169,7 +2262,7 @@ Inv == \A p \in s : ("low" \in DOMAIN p) = (p.tag = "open")
         body,
         "TypeOK == s \\subseteq (0..4) \\X (0..4) /\\ n \\in 0..4 /\\ t \\in 0..4"
     );
-    if rng.chance(1, 4) {
+    if lazy_family {
         features.insert("lazy_family");
         body.push_str(r"          /\ {{0}} \in {p \in SUBSET SUBSET (0..n) : IF p = {} THEN 1 \div 0 = 0 ELSE UNION p = {0}}
 ");
@@ -2973,10 +3066,22 @@ mod tests {
                     "filter_cap",
                     "filter_diff",
                     "filter_cup_lazy",
+                    "filter_union",
+                    "constant_filter",
+                    "carried_filter",
+                    "filter_subset",
+                    "filter_product",
+                    "cup_empty_right",
+                    "cup_empty_left",
+                    "indirect_member",
                     "filter_alone",
                     "later_exists",
                     "later_map",
                     "later_count",
+                    "later_subset",
+                    "later_subseteq",
+                    "later_product",
+                    "later_member",
                     "later_none",
                     "view",
                 ][..],

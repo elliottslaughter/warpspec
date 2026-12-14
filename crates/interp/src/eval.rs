@@ -15,7 +15,7 @@ use crate::error::{DeferredFault, Fault, R};
 use crate::ir::{Bi, Bind, Expr, Lambda, LetDef, LetGroup, OpDef, OpId, PathEl, Slot, Temporal};
 use crate::load::Program;
 use crate::memory::{BudgetedVec, Gate};
-use crate::value::{self, Atom, Cutoff, Dom, Items, Lazy, Listed, Origin, Value};
+use crate::value::{self, Atom, Cutoff, Dom, Items, Lazy, LazySet, Listed, Origin, Value};
 
 /// The frames of local names, innermost first
 pub(crate) type Env<'p> = Option<Rc<Frame<'p>>>;
@@ -456,7 +456,9 @@ impl StateMemo {
     }
 
     fn put(&self, cx: &Ctx, val: &Value) {
-        if value::holds_unsorted(val) {
+        // a lazy object stored in a successor loses its source. Replaying
+        // the expression in another action must build a fresh object
+        if value::holds_unsorted(val) || val.needs_fingerprint_norm() {
             return;
         }
         let mut keys = Vec::with_capacity(self.vars.len());
@@ -752,7 +754,7 @@ pub(crate) struct Machine<'p> {
     /// The unbuilt unions with a member on both sides that constant definitions computed,
     /// by definition: TLC shares one such value and builds it in place on the first
     /// operation that needs it built, such as `Cardinality`, after which it walks no repeat
-    shared_cups: RefCell<Vec<(Rc<Lazy>, String)>>,
+    shared_cups: RefCell<Vec<(LazySet, String)>>,
     /// The step of TLC's startup being computed ([`crate::load::Startup`]), where a
     /// definition may make a new string, or `None` outside startup
     pub(crate) startup_at: Cell<Option<u32>>,
@@ -1239,7 +1241,7 @@ impl<'p> Machine<'p> {
             .lazy_filters
             .borrow_mut()
             .insert(entry, value::LazyFilterId, &self.memory)?;
-        Ok(Value::Lazy(Rc::new(Lazy::Filter(id))))
+        Ok(Value::Lazy(LazySet::new(Lazy::Filter(id))))
     }
 
     /// Whether evaluation gave up at the deadline, rather than for what the spec needs
@@ -1364,6 +1366,11 @@ impl<'p> Machine<'p> {
             }
             Expr::Lambda(_) | Expr::OpRef(_) => {
                 Err(Fault::unsupported("an operator used as a value"))
+            }
+            // Tool.setSource applies even when the operation returns an
+            // operand, as with an empty union or a function's sole domain
+            Expr::Builtin(bi @ (Bi::Union | Bi::Intersect | Bi::SetMinus | Bi::BigUnion | Bi::Domain | Bi::Subset), args) => {
+                self.builtin(*bi, args, env, cx).map(Value::at_source)
             }
             Expr::Builtin(bi, args) => self.builtin(*bi, args, env, cx),
             Expr::And(xs) => {
@@ -1514,7 +1521,7 @@ impl<'p> Machine<'p> {
                 let d = self.eval(d, env, cx)?;
                 let r = self.eval(r, env, cx)?;
                 // TLC checks that domain and range are sets only when an operation inspects them
-                Ok(Value::Lazy(Rc::new(Lazy::FunSet(d, r))))
+                Ok(Value::Lazy(LazySet::new(Lazy::FunSet(d, r))))
             }
             Expr::Record(fs) => {
                 let fs = fs
@@ -1529,7 +1536,7 @@ impl<'p> Machine<'p> {
                     .iter()
                     .map(|(a, x)| Ok((a.clone(), self.eval(x, env, cx)?)))
                     .collect::<R<Vec<_>>>()?;
-                Ok(Value::Lazy(Rc::new(Lazy::RecSet(fs))))
+                Ok(Value::Lazy(LazySet::new(Lazy::RecSet(fs))))
             }
             Expr::Except(f, ups) => {
                 let mut v = self.eval(f, env, cx)?;
@@ -1619,7 +1626,7 @@ impl<'p> Machine<'p> {
                     .iter()
                     .map(|x| self.eval(x, env, cx))
                     .collect::<R<Vec<_>>>()?;
-                Ok(Value::Lazy(Rc::new(Lazy::Product(ss))))
+                Ok(Value::Lazy(LazySet::new(Lazy::Product(ss))))
             }
             Expr::Unchanged(x) => {
                 if cx.primed {
@@ -1825,7 +1832,7 @@ impl<'p> Machine<'p> {
             Ok(_) => {}
             Err(f) if !reducible => match DeferredFault::of(&f) {
                 Some(err) => {
-                    return Ok(Value::Lazy(Rc::new(Lazy::FailedFilter(
+                    return Ok(Value::Lazy(LazySet::new(Lazy::FailedFilter(
                         set,
                         budget.items(out)?,
                         err,
@@ -1951,7 +1958,7 @@ impl<'p> Machine<'p> {
                 Origin::Filter(set.clone(), Listed::default()),
             )));
         }
-        Ok(Some(Value::Lazy(Rc::new(Lazy::Subset(good_set)))))
+        Ok(Some(Value::Lazy(LazySet::new(Lazy::Subset(good_set)))))
     }
 
     /// The filter `{x \in S : P}` that `set` builds afresh at this use, written there or as
@@ -2081,7 +2088,7 @@ impl<'p> Machine<'p> {
                 let combine =
                     value::set_enum_items(&s).is_some_and(|xs| xs.iter().all(value::is_set_enum));
                 if !combine {
-                    return value::union_member(x, &s, budget);
+                    return value::member(x, &Value::Lazy(Lazy::Union(s).into()), budget);
                 }
                 let u = self.builtin_big_union_val(s)?;
                 return value::member(x, &u, budget);
@@ -2116,7 +2123,10 @@ impl<'p> Machine<'p> {
                 Ok(v) => {
                     let sorted = matches!(keep, Keep::Global(_));
                     match keep {
-                        Keep::Global(memo) => *memo.borrow_mut() = Some(v.clone()),
+                        Keep::Global(memo) => {
+                            self.clear_sources(&v)?;
+                            *memo.borrow_mut() = Some(v.clone());
+                        }
                         Keep::Let(memo) => memo.put(&xcx, &v),
                     }
                     if sorted {
@@ -2472,7 +2482,7 @@ impl<'p> Machine<'p> {
                 if sets.len() == 1 {
                     Ok(sets.into_iter().next().expect("one bound"))
                 } else {
-                    Ok(Value::Lazy(Rc::new(Lazy::Product(sets))))
+                    Ok(Value::Lazy(LazySet::new(Lazy::Product(sets))))
                 }
             }
             Callable::Val(v) => v.domain(self.budget()),
@@ -2607,6 +2617,7 @@ impl<'p> Machine<'p> {
         }
         let op = &self.prog.ops[id as usize];
         for v in &sets {
+            self.clear_sources(v)?;
             if let Value::Lazy(l) = v
                 && self.shared_cup_direct(l).is_none()
                 && self.shared_repeat(v)?
@@ -2961,6 +2972,12 @@ impl<'p> Machine<'p> {
         if at.is_some_and(|at| !self.prog.startup.keeps(id, at)) {
             return Ok(v);
         }
+        // SpecProcessor discards a constant that fails deepNormalize. Its
+        // body runs again at the use site with the current action's source
+        if value::holds_unsorted(&v) {
+            return Ok(v);
+        }
+        self.clear_sources(&v)?;
         if let Value::Lazy(l) = &v
             && self.shared_repeat(&v)?
         {
@@ -3125,8 +3142,13 @@ impl<'p> Machine<'p> {
         };
         for i in 0..mb.len() {
             budget.tick()?;
-            // values TLC cannot compare are never one member met twice
-            if value::member(&mb.get(i, budget)?, a, budget).unwrap_or(false) {
+            // checking for repeats must not force a deferred predicate fault
+            let x = match mb.get(i, budget) {
+                Ok(x) => x,
+                Err(f) if f.is_tlc_error() => return Ok(false),
+                Err(f) => return Err(f),
+            };
+            if value::member(&x, a, budget).unwrap_or(false) {
                 return Ok(true);
             }
         }
@@ -3140,11 +3162,11 @@ impl<'p> Machine<'p> {
 
     /// If `lazy` itself is registered in [`Machine::shared_cups`], returns the first matching
     /// constant definition name.
-    pub(crate) fn shared_cup_direct(&self, lazy: &Rc<Lazy>) -> Option<String> {
+    pub(crate) fn shared_cup_direct(&self, lazy: &LazySet) -> Option<String> {
         self.shared_cups
             .borrow()
             .iter()
-            .find(|(c, _)| Rc::ptr_eq(c, lazy))
+            .find(|(c, _)| c.shares_listing(lazy))
             .map(|(_, name)| name.clone())
     }
 
@@ -3155,11 +3177,11 @@ impl<'p> Machine<'p> {
         if shared.is_empty() {
             return None;
         }
-        fn find<'a>(set: &Value, shared: &'a [(Rc<Lazy>, String)]) -> Option<&'a str> {
+        fn find<'a>(set: &Value, shared: &'a [(LazySet, String)]) -> Option<&'a str> {
             let Value::Lazy(l) = set else {
                 return None;
             };
-            if let Some((_, name)) = shared.iter().find(|(c, _)| Rc::ptr_eq(c, l)) {
+            if let Some((_, name)) = shared.iter().find(|(c, _)| c.shares_listing(l)) {
                 return Some(name.as_str());
             }
             match &**l {
@@ -3173,7 +3195,7 @@ impl<'p> Machine<'p> {
     }
 
     /// Registers a decoded startup memo value in [`Machine::shared_cups`] on a worker machine.
-    pub(crate) fn push_shared_cup(&self, lazy: Rc<Lazy>, name: String) {
+    pub(crate) fn push_shared_cup(&self, lazy: LazySet, name: String) {
         self.shared_cups.borrow_mut().push((lazy, name));
     }
 
@@ -3773,7 +3795,7 @@ impl<'p> value::LazyEval for Machine<'p> {
         if entry.sets.len() == 1 {
             Ok(entry.sets[0].clone())
         } else {
-            Ok(Value::Lazy(Rc::new(Lazy::Product(entry.sets.clone()))))
+            Ok(Value::Lazy(LazySet::new(Lazy::Product(entry.sets.clone()))))
         }
     }
 
@@ -4008,7 +4030,7 @@ impl Members {
                     return Ok(Self::Interval(*a, len));
                 }
                 Lazy::Subset(s) => {
-                    let base = s.members_for_enum(budget)?;
+                    let base = s.members_for_enum(budget).map_err(|f| l.caught(f))?;
                     if base.len() < 63 {
                         let len = 1u128 << base.len();
                         return Ok(Self::Subset(base, len));
@@ -4088,35 +4110,16 @@ impl Members {
                     let mb = Self::of(b, budget)?;
                     return Ok(Self::Pair(Box::new(ma), Box::new(mb)));
                 }
-                // `SetOfTuplesValue.elements()` first calls `this.isEmpty()` (checking factors
-                // left-to-right so `1 \X {}` errors on `1` while `{} \X Nat` and `Nat \X [f : {}]`
-                // return empty without enumerating `Nat`), then lazily walks each factor's
-                // `elements()` preserving raw repeats and order.
                 Lazy::Product(ss) => {
-                    if value_is_empty(set, budget)? {
-                        return Ok(Self::Listed(Items::small(Vec::new())));
-                    }
-                    let mut factors = Vec::with_capacity(ss.len());
-                    for s in ss {
-                        let m = Self::of(s, budget)?;
-                        if m.len() == 0 {
-                            return Ok(Self::Listed(Items::small(Vec::new())));
-                        }
-                        if m.has_prefix_fault() {
-                            return Err(Fault::unsupported(
-                                "enumerating a Cartesian product containing a lazy filtered set \
+                    let product = Self::product(l, ss, budget)?;
+                    if product.has_prefix_fault() {
+                        return Err(Fault::unsupported(
+                            "enumerating a Cartesian product containing a lazy filtered set \
                                  whose predicate fails, whose lookahead order depends on TLC's \
                                  enumerator",
-                            ));
-                        }
-                        factors.push(m);
+                        ));
                     }
-                    if let Some(len) = factors
-                        .iter()
-                        .try_fold(1u128, |acc, f| acc.checked_mul(f.len()))
-                    {
-                        return Ok(Self::Product { sets: factors, len });
-                    }
+                    return Ok(product);
                 }
                 Lazy::Union(s) => {
                     return Self::of_union(set, s, budget, false);
@@ -4183,6 +4186,29 @@ impl Members {
         Ok(Self::Listed(set.members_for_enum(budget)?))
     }
 
+    /// SetOfTuplesValue.elements catches errors opening the factors, including
+    /// the first lookup for isEmpty, before nextElement walks them outside the catch
+    fn product(product: &LazySet, ss: &[Value], budget: value::Budget<'_>) -> R<Self> {
+        if value_is_empty(&Value::Lazy(product.clone()), budget).map_err(|f| product.caught(f))? {
+            return Ok(Self::Listed(Items::small(Vec::new())));
+        }
+        let mut sets = Vec::with_capacity(ss.len());
+        for s in ss {
+            let m = Self::of(s, budget).map_err(|f| product.caught(f))?;
+            if m.len() == 0 {
+                return Ok(Self::Listed(Items::small(Vec::new())));
+            }
+            sets.push(m);
+        }
+        let len = sets
+            .iter()
+            .try_fold(1u128, |n, m| n.checked_mul(m.len()))
+            .ok_or_else(|| {
+                Fault::unsupported("enumerating a Cartesian product larger than u128")
+            })?;
+        Ok(Self::Product { sets, len })
+    }
+
     /// Walks `UNION s` in TLC's `UnionValue.elements()` order, accepting a strictly sorted
     /// duplicate-free walk unconditionally, a raw walk when `allow_unsorted` is set (freshly
     /// constructed `UNION`), and refusing otherwise because TLC's walk order changes once it
@@ -4198,17 +4224,7 @@ impl Members {
                 "Attempted to enumerate the non-enumerable set {set}"
             )));
         }
-        let ms = if let Value::Lazy(sl) = s
-            && let Lazy::Unreduced(xs, value::Walk::Elements, Origin::Enum) = &**sl
-        {
-            // `SetEnumValue.elements()` calls `normalize()` first, raising TLC's comparison error
-            match Value::set_unsized(budget.vec_of(xs)?, budget, true)? {
-                Value::Set(sorted) => Self::Listed(sorted),
-                _ => unreachable!("set_unsized returns a Set"),
-            }
-        } else {
-            Self::of(s, budget)?
-        };
+        let ms = Self::of(s, budget)?;
         if ms.has_prefix_fault() {
             return Err(Fault::unsupported(
                 "enumerating UNION over a lazy filtered set whose predicate fails, whose \
@@ -4259,7 +4275,23 @@ impl Members {
         if let Value::Lazy(l) = set {
             match &**l {
                 Lazy::Interval(..) | Lazy::Subset(_) => return Self::of(set, budget),
-                Lazy::FunSet(..) | Lazy::RecSet(..) | Lazy::Product(..) => {
+                Lazy::Product(ss) => {
+                    // toSetEnum walks every tuple before sorting. Asking a union for
+                    // its size here would wrap a later predicate error too early
+                    let m = Self::product(l, ss, budget)?;
+                    if m.has_prefix_fault() {
+                        for i in 0..m.len() {
+                            budget.tick()?;
+                            m.get(i, budget)?;
+                            budget.check_set_size((i + 1).min(u64::MAX as u128) as u64)?;
+                        }
+                    }
+                    budget.check_set_size(m.len().min(u64::MAX as u128) as u64)?;
+                    if m.sorted() {
+                        return Ok(m);
+                    }
+                }
+                Lazy::FunSet(..) | Lazy::RecSet(..) => {
                     // TLC's `toSetEnum` appends raw elements into a `ValueVec` before sorting
                     // and deduplicating, so `-maxSetSize` bounds the raw element count (`m.len()`),
                     // not only the deduplicated `lazy_len`.
@@ -4275,7 +4307,7 @@ impl Members {
                 _ => {}
             }
         }
-        Ok(Self::Listed(set.members(budget)?))
+        Ok(Self::Listed(set.normalized_members(budget)?))
     }
 
     /// The set of `picked`, members taken from these in order: sorted as they are, unless
@@ -4591,6 +4623,40 @@ pub(crate) fn replace_at(f: &Value, k: &Value, new: Value, budget: value::Budget
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn except_keeps_non_name_keys_quoted() {
+        let names = value::Interner::default();
+        let budget = value::Budget::OUTSIDE_EVAL;
+        let key = Value::Str(names.atom(""));
+        let f = Value::fun(
+            vec![
+                (key.clone(), Value::Int(0)),
+                (Value::Str(names.atom("$x")), Value::Int(0)),
+            ],
+            Dom::Listed,
+            budget,
+        )
+        .unwrap();
+        let updated = replace_at(&f, &key, Value::Int(1), budget).unwrap();
+        assert_eq!(updated.to_string(), r#"("" :> 1 @@ "$x" :> 0)"#);
+    }
+
+    #[test]
+    fn normalized_union_walk_keeps_the_predicate_exception() {
+        let budget = value::Budget::OUTSIDE_EVAL;
+        let fault = DeferredFault::Assert("predicate".into());
+        let filter = Value::Lazy(LazySet::new(Lazy::FailedFilter(
+            Value::Lazy(LazySet::new(Lazy::Interval(1, 2))),
+            Items::small(vec![Value::Int(1)]),
+            fault.clone(),
+        )));
+        let union = Value::Lazy(LazySet::new(Lazy::cup(filter, Value::empty_set())));
+        let walk = Members::of(&union, budget).unwrap();
+        assert_eq!(walk.get(0, budget).unwrap(), Value::Int(1));
+        assert_eq!(walk.get(1, budget).unwrap_err(), fault.to_fault());
+        assert!(matches!(Members::normalized(&union, budget), Err(f) if f == fault.to_fault()));
+    }
 
     fn dummy_let_group() -> LetGroup {
         LetGroup {
