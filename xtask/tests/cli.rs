@@ -708,13 +708,14 @@ fn gpu_suite_fails_gencheck_on_a_sanitizer_finding() {
     assert_eq!(o.status.code(), Some(0), "{out}");
 }
 
-/// A fake `modal` that writes each argument on its own line to `$FAKE_MODAL_LOG`
-const FAKE_MODAL: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_MODAL_LOG\"\n";
+/// A fake `cargo` that writes each argument on its own line to `$FAKE_MODAL_LOG`
+const FAKE_MODAL: &str =
+    "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$GPU_SANITIZERS\" > \"$FAKE_MODAL_LOG\"\n";
 
 #[test]
 fn gpu_modal_forwards_the_sanitizer_list_to_the_container() {
     let tmp = tempfile::tempdir().unwrap();
-    script(tmp.path(), "modal", FAKE_MODAL);
+    script(tmp.path(), "cargo", FAKE_MODAL);
     let log = tmp.path().join("modal.log");
     let run = |envs: &[(&str, &str)]| {
         let _ = fs::remove_file(&log);
@@ -727,26 +728,14 @@ fn gpu_modal_forwards_the_sanitizer_list_to_the_container() {
         );
         (o, fs::read_to_string(&log).unwrap_or_default())
     };
-    let script_path = repo().join("scripts/gpu_verify_modal.py");
 
     let (o, args) = run(&[("GPU_SANITIZERS", "synccheck,memcheck")]);
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(
-        args.lines().collect::<Vec<_>>(),
-        [
-            "run",
-            script_path.to_str().unwrap(),
-            "--sanitizers",
-            "memcheck,synccheck"
-        ]
-    );
-
+    assert!(args.contains("xtask/modal/Cargo.toml\n--\n"));
+    assert!(args.ends_with("memcheck,synccheck\n"));
     let (o, args) = run(&[]);
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(
-        args.ends_with("--sanitizers\nmemcheck,racecheck,synccheck\n"),
-        "{args}"
-    );
+    assert!(args.ends_with("memcheck,racecheck,synccheck\n"), "{args}");
 
     // a bad list stops before modal starts a container
     let (o, args) = run(&[("GPU_SANITIZERS", "initcheck")]);
@@ -903,4 +892,75 @@ fn gpu_run_checks_each_model_against_its_shard_then_the_gates() {
             .is_file()
     );
     assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn homebrew_needs_one_digest_for_each_platform() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sums = tmp.path().join("SHA256SUMS.txt");
+    let run = |tag: &str| xtask(&["homebrew", tag, sums.to_str().unwrap()], None);
+    let mut lines = String::new();
+    for (i, target) in [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ]
+    .iter()
+    .enumerate()
+    {
+        lines.push_str(&format!("{i:064x} *warpspec-v1.2.3-rc.1-{target}.tar.gz\n"));
+    }
+    fs::write(&sums, &lines).unwrap();
+    let o = run("v1.2.3-rc.1");
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let formula = text(&o.stdout);
+    assert!(formula.contains("version \"1.2.3-rc.1\""));
+    for i in 0..4 {
+        assert!(formula.contains(&format!("sha256 \"{i:064x}\"")));
+    }
+    assert!(!run("1.2.3-rc.1\n").status.success());
+    fs::write(&sums, lines.repeat(2)).unwrap();
+    let o = run("1.2.3-rc.1");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn internal_ids_distinguish_source_and_commit_rules() {
+    let label = format!("Phase {}", 42);
+    let result = xtask_env(
+        &["check-internal-ids", "--check-env", "PR title", "TITLE"],
+        None,
+        &[("TITLE", &label)],
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(text(&result.stderr).contains("PR title:1: [phase]"));
+}
+
+#[test]
+fn invalid_commit_range_is_a_usage_error() {
+    let result = xtask(
+        &[
+            "check-internal-ids",
+            "--commit-range",
+            "not-a-revision..HEAD",
+        ],
+        None,
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn commit_checks_include_file_rules() {
+    for name in ["Wave", "Gate"] {
+        let title = format!("Address {name} {} feedback", 6);
+        let out = xtask_env(
+            &["check-internal-ids", "--check-env", "PR title", "TITLE"],
+            None,
+            &[("TITLE", &title)],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains(&format!("PR title:1: [{}]", name.to_lowercase())));
+    }
 }
