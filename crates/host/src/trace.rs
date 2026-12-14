@@ -572,6 +572,12 @@ fn path_overflow<P: Spec>(p: &Path<P::St>, checks: PrunedChecks) -> Option<Overf
 pub(crate) fn bfs_emission<P: Spec>(p: &Path<P::St>, inv: Option<InvFailure>, t: TraceArgs, checks: PrunedChecks, stop: &mut crate::generated::Stopped, storage: tr::StorageMode, limited: bool) -> tr::TraceEmission {
     let overflow = path_overflow::<P>(p, checks);
     if matches!(overflow, Some(OverflowAction::Slot { fault: Fault::Overflow, .. })) || matches!(inv, Some(InvFailure::Overflow(_))) {
+        // a packed trace ends at the source of an incomplete successor. It
+        // cannot reproduce the prints TLC repeats rebuilding the missing state
+        if matches!(overflow, Some(OverflowAction::Slot { site: Some(warpspec_abi::INCOMPLETE_SITE), .. }))
+            && P::meta().runtime.is_some_and(|r| r.prints) {
+            return tr::TraceEmission::StopUnresolved(tr::UnresolvedRecoveryReason::EffectsNotReplayed);
+        }
         return if t.no_trace {
             tr::TraceEmission::Suppressed
         } else if limited {
@@ -618,7 +624,15 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     let mutable = crate::generated::writes_registers::<P>();
     let (parents, fault) = match origin {
         tr::ReplayOrigin::BeforeAdmission { .. } => {
-            let expected @ OverflowAction::Slot { .. } = action()? else { return None; };
+            let expected @ OverflowAction::Slot { slot, stage, .. } = action()? else { return None; };
+            // generated slots check constraints inline. TLC builds a whole action
+            // first, discarding all its checks if expansion fails. The two orders
+            // agree for singleton actions, or a build fault before any successor
+            let i = slot as usize;
+            let ids = meta.tlc_action_ids;
+            let id = ids.get(i)?;
+            let singleton = ids[..=i].windows(2).all(|w| w[0] != w[1]) && ids.get(i + 1) != Some(id);
+            if !singleton && (stage.is_pruning() || i != 0) { return None; }
             (p.states.as_slice(), Some(expected))
         }
         tr::ReplayOrigin::Check => {

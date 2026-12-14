@@ -1474,6 +1474,85 @@ Small == x < 3
 /// TLC stops both recovery walks at the Assert, before the fourth print
 #[test]
 fn recovery_never_prints_past_a_raised_slot() {
+    // TLC builds the whole action before a diagnostic check, but rebuilds
+    // even an incomplete last state without a diagnostic check
+    for (body, cfg, exit, expected, generated) in [
+        (
+            r#"VARIABLE x
+Next == x = 0 /\ x' \in {1, 2, 3} /\ PrintT(<<"n", x'>>)
+Con == PrintT(<<"con", x>>) /\ Assert(x # 2, "c")
+Init == x = 0"#,
+            "CONSTRAINT Con",
+            14,
+            "con0 n1 con1 n2 con2 n1 n2 n3 n1 n2 n3 con1 con2",
+            3,
+        ),
+        (
+            r#"VARIABLE x
+Init == x = 0
+Next == x = 0 /\ \E i \in {x + 1, x + 2} : x' = 10 \div (2 - i)
+Con == PrintT(<<"con", x>>)"#,
+            "CONSTRAINT Con",
+            255,
+            "con0 con10",
+            2,
+        ),
+        (
+            r#"VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == x = 0 /\ PrintT("a") /\ x' = 1 /\ y' = 1
+B == x = 0 /\ PrintT("b") /\ x' = 2
+Next == A \/ B"#,
+            "",
+            75,
+            "a b a b",
+            3,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let module =
+            format!("---- MODULE DiagnosticOrder ----\nEXTENDS Naturals, TLC\n{body}\n====\n");
+        let cfg = format!("INIT Init\nNEXT Next\n{cfg}\n");
+        let (p, c) = write_spec(dir.path(), "DiagnosticOrder", &module, &cfg);
+        let prints = expected
+            .split_whitespace()
+            .map(|s| match s.find(|c: char| c.is_ascii_digit()) {
+                Some(i) => format!(r#"<<"{}", {}>>"#, &s[..i], &s[i..]),
+                None => format!(r#""{s}""#),
+            })
+            .collect::<Vec<_>>();
+        if let Some(text) = java_tlc(dir.path(), "DiagnosticOrder", false, exit) {
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.starts_with("<<") || matches!(*l, "\"a\"" | "\"b\""))
+                    .collect::<Vec<_>>(),
+                prints,
+                "{text}"
+            );
+        }
+        for backend in ["jit", "rustc", "interp", AUTO_COLD] {
+            let (code, v) = check(&p, &c, backend, &[]);
+            if matches!(backend, "jit" | "rustc") {
+                assert_eq!(code, Some(1), "{backend}: {v}");
+                assert_eq!(v["result"], "stopped", "{v}");
+                assert_eq!(v["prints"], serde_json::json!([]), "{v}");
+                assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
+            } else {
+                assert_eq!(code, Some(exit), "{backend}: {v}");
+                assert_eq!(v["prints"], serde_json::json!(prints), "{v}");
+                assert_eq!(v["stopped_bfs"]["generated"], generated, "{v}");
+                assert_eq!(v["stopped_bfs"]["distinct"], 2, "{v}");
+                assert_eq!(v["stopped_bfs"]["queue"], 1, "{v}");
+                assert_eq!(v["trace"][0]["vars"]["x"], 0, "{v}");
+                if exit != 255 {
+                    assert_eq!(v["trace"][1]["vars"]["x"], 2, "{v}");
+                }
+                if exit == 75 {
+                    assert_eq!(v["trace"][1]["tla"]["y"], "null", "{v}");
+                }
+            }
+        }
+    }
     // the trace walks increment the register, so the same failing slot follows a
     // different successor. TLC adds it to the queue during the diagnostic pass
     let write = r"TLCSet(1, TLCGet(1) + 1) /\ ";

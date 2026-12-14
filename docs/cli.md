@@ -36,7 +36,7 @@ TLC can run `Init` and `Next` again to recover a trace and to build the countere
 
 With `-continue`, TLC recovers each trace when it finds the failure. A recovery error can stop the search. Only failures up to that stop affect the result. The interpreter keeps register writes from recovery as the search continues. Compiled checks stop without a verdict if they cannot reproduce the effects in that order or cannot verify every required trace.
 
-After an evaluation error, TLC can expand the parent again to report the call stack. It builds each action in full before it checks its successors. It checks constraints again, skips invariants only on kept states it has already seen, and checks action properties even on those states. An incomplete successor does not trigger this pass. If another successor could change the counts or print output and warpspec cannot verify that replay, the check stops without a verdict.
+After an evaluation error, TLC can expand the parent again to report the call stack. It builds each action in full before it checks its successors. It checks constraints again, skips invariants only on kept states it has already seen, and checks action properties even on those states. An incomplete successor does not trigger this pass, but TLC can still repeat prints when it rebuilds that successor. The compiled engines stop if they cannot reproduce those prints or verify the order of checks within an action. If another successor could change the counts or print output and warpspec cannot verify that replay, the check stops without a verdict.
 
 A stopped check omits the raw `runner` report. An encoding limit can keep the path and prints up to the limit. A full table can keep the prints that came before it.
 
