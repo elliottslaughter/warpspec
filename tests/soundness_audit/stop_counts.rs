@@ -10,7 +10,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{AUTO_COLD, cache_dir, json, run, stdout};
+use crate::harness::{cache_dir, json, run, stdout};
 use crate::support::{BACKENDS, arg, write_spec};
 
 /// A spec, its cfg's checks, and TLC 2.19's answer with one worker (`-Dtlc2.tool.impl.Tool.
@@ -506,7 +506,7 @@ type Ordered<'a> = (
 /// Inv two levels down, (3, 3, 0, 3) and trace 0 -> 1 -> 2. In memory, in the compact set and
 /// spilled, with and without a trace; a model that prints refuses the compact set and the
 /// spill tier on one worker, which check a level's successors out of TLC's order.
-/// A compiled search that cannot repeat the prints during recovery keeps only partial counts
+/// The action boundary excludes the later print from both recovery walks
 #[test]
 fn an_ordered_search_reports_tlcs_totals_at_the_failure() {
     let regress = crate::harness::repo().join("specs/regress");
@@ -585,27 +585,6 @@ fn an_ordered_search_reports_tlcs_totals_at_the_failure() {
                 let out = run(&args);
                 let v = json(&out);
                 let at = format!("{name} {b} {extra:?}: {v}");
-                if matches!(name, "LiveFirst" | "SafeFirst")
-                    && (b != AUTO_COLD || extra.contains(&"--spill"))
-                {
-                    assert_eq!(out.status.code(), Some(1), "{at}");
-                    assert_eq!(v["result"], "stopped", "{at}");
-                    assert_eq!(v["error"]["kind"], "generation", "{at}");
-                    assert_eq!(v["prints"], json!([]), "{at}");
-                    for k in ["runner", "trace", "stats", "violation", "stopped_bfs"] {
-                        assert!(v[k].is_null(), "{k}: {at}");
-                    }
-                    let partial = &v["compiled_bfs"];
-                    for (k, n) in [
-                        ("generated", totals.0),
-                        ("distinct", totals.1),
-                        ("queue", totals.2),
-                        ("depth", totals.3),
-                    ] {
-                        assert_eq!(partial[k], n, "{at}");
-                    }
-                    continue;
-                }
                 assert_eq!(out.status.code(), Some(12), "{at}");
                 assert_eq!(v["violation"]["property"], "Inv", "{at}");
                 assert_eq!(stopped(&v), totals, "{at}");
