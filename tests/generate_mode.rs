@@ -975,16 +975,23 @@ fn generate_postcondition_liveness_and_soundness_guards() {
             args.extend([cfg, "DiningPhilosophers.tla"]);
             tlc_on("jit", &dp_dir, &args)
         };
-        // simulation cannot report NoLivelock and NoStarvation jointly
-        let refused = run("DiningPhilosophers.cfg", &[]);
-        assert_eq!(
-            refused.status.code(),
-            Some(1),
-            "DiningPhilosophers: {}\n{}",
-            stdout(&refused),
-            stderr(&refused)
-        );
-        // -lncheck off skips exhaustive cycle checks, not checks on generated behaviors
+        // warpspec cannot report NoLivelock and NoStarvation jointly. TLC checks both
+        // on generated behaviors even with exhaustive cycle checking disabled
+        for options in [&["-tool"][..], &["-tool", "-lncheck", "off"]] {
+            let refused = run("DiningPhilosophers.cfg", options);
+            let text = stdout(&refused);
+            assert_eq!(
+                refused.status.code(),
+                Some(1),
+                "DiningPhilosophers: {text}\n{}",
+                stderr(&refused)
+            );
+            // distinguish a simulation refusal from failure to load the spec or config
+            assert!(
+                text.contains("@!@!@ENDMSG 2185 @!@!@\n@!@!@STARTMSG 1000:1 @!@!@"),
+                "{text}"
+            );
+        }
         let safety = write_file(
             dir.path(),
             "Safety.cfg",
