@@ -1587,7 +1587,9 @@ fn run(args: &Args) -> Result<()> {
         meta::symmetry_liveness(u);
     }
     // report even a partial write as irreversible if applying startup fails
-    report_effects(Some(&report.io));
+    if !args.no_effects {
+        report_effects(Some(&report.io));
+    }
     perform_effects(args, &report.io)?;
     if !args.no_effects {
         for line in &report.io.printed {
