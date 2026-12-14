@@ -7,7 +7,7 @@ mod harness;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use harness::{AUTO_COLD, cache_dir, cpu_backend, json, repo};
 
@@ -322,42 +322,74 @@ fn simulate_unbounded_runs_until_error_or_signal() {
             "SafeLoop.cfg",
             "INIT Init\nNEXT Next\nINVARIANT Inv\n",
         );
-        let mut child = Command::new(bin())
-            .args([
-                "tlc",
-                "-workers",
-                "1",
-                "-simulate",
-                "-depth",
-                "2",
-                "SafeLoop",
-            ])
-            .current_dir(dir.path())
-            .env("WARPSPEC_CACHE_DIR", cache_dir())
-            .env("WARPSPEC_CACHE_MAX", "2G")
-            .env("WARPSPEC_CPU_BACKEND", "jit")
-            .env("WARPSPEC_TIER0", "off")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn unbounded simulate");
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        use std::time::{Duration, Instant};
 
-        // Wait up to 3s for model compilation + startup; a bounded 10k depth-2 simulation finishes
-        // in milliseconds once started, whereas unbounded keeps running until signalled
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        assert!(
-            child.try_wait().expect("try_wait").is_none(),
-            "unbounded -simulate exited early instead of running until Ctrl-C"
-        );
-        // SAFETY: sending SIGINT to our own spawned child process
+        let progress = dir.path().join("simulation.log");
+        let mut cmd = Command::new(bin());
+        cmd.args([
+            "tlc",
+            "-workers",
+            "1",
+            "-simulate",
+            "-depth",
+            "2",
+            "SafeLoop",
+        ])
+        .current_dir(dir.path())
+        .env("WARPSPEC_CACHE_DIR", cache_dir())
+        .env("WARPSPEC_CACHE_MAX", "2G")
+        .env("WARPSPEC_CPU_BACKEND", "jit")
+        .env("WARPSPEC_TIER0", "off")
+        .env("WARPSPEC_NO_GPU", "1")
+        .env("WARPSPEC_PROGRESS_INTERVAL", "0.05");
+        // background shells can ignore or block SIGINT. Give this child the
+        // foreground disposition the CLI preserves during startup and search
+        // SAFETY: only async-signal-safe calls between fork and exec
         unsafe {
-            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+            cmd.pre_exec(|| {
+                let mut signals = std::mem::zeroed();
+                libc::sigemptyset(&mut signals);
+                libc::sigaddset(&mut signals, libc::SIGINT);
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR
+                    || libc::sigprocmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut()) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
-        let status = child.wait().expect("wait child after SIGINT");
-        assert!(
-            !status.success(),
-            "expected non-zero termination after SIGINT, got {status:?}"
-        );
+        for running in [false, true] {
+            let mut child = cmd
+                .stdout(std::fs::File::create(&progress).unwrap())
+                .spawn()
+                .unwrap();
+            if running {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                loop {
+                    let text = std::fs::read_to_string(&progress).unwrap();
+                    if text.lines().any(|line| {
+                        line.split_once(" states checked, ")
+                            .and_then(|(_, rest)| rest.strip_suffix(" traces generated."))
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .is_some_and(|n| n > 10_000)
+                    }) {
+                        break;
+                    }
+                    if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("simulation did not pass 10,000 traces: {text}");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            // SAFETY: this child has not been reaped
+            let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+            let status = harness::wait_for_exit(&mut child, Duration::from_secs(5));
+            assert_eq!(sent, 0);
+            assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
+        }
     }
 }
 

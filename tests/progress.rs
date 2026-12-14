@@ -4,10 +4,10 @@
 #[path = "support/harness.rs"]
 mod harness;
 
-use std::process::{Child, Command, ExitStatus, Output};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+use std::time::Duration;
 
-use harness::{json, repo, stdout, warpspec};
+use harness::{json, repo, stdout, wait_for_exit, warpspec};
 
 /// The compiled Grid search can finish in under 100 ms with a warm cache
 const WARM_GRID_INTERVAL: &str = "0.005";
@@ -327,21 +327,6 @@ fn model(name: &str, dir: &std::path::Path, n: u32) -> std::path::PathBuf {
     spec
 }
 
-fn wait_for_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("search did not exit within {timeout:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Extend the cycle so that even optimized builds report progress after Init
 fn live_tlc(name: &str, tool: bool, user_file: bool) -> (String, String) {
     use std::fs::{File, copy, read_to_string, write};
@@ -580,6 +565,7 @@ mod interrupted {
     use super::*;
     use std::fs::{File, read_to_string};
     use std::os::unix::process::ExitStatusExt;
+    use std::time::Instant;
 
     const REFUSAL: &str = "VIEW Snapshot together with SYMMETRY Sym";
 
