@@ -114,6 +114,7 @@ pub(crate) struct SpecInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplayEffects {
     Silent,
+    InvariantsOnly,
     OutsideNext,
     DynamicNext,
 }
@@ -3970,24 +3971,26 @@ impl<'a> Loader<'a> {
             let walk = init.iter().chain([&next]).chain(&view).any(observed);
             let effect = |bi: &Bi| visible(bi) || matches!(bi, Bi::TlcSet);
             let affected = ops_reaching(&ops, effect);
-            let replay = init
+            let affects = |e: &Expr| expr_reaches(e, &affected, effect);
+            let outside_invariants = init
                 .iter()
                 .chain([&next])
                 .chain(&view)
                 .chain(&constraints)
                 .chain(&action_constraints)
-                .chain(invariants.iter().map(|(_, e)| e))
                 .chain(prop_parts.iter().map(PropPart::expr))
-                .any(|e| expr_reaches(e, &affected, effect));
+                .any(affects);
             (
                 warpspec_abi::trace_recovery::WorkerObservers::from_sources(
                     opts.counterexample,
                     walk,
                 ),
-                if !replay {
+                if !outside_invariants && !invariants.iter().any(|(_, e)| affects(e)) {
                     ReplayEffects::Silent
                 } else if reaches_effect(&next, &effectful) {
                     ReplayEffects::DynamicNext
+                } else if !outside_invariants {
+                    ReplayEffects::InvariantsOnly
                 } else {
                     ReplayEffects::OutsideNext
                 },

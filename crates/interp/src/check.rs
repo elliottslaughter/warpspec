@@ -5693,7 +5693,7 @@ impl<'m, 'p> Search<'m, 'p> {
     /// the diagnostic expansion fails there too, before any check can have effects
     fn replay_stops_before_checks(&self, decision: &tr::DecidedRecovery) -> bool {
         self.cont.is_none()
-            && self.prog.replay_effects == ReplayEffects::OutsideNext
+            && self.prog.replay_effects != ReplayEffects::DynamicNext
             && matches!(decision.outcome(), TraceRecoveryOutcome::FailedLikeTlc(f)
                 if f.phase() == RecoveryPhase::FinalActionRebuild
                     && matches!(f.kind(), tr::RecoveryFailureKind::EvalFault(_)
@@ -5711,7 +5711,15 @@ impl<'m, 'p> Search<'m, 'p> {
         replay: Replay,
         decision: tr::DecidedRecovery,
     ) -> R<(Verdict, Option<Trace>)> {
-        if self.prog.replay_effects != ReplayEffects::Silent
+        // replay already checked the other successors and rejects repeated
+        // effects. TLC skips the invariant on the state it just admitted
+        let checked = self.cont.is_none()
+            && self.prog.replay_effects == ReplayEffects::InvariantsOnly
+            && matches!(f, Failure::Invariant(_, At::Kept(_), Breach::Error { .. }))
+            && matches!(replay, Replay::Quiet)
+            && decision.outcome() == TraceRecoveryOutcome::Succeeded;
+        if !checked
+            && self.prog.replay_effects != ReplayEffects::Silent
             && decision.stack_replay(replay_stack(replay)) == tr::StackReplay::Successor
             && !self.replay_stops_before_checks(&decision)
         {
