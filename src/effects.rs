@@ -424,6 +424,7 @@ Next == x' = x
                 ..Options::default()
             };
             let report = check(&spec, &cfg, &opts, Limits::default()).unwrap();
+            let row: &[u8] = if cfg!(windows) { b"0\r\n" } else { b"0\n" };
             assert_eq!(report.verdict, warpspec_interp::Verdict::Passed);
             assert_eq!(
                 report
@@ -431,7 +432,7 @@ Next == x' = x
                     .entries()
                     .map(|(_, bytes, append)| (bytes, append))
                     .collect::<Vec<_>>(),
-                [(b"0\n".as_slice(), true), (b"[0]".as_slice(), false)]
+                [(row, true), (b"[0]".as_slice(), false)]
             );
             drop(report);
             let cancel = Cancel::default();

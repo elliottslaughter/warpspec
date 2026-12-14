@@ -213,6 +213,20 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Ensure Clang can link AddressSanitizer
+        if: matrix.part == 'crates'
+        run: |
+          probe() {
+            printf 'int main() {}\n' | clang++ -x c++ -fsanitize=address -o "$RUNNER_TEMP/asan-probe" -
+          }
+          if ! probe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+            major=$(clang++ -dumpversion | cut -d. -f1)
+            sudo apt-get install -y --no-install-recommends "libclang-rt-$major-dev"
+            probe
+          fi
+
       # one cache per build: the warpspec suites' shards restore what the cli part saves
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -271,8 +285,9 @@ jobs:
       - name: Fast soundness regressions
         timeout-minutes: 3
         run: python3 scripts/ci_tests.py fast-audit
+      # cloudlease-ci pull requests already run every module in parallel in soundness-audit.yml
       - name: Affected soundness modules
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'cloudlease-ci'))
         run: |
           test -n "$BASE"
           cargo xtask select-audit --run-parity --base "$BASE" > "$RUNNER_TEMP/modules"
