@@ -6,13 +6,13 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, Mutex, RwLock};
 
 use sha2::{Digest, Sha256};
 
@@ -24,10 +24,35 @@ const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// The installed version, which every test compares the served release with
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
+// a fork can inherit a writable executable descriptor from another test and
+// cause ETXTBSY until exec closes it. Only exclude writes during spawn
+static EXEC_WRITE_LOCK: RwLock<()> = RwLock::new(());
+
+fn copy_exe(path: &Path) {
+    let _guard = EXEC_WRITE_LOCK.write().unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_warpspec"), path).unwrap();
+}
+
+fn spawn_cmd(cmd: &mut Command) -> std::io::Result<Child> {
+    let _guard = EXEC_WRITE_LOCK.read().unwrap();
+    cmd.spawn()
+}
+
+fn output_cmd(cmd: &mut Command) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_cmd(cmd)?.wait_with_output()
+}
+
+fn status_cmd(cmd: &mut Command) -> std::io::Result<ExitStatus> {
+    spawn_cmd(cmd)?.wait()
+}
+
 /// A release asset server: GET `/repo/releases/latest` and `/download/<tag>/<asset>`
 struct Server {
     base: String,
-    files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    files: Files,
     /// Paths answered with an HTTP error instead of their file
     errors: Arc<Mutex<HashMap<String, u16>>>,
     requests: Arc<Mutex<Vec<String>>>,
@@ -35,13 +60,15 @@ struct Server {
     hook: Arc<Mutex<Option<Hook>>>,
 }
 
+type Files = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
+
 type Hook = Box<dyn FnMut(&str) + Send>;
 
 impl Server {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        let files: Files = Arc::default();
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let errors: Arc<Mutex<HashMap<String, u16>>> = Arc::default();
         let hook: Arc<Mutex<Option<Hook>>> = Arc::default();
@@ -110,11 +137,13 @@ impl Server {
         self.errors.lock().unwrap().insert(path.to_owned(), code);
     }
 
-    fn put(&self, path: &str, body: impl Into<Vec<u8>>) {
+    fn put(&self, path: &str, body: impl Into<Vec<u8>>) -> Arc<Vec<u8>> {
+        let body = Arc::new(body.into());
         self.files
             .lock()
             .unwrap()
-            .insert(path.to_owned(), body.into());
+            .insert(path.to_owned(), body.clone());
+        body
     }
 
     /// Publishes `tag` as a release the API names by its tag
@@ -174,21 +203,14 @@ fn pack(archive: &Path, stage: &Path, members: &[&str]) {
         cmd.arg("-czf");
         cmd
     };
-    let st = tar
-        .arg(archive)
-        .arg("-C")
-        .arg(stage)
-        .args(members)
-        .status()
-        .expect("run tar");
+    let st = status_cmd(tar.arg(archive).arg("-C").arg(stage).args(members)).expect("run tar");
     assert!(st.success());
 }
 
 /// Serves `archive` as `tag`'s release for this target, with SHA256SUMS.txt listing it
-fn serve(server: &Server, tag: &str, archive: &Path) -> Vec<u8> {
+fn serve(server: &Server, tag: &str, archive: &Path) -> Arc<Vec<u8>> {
     let name = archive_name(tag);
     let bytes = std::fs::read(archive).unwrap();
-    server.put(&format!("/download/{tag}/{name}"), bytes.clone());
     server.put(
         &format!("/download/{tag}/SHA256SUMS.txt"),
         format!(
@@ -197,14 +219,25 @@ fn serve(server: &Server, tag: &str, archive: &Path) -> Vec<u8> {
             sha256_hex(&bytes)
         ),
     );
-    bytes
+    server.put(&format!("/download/{tag}/{name}"), bytes)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+// parallel tests must not each keep two copies of the debug binary in memory
+fn sha256_file(path: &Path) -> String {
+    let mut file = std::fs::File::open(path).unwrap();
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).unwrap();
+        if n == 0 {
+            return format!("{:x}", hash.finalize());
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 /// A script standing in for a release's binary: it reports `version` as clap does, and for
@@ -251,7 +284,7 @@ enum Gen {
 /// Publishes `tag` for this target: a .tar.gz holding a fake warpspec and `generator`, and
 /// SHA256SUMS.txt listing it. Returns the archive's bytes
 #[cfg(unix)]
-fn publish(server: &Server, work: &Path, tag: &str, generator: Gen) -> Vec<u8> {
+fn publish(server: &Server, work: &Path, tag: &str, generator: Gen) -> Arc<Vec<u8>> {
     let version = tag.trim_start_matches('v');
     let stage = work.join(format!("stage-{tag}"));
     std::fs::create_dir_all(&stage).unwrap();
@@ -290,6 +323,7 @@ fn publish(server: &Server, work: &Path, tag: &str, generator: Gen) -> Vec<u8> {
 
 #[cfg(unix)]
 fn write_exe(path: &Path, text: &str) {
+    let _guard = EXEC_WRITE_LOCK.write().unwrap();
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -304,7 +338,7 @@ fn install(dir: &Path) -> PathBuf {
     let exe = dir.join(format!("warpspec{EXE}"));
     // a hard link costs nothing; the upgrade renames over the name, never writes through it
     if std::fs::hard_link(linkable(), &exe).is_err() {
-        std::fs::copy(env!("CARGO_BIN_EXE_warpspec"), &exe).unwrap();
+        copy_exe(&exe);
     }
     exe
 }
@@ -315,7 +349,7 @@ fn install(dir: &Path) -> PathBuf {
 fn install_alone(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let exe = dir.join(format!("warpspec{EXE}"));
-    std::fs::copy(env!("CARGO_BIN_EXE_warpspec"), &exe).unwrap();
+    copy_exe(&exe);
     exe
 }
 
@@ -349,7 +383,7 @@ fn linkable() -> &'static Path {
         if !copy.is_file() {
             // renamed into place whole, so a concurrent test process never links half a copy
             let partial = dir.join(format!("{name}.{}.partial", std::process::id()));
-            std::fs::copy(built, &partial).unwrap();
+            copy_exe(&partial);
             std::fs::rename(&partial, &copy).unwrap();
         }
         copy
@@ -357,9 +391,7 @@ fn linkable() -> &'static Path {
 }
 
 fn upgrade(server: &Server, exe: &Path, home: &Path, args: &[&str]) -> Output {
-    upgrade_cmd(server, exe, home, args)
-        .output()
-        .expect("run warpspec upgrade")
+    output_cmd(&mut upgrade_cmd(server, exe, home, args)).expect("run warpspec upgrade")
 }
 
 fn upgrade_cmd(server: &Server, exe: &Path, home: &Path, args: &[&str]) -> Command {
@@ -400,7 +432,7 @@ fn check_reports_without_touching_the_install() {
     let server = Server::start();
     let t = tmp();
     let exe = install(&t.path().join("bin"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
 
     server.latest("v99.0.0");
     let out = upgrade(&server, &exe, t.path(), &["--check"]);
@@ -426,7 +458,7 @@ fn check_reports_without_touching_the_install() {
         String::from_utf8_lossy(&out.stdout).trim(),
         format!("warpspec {INSTALLED} is up to date")
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
     assert_eq!(std::fs::read_dir(t.path().join("bin")).unwrap().count(), 1);
 }
 
@@ -462,7 +494,7 @@ fn verified_release_replaces_both_binaries() {
     assert_eq!(names, [".warpspec-upgrade.lock", "tla-gpu-gen", "warpspec"]);
 
     // the replaced binary runs as the new release
-    let out = Command::new(&exe).arg("--version").output().unwrap();
+    let out = output_cmd(Command::new(&exe).arg("--version")).unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         "warpspec 99.0.0"
@@ -475,13 +507,13 @@ fn already_latest_downloads_nothing() {
     let server = Server::start();
     let t = tmp();
     let exe = install(&t.path().join("bin"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     server.latest(&format!("v{INSTALLED}"));
     let out = upgrade(&server, &exe, t.path(), &["--yes"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("is up to date"));
     assert!(!server.requested("SHA256SUMS.txt"));
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 #[cfg(unix)]
@@ -492,9 +524,11 @@ fn tampered_archive_leaves_the_install_alone() {
     let bin = t.path().join("bin");
     let exe = install(&bin);
     write_exe(&bin.join("tla-gpu-gen"), "old generator");
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     server.latest("v99.0.0");
-    let mut bytes = publish(&server, t.path(), "v99.0.0", Gen::Shipped);
+    let mut bytes = publish(&server, t.path(), "v99.0.0", Gen::Shipped)
+        .as_ref()
+        .clone();
     // a flipped byte after the checksums were published
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
@@ -510,7 +544,7 @@ fn tampered_archive_leaves_the_install_alone() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
     assert_eq!(
         std::fs::read_to_string(bin.join("tla-gpu-gen")).unwrap(),
         "old generator"
@@ -523,7 +557,7 @@ fn archive_missing_from_the_checksums_is_refused() {
     let server = Server::start();
     let t = tmp();
     let exe = install(&t.path().join("bin"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     server.latest("v99.0.0");
     publish(&server, t.path(), "v99.0.0", Gen::Shipped);
     server.put(
@@ -537,7 +571,7 @@ fn archive_missing_from_the_checksums_is_refused() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 /// The releases before 0.3.0 as published: a .sha256 beside the archive and no
@@ -574,7 +608,7 @@ fn published_pre_0_3_release_installs() {
     );
 
     let exe = install(&t.path().join("strict"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     publish(&server, t.path(), "v0.3.0", Gen::Legacy);
     let out = upgrade(&server, &exe, t.path(), &["--yes", "--version", "v0.3.0"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
@@ -583,7 +617,7 @@ fn published_pre_0_3_release_installs() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 /// Only a release without SHA256SUMS.txt falls back to the archive's own .sha256; a server
@@ -594,7 +628,7 @@ fn checksums_refused_by_the_server_stop_the_upgrade() {
     let server = Server::start();
     let t = tmp();
     let exe = install(&t.path().join("bin"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     server.latest("v99.0.0");
     let bytes = publish(&server, t.path(), "v99.0.0", Gen::Shipped);
     let base = format!("warpspec-v99.0.0-{}", triple());
@@ -612,7 +646,7 @@ fn checksums_refused_by_the_server_stop_the_upgrade() {
     );
     assert!(!server.requested(".sha256"), "fell back to the sidecar");
     assert!(!server.requested(".tar.gz"), "fetched the archive");
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 #[cfg(unix)]
@@ -735,7 +769,7 @@ fn package_manager_installs_get_their_own_command() {
     ];
     for (dir, command) in cases {
         let exe = install(&dir);
-        let before = std::fs::read(&exe).unwrap();
+        let before = sha256_file(&exe);
         let out = upgrade(&server, &exe, t.path(), &["--yes"]);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out));
         assert!(
@@ -743,7 +777,7 @@ fn package_manager_installs_get_their_own_command() {
             "{}",
             text(&out)
         );
-        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        assert_eq!(sha256_file(&exe), before);
 
         let out = upgrade(&server, &exe, t.path(), &["--check"]);
         assert!(out.status.success(), "{}", text(&out));
@@ -785,7 +819,7 @@ fn package_manager_installs_get_their_own_command() {
     let nix = t
         .path()
         .join("nix/store/0123456789abcdfghijklmnpqrsvwxyz-warpspec-0.2.1/bin/warpspec");
-    let before = std::fs::read(&nix).unwrap();
+    let before = sha256_file(&nix);
     let out = upgrade(&server, &nix, t.path(), &["--yes", "--force"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(
@@ -793,7 +827,7 @@ fn package_manager_installs_get_their_own_command() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&nix).unwrap(), before);
+    assert_eq!(sha256_file(&nix), before);
 }
 
 /// `--remove-legacy-gen` on an install at the latest release asks the installed warpspec:
@@ -809,13 +843,13 @@ fn legacy_cleanup_removes_unused_companion_when_builtin() {
     publish(&server, t.path(), &tag, Gen::Omitted);
     let bin = t.path().join("bin");
     let exe = install_alone(&bin);
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     write_exe(&bin.join("tla-gpu-gen"), legacy_generator());
 
     let out = upgrade(&server, &exe, t.path(), &["--remove-legacy-gen"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!bin.join("tla-gpu-gen").exists());
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
     check_lock(&exe, t.path());
 }
 
@@ -830,7 +864,7 @@ fn linked_generator_entry_is_refused() {
     publish(&server, t.path(), "v99.0.0", Gen::Link);
     let bin = t.path().join("bin");
     let exe = install(&bin);
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     write_exe(&bin.join("tla-gpu-gen"), "old generator");
 
     let out = upgrade(&server, &exe, t.path(), &["--yes", "--remove-legacy-gen"]);
@@ -840,7 +874,7 @@ fn linked_generator_entry_is_refused() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
     assert_eq!(
         std::fs::read_to_string(bin.join("tla-gpu-gen")).unwrap(),
         "old generator"
@@ -856,7 +890,7 @@ fn tag_with_build_metadata_is_refused() {
     let t = tmp();
     publish(&server, t.path(), "v99.0.0", Gen::Shipped);
     let exe = install(&t.path().join("bin"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     let out = upgrade(
         &server,
         &exe,
@@ -866,7 +900,7 @@ fn tag_with_build_metadata_is_refused() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(String::from_utf8_lossy(&out.stderr).contains("is not a version"));
     assert!(!server.requested(".tar.gz"));
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 /// `--check --version` names a release only once GitHub has it
@@ -932,7 +966,7 @@ fn custom_cargo_roots_are_cargos() {
         r#"{"installs":{"warpspec 0.2.1 (git+https://github.com/praveenperera/warpspec)":{"bins":["tla-gpu-gen","warpspec"]}}}"#,
     )
     .unwrap();
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     let out = upgrade(&server, &exe, t.path(), &["--yes"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     // the printed command names this root, which a bare `cargo install` would not reach
@@ -945,7 +979,7 @@ fn custom_cargo_roots_are_cargos() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
     let out = upgrade(&server, &exe, t.path(), &["--yes", "--force"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(
@@ -979,12 +1013,12 @@ fn custom_cargo_roots_are_cargos() {
         "[v1]\n\"warpspec 0.2.1\" = [\"warpspec\"]\n",
     )
     .unwrap();
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     let want = format!("--root {} warpspec", linked.display());
-    let out = upgrade_cmd(&server, &exe, t.path(), &["--yes"])
-        .env("CARGO_INSTALL_ROOT", &linked)
-        .output()
-        .unwrap();
+    let out = output_cmd(
+        upgrade_cmd(&server, &exe, t.path(), &["--yes"]).env("CARGO_INSTALL_ROOT", &linked),
+    )
+    .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains(&want),
@@ -998,7 +1032,7 @@ fn custom_cargo_roots_are_cargos() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 
     // invoking the same symlinked bin/ by bare name through PATH must also detect Cargo
     let path_env = match std::env::var_os("PATH") {
@@ -1008,30 +1042,31 @@ fn custom_cargo_roots_are_cargos() {
         .unwrap(),
         None => std::env::join_paths([linked.join("bin")]).unwrap(),
     };
-    let out = upgrade_cmd(&server, Path::new("warpspec"), t.path(), &["--yes"])
-        .env("PATH", &path_env)
-        .output()
-        .unwrap();
+    let out = output_cmd(
+        upgrade_cmd(&server, Path::new("warpspec"), t.path(), &["--yes"]).env("PATH", &path_env),
+    )
+    .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("managed by cargo"), "{}", text(&out));
     assert!(stderr.contains(&want), "{}", text(&out));
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 
     // CARGO_INSTALL_ROOT with no records yet
     let root = t.path().join("env-root");
     let exe = install(&root.join("bin"));
-    let before = std::fs::read(&exe).unwrap();
-    let out = upgrade_cmd(&server, &exe, t.path(), &["--yes"])
-        .env("CARGO_INSTALL_ROOT", &root)
-        .output()
-        .unwrap();
+    let before = sha256_file(&exe);
+    let out = output_cmd(
+        upgrade_cmd(&server, &exe, t.path(), &["--yes"]).env("CARGO_INSTALL_ROOT", &root),
+    )
+    .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
-    let out = upgrade_cmd(&server, &exe, t.path(), &["--yes", "--force"])
-        .env("CARGO_INSTALL_ROOT", &root)
-        .output()
-        .unwrap();
+    assert_eq!(sha256_file(&exe), before);
+    let out = output_cmd(
+        upgrade_cmd(&server, &exe, t.path(), &["--yes", "--force"])
+            .env("CARGO_INSTALL_ROOT", &root),
+    )
+    .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(
         std::fs::read_to_string(&exe).unwrap(),
@@ -1048,7 +1083,7 @@ fn hoisted_npm_workspace_upgrade_names_member() {
     let t = tmp();
     let ws = t.path().join("workspace");
     let exe = install(&ws.join("node_modules/@warpspec/linux-x64-gnu"));
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     std::fs::create_dir_all(ws.join("packages/tool")).unwrap();
     std::fs::write(
         ws.join("package.json"),
@@ -1073,7 +1108,7 @@ fn hoisted_npm_workspace_upgrade_names_member() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 
     std::fs::create_dir_all(ws.join("packages/other")).unwrap();
     std::fs::write(
@@ -1092,7 +1127,7 @@ fn hoisted_npm_workspace_upgrade_names_member() {
         "{}",
         text(&out)
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 }
 
 /// A release must bring a generator that runs, unless its warpspec has one built in; either
@@ -1110,7 +1145,7 @@ fn release_without_a_working_generator_is_refused() {
         publish(&server, t.path(), "v99.0.0", generator);
         let bin = t.path().join("bin");
         let exe = install(&bin);
-        let before = std::fs::read(&exe).unwrap();
+        let before = sha256_file(&exe);
         write_exe(&bin.join("tla-gpu-gen"), "old generator");
         let out = upgrade(&server, &exe, t.path(), &["--yes", "--remove-legacy-gen"]);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out));
@@ -1119,7 +1154,7 @@ fn release_without_a_working_generator_is_refused() {
             "{}",
             text(&out)
         );
-        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        assert_eq!(sha256_file(&exe), before);
         assert_eq!(
             std::fs::read_to_string(bin.join("tla-gpu-gen")).unwrap(),
             "old generator"
@@ -1137,15 +1172,16 @@ fn upgrade_waits_for_the_install_lock() {
     publish(&server, t.path(), "v99.0.0", Gen::Shipped);
     let bin = t.path().join("bin");
     let exe = install(&bin);
-    let before = std::fs::read(&exe).unwrap();
+    let before = sha256_file(&exe);
     let held = std::fs::File::create(bin.join(".warpspec-upgrade.lock")).unwrap();
     held.lock().unwrap();
 
-    let mut child = upgrade_cmd(&server, &exe, t.path(), &["--yes"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = spawn_cmd(
+        upgrade_cmd(&server, &exe, t.path(), &["--yes"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .unwrap();
     // long enough to download and stage; the swap must still wait
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !server.requested(".tar.gz") && std::time::Instant::now() < deadline {
@@ -1156,7 +1192,7 @@ fn upgrade_waits_for_the_install_lock() {
         child.try_wait().unwrap().is_none(),
         "the upgrade did not wait"
     );
-    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(sha256_file(&exe), before);
 
     drop(held);
     assert!(child.wait().unwrap().success());
@@ -1180,11 +1216,12 @@ fn bare_upgrade_never_replaces_a_newer_concurrent_install() {
     let held = std::fs::File::create(bin.join(".warpspec-upgrade.lock")).unwrap();
     held.lock().unwrap();
 
-    let child = upgrade_cmd(&server, &exe, t.path(), &["--yes"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let child = spawn_cmd(
+        upgrade_cmd(&server, &exe, t.path(), &["--yes"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !server.requested(".tar.gz") && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1254,7 +1291,7 @@ fn scratch_stays_private_under_a_group_umask() {
             None => cmd.env_remove(key),
         };
     }
-    let out = cmd.output().unwrap();
+    let out = output_cmd(&mut cmd).unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2, "{seen:?}");
@@ -1275,7 +1312,7 @@ fn real_release_installs_a_working_binary() {
     std::fs::create_dir_all(&stage).unwrap();
     let bin_name = format!("warpspec{EXE}");
     let gen_name = format!("tla-gpu-gen{EXE}");
-    std::fs::copy(env!("CARGO_BIN_EXE_warpspec"), stage.join(&bin_name)).unwrap();
+    copy_exe(&stage.join(&bin_name));
     let archive = t.path().join(archive_name(&tag));
     pack(&archive, &stage, &[&bin_name]);
     serve(&server, &tag, &archive);
@@ -1342,12 +1379,13 @@ fn homebrew_formula_model_checks() {
     let t = tmp();
     std::fs::write(t.path().join("Lock.tla"), spec).unwrap();
     std::fs::write(t.path().join("Lock.cfg"), cfg).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
-        .args(["check", "Lock.tla", "--cpu", "--json", "--cache-dir"])
-        .arg(harness::cache_dir())
-        .current_dir(t.path())
-        .output()
-        .unwrap();
+    let out = output_cmd(
+        Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args(["check", "Lock.tla", "--cpu", "--json", "--cache-dir"])
+            .arg(harness::cache_dir())
+            .current_dir(t.path()),
+    )
+    .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["result"], "ok", "{}", text(&out));
@@ -1367,12 +1405,13 @@ fn check_lock(exe: &Path, work: &Path) {
         )
         .unwrap();
     }
-    let out = Command::new(exe)
-        .args(["check", "Lock.tla", "--cpu", "--json", "--cache-dir"])
-        .arg(harness::cache_dir())
-        .current_dir(&specs)
-        .output()
-        .unwrap();
+    let out = output_cmd(
+        Command::new(exe)
+            .args(["check", "Lock.tla", "--cpu", "--json", "--cache-dir"])
+            .arg(harness::cache_dir())
+            .current_dir(&specs),
+    )
+    .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["result"], "ok", "{}", text(&out));
@@ -1393,14 +1432,15 @@ fn byte_identical_reinstall_keeps_warm_alias_checks() {
         let exe = install_alone(&bindir);
         let cache = work.join("cache");
         let check = || {
-            let out = Command::new(&exe)
-                .arg("check")
-                .arg(&spec)
-                .args(["--cpu", "--cpu-backend", backend, "--threads", "1"])
-                .args(["--json", "--cache-dir"])
-                .arg(&cache)
-                .output()
-                .unwrap();
+            let out = output_cmd(
+                Command::new(&exe)
+                    .arg("check")
+                    .arg(&spec)
+                    .args(["--cpu", "--cpu-backend", backend, "--threads", "1"])
+                    .args(["--json", "--cache-dir"])
+                    .arg(&cache),
+            )
+            .unwrap();
             let report: serde_json::Value = serde_json::from_slice(&out.stdout)
                 .unwrap_or_else(|e| panic!("{backend}: {e}: {}", text(&out)));
             (out, report)
@@ -1417,7 +1457,7 @@ fn byte_identical_reinstall_keeps_warm_alias_checks() {
 
         // reinstall the same bytes through a rename, as an installer does
         let staged = bindir.join("warpspec.new");
-        std::fs::copy(env!("CARGO_BIN_EXE_warpspec"), &staged).unwrap();
+        copy_exe(&staged);
         std::fs::rename(&staged, &exe).unwrap();
 
         for attempt in 0..2 {
@@ -1457,18 +1497,19 @@ fn replaced_cli_waiting_on_upgrade_lock_stops_without_caching() {
         .unwrap();
     lock_file.lock().unwrap();
 
-    let mut check = Command::new(&exe)
-        .arg("check")
-        .arg(harness::repo().join("tests/specs/AliasTraceLen.tla"))
-        .args(["--cpu", "--cpu-backend", "jit", "--threads", "1", "--json"])
-        .args(["--cache-dir"])
-        .arg(&cache)
-        .env("WARPSPEC_TIER0", "off")
-        .env("WARPSPEC_NO_GPU", "1")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut check = spawn_cmd(
+        Command::new(&exe)
+            .arg("check")
+            .arg(harness::repo().join("tests/specs/AliasTraceLen.tla"))
+            .args(["--cpu", "--cpu-backend", "jit", "--threads", "1", "--json"])
+            .args(["--cache-dir"])
+            .arg(&cache)
+            .env("WARPSPEC_TIER0", "off")
+            .env("WARPSPEC_NO_GPU", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
 
     // give the child time to block on the shared upgrade lock inside Generator::pin
     std::thread::sleep(std::time::Duration::from_millis(250));
