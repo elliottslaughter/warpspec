@@ -168,7 +168,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v16: bool = v15;
             let v17: bool = (v8 < 6i64);
             let v18: bool = (if v15 { true } else { v17 });
-            if !((((!v16) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v16) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v18)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v8 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v8 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -183,7 +183,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v20: bool = v19;
             let v21: bool = (v11 < 6i64);
             let v22: bool = (if v19 { true } else { v21 });
-            if !((((!v20) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v20) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v22)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v11 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v11 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -198,7 +198,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v24: bool = v23;
             let v25: bool = (v14 < 6i64);
             let v26: bool = (if v23 { true } else { v25 });
-            if !((((!v24) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v24) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v26)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v14 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v14 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -221,7 +221,7 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v16: bool = v15;
             let v17: bool = (v8 < 6i64);
             let v18: bool = (if v15 { true } else { v17 });
-            if !(((!v16) || false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
+            if !(((!v16) | false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
             if !((v18)) { break 'b 0; }
             if !((v8 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !((v8 <= 31)) { break 'b FAULT_OVERFLOW; }
@@ -235,7 +235,7 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v20: bool = v19;
             let v21: bool = (v11 < 6i64);
             let v22: bool = (if v19 { true } else { v21 });
-            if !(((!v20) || false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
+            if !(((!v20) | false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
             if !((v22)) { break 'b 0; }
             if !((v11 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !((v11 <= 31)) { break 'b FAULT_OVERFLOW; }
@@ -249,7 +249,7 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v24: bool = v23;
             let v25: bool = (v14 < 6i64);
             let v26: bool = (if v23 { true } else { v25 });
-            if !(((!v24) || false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
+            if !(((!v24) | false)) { break 'b FAULT_ASSERT | FAULT_CONSTRAINT; }
             if !((v26)) { break 'b 0; }
             if !((v14 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !((v14 <= 31)) { break 'b FAULT_OVERFLOW; }
@@ -333,7 +333,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v16: bool = v15;
             let v17: bool = (v8 < 6i64);
             let v18: bool = (if v15 { true } else { v17 });
-            if !((((!v16) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v16) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v18)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v8 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v8 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -371,7 +371,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v20: bool = v19;
             let v21: bool = (v11 < 6i64);
             let v22: bool = (if v19 { true } else { v21 });
-            if !((((!v20) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v20) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v22)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v11 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v11 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -409,7 +409,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v24: bool = v23;
             let v25: bool = (v14 < 6i64);
             let v26: bool = (if v23 { true } else { v25 });
-            if !((((!v24) || false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v24) | false))) { t[0] = 18446744073709551610; break 'b (1 << 2) | OVERFLOW; }
             if !((v26)) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v14 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v14 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }

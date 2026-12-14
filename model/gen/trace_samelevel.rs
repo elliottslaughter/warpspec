@@ -181,7 +181,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     m[0] |= (((v30)) as u64) << 4;
     // Err
     let v31: i64 = v6.wrapping_sub(60i64);
-    let v32: i64 = (if ((v31 == 0) || ((10i64 == (-9223372036854775808i64)) && (v31 == (-1)))) { 0 } else { (10i64.div_euclid(v31) - (((v31 < 0) && (10i64.rem_euclid(v31) != 0)) as i64)) });
+    let v32: i64 = (if ((v31 == 0) | ((10i64 == (-9223372036854775808i64)) & (v31 == (-1)))) { 0 } else { (10i64.div_euclid(v31) - (((v31 < 0) && (10i64.rem_euclid(v31) != 0)) as i64)) });
     let v33: bool = (0i64 < v32);
     m[0] |= (((v30) && (v33)) as u64) << 5;
     }

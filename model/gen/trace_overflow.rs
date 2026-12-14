@@ -154,7 +154,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     m[0] |= ((true) as u64) << 1;
     // Div
     let v6: i64 = 2i64.wrapping_sub(v1);
-    let v7: i64 = (if ((v6 == 0) || ((10i64 == (-9223372036854775808i64)) && (v6 == (-1)))) { 0 } else { (10i64.div_euclid(v6) - (((v6 < 0) && (10i64.rem_euclid(v6) != 0)) as i64)) });
+    let v7: i64 = (if ((v6 == 0) | ((10i64 == (-9223372036854775808i64)) & (v6 == (-1)))) { 0 } else { (10i64.div_euclid(v6) - (((v6 < 0) && (10i64.rem_euclid(v6) != 0)) as i64)) });
     let v8: bool = (0i64 < v7);
     m[0] |= (((v8)) as u64) << 2;
     }

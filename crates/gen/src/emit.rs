@@ -1123,6 +1123,8 @@ pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
                 write!(o, "    if k == {k1} {{\n{body}    }}\n").unwrap();
             }
         }
+    } else if inv.each.len() == 1 {
+        o.push_str("    if k == 1 {\n        return invariants_hold(s, p);\n    }\n");
     } else {
         let roots: Vec<&str> = inv.each.iter().flat_map(roots_of).collect();
         for s in needed(&inv.stmts, &roots) {

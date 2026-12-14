@@ -322,7 +322,7 @@ fn view_ok(s: &State) -> bool {
     let v6: i64 = (if v5 { 10i64 } else { v4 });
     let v7: bool = (v1 == 0i64);
     let v8: i64 = (if v7 { 0i64 } else { v6 });
-    (v2 && ((v8 >= 0) && (v8 <= 30)))
+    (v2 & ((v8 >= 0) & (v8 <= 30)))
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them
@@ -367,14 +367,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. With runtime effects, each branch emits only invariant `k`'s own statements
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v16: u64 = (s[0] >> 0) & 0x1f;
-    let v17: i64 = ((v16 as i64) + 0);
-    let v18: bool = (v17 == 1i64);
-    let v19: bool = (!v18);
     if k == 1 {
-        if !(v19) {
-            return 1;
-        }
+        return invariants_hold(s, p);
     }
     0
 }

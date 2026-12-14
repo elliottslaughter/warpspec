@@ -72,6 +72,8 @@ pub struct Root {
 struct Node {
     op: Op,
     args: Box<[Rc<Node>]>,
+    // safe to evaluate even when a short-circuiting parent would skip this subtree
+    total: bool,
 }
 impl Node {
     fn walk(&self, f: &mut dyn FnMut(Op)) {
@@ -87,6 +89,7 @@ impl Node {
             return Rc::new(Node {
                 op: Op::Temp(to),
                 args: Box::new([]),
+                total: self.total,
             });
         }
         if self.args.is_empty() {
@@ -95,18 +98,38 @@ impl Node {
         Rc::new(Node {
             op: self.op,
             args: self.args.iter().map(|a| a.renamed(f)).collect(),
+            total: self.total,
         })
     }
 }
 impl Root {
     fn new(op: Op, args: impl IntoIterator<Item = Self>, code: String) -> Self {
+        use BinOp::*;
+        let args: Box<[_]> = args.into_iter().map(|a| a.tree).collect();
+        let total = match op {
+            Op::Temp(_) | Op::Local(_) | Op::Reached(_) | Op::Number(..) | Op::Bool(_) => true,
+            Op::Cast(_)
+            | Op::Not
+            | Op::Field(_)
+            | Op::Select
+            | Op::Binary(Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor | And | Or) => {
+                args.iter().all(|a| a.total)
+            }
+            Op::Array(_)
+            | Op::Fill(_)
+            | Op::Wide(..)
+            | Op::Index
+            | Op::Unary(_)
+            | Op::Method(_)
+            | Op::Binary(Add | Sub | Mul | Div | Rem | Shl | Shr) => false,
+        };
         Self {
-            tree: Rc::new(Node {
-                op,
-                args: args.into_iter().map(|a| a.tree).collect(),
-            }),
+            tree: Rc::new(Node { op, args, total }),
             code: code.into(),
         }
+    }
+    fn is_total(&self) -> bool {
+        self.tree.total
     }
     pub(crate) fn op(&self) -> Op {
         self.tree.op
@@ -188,6 +211,7 @@ impl Root {
     }
     pub(crate) fn binary(&self, op: BinOp, rhs: impl Into<Self>) -> Self {
         use BinOp::*;
+        let rhs = rhs.into();
         let symbol = match op {
             Add => "+",
             Sub => "-",
@@ -205,10 +229,12 @@ impl Root {
             Le => "<=",
             Gt => ">",
             Ge => ">=",
+            // avoid a branch per guard in large Rust folds without changing the staged operation
+            And if rhs.is_total() => "&",
+            Or if rhs.is_total() => "|",
             And => "&&",
             Or => "||",
         };
-        let rhs = rhs.into();
         let code = format!("({self} {symbol} {rhs})");
         Self::new(Op::Binary(op), [self.clone(), rhs], code)
     }
@@ -448,6 +474,33 @@ impl fmt::Display for BindTy {
                     write!(f, "{field}")?;
                 }
                 f.write_str(")")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BinOp, Op, Root};
+
+    #[test]
+    fn boolean_guards_skip_only_potentially_trapping_operands() {
+        let one = Root::from(1);
+        let comparison = one.binary(BinOp::Lt, 2);
+        let division = one.binary(BinOp::Div, 0).binary(BinOp::Eq, 0);
+        let index = Root::array(vec![Root::from(true)]).index(1);
+        for (op, left, eager, lazy) in
+            [(BinOp::And, false, "&", "&&"), (BinOp::Or, true, "|", "||")]
+        {
+            let lhs = Root::from(left);
+            let guard = lhs.binary(op, comparison.not());
+            assert_eq!(guard.op(), Op::Binary(op));
+            assert_eq!(guard.as_str(), format!("({left} {eager} (!(1 < 2)))"));
+            for rhs in [&division, &index] {
+                assert_eq!(
+                    lhs.binary(op, rhs).as_str(),
+                    format!("({left} {lazy} {rhs})")
+                );
             }
         }
     }

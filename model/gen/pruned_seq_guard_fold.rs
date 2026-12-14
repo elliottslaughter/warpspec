@@ -206,7 +206,7 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     if !(v52) {
         return 1;
     }
-    if !(((!true) || (v55 < 12))) {
+    if !(((!true) | (v55 < 12))) {
         return PRUNED_PROPERTY | INV_OVERFLOW | 1;
     }
     if !(v59) {
@@ -346,13 +346,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. With runtime effects, each branch emits only invariant `k`'s own statements
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v122: u64 = (s[1] >> 0) & 0xf;
-    let v123: i64 = ((v122 as i64) + 1);
-    let v124: bool = ((v123 >= 1) & (v123 <= 13));
     if k == 1 {
-        if !(v124) {
-            return 1;
-        }
+        return invariants_hold(s, p);
     }
     0
 }
@@ -734,7 +729,7 @@ pub mod live {
         if real {
             let v130: u64 = (s[0] >> 0) & 0xffffffffffffffff;
             let v131: u64 = (v130 & 15);
-            if !(((!true) || (v131 < 12))) {
+            if !(((!true) | (v131 < 12))) {
                 return 1;
             }
             if true {
@@ -749,7 +744,7 @@ pub mod live {
     pub fn step_fault(s: &State, t: &State) -> u32 {
         let v130: u64 = (s[0] >> 0) & 0xffffffffffffffff;
         let v131: u64 = (v130 & 15);
-        if !(((!true) || (v131 < 12))) {
+        if !(((!true) | (v131 < 12))) {
             return FAULT_OVERFLOW;
         }
         0
@@ -762,7 +757,7 @@ pub mod live {
         if k == 0 {
             let v130: u64 = (s[0] >> 0) & 0xffffffffffffffff;
             let v131: u64 = (v130 & 15);
-            if !(((!true) || (v131 < 12))) {
+            if !(((!true) | (v131 < 12))) {
                 return FAULT_OVERFLOW;
             }
         }

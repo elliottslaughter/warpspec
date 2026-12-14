@@ -164,7 +164,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
         1 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x1f;
             let v1: i64 = ((v0 as i64) + 0);
-            let v2: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v2: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             if !(((v1 != 0))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
             if !((v2 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v2 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
@@ -185,7 +185,7 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
         1 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x1f;
             let v1: i64 = ((v0 as i64) + 0);
-            let v2: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v2: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             if !((v1 != 0)) { break 'b FAULT_EVAL | FAULT_MODULE; }
             if !((v2 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !((v2 <= 31)) { break 'b FAULT_OVERFLOW; }
@@ -291,7 +291,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let r: u32 = 'b: {
             let v0: u64 = (s[0] >> 0) & 0x1f;
             let v1: i64 = ((v0 as i64) + 0);
-            let v2: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v2: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             if !(((v1 != 0))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
             if !((v2 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !((v2 <= 31)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }

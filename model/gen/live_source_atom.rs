@@ -706,18 +706,18 @@ pub mod live {
         let v8: bool = (!v7);
         let v9: i64 = v6.wrapping_sub(2i64);
         let v10: bool = (!v8);
-        let v11: i64 = (if ((v9 == 0) || ((1i64 == (-9223372036854775808i64)) && (v9 == (-1)))) { 0 } else { (1i64.div_euclid(v9) - (((v9 < 0) && (1i64.rem_euclid(v9) != 0)) as i64)) });
+        let v11: i64 = (if ((v9 == 0) | ((1i64 == (-9223372036854775808i64)) & (v9 == (-1)))) { 0 } else { (1i64.div_euclid(v9) - (((v9 < 0) && (1i64.rem_euclid(v9) != 0)) as i64)) });
         let v12: bool = (v11 == 1i64);
         let v13: bool = (v8 | v12);
         if init {
-            if !(((!v10) || (v9 != 0))) {
+            if !(((!v10) | (v9 != 0))) {
                 return 1;
             }
             if v13 {
                 out[0] |= 1 << 0;
             }
         } else {
-            if !(((!v10) || (v9 != 0))) {
+            if !(((!v10) | (v9 != 0))) {
                 return 1;
             }
             if v13 {
@@ -766,7 +766,7 @@ pub mod live {
             let v8: bool = (!v7);
             let v9: i64 = v6.wrapping_sub(2i64);
             let v10: bool = (!v8);
-            if !(((!v10) || (v9 != 0))) {
+            if !(((!v10) | (v9 != 0))) {
                 return FAULT_EVAL | FAULT_MODULE;
             }
         }

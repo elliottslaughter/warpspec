@@ -231,8 +231,8 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v22: [u64; 4] = w4_or(w4_and(v14, w4_not(w4_shl([1023u64, 0u64, 0u64, 0u64], 25u32))), w4_shl([(((v20 - 0) as u64) & 1023), 0u64, 0u64, 0u64], 25u32));
             let v23: [u64; 4] = (if v16 { v22 } else { v14 });
             let v245: [u64; 4] = v23;
-            if !(((!v21) || (v20 >= 0))) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
-            if !(((!v21) || (v20 <= 1023))) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(((!v21) | (v20 >= 0))) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            if !(((!v21) | (v20 <= 1023))) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             if !((v3 >= 0)) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
             if !((v3 <= 6)) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xffffffffffffffff) | (v245[0 as usize] << 0);
@@ -616,8 +616,8 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
             let v22: [u64; 4] = w4_or(w4_and(v14, w4_not(w4_shl([1023u64, 0u64, 0u64, 0u64], 25u32))), w4_shl([(((v20 - 0) as u64) & 1023), 0u64, 0u64, 0u64], 25u32));
             let v23: [u64; 4] = (if v16 { v22 } else { v14 });
             let v245: [u64; 4] = v23;
-            if !(((!v21) || (v20 >= 0))) { break 'b FAULT_OVERFLOW; }
-            if !(((!v21) || (v20 <= 1023))) { break 'b FAULT_OVERFLOW; }
+            if !(((!v21) | (v20 >= 0))) { break 'b FAULT_OVERFLOW; }
+            if !(((!v21) | (v20 <= 1023))) { break 'b FAULT_OVERFLOW; }
             if !((v3 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !((v3 <= 6)) { break 'b FAULT_OVERFLOW; }
             0
@@ -1066,8 +1066,8 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v22: [u64; 4] = w4_or(w4_and(v14, w4_not(w4_shl([1023u64, 0u64, 0u64, 0u64], 25u32))), w4_shl([(((v20 - 0) as u64) & 1023), 0u64, 0u64, 0u64], 25u32));
             let v23: [u64; 4] = (if v16 { v22 } else { v14 });
             let v245: [u64; 4] = v23;
-            if !(((!v21) || (v20 >= 0))) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
-            if !(((!v21) || (v20 <= 1023))) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            if !(((!v21) | (v20 >= 0))) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            if !(((!v21) | (v20 <= 1023))) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             if !((v3 >= 0)) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
             if !((v3 <= 6)) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xffffffffffffffff) | (v245[0 as usize] << 0);
@@ -1754,7 +1754,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     if !(v471) {
         return 2;
     }
-    if !(((!v473) || v256)) {
+    if !(((!v473) | v256)) {
         return INV_EVAL_ERROR | 3;
     }
     if !(v479) {
@@ -1983,7 +1983,7 @@ pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
         }
     }
     if k == 3 {
-        if !(((!v473) || v256)) {
+        if !(((!v473) | v256)) {
             return INV_EVAL_ERROR | 3;
         }
     }

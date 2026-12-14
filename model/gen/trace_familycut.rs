@@ -181,15 +181,15 @@ fn build(s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]) -> u32 {
             let v10: u128 = ((((v7 & (!15u128)) | (1u64 as u128).wrapping_shl(((4 + (10 * v8)) as u32))) | ((v8 + 1) as u128)) & 21267647932558653966460912964485513215u128);
             let v12: u128 = (if v6 { v10 } else { v7 });
             let v13: bool = (!v6);
-            let v14: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v14: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             let v15: i64 = (if v6 { v1 } else { v14 });
             let v16: u128 = v12;
             let fok0: bool = v4;
             let adv = false;
             if !adv { let nx: u64 = if fok0 { (if (v3 < v2) { (((v3 - 0i64) + 2) as u64) } else { 0 }) } else { 0 }; it[0] = nx; }
             if !fok0 { break 'b DISABLED; }
-            if !((((!v13) || (v1 != 0)))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
-            if !((((!v9) || (v8 < 12)))) { break 'b (1 << 2) | CONSTRAINED; }
+            if !((((!v13) | (v1 != 0)))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v9) | (v8 < 12)))) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v15 >= (-1))) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
             if !((v15 <= 100)) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xffffffffffffffff) | ((v16 as u64) << 0);
@@ -218,15 +218,15 @@ pub fn fault(s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]) -> u32 {
             let v10: u128 = ((((v7 & (!15u128)) | (1u64 as u128).wrapping_shl(((4 + (10 * v8)) as u32))) | ((v8 + 1) as u128)) & 21267647932558653966460912964485513215u128);
             let v12: u128 = (if v6 { v10 } else { v7 });
             let v13: bool = (!v6);
-            let v14: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v14: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             let v15: i64 = (if v6 { v1 } else { v14 });
             let v16: u128 = v12;
             let fok0: bool = v4;
             let adv = false;
             if !adv { let nx: u64 = if fok0 { (if (v3 < v2) { (((v3 - 0i64) + 2) as u64) } else { 0 }) } else { 0 }; it[0] = nx; }
             if !fok0 { break 'b 0; }
-            if !(((!v13) || (v1 != 0))) { break 'b FAULT_EVAL | FAULT_MODULE; }
-            if !((((!v9) || (v8 < 12)))) { break 'b 0; }
+            if !(((!v13) | (v1 != 0))) { break 'b FAULT_EVAL | FAULT_MODULE; }
+            if !((((!v9) | (v8 < 12)))) { break 'b 0; }
             if !((v15 >= (-1))) { break 'b FAULT_OVERFLOW; }
             if !((v15 <= 100)) { break 'b FAULT_OVERFLOW; }
             0
@@ -259,7 +259,7 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let v9: bool = v6;
     let v10: u128 = ((((v7 & (!15u128)) | (1u64 as u128).wrapping_shl(((4 + (10 * v8)) as u32))) | ((v8 + 1) as u128)) & 21267647932558653966460912964485513215u128);
     let v12: u128 = (if v6 { v10 } else { v7 });
-    let v14: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+    let v14: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
     let v15: i64 = (if v6 { v1 } else { v14 });
     let v17: i64 = (((v12 as u64) & 15) as i64);
     let v18: bool = (1i64 <= v17);
@@ -347,7 +347,7 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let v111: bool = (v103 & v110);
     let v112: bool = ((v15 >= 0) & (v15 <= 100));
     let v113: bool = (v111 & v112);
-    if !((((!v9) || (v8 < 12)))) {
+    if !((((!v9) | (v8 < 12)))) {
         return PRUNED_TRUNCATED;
     }
     if !(v113) {
@@ -435,15 +435,15 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v10: u128 = ((((v7 & (!15u128)) | (1u64 as u128).wrapping_shl(((4 + (10 * v8)) as u32))) | ((v8 + 1) as u128)) & 21267647932558653966460912964485513215u128);
             let v12: u128 = (if v6 { v10 } else { v7 });
             let v13: bool = (!v6);
-            let v14: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+            let v14: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
             let v15: i64 = (if v6 { v1 } else { v14 });
             let v16: u128 = v12;
             let fok0: bool = v4;
             let adv = false;
             if !adv { let nx: u64 = if fok0 { (if (v3 < v2) { (((v3 - 0i64) + 2) as u64) } else { 0 }) } else { 0 }; it[0] = nx; }
             if !fok0 { break 'b DISABLED; }
-            if !((((!v13) || (v1 != 0)))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
-            if !((((!v9) || (v8 < 12)))) { break 'b (1 << 2) | CONSTRAINED; }
+            if !((((!v13) | (v1 != 0)))) { t[0] = 0; break 'b (1 << 2) | OVERFLOW; }
+            if !((((!v9) | (v8 < 12)))) { break 'b (1 << 2) | CONSTRAINED; }
             if !((v15 >= (-1))) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
             if !((v15 <= 100)) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xffffffffffffffff) | ((v16 as u64) << 0);
@@ -989,7 +989,7 @@ pub mod trace {
                 let v8: u64 = ((v7 as u64) & 15);
                 let v10: u128 = ((((v7 & (!15u128)) | (1u64 as u128).wrapping_shl(((4 + (10 * v8)) as u32))) | ((v8 + 1) as u128)) & 21267647932558653966460912964485513215u128);
                 let v12: u128 = (if v6 { v10 } else { v7 });
-                let v14: i64 = (if ((v1 == 0) || ((1i64 == (-9223372036854775808i64)) && (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
+                let v14: i64 = (if ((v1 == 0) | ((1i64 == (-9223372036854775808i64)) & (v1 == (-1)))) { 0 } else { (1i64.div_euclid(v1) - (((v1 < 0) && (1i64.rem_euclid(v1) != 0)) as i64)) });
                 let v15: i64 = (if v6 { v1 } else { v14 });
                 match i {
                     0 => { { let r0: u128 = v12; let n0 = (((r0 as u64) & 15)).min(12) as u32; v.open(Kind::Seq); let mut i0 = 0u32; while i0 < n0 { let e0: u64 = ((r0.wrapping_shr((4u32 + (10u32 * i0))) as u64) & 1023); v.int((e0) as i64 + 0); i0 += 1; } v.close(); } }

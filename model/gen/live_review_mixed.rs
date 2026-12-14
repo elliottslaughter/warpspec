@@ -686,14 +686,14 @@ pub mod live {
         let v4: bool = (v3 == 0i64);
         let v5: bool = (!v4);
         if init {
-            if !(((!v5) || false)) {
+            if !(((!v5) | false)) {
                 return 1;
             }
             if true {
                 out[0] |= 1 << 0;
             }
         } else {
-            if !(((!v5) || false)) {
+            if !(((!v5) | false)) {
                 return 1;
             }
             if true {
@@ -710,7 +710,7 @@ pub mod live {
         let v3: i64 = ((v2 as i64) + 0);
         let v4: bool = (v3 == 0i64);
         let v5: bool = (!v4);
-        if !(((!v5) || false)) {
+        if !(((!v5) | false)) {
             return 1;
         }
         if true {
@@ -760,7 +760,7 @@ pub mod live {
             let v3: i64 = ((v2 as i64) + 0);
             let v4: bool = (v3 == 0i64);
             let v5: bool = (!v4);
-            if !(((!v5) || false)) {
+            if !(((!v5) | false)) {
                 return FAULT_ASSERT;
             }
         }

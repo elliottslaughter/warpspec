@@ -642,14 +642,14 @@ pub mod live {
             out[0] |= 1 << 0;
         }
         if init {
-            if !(((!true) || false)) {
+            if !(((!true) | false)) {
                 return 2;
             }
             if false {
                 out[0] |= 1 << 1;
             }
         } else {
-            if !(((!true) || false)) {
+            if !(((!true) | false)) {
                 return 2;
             }
             if false {
@@ -698,7 +698,7 @@ pub mod live {
     /// atom on the step `s -> t`; 0 when none does
     pub fn atom_fault(s: &State, t: &State, k: u32) -> u32 {
         if k == 1 {
-            if !(((!true) || false)) {
+            if !(((!true) | false)) {
                 return FAULT_EVAL | FAULT_MODULE;
             }
         }

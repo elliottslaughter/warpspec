@@ -322,7 +322,7 @@ fn view_ok(s: &State) -> bool {
     let v6: i64 = (if v5 { 10i64 } else { v4 });
     let v7: bool = (v1 == 0i64);
     let v8: i64 = (if v7 { 0i64 } else { v6 });
-    (v2 && ((v8 >= 0) && (v8 <= 30)))
+    (v2 & ((v8 >= 0) & (v8 <= 30)))
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them

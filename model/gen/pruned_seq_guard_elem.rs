@@ -212,10 +212,10 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     if !(v52) {
         return 1;
     }
-    if !(((!true) || (v55 < 12))) {
+    if !(((!true) | (v55 < 12))) {
         return PRUNED_PROPERTY | INV_OVERFLOW | 1;
     }
-    if !(((!true) || v60)) {
+    if !(((!true) | v60)) {
         return PRUNED_PROPERTY | INV_EVAL_ERROR | 1;
     }
     if !(v64) {
@@ -355,13 +355,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. With runtime effects, each branch emits only invariant `k`'s own statements
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v127: u64 = (s[1] >> 0) & 0xf;
-    let v128: i64 = ((v127 as i64) + 1);
-    let v129: bool = ((v128 >= 1) & (v128 <= 13));
     if k == 1 {
-        if !(v129) {
-            return 1;
-        }
+        return invariants_hold(s, p);
     }
     0
 }
@@ -747,7 +742,7 @@ pub mod live {
             let v139: u64 = (s[1] >> 0) & 0xf;
             let v140: i64 = ((v139 as i64) + 1);
             let v141: bool = (v140 <= v138);
-            if !(((!true) || (v136 < 12)) && ((!true) || v141)) {
+            if !(((!true) | (v136 < 12)) && ((!true) | v141)) {
                 return 1;
             }
             if true {
@@ -766,10 +761,10 @@ pub mod live {
         let v139: u64 = (s[1] >> 0) & 0xf;
         let v140: i64 = ((v139 as i64) + 1);
         let v141: bool = (v140 <= v138);
-        if !(((!true) || (v136 < 12))) {
+        if !(((!true) | (v136 < 12))) {
             return FAULT_OVERFLOW;
         }
-        if !(((!true) || v141)) {
+        if !(((!true) | v141)) {
             return FAULT_EVAL;
         }
         0
@@ -786,10 +781,10 @@ pub mod live {
             let v139: u64 = (s[1] >> 0) & 0xf;
             let v140: i64 = ((v139 as i64) + 1);
             let v141: bool = (v140 <= v138);
-            if !(((!true) || (v136 < 12))) {
+            if !(((!true) | (v136 < 12))) {
                 return FAULT_OVERFLOW;
             }
-            if !(((!true) || v141)) {
+            if !(((!true) | v141)) {
                 return FAULT_EVAL;
             }
         }

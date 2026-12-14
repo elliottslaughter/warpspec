@@ -385,14 +385,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. With runtime effects, each branch emits only invariant `k`'s own statements
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v6: u64 = (s[0] >> 0) & 0x1f;
-    let v7: i64 = ((v6 as i64) + 0);
-    let v8: bool = (v7 == 3i64);
-    let v9: bool = (!v8);
     if k == 1 {
-        if !(v9) {
-            return 1;
-        }
+        return invariants_hold(s, p);
     }
     0
 }

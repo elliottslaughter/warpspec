@@ -320,7 +320,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     if !(v56) {
         return 1;
     }
-    if !(((!true) || (v58 < 12))) {
+    if !(((!true) | (v58 < 12))) {
         return INV_OVERFLOW | 2;
     }
     if !(v61) {
@@ -347,7 +347,7 @@ pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
         }
     }
     if k == 2 {
-        if !(((!true) || (v58 < 12))) {
+        if !(((!true) | (v58 < 12))) {
             return INV_OVERFLOW | 2;
         }
         if !(v61) {

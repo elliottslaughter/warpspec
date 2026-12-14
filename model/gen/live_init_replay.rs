@@ -646,7 +646,7 @@ pub mod live {
         let v2: u64 = (s[0] >> 0) & 0x1;
         let v3: i64 = ((v2 as i64) + 0);
         let v4: i64 = v3.wrapping_sub(v3);
-        let v5: i64 = (if ((v4 == 0) || ((1i64 == (-9223372036854775808i64)) && (v4 == (-1)))) { 0 } else { (1i64.div_euclid(v4) - (((v4 < 0) && (1i64.rem_euclid(v4) != 0)) as i64)) });
+        let v5: i64 = (if ((v4 == 0) | ((1i64 == (-9223372036854775808i64)) & (v4 == (-1)))) { 0 } else { (1i64.div_euclid(v4) - (((v4 < 0) && (1i64.rem_euclid(v4) != 0)) as i64)) });
         let v6: bool = (v5 == v3);
         if init {
             if !((v4 != 0)) {
@@ -672,7 +672,7 @@ pub mod live {
         let v2: u64 = (s[0] >> 0) & 0x1;
         let v3: i64 = ((v2 as i64) + 0);
         let v4: i64 = v3.wrapping_sub(v3);
-        let v5: i64 = (if ((v4 == 0) || ((1i64 == (-9223372036854775808i64)) && (v4 == (-1)))) { 0 } else { (1i64.div_euclid(v4) - (((v4 < 0) && (1i64.rem_euclid(v4) != 0)) as i64)) });
+        let v5: i64 = (if ((v4 == 0) | ((1i64 == (-9223372036854775808i64)) & (v4 == (-1)))) { 0 } else { (1i64.div_euclid(v4) - (((v4 < 0) && (1i64.rem_euclid(v4) != 0)) as i64)) });
         let v6: bool = (v5 == v3);
         if !((v4 != 0)) {
             return 1;

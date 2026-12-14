@@ -345,14 +345,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// initial state. With runtime effects, each branch emits only invariant `k`'s own statements
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
-    let v14: u64 = (s[0] >> 0) & 0x1;
-    let v15: i64 = ((v14 as i64) + 0);
-    let v16: bool = (v15 == 1i64);
-    let v17: bool = (!v16);
     if k == 1 {
-        if !(v17) {
-            return 1;
-        }
+        return invariants_hold(s, p);
     }
     0
 }
@@ -707,7 +701,7 @@ pub mod live {
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         let v18: u64 = (s[0] >> 0) & 0x1;
         let v19: i64 = ((v18 as i64) + 0);
-        let v20: i64 = (if ((v19 == 0) || ((1i64 == (-9223372036854775808i64)) && (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
+        let v20: i64 = (if ((v19 == 0) | ((1i64 == (-9223372036854775808i64)) & (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
         let v21: bool = (v20 == 1i64);
         if init {
             if !((v19 != 0)) {
@@ -732,7 +726,7 @@ pub mod live {
     pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
         let v18: u64 = (s[0] >> 0) & 0x1;
         let v19: i64 = ((v18 as i64) + 0);
-        let v20: i64 = (if ((v19 == 0) || ((1i64 == (-9223372036854775808i64)) && (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
+        let v20: i64 = (if ((v19 == 0) | ((1i64 == (-9223372036854775808i64)) & (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
         let v21: bool = (v20 == 1i64);
         if !((v19 != 0)) {
             return 1;
