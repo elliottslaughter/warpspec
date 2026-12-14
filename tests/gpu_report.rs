@@ -389,10 +389,13 @@ fn a_code_limit_hint_names_the_limit_that_keeps_the_set_packed() {
     let args = ["--max-code-mb", "1"];
     let v = report_json(spec, &args);
     assert_eq!(v["blockers"][0]["kind"], "interned_handle", "{v}");
-    let hint = "raise --max-code-mb to 2 to keep `s` packed";
+    let hint = "raise --max-code-mb to 3 to keep `s` packed";
     assert_eq!(v["blockers"][0]["hint"], hint, "{v}");
     assert!(stdout(&report(spec, &args)).contains(&format!("to run on the GPU: {hint}")));
-    let packed = report_json(spec, &["--max-code-mb", "2"]);
+    let blocked = report_json(spec, &["--max-code-mb", "2"]);
+    assert_eq!(blocked["eligible"], false, "{blocked}");
+    assert_eq!(blocked["blockers"][0]["hint"], hint, "{blocked}");
+    let packed = report_json(spec, &["--max-code-mb", "3"]);
     assert_eq!(packed["eligible"], true, "{packed}");
     let shape = report_json("tests/specs/GpuReportBlocked.tla", &[]);
     assert_eq!(shape["blockers"][0]["kind"], "interned_handle");
