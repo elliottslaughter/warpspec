@@ -624,15 +624,7 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     let mutable = crate::generated::writes_registers::<P>();
     let (parents, fault) = match origin {
         tr::ReplayOrigin::BeforeAdmission { .. } => {
-            let expected @ OverflowAction::Slot { slot, stage, .. } = action()? else { return None; };
-            // generated slots check constraints inline. TLC builds a whole action
-            // first, discarding all its checks if expansion fails. The two orders
-            // agree for singleton actions, or a build fault before any successor
-            let i = slot as usize;
-            let ids = meta.tlc_action_ids;
-            let id = ids.get(i)?;
-            let singleton = ids[..=i].windows(2).all(|w| w[0] != w[1]) && ids.get(i + 1) != Some(id);
-            if !singleton && (stage.is_pruning() || i != 0) { return None; }
+            let expected @ OverflowAction::Slot { .. } = action()? else { return None; };
             (p.states.as_slice(), Some(expected))
         }
         tr::ReplayOrigin::Check => {
@@ -659,6 +651,19 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
         let mut sink = DiagnosticPass::new(membership);
         crate::rt::expand_begin();
         crate::rt::at_level(parents.len() as u64, || P::successors(from, false, &mut sink));
+        // generated slots check constraints inline. TLC builds a whole action
+        // first, discarding all its checks if expansion fails. The failing slot
+        // itself sends generated before overflow; disabled slots send neither
+        if let Some(OverflowAction::Slot { slot, stage, .. }) = fault
+            && (stage.is_pruning() || sink.generated != 1)
+        {
+            let i = slot as usize;
+            let ids = meta.tlc_action_ids;
+            let id = ids.get(i)?;
+            if ids[..=i].windows(2).any(|w| w[0] == w[1]) || ids.get(i + 1) == Some(id) {
+                return None;
+            }
+        }
         // a pruned state needs its own invariant checks, even if the same
         // state is already on the path. Never substitute it for a seen state
         let complete = sink.raised == fault.is_some() && (sink.raised ||
