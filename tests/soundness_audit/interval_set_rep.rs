@@ -1583,19 +1583,19 @@ Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
     enum Answer {
         Exit(u64, u64),
         Error(&'static str, u64, &'static [i64]),
-        Unsupported,
-        Recovery(u64),
+        Unsupported(u64, u64),
     }
-    use Answer::{Error, Exit, Recovery, Unsupported};
+    use Answer::{Error, Exit, Unsupported};
     let real = Error("evaluation", 2, &[0, 1]);
     let first = Error("assert", 4, &[0, 1, 2]);
-    // the compiled search cannot verify repeated failures when an action overflowed
+    // the ordered replay stops at the first action error, even if a later
+    // action raises too. Only the interpreter can perform TLCSet("exit")
     for (next, inv, automatic, compiled) in [
         ("Next", "Real", real, real),
-        ("Next", "Active", Exit(3, 3), Unsupported),
-        ("NextFirst", "", Exit(5, 4), Recovery(16)),
-        ("NextSecond", "", first, Recovery(16)),
-        ("NextShared", "", first, Recovery(20)),
+        ("Next", "Active", Exit(3, 3), Unsupported(3, 0)),
+        ("NextFirst", "", Exit(5, 4), Unsupported(4, 1)),
+        ("NextSecond", "", first, first),
+        ("NextShared", "", first, first),
     ] {
         let (p, c) = model(next, inv);
         for backend in [AUTO_COLD, "jit", "rustc"] {
@@ -1638,23 +1638,23 @@ Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
                             assert!(v["trace"].is_null(), "{at}");
                         }
                         if kind == "assert" {
-                            (&v["stopped_bfs"], total, total, 1)
+                            let totals = if v["cpu_backend"] == "interp" {
+                                &v["stopped_bfs"]
+                            } else {
+                                &v["compiled_bfs"]
+                            };
+                            (totals, total, total, 1)
                         } else {
                             assert!(v["runner"].is_null(), "{at}");
                             (&v["compiled_bfs"], total, total, 0)
                         }
                     }
-                    Unsupported | Recovery(_) => {
+                    Unsupported(total, queue) => {
                         assert_eq!(code, Some(1), "{at}");
                         assert_eq!(v["result"], "stopped", "{at}");
                         assert!(v["runner"].is_null() && v["trace"].is_null(), "{at}");
-                        if let Recovery(generated) = answer {
-                            assert_eq!(v["error"]["kind"], "generation", "{at}");
-                            (&v["compiled_bfs"], generated, 12, 1)
-                        } else {
-                            assert_eq!(v["error"]["kind"], "runner", "{at}");
-                            (&v["compiled_bfs"], 3, 3, 0)
-                        }
+                        assert_eq!(v["error"]["kind"], "runner", "{at}");
+                        (&v["compiled_bfs"], total, total, queue)
                     }
                 };
                 assert_eq!(totals["depth"], distinct, "{at}");
@@ -1673,8 +1673,7 @@ Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
         }
         let (exit, total, path) = match compiled {
             Error(_, total, path) => (14, total, path),
-            Unsupported => (1, 3, &[][..]),
-            Recovery(_) => (1, 0, &[][..]),
+            Unsupported(total, _) => (1, total, &[][..]),
             Exit(..) => unreachable!(),
         };
         for tool in [false, true] {
@@ -1697,13 +1696,6 @@ Post == PrintT(<<"AFTER", TLCGet("distinct")>>)
                 .filter_map(|s| s.trim().strip_prefix("/\\ x = "))
                 .map(|x| x.parse::<i64>().unwrap())
                 .collect();
-            if matches!(compiled, Recovery(_)) {
-                assert!(
-                    xs.is_empty() && !text.contains("states generated"),
-                    "{text}"
-                );
-                continue;
-            }
             assert_eq!(xs, path, "{text}");
             assert!(
                 text.contains(&format!(

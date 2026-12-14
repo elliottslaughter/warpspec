@@ -1316,18 +1316,19 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<u8> {
                     o.insert("runner_stop".into(), stop_json);
                 }
                 println!("{out}");
-            } else if let Some(reason) = e.downcast_ref::<HostStop>().and_then(|h| h.recovery) {
-                let detail = recovery_json(reason);
-                println!("{}", json!({"trace_recovery": detail, "runner_stop": stop_json}));
-            } else if e.downcast_ref::<generated::RecountLimit>().is_none()
-                && let Some(at) = progress::last_level()
-            {
-                // a run that stopped on an evaluation error (such as a liveness atom) keeps
-                // its last level's counts for TLC's closing summary; one past the replay
-                // limit has no totals to keep
-                println!("{}", json!({"stopped_bfs": at, "runner_stop": stop_json}));
             } else {
-                println!("{}", json!({"runner_stop": stop_json}));
+                // a recovery refusal explains the stop without replacing the last
+                // compiled checkpoint. A recount past its limit has no totals
+                let mut out = json!({"runner_stop": stop_json});
+                if let Some(reason) = e.downcast_ref::<HostStop>().and_then(|h| h.recovery) {
+                    out["trace_recovery"] = recovery_json(reason);
+                }
+                if e.downcast_ref::<generated::RecountLimit>().is_none()
+                    && let Some(at) = progress::last_level()
+                {
+                    out["stopped_bfs"] = at;
+                }
+                println!("{out}");
             }
 
             return Err(e);
