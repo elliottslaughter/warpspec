@@ -799,13 +799,12 @@ pub fn steps_follow_tlc(dir: &Path, cases: &[Step<'_>]) {
     }
 }
 
-/// The totals a report of a stopped search closes with: the compiled runner's `stopped_bfs`
-/// where a runner ran, else tier 0's, which it counts in process at the failure
+/// A fallback's totals supersede the refused runner's partial checkpoint
 pub fn stop_totals(v: &Value) -> &Value {
-    if v["runner"].is_object() {
-        &v["runner"]["stopped_bfs"]
-    } else {
+    if v["stopped_bfs"].is_object() {
         &v["stopped_bfs"]
+    } else {
+        &v["runner"]["stopped_bfs"]
     }
 }
 

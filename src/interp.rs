@@ -1055,6 +1055,7 @@ fn adopt(report: &mut Draft, tried: Draft) {
     report.trace = tried.trace;
     report.lasso_trace = tried.lasso_trace;
     report.trace_text = tried.trace_text;
+    report.rebuild = tried.rebuild;
     report.then_deadlocked = tried.then_deadlocked;
     report.stopped_bfs = tried.stopped_bfs;
     report.init_diagnostic = tried.init_diagnostic;
@@ -2390,16 +2391,25 @@ mod tests {
     }
 
     #[test]
-    fn adopt_preserves_then_deadlocked() {
+    fn adopt_replaces_the_compiled_stop_and_rebuild() {
+        use crate::outcome::TraceRebuild;
+        use crate::report::Rebuild;
+
         let mut report = Draft::new(None);
         let mut tried = Draft::new(None);
         tried.then_deadlocked = true;
+        tried.rebuild = Some(Rebuild::of(TraceRebuild::TooManyNextStates));
         adopt(&mut report, tried);
         assert!(report.then_deadlocked);
+        assert_eq!(
+            report.rebuild.as_ref().unwrap().kind,
+            TraceRebuild::TooManyNextStates
+        );
 
         let mut cleared = Draft::new(None);
         cleared.then_deadlocked = false;
         adopt(&mut report, cleared);
         assert!(!report.then_deadlocked);
+        assert!(report.rebuild.is_none());
     }
 }
