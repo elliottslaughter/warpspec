@@ -2384,7 +2384,16 @@ impl Builtins {
     fn tlc_get(&mut self, k: &CV) -> R<CV> {
         match self.get_phase() {
             GetPhase::Post => self.post_get(k),
-            GetPhase::Parse => self.parse_time_get(k),
+            GetPhase::Parse => {
+                // an action argument keeps its value, but a definition that read
+                // the empty state must read the current state again at each use
+                if self.splitting_actions()
+                    && matches!(GetKey::of(k), GetKey::Name("level" | "duration" | "action"))
+                {
+                    self.volatile();
+                }
+                self.parse_time_get(k)
+            }
             GetPhase::Run => self.run_get(k),
         }
     }

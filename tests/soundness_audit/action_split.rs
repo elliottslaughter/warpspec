@@ -389,6 +389,34 @@ Inv == x = 0
             assert!(text.contains(s), "{b}: {text}");
         }
     }
+    // the action captures level one, not the definition used again by ASSUME and Inv
+    for next in [r#"Do(PrintT(<<"arg", C>>))"#, r"\E i \in {C} : Do(i)"] {
+        let source = format!(
+            r#"---- MODULE M ----
+EXTENDS TLC
+VARIABLE x
+C == TLCGet("level")
+ASSUME PrintT(<<"assume", C>>)
+Init == x = 0
+Do(v) == x' = 1
+Next == {next}
+Inv == PrintT(<<"inv", C>>) /\ x = 0
+====
+"#
+        );
+        let (p, c) = write_spec(d, "M", &source, cfg);
+        let mut prints = vec![r#"<<"assume", 0>>"#, r#"<<"inv", 1>>"#, r#"<<"inv", 2>>"#];
+        if next.starts_with("Do") {
+            prints.insert(0, r#"<<"arg", 1>>"#);
+        }
+        java(d, &[], 12, &prints);
+        for b in ENGINES {
+            let (code, v) = check(&p, &c, b, &[]);
+            assert_eq!(code, Some(12), "{b} {next}: {v}");
+            assert_eq!(v["prints"], serde_json::json!(prints), "{b} {next}: {v}");
+            assert_eq!(v["trace"][1]["vars"]["x"], 1, "{b} {next}: {v}");
+        }
+    }
     let bad = spec.replace("Next == Do(K)", "ASSUME FALSE\nNext == x \\/ Do(K)");
     write_spec(d, "M", &bad, cfg);
     java(d, &[], 255, &["ClassCastException"]);

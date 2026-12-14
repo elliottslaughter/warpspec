@@ -1720,6 +1720,25 @@ Show == [x |-> x, parent |-> SVGElemToString(SVGElem("g", <<>>, <<C>>, "")),
 fn tlcget_key_spec(rng: &mut Rng) -> TextSpec {
     let mut features = BTreeSet::from(["tlcget_key"]);
     let slot = rng.below(30);
+    if slot == 3 {
+        // the empty state's level belongs to the argument, not to later uses of L
+        features.insert("split_level");
+        let next = rng.pick(&["Step(L)", r"\E i \in {L} : Step(i)"]);
+        let body = format!(
+            r#"VARIABLE x
+L == TLCGet("level")
+Init == x = 0
+Step(v) == x' = v
+Next == {next}
+Inv == L = 1
+"#
+        );
+        return TextSpec {
+            module: wrap("", &body),
+            cfg: cfg(&[], &["Inv".into()], "", false),
+            features,
+        };
+    }
     if slot < 3 {
         let (feature, defs, invariants) = match slot {
             0 => (
@@ -2895,6 +2914,7 @@ mod tests {
                     "startup_default",
                     "substituted_default",
                     "pending_dependency",
+                    "split_level",
                     "repeated_target",
                     "substituted_invariant",
                     "numeric_init_branches",

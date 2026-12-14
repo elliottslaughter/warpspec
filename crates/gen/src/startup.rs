@@ -1429,7 +1429,9 @@ pub(crate) fn check_assumes<'a>(
     // Tool consumes the same startup stream as the ASSUMEs. Never draw again
     // or publish the reconstructed actions' prints during replay
     let cfg = actions.cfg;
-    let next = if let Some(spec) = &cfg.spec {
+    let next = if g.vars.is_empty() && cfg.spec.is_some() {
+        None
+    } else if let Some(spec) = &cfg.spec {
         g.spec_parts(spec)
             .map_err(|_| eyre!("cannot replay actions of {spec}"))?
             .next
