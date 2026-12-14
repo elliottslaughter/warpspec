@@ -2030,6 +2030,35 @@ fn continue_reports_violations_before_an_init_error() {
     assert!(inv < init, "{text}");
 }
 
+#[test]
+fn a_register_write_does_not_reclassify_the_failing_expansion() {
+    for backend in ["jit", "rustc", harness::AUTO_COLD] {
+        let out = harness::run(&[
+            "check",
+            "tests/specs/tlc/RegisterSimulation.tla",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(14), "{backend}: {v}");
+        assert_eq!(v["error"]["kind"], "assert");
+        let totals = v["stopped_bfs"]
+            .as_object()
+            .or_else(|| v["compiled_bfs"].as_object())
+            .unwrap();
+        assert_eq!(totals["generated"], 2);
+        assert_eq!(totals["distinct"], 2);
+        assert_eq!(totals["queue"], 0);
+        assert_eq!(totals["depth"], 2);
+        let trace = v["trace"].as_array().unwrap();
+        assert_eq!(trace.len(), 2);
+        assert_eq!(trace[0]["vars"]["x"], 0);
+        assert_eq!(trace[1]["vars"]["x"], 1);
+    }
+}
+
 /// A simulated step that writes a register and then fails replays its fault from the
 /// registers the step read, and each step of its trace from the registers the walk read there,
 /// with a trace and without one; TLC's simulator reports the same Assert, under its exit code

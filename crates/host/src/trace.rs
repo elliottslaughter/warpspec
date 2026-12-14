@@ -327,6 +327,8 @@ impl PrunedEnd {
 /// A shortest path from an initial state to a state that fails as `target` says
 #[derive(Debug)]
 pub struct Path<St> {
+    /// The failing expansion reads the search registers, not those left by TLC recovery
+    pub(crate) expansion: ExpandFrom,
     pub target: Target,
     pub states: Vec<St>,
     /// The slot that takes `states[i]` to `states[i + 1]`
@@ -550,7 +552,8 @@ fn path_overflow<P: Spec>(p: &Path<P::St>, checks: PrunedChecks) -> Option<Overf
     if !matches!(p.target, Target::Overflow) {
         return None;
     }
-    overflow_from::<P>(p.states.last()?, p.states.len(), checks)
+    let last = p.states.last()?;
+    p.expansion.again(|| overflow_from::<P>(last, p.states.len(), checks))
 }
 
 /// An encoding limit has a diagnostic path, not a counterexample TLC rebuilds
@@ -2049,7 +2052,8 @@ fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<us
     crate::rt::mute(was);
     named?;
 
-    Ok(Path { target, states, slots, end, pruned: None, recover: recovers })
+    let expansion = if matches!(target, Target::Overflow) { ExpandFrom::now::<P>() } else { ExpandFrom::default() };
+    Ok(Path { expansion, target, states, slots, end, pruned: None, recover: recovers })
 }
 
 /// `path` extended past its last state to the first pruned successor that fails with `code`
@@ -2082,6 +2086,7 @@ pub fn pruned_init<St>(target: Target, j: usize) -> Path<St> {
         slots: Vec::new(),
         end: None,
         pruned: Some(PrunedEnd::Init(j)),
+        expansion: ExpandFrom::default(),
         recover: Vec::new(),
     }
 }
@@ -2430,7 +2435,7 @@ fn render_with<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>, checks: Pru
         (Target::Overflow, _) => {
             let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
             let n = path.states.len();
-            let (action, vals) = overflow_and_successor::<P>(last, n, checks, include_pruning_successor);
+            let (action, vals) = path.expansion.again(|| overflow_and_successor::<P>(last, n, checks, include_pruning_successor));
             match action.ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
                 OverflowAction::Slot { slot, fault, site: s, stage: st } => {
                     site = s;

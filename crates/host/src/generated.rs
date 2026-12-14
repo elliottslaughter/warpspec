@@ -618,6 +618,7 @@ pub const GENERATED_SITE: u64 = warpspec_abi::GENERATED_SITE;
 /// The registers a state's expansion starts from, taken before the model's `successors` runs,
 /// which [`overflow_counts`] expands the state again from; none for a model that writes no
 /// register, whose expansion reads the same registers whenever it runs
+#[derive(Debug, Default)]
 pub(crate) struct ExpandFrom(Option<std::collections::BTreeMap<i64, i64>>);
 
 impl ExpandFrom {
@@ -1837,6 +1838,7 @@ pub(crate) fn traced<P: Spec>(
                     states: vec![P::init()[i]],
                     slots: Vec::new(),
                     end: Some(0),
+                    expansion: ExpandFrom::default(),
                     pruned: None,
                     recover: Vec::new(),
                 },
@@ -1859,7 +1861,7 @@ pub(crate) fn traced<P: Spec>(
         match evidence {
             Ok(p) => {
                 if let (Cause::Overflow, true, Some(last)) = (&stop.cause, replay.deadlock, p.states.last()) {
-                    stop.then_deadlocked = trace::raised_before_any_successor::<P>(last, p.states.len());
+                    stop.then_deadlocked = p.expansion.again(|| trace::raised_before_any_successor::<P>(last, p.states.len()));
                 }
                 let emission = trace::bfs_emission::<P>(&p, inv, t, checks, &mut stop, replay.storage, retry || t.trace_limit == 0);
                 if t.counterexample && writes_registers::<P>() && !matches!(emission, TraceEmission::StopUnresolved(_)) {
