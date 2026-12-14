@@ -960,21 +960,37 @@ fn generate_postcondition_liveness_and_soundness_guards() {
     .into_iter()
     .find(|p| p.join("DiningPhilosophers.tla").is_file());
     if let Some(dp_dir) = dp_dir {
-        let out = tlc_on(
-            "jit",
-            &dp_dir,
-            &[
-                "-workers",
-                "1",
-                "-generate",
-                "num=10",
-                "-depth",
-                "20",
-                "-config",
-                "DiningPhilosophers.cfg",
-                "DiningPhilosophers.tla",
-            ],
+        let generate = [
+            "-workers",
+            "1",
+            "-generate",
+            "num=10",
+            "-depth",
+            "20",
+            "-config",
+        ];
+        let run = |cfg: &str, options: &[&str]| {
+            let mut args = options.to_vec();
+            args.extend(generate);
+            args.extend([cfg, "DiningPhilosophers.tla"]);
+            tlc_on("jit", &dp_dir, &args)
+        };
+        // simulation cannot report NoLivelock and NoStarvation jointly
+        let refused = run("DiningPhilosophers.cfg", &[]);
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "DiningPhilosophers: {}\n{}",
+            stdout(&refused),
+            stderr(&refused)
         );
+        // -lncheck off skips exhaustive cycle checks, not checks on generated behaviors
+        let safety = write_file(
+            dir.path(),
+            "Safety.cfg",
+            "CONSTANTS N = 5\nSPECIFICATION Spec\nINVARIANT TypeOK NoDeadlock\n",
+        );
+        let out = run(safety.to_str().unwrap(), &["-lncheck", "off"]);
         let text = stdout(&out);
         assert_eq!(
             out.status.code(),
