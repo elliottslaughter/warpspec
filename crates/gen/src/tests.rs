@@ -5280,7 +5280,12 @@ Next == Step(1) \/ Step(2)",
 
 #[test]
 fn recovery_effects_end_at_the_tlc_action_boundary() {
-    for (next, expected) in [("x' = 1", &[][..]), (r"A \/ B", &[1, 2][..])] {
+    use warpspec_abi::trace_recovery::ALL_NUMBERED_EFFECTS;
+    for (next, check, expected) in [
+        ("x' = 1", "ACTION_CONSTRAINT C", &[][..]),
+        (r"A \/ B", "ACTION_CONSTRAINT C", &[1, 2][..]),
+        (r"A \/ B", "", &[1, ALL_NUMBERED_EFFECTS][..]),
+    ] {
         let body = format!(
             r"EXTENDS Naturals, TLC
 VARIABLE x
@@ -5294,7 +5299,7 @@ C == PrintT(x')"
         let (model, _) = compile_model(
             "recovery-effects",
             &[("Main", &body)],
-            "INIT Init\nNEXT Next\nACTION_CONSTRAINT C\n",
+            &format!("INIT Init\nNEXT Next\n{check}\n"),
         )
         .unwrap();
         let runtime = model.rt.as_ref().unwrap();

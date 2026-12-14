@@ -58,7 +58,7 @@ A == IF x' = 1 THEN Assert(FALSE, \"action constraint failed\") ELSE TRUE
 ";
 
 /// TLC (2026.12.05): as `MID_LEVEL`, with Next printing each state it expands, so it prints
-/// 0 and 1 once each before 7 / 5 / 2
+/// 0 and 1 in the search, then again in each of the two recovery walks before 7 / 5 / 2
 const MID_LEVEL_PRINT: &str = "---- MODULE MidLevelPrint ----
 EXTENDS Naturals, TLC
 VARIABLE x
@@ -201,8 +201,7 @@ fn a_plain_search_stops_with_tlc_s_totals_and_trace() {
     }
 }
 
-/// The search run again to place the stop prints nothing, so Next's prints appear once each,
-/// as TLC's do, and TLC's closing totals follow
+/// Placing the stop adds no prints to those of the worker, trace and counterexample
 #[test]
 fn placing_the_stop_again_repeats_no_print() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -216,17 +215,13 @@ fn placing_the_stop_again_repeats_no_print() {
     for b in BACKENDS {
         let (code, text) = tlc(d, b, &["MidLevelPrint"]);
         assert_eq!(code, Some(12), "{b}: {text}");
-        let search = text
-            .split("Error: The behavior up to this point is:")
-            .next()
-            .unwrap_or_default();
-        let expands: Vec<&str> = search
+        let expands: Vec<&str> = text
             .lines()
             .filter(|l| l.starts_with("<<\"EXPAND\""))
             .collect();
         assert_eq!(
             expands,
-            ["<<\"EXPAND\", 0>>", "<<\"EXPAND\", 1>>"],
+            ["<<\"EXPAND\", 0>>", "<<\"EXPAND\", 1>>"].repeat(3),
             "{b}: {text}"
         );
         assert!(

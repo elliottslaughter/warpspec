@@ -638,12 +638,20 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     // the same fault has already gone through the worker's checks
     if let Some(expected) = fault {
         if mutable && overflow_from::<P>(from, parents.len(), checks) != Some(expected) { return None; }
-    } else if p.pruned.is_some() || meta.live.on || meta.view || mutable
-        || !meta.runtime?.recovery?.through.is_empty() {
+    } else if p.pruned.is_some() || meta.live.on || meta.view || mutable {
+        return None;
+    }
+    // inline checks can stop a printing action too soon unless each
+    // action builds just one slot. A pure Next has no such ordering risk
+    let singleton_actions = !meta.tlc_action_ids.is_empty()
+        && meta.tlc_action_ids.windows(2).all(|w| w[0] != w[1]);
+    if fault.is_none() && !singleton_actions && !meta.runtime?.recovery?.through.is_empty() {
         return None;
     }
     let (_, mut lines) = crate::rt::capture_recovery(|| {
-        let membership = if fault.is_some() && !mutable {
+        let membership = if fault.is_none() && singleton_actions && decision.plan().context().mode == CheckMode::Bfs {
+            Membership::Through(p.states.last()?)
+        } else if fault.is_some() && !mutable {
             Membership::WorkerPrefix
         } else {
             Membership::Path(&p.states)
@@ -664,10 +672,13 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
                 return None;
             }
         }
-        // a pruned state needs its own invariant checks, even if the same
-        // state is already on the path. Never substitute it for a seen state
-        let complete = sink.raised == fault.is_some() && (sink.raised ||
-            (sink.kept > 0 && sink.kept == sink.generated && sink.kept <= t.max_set_size));
+        let complete = match sink.end {
+            DiagnosticEnd::Raised => fault.is_some(),
+            DiagnosticEnd::Running | DiagnosticEnd::Violated => fault.is_none()
+                && !matches!(sink.membership, Membership::Through(_)) && sink.kept > 0
+                && sink.generated.checked_sub(sink.kept) == Some(u64::from(sink.end == DiagnosticEnd::Violated))
+                && sink.generated <= t.max_set_size,
+        };
         (complete && !sink.unknown).then_some(())
     })?;
     if matches!(origin, tr::ReplayOrigin::BeforeAdmission { recover_again: true }) {
@@ -682,7 +693,17 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
 /// Which worker admissions are still provable after recovery
 enum Membership<'a, St> {
     WorkerPrefix,
+    // the worker admitted every kept state through the failing successor
+    Through(&'a St),
+    PastCheck,
     Path(&'a [St]),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiagnosticEnd {
+    Running,
+    Raised,
+    Violated,
 }
 
 /// Evidence from a generated expansion, whose slots can continue past a fault
@@ -691,33 +712,53 @@ struct DiagnosticPass<'a, St> {
     generated: u64,
     kept: u64,
     unknown: bool,
-    raised: bool,
+    end: DiagnosticEnd,
 }
 
 impl<'a, St> DiagnosticPass<'a, St> {
     fn new(membership: Membership<'a, St>) -> Self {
-        Self { membership, generated: 0, kept: 0, unknown: false, raised: false }
+        Self { membership, generated: 0, kept: 0, unknown: false, end: DiagnosticEnd::Running }
+    }
+    fn finish(&mut self, end: DiagnosticEnd) {
+        if self.end == DiagnosticEnd::Running {
+            self.end = end;
+            crate::rt::halt();
+        }
     }
 }
 
 impl<St: AsRef<[u64]>> GenSink<St> for DiagnosticPass<'_, St> {
     fn generated(&mut self) {
-        if !self.raised { self.generated = self.generated.saturating_add(1); }
+        if self.end == DiagnosticEnd::Running { self.generated = self.generated.saturating_add(1); }
     }
     fn emit(&mut self, state: &St) {
-        if self.raised { return; }
+        if self.end != DiagnosticEnd::Running { return; }
         self.kept = self.kept.saturating_add(1);
         let seen = match self.membership {
             Membership::WorkerPrefix => true,
+            Membership::Through(last) => {
+                if last.as_ref() == state.as_ref() { self.membership = Membership::PastCheck; }
+                true
+            }
+            Membership::PastCheck => false,
             Membership::Path(states) => states.iter().any(|s| s.as_ref() == state.as_ref()),
         };
         // without membership evidence we cannot rule out an invariant or a queue insertion
         self.unknown |= tr::ReplayVisit::admitted(seen).invariant().is_some();
     }
-    fn pruned(&mut self, _: u32) { self.unknown |= !self.raised; }
+    fn pruned(&mut self, code: u32) {
+        if self.end != DiagnosticEnd::Running { return; }
+        // TLC checks pruned states even though kept states in the prefix
+        // are seen. A false invariant ends the ordinary diagnostic pass
+        if matches!(self.membership, Membership::PastCheck)
+            && matches!(crate::generated::PrunedFail::parse(code), crate::generated::PrunedFail::Invariant { fatal: false, .. }) {
+            self.finish(DiagnosticEnd::Violated);
+        } else {
+            self.unknown = true;
+        }
+    }
     fn overflow(&mut self) {
-        self.raised = true;
-        crate::rt::halt();
+        self.finish(DiagnosticEnd::Raised);
     }
 }
 
@@ -850,7 +891,7 @@ fn replay<P: Spec>(plan: &tr::RecoveryPlan, p: &Path<P::St>, overflow: Option<Ov
                 let mut sink = DiagnosticPass::new(Membership::WorkerPrefix);
                 return fx.recover_action(slot, i as u64 + 1, || {
                     P::successors(&pair[0], false, &mut sink);
-                }) && sink.raised;
+                }) && sink.end == DiagnosticEnd::Raised;
             }
             // a check or an earlier recovery step can change the registers and hence
             // the faults and counts of this action, even after a matching successor

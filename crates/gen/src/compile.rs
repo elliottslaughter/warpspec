@@ -1758,7 +1758,11 @@ fn compile_staged(
                 start.after_live = after_live;
                 start.label.extend(start.act.name.clone());
                 let staged = g.enumerate(action.pred, &action.env, start).map_err(e)?;
-                action_effects.insert(action.act.id, u32::try_from(g.rt.last_effect())?);
+                let cut = u32::try_from(g.rt.last_effect())?;
+                if cut == warpspec_abi::trace_recovery::ALL_NUMBERED_EFFECTS {
+                    bail!("too many runtime effects to identify TLC action boundaries");
+                }
+                action_effects.insert(action.act.id, cut);
                 after_live |= staged.iter().any(|b| !b.dead && b.failed.is_none());
                 statements =
                     statements.saturating_add(staged.iter().map(|b| b.stmts.len()).sum::<usize>());
@@ -2583,7 +2587,19 @@ fn compile_staged(
         seeds: seeds.len(),
         init_reads,
         through: if next_effects || (action_reads && g.rt.writes()) {
-            slots.iter().map(|s| action_effects[&s.cx.act.id]).collect()
+            // a loop iteration has an opaque identity, but needs no ordering
+            // comparison when all numbered effects are inside the boundary
+            slots
+                .iter()
+                .map(|s| {
+                    let cut = action_effects[&s.cx.act.id];
+                    if cut != 0 && u64::from(cut) == g.rt.last_effect() {
+                        warpspec_abi::trace_recovery::ALL_NUMBERED_EFFECTS
+                    } else {
+                        cut
+                    }
+                })
+                .collect()
         } else {
             Vec::new()
         },

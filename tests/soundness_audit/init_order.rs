@@ -844,13 +844,30 @@ B == x # 3
 ";
     let cfg = "INIT Init\nNEXT Next\nCONSTRAINT Keep\nINVARIANTS A B\nCHECK_DEADLOCK FALSE\n";
     for b in BACKENDS {
-        // auto sizing matches TLC: exit 76 on invariant A at 0 -> 2, printing "one" and "two"
+        // TLC repeats Next through x = 2 to print the trace, then through
+        // the pruned violation at x = 3 while collecting the call stack
         let (code, v) = check(dir.path(), "FixedError", tla, cfg, b, &[]);
         assert_eq!(code, Some(76), "auto {b}: {v}");
         assert_eq!(v["error"]["kind"], "evaluation", "auto {b}: {v}");
         assert_eq!(v["error"]["invariant"], "A", "auto {b}: {v}");
         assert_eq!(xs(&v), vec![0, 2], "auto {b}: {v}");
-        assert_eq!(prints(&v), vec!["\"one\"", "\"two\""], "auto {b}: {v}");
+        assert_eq!(
+            prints(&v),
+            [
+                "\"one\"",
+                "\"two\"",
+                "\"one\"",
+                "\"two\"",
+                "\"one\"",
+                "\"two\"",
+                "\"three\""
+            ],
+            "auto {b}: {v}"
+        );
+        let totals = crate::support::stop_totals(&v);
+        assert_eq!(totals["generated"], 3, "{v}");
+        assert_eq!(totals["distinct"], 3, "{v}");
+        assert_eq!(totals["queue"], 1, "{v}");
 
         // fixed --slots 2 stops on capacity instead of printing "three" or reporting B (exit 12)
         let (code, v) = check(dir.path(), "FixedError", tla, cfg, b, &["--slots", "2"]);

@@ -66,6 +66,9 @@
 
 use crate::check_order::{CheckMode, Fate, KeepCallStack, ReplayCheck};
 
+/// Action boundary after every numbered print and write, including all loop iterations
+pub const ALL_NUMBERED_EFFECTS: u32 = u32::MAX;
+
 /// The slot interface available to a trace walker. A missing callback cannot
 /// prove that no pruned successor failed a check
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

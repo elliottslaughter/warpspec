@@ -646,6 +646,11 @@ fn an_interned_forall_with_effects_follows_tlcs_member_order() {
         let (code, v) = check("InternForallWalk", "InternForallWalk", backend);
         assert_eq!(code, Some(12), "{backend}: {v}");
         assert_eq!(v["violation"]["property"], "Inv", "{backend}: {v}");
+        let totals = crate::support::stop_totals(&v);
+        assert_eq!(totals["generated"], 5, "{backend}: {v}");
+        assert_eq!(totals["distinct"], 5, "{backend}: {v}");
+        assert_eq!(totals["queue"], 0, "{backend}: {v}");
+        assert_eq!(totals["depth"], 5, "{backend}: {v}");
         assert_eq!(
             trace_of(&v, "x"),
             [json!(0), json!(0), json!(0), json!(0), json!(1)],

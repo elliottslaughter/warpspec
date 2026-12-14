@@ -35,7 +35,7 @@ pub struct RecoveryEffects {
     pub seeds: usize,
     /// Whether Init reads registers instead of producing fixed values
     pub init_reads: bool,
-    /// Last effect number through each slot's action, empty for a pure Next
+    /// Last effect number through each action, ALL_NUMBERED_EFFECTS for all, empty for pure Next
     pub through: &'static [u32],
 }
 
@@ -314,8 +314,10 @@ pub fn fx_at(fx: u64, i: u64) -> u64 {
 /// expanding one state
 fn fresh(fx: u64) -> bool {
     match RECOVERY_CUT.get() {
-        // Rust and LIR mix the effect id with an iteration. The result no longer
-        // identifies the action, so it cannot prove whether TLC reaches this effect
+        // the loop identity no longer names the action, but a boundary
+        // including all or no numbered effects needs no action comparison
+        ActionReplay::Through(0) => return false,
+        ActionReplay::Through(warpspec_abi::trace_recovery::ALL_NUMBERED_EFFECTS) if fx != 0 => {}
         ActionReplay::Through(_) if fx & (1 << 63) != 0 => {
             RECOVERY_CUT.set(ActionReplay::Unplaced);
             return false;
