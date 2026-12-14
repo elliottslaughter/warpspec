@@ -28,6 +28,8 @@ pub const CHECK_DEADLOCK: bool = false;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0, 1];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["GoOne", "GoTwo"];
@@ -146,8 +148,8 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     {
     // GoOne
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 == 0i64;
+    let v1: i64 = ((v0 as i64) + 0);
+    let v2: bool = (v1 == 0i64);
     m[0] |= (((v2)) as u64) << 0;
     // GoTwo
     m[0] |= (((v2)) as u64) << 1;
@@ -225,7 +227,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -270,7 +272,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -297,7 +299,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -642,10 +644,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
@@ -706,17 +710,17 @@ pub mod live {
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         if real {
             let v7: u64 = (t[0] >> 0) & 0x1f;
-            let v8: i64 = (v7 as i64) + 0;
-            let v9: bool = v8 == 1i64;
+            let v8: i64 = ((v7 as i64) + 0);
+            let v9: bool = (v8 == 1i64);
             let v10: u64 = (s[0] >> 0) & 0x1f;
-            let v11: i64 = (v10 as i64) + 0;
-            let v12: bool = v8 == v11;
-            let v13: bool = v9 | v12;
+            let v11: i64 = ((v10 as i64) + 0);
+            let v12: bool = (v8 == v11);
+            let v13: bool = (v9 | v12);
             if v13 {
                 out[0] |= 1 << 0;
             }
-            let v17: bool = v8 == 2i64;
-            let v21: bool = v17 | v12;
+            let v17: bool = (v8 == 2i64);
+            let v21: bool = (v17 | v12);
             if v21 {
                 out[0] |= 1 << 1;
             }

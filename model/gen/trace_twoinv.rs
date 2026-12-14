@@ -11,8 +11,8 @@
 //! - word 0 bit  0: x: 5 bits
 //!
 //! Slots:
-//! - 0:
-//! - 1:
+//! - 0: Next
+//! - 1: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -26,6 +26,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0, 1];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next", "Next"];
@@ -142,9 +144,9 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     m[0] |= ((true) as u64) << 0;
-    //
+    // Next
     m[0] |= ((true) as u64) << 1;
     }
     m
@@ -220,7 +222,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -265,7 +267,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -292,7 +294,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -328,11 +330,11 @@ pub const INV_ONE_CODE: bool = false;
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 == 2i64;
-    let v3: bool = !v2;
-    let v4: bool = v1 == 1i64;
-    let v5: bool = !v4;
+    let v1: i64 = ((v0 as i64) + 0);
+    let v2: bool = (v1 == 2i64);
+    let v3: bool = (!v2);
+    let v4: bool = (v1 == 1i64);
+    let v5: bool = (!v4);
     if !(v3) {
         return 1;
     }
@@ -348,11 +350,11 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 == 2i64;
-    let v3: bool = !v2;
-    let v4: bool = v1 == 1i64;
-    let v5: bool = !v4;
+    let v1: i64 = ((v0 as i64) + 0);
+    let v2: bool = (v1 == 2i64);
+    let v3: bool = (!v2);
+    let v4: bool = (v1 == 1i64);
+    let v5: bool = (!v4);
     if k == 1 {
         if !(v3) {
             return 1;
@@ -665,10 +667,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }

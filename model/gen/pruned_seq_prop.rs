@@ -14,7 +14,7 @@
 //! - word 0 bit  0: s: 64 bits
 //!
 //! Slots:
-//! - 0:
+//! - 0: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -28,6 +28,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["s", "x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next"];
@@ -144,7 +146,7 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     m[0] |= ((true) as u64) << 0;
     }
     m
@@ -191,9 +193,9 @@ pub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {
 fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let _ = it;
     let v50: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-    let v51: u64 = v50 & 0xf;
-    let v53: i64 = (v51 + 1) as i64;
-    let v54: bool = v53 <= 12i64;
+    let v51: u64 = (v50 & 15);
+    let v53: i64 = ((v51 + 1) as i64);
+    let v54: bool = (v53 <= 12i64);
     if !((v51 < 12)) {
         return PRUNED_PROPERTY | INV_OVERFLOW | 1;
     }
@@ -232,7 +234,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -277,7 +279,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
             if S::PRUNED && c == CONSTRAINED {
@@ -405,7 +407,7 @@ pub mod trace {
     /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
     pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
         match i {
-            0 => { { let r0: u64 = ((s[0] >> 0) & 0xffffffffffffffff); let n0 = (r0 & 0xf).min(12) as u32; v.open(Kind::Seq); let mut i0 = 0u32; while i0 < n0 { let e0: u64 = r0.wrapping_shr((4 + 5 * i0)) & 0x1f; v.int((e0) as i64 + -16); i0 += 1; } v.close(); } }
+            0 => { { let r0: u64 = ((s[0] >> 0) & 0xffffffffffffffff); let n0 = ((r0 & 15)).min(12) as u32; v.open(Kind::Seq); let mut i0 = 0u32; while i0 < n0 { let e0: u64 = (r0.wrapping_shr((4u32 + (5u32 * i0))) & 31); v.int((e0) as i64 + -16); i0 += 1; } v.close(); } }
             1 => { v.int((0u64) as i64 + 0); }
             _ => {}
         }
@@ -587,7 +589,7 @@ pub mod trace {
             0 => {
                 let v0: u64 = (s[0] >> 0) & 0xffffffffffffffff;
                 match i {
-                    0 => { { let r0: u64 = v0; let n0 = (r0 & 0xf).min(12) as u32; v.open(Kind::Seq); let mut i0 = 0u32; while i0 < n0 { let e0: u64 = r0.wrapping_shr((4 + 5 * i0)) & 0x1f; v.int((e0) as i64 + -16); i0 += 1; } v.close(); } }
+                    0 => { { let r0: u64 = v0; let n0 = ((r0 & 15)).min(12) as u32; v.open(Kind::Seq); let mut i0 = 0u32; while i0 < n0 { let e0: u64 = (r0.wrapping_shr((4u32 + (5u32 * i0))) & 31); v.int((e0) as i64 + -16); i0 += 1; } v.close(); } }
                     1 => { v.int(1); }
                     _ => {}
                 }
@@ -635,10 +637,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
@@ -698,9 +702,9 @@ pub mod live {
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         if real {
-            let v107: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-            let v108: u64 = v107 & 0xf;
-            if !((v108 < 12)) {
+            let v119: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+            let v120: u64 = (v119 & 15);
+            if !((v120 < 12)) {
                 return 1;
             }
             if true {
@@ -713,9 +717,9 @@ pub mod live {
     /// The `FAULT_*` code of the first check that fails among the PROPERTY's `[][A]_v`
     /// conjuncts on the transition `s -> t`, in the order `step` evaluates them; 0 when none
     pub fn step_fault(s: &State, t: &State) -> u32 {
-        let v107: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-        let v108: u64 = v107 & 0xf;
-        if !((v108 < 12)) {
+        let v119: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+        let v120: u64 = (v119 & 15);
+        if !((v120 < 12)) {
             return FAULT_OVERFLOW;
         }
         0
@@ -726,9 +730,9 @@ pub mod live {
     /// atom on the step `s -> t`; 0 when none does
     pub fn atom_fault(s: &State, t: &State, k: u32) -> u32 {
         if k == 0 {
-            let v107: u64 = (s[0] >> 0) & 0xffffffffffffffff;
-            let v108: u64 = v107 & 0xf;
-            if !((v108 < 12)) {
+            let v119: u64 = (s[0] >> 0) & 0xffffffffffffffff;
+            let v120: u64 = (v119 & 15);
+            if !((v120 < 12)) {
                 return FAULT_OVERFLOW;
             }
         }

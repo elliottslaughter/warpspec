@@ -13,7 +13,7 @@
 //! - word 0 bit  0: x: 1 bits
 //!
 //! Slots:
-//! - 0:
+//! - 0: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -27,6 +27,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next"];
@@ -143,7 +145,7 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     m[0] |= ((true) as u64) << 0;
     }
     m
@@ -155,9 +157,9 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v8: u64 = (s[0] >> 0) & 0x1;
-            let v9: i64 = (v8 as i64) + 0;
-            let v10: bool = v9 == 1i64;
-            let v11: bool = !v10;
+            let v9: i64 = ((v8 as i64) + 0);
+            let v10: bool = (v9 == 1i64);
+            let v11: bool = (!v10);
             if !((v11)) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         },
@@ -171,9 +173,9 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v8: u64 = (s[0] >> 0) & 0x1;
-            let v9: i64 = (v8 as i64) + 0;
-            let v10: bool = v9 == 1i64;
-            let v11: bool = !v10;
+            let v9: i64 = ((v8 as i64) + 0);
+            let v10: bool = (v9 == 1i64);
+            let v11: bool = (!v10);
             if !((v11)) { break 'b 0; }
             0
         },
@@ -198,9 +200,9 @@ pub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {
 fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let _ = it;
     let v8: u64 = (s[0] >> 0) & 0x1;
-    let v9: i64 = (v8 as i64) + 0;
-    let v12: bool = v9 == 1i64;
-    let v13: bool = !v12;
+    let v9: i64 = ((v8 as i64) + 0);
+    let v12: bool = (v9 == 1i64);
+    let v13: bool = (!v12);
     if !(v13) {
         return 1;
     }
@@ -236,7 +238,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -264,9 +266,9 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v8: u64 = (s[0] >> 0) & 0x1;
-            let v9: i64 = (v8 as i64) + 0;
-            let v10: bool = v9 == 1i64;
-            let v11: bool = !v10;
+            let v9: i64 = ((v8 as i64) + 0);
+            let v10: bool = (v9 == 1i64);
+            let v11: bool = (!v10);
             if !((v11)) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         };
@@ -285,7 +287,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
             if S::PRUNED && c == CONSTRAINED {
@@ -329,9 +331,9 @@ pub const INV_ONE_CODE: bool = true;
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v14: u64 = (s[0] >> 0) & 0x1;
-    let v15: i64 = (v14 as i64) + 0;
-    let v16: bool = v15 == 1i64;
-    let v17: bool = !v16;
+    let v15: i64 = ((v14 as i64) + 0);
+    let v16: bool = (v15 == 1i64);
+    let v17: bool = (!v16);
     if !(v17) {
         return 1;
     }
@@ -344,9 +346,9 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v14: u64 = (s[0] >> 0) & 0x1;
-    let v15: i64 = (v14 as i64) + 0;
-    let v16: bool = v15 == 1i64;
-    let v17: bool = !v16;
+    let v15: i64 = ((v14 as i64) + 0);
+    let v16: bool = (v15 == 1i64);
+    let v17: bool = (!v16);
     if k == 1 {
         if !(v17) {
             return 1;
@@ -612,7 +614,7 @@ pub mod trace {
         match k {
             0 => {
                 let v8: u64 = (s[0] >> 0) & 0x1;
-                let v9: i64 = (v8 as i64) + 0;
+                let v9: i64 = ((v8 as i64) + 0);
                 match i {
                     0 => { v.int(v9); }
                     _ => {}
@@ -661,10 +663,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
@@ -702,9 +706,9 @@ pub mod live {
     #[inline(always)]
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         let v18: u64 = (s[0] >> 0) & 0x1;
-        let v19: i64 = (v18 as i64) + 0;
-        let v20: i64 = if v19 == 0 { 0 } else { 1i64.div_euclid(v19) - ((v19 < 0 && 1i64.rem_euclid(v19) != 0) as i64) };
-        let v21: bool = v20 == 1i64;
+        let v19: i64 = ((v18 as i64) + 0);
+        let v20: i64 = (if ((v19 == 0) || ((1i64 == (-9223372036854775808i64)) && (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
+        let v21: bool = (v20 == 1i64);
         if init {
             if !((v19 != 0)) {
                 return 1;
@@ -727,9 +731,9 @@ pub mod live {
     /// evaluating no other atom; returns as `state` on a state that is not initial
     pub fn tableau(s: &State, out: &mut [u64]) -> u32 {
         let v18: u64 = (s[0] >> 0) & 0x1;
-        let v19: i64 = (v18 as i64) + 0;
-        let v20: i64 = if v19 == 0 { 0 } else { 1i64.div_euclid(v19) - ((v19 < 0 && 1i64.rem_euclid(v19) != 0) as i64) };
-        let v21: bool = v20 == 1i64;
+        let v19: i64 = ((v18 as i64) + 0);
+        let v20: i64 = (if ((v19 == 0) || ((1i64 == (-9223372036854775808i64)) && (v19 == (-1)))) { 0 } else { (1i64.div_euclid(v19) - (((v19 < 0) && (1i64.rem_euclid(v19) != 0)) as i64)) });
+        let v21: bool = (v20 == 1i64);
         if !((v19 != 0)) {
             return 1;
         }
@@ -767,7 +771,7 @@ pub mod live {
     pub fn atom_fault(s: &State, t: &State, k: u32) -> u32 {
         if k == 0 {
             let v18: u64 = (s[0] >> 0) & 0x1;
-            let v19: i64 = (v18 as i64) + 0;
+            let v19: i64 = ((v18 as i64) + 0);
             if !((v19 != 0)) {
                 return FAULT_EVAL | FAULT_MODULE;
             }

@@ -16,7 +16,7 @@
 //! - word 0 bit  5: y: 5 bits
 //!
 //! Slots:
-//! - 0:
+//! - 0: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -30,6 +30,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x", "y"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next"];
@@ -146,7 +148,7 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     m[0] |= ((true) as u64) << 0;
     }
     m
@@ -216,7 +218,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -262,7 +264,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -608,10 +610,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
@@ -671,23 +675,23 @@ pub mod live {
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         let v1: u64 = (t[0] >> 0) & 0x1f;
-        let v2: i64 = (v1 as i64) + 0;
+        let v2: i64 = ((v1 as i64) + 0);
         let v3: u64 = (t[0] >> 5) & 0x1f;
-        let v4: i64 = (v3 as i64) + 0;
+        let v4: i64 = ((v3 as i64) + 0);
         let v5: u64 = (s[0] >> 0) & 0x1f;
-        let v6: i64 = (v5 as i64) + 0;
-        let v7: bool = v2 == v6;
+        let v6: i64 = ((v5 as i64) + 0);
+        let v7: bool = (v2 == v6);
         let v8: i64 = v2.wrapping_sub(v6);
         let v9: bool = v7;
-        let v10: i64 = if v8 == 0 { 0 } else { 1i64.div_euclid(v8) - ((v8 < 0 && 1i64.rem_euclid(v8) != 0) as i64) };
-        let v11: bool = v10 == 1i64;
-        let v12: bool = v2 == 2i64;
-        let v13: bool = if v7 { v11 } else { v12 };
+        let v10: i64 = (if ((v8 == 0) || ((1i64 == (-9223372036854775808i64)) && (v8 == (-1)))) { 0 } else { (1i64.div_euclid(v8) - (((v8 < 0) && (1i64.rem_euclid(v8) != 0)) as i64)) });
+        let v11: bool = (v10 == 1i64);
+        let v12: bool = (v2 == 2i64);
+        let v13: bool = (if v7 { v11 } else { v12 });
         let v14: u64 = (s[0] >> 5) & 0x1f;
-        let v15: i64 = (v14 as i64) + 0;
-        let v16: bool = v4 == v15;
-        let v17: bool = v13 | v16;
-        if !((!v9 || (v8 != 0))) {
+        let v15: i64 = ((v14 as i64) + 0);
+        let v16: bool = (v4 == v15);
+        let v17: bool = (v13 | v16);
+        if !(((!v9) || (v8 != 0))) {
             return 1;
         }
         if v17 {
@@ -708,13 +712,13 @@ pub mod live {
     pub fn atom_fault(s: &State, t: &State, k: u32) -> u32 {
         if k == 0 {
             let v1: u64 = (t[0] >> 0) & 0x1f;
-            let v2: i64 = (v1 as i64) + 0;
+            let v2: i64 = ((v1 as i64) + 0);
             let v5: u64 = (s[0] >> 0) & 0x1f;
-            let v6: i64 = (v5 as i64) + 0;
-            let v7: bool = v2 == v6;
+            let v6: i64 = ((v5 as i64) + 0);
+            let v7: bool = (v2 == v6);
             let v8: i64 = v2.wrapping_sub(v6);
             let v9: bool = v7;
-            if !((!v9 || (v8 != 0))) {
+            if !(((!v9) || (v8 != 0))) {
                 return FAULT_EVAL | FAULT_MODULE;
             }
         }

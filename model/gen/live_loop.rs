@@ -26,6 +26,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Step"];
@@ -154,12 +156,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3;
-            let v1: i64 = (v0 as i64) + 0;
-            let v2: bool = v1 == 2i64;
+            let v1: i64 = ((v0 as i64) + 0);
+            let v2: bool = (v1 == 2i64);
             let v3: i64 = v1.wrapping_add(1i64);
-            let v4: i64 = if v2 { 1i64 } else { v3 };
-            if !(v4 >= 0) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
-            if !(v4 <= 3) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            let v4: i64 = (if v2 { 1i64 } else { v3 });
+            if !((v4 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            if !((v4 <= 3)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3) | (((v4 - 0) as u64) << 0);
             (1 << 2) | BUILT
         },
@@ -173,12 +175,12 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3;
-            let v1: i64 = (v0 as i64) + 0;
-            let v2: bool = v1 == 2i64;
+            let v1: i64 = ((v0 as i64) + 0);
+            let v2: bool = (v1 == 2i64);
             let v3: i64 = v1.wrapping_add(1i64);
-            let v4: i64 = if v2 { 1i64 } else { v3 };
-            if !(v4 >= 0) { break 'b FAULT_OVERFLOW; }
-            if !(v4 <= 3) { break 'b FAULT_OVERFLOW; }
+            let v4: i64 = (if v2 { 1i64 } else { v3 });
+            if !((v4 >= 0)) { break 'b FAULT_OVERFLOW; }
+            if !((v4 <= 3)) { break 'b FAULT_OVERFLOW; }
             0
         },
         _ => FAULT_OVERFLOW,
@@ -225,7 +227,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -253,12 +255,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3;
-            let v1: i64 = (v0 as i64) + 0;
-            let v2: bool = v1 == 2i64;
+            let v1: i64 = ((v0 as i64) + 0);
+            let v2: bool = (v1 == 2i64);
             let v3: i64 = v1.wrapping_add(1i64);
-            let v4: i64 = if v2 { 1i64 } else { v3 };
-            if !(v4 >= 0) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
-            if !(v4 <= 3) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
+            let v4: i64 = (if v2 { 1i64 } else { v3 });
+            if !((v4 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            if !((v4 <= 3)) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3) | (((v4 - 0) as u64) << 0);
             (1 << 2) | BUILT
         };
@@ -277,7 +279,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -313,8 +315,8 @@ pub const INV_ONE_CODE: bool = true;
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v5: u64 = (s[0] >> 0) & 0x3;
-    let v6: i64 = (v5 as i64) + 0;
-    let v7: bool = (v6 >= 0) & (v6 <= 2);
+    let v6: i64 = ((v5 as i64) + 0);
+    let v7: bool = ((v6 >= 0) & (v6 <= 2));
     if !(v7) {
         return 1;
     }
@@ -327,8 +329,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v5: u64 = (s[0] >> 0) & 0x3;
-    let v6: i64 = (v5 as i64) + 0;
-    let v7: bool = (v6 >= 0) & (v6 <= 2);
+    let v6: i64 = ((v5 as i64) + 0);
+    let v7: bool = ((v6 >= 0) & (v6 <= 2));
     if k == 1 {
         if !(v7) {
             return 1;
@@ -636,10 +638,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
@@ -677,13 +681,13 @@ pub mod live {
     #[inline(always)]
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         let v8: u64 = (s[0] >> 0) & 0x3;
-        let v9: i64 = (v8 as i64) + 0;
-        let v10: bool = v9 == 0i64;
-        let v12: bool = v9 == 2i64;
+        let v9: i64 = ((v8 as i64) + 0);
+        let v10: bool = (v9 == 0i64);
+        let v12: bool = (v9 == 2i64);
         let v13: i64 = v9.wrapping_add(1i64);
-        let v14: i64 = if v12 { 1i64 } else { v13 };
-        let v15: bool = v14 == v9;
-        let v16: bool = !v15;
+        let v14: i64 = (if v12 { 1i64 } else { v13 });
+        let v15: bool = (v14 == v9);
+        let v16: bool = (!v15);
         if v10 {
             out[0] |= 1 << 0;
         }
@@ -713,16 +717,16 @@ pub mod live {
     #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         let v18: u64 = (t[0] >> 0) & 0x3;
-        let v19: i64 = (v18 as i64) + 0;
+        let v19: i64 = ((v18 as i64) + 0);
         let v20: u64 = (s[0] >> 0) & 0x3;
-        let v21: i64 = (v20 as i64) + 0;
-        let v22: bool = v19 == v21;
-        let v23: bool = !v22;
-        let v24: bool = v21 == 2i64;
+        let v21: i64 = ((v20 as i64) + 0);
+        let v22: bool = (v19 == v21);
+        let v23: bool = (!v22);
+        let v24: bool = (v21 == 2i64);
         let v25: i64 = v21.wrapping_add(1i64);
-        let v26: i64 = if v24 { 1i64 } else { v25 };
-        let v27: bool = v19 == v26;
-        let v28: bool = v23 & v27;
+        let v26: i64 = (if v24 { 1i64 } else { v25 });
+        let v27: bool = (v19 == v26);
+        let v28: bool = (v23 & v27);
         if v28 {
             out[0] |= 1 << 0;
         }

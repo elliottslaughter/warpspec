@@ -9,7 +9,7 @@
 //! - y: type inferred from Init and widened from Next (0..?)
 //! - vals: type inferred from Init and widened from Next (subset of 2 values)
 //! - 1 slots check the invariants on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does
-//! - : a counterexample trace ending in a successor it builds and CONSTRAINT or ACTION_CONSTRAINT prunes or fails on cannot print vals (a set of runtime members kept as sparse slots); the check itself still runs
+//! - Next: a counterexample trace ending in a successor it builds and CONSTRAINT or ACTION_CONSTRAINT prunes or fails on cannot print vals (unsupported: a set of runtime members kept as sparse slots); the check itself still runs
 //!
 //! Layout, 1 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: x: 14 bits
@@ -17,7 +17,7 @@
 //! - word 0 bit 16: y: 1 bits
 //!
 //! Slots:
-//! - 0:
+//! - 0: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -31,6 +31,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x", "y", "vals"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next"];
@@ -147,7 +149,7 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     m[0] |= ((true) as u64) << 0;
     }
     m
@@ -159,16 +161,16 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3fff;
-            let v1: i64 = (v0 as i64) + 0;
+            let v1: i64 = ((v0 as i64) + 0);
             let v2: u64 = (s[0] >> 16) & 0x1;
-            let v3: i64 = (v2 as i64) + 0;
+            let v3: i64 = ((v2 as i64) + 0);
             let v4: i64 = v3.wrapping_add(1i64);
-            let v5: bool = v1 == 0i64;
-            let v6: bool = v1 == 1i64;
-            let v7: bool = v5 | v6;
-            let v8: u64 = ((v5 as u64) << 0) | ((v6 as u64) << 1);
-            if !((v4 <= 1)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !(v4 >= 0) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            let v5: bool = (v1 == 0i64);
+            let v6: bool = (v1 == 1i64);
+            let v7: bool = (v5 | v6);
+            let v8: u64 = (((v5 as u64) << 0) | ((v6 as u64) << 1));
+            if !(((v4 <= 1))) { break 'b (1 << 2) | CONSTRAINED; }
+            if !((v4 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !(v7) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x10000) | (((v4 - 0) as u64) << 16);
             t[0] = (t[0] & !0xc000) | (v8 << 14);
@@ -184,16 +186,16 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3fff;
-            let v1: i64 = (v0 as i64) + 0;
+            let v1: i64 = ((v0 as i64) + 0);
             let v2: u64 = (s[0] >> 16) & 0x1;
-            let v3: i64 = (v2 as i64) + 0;
+            let v3: i64 = ((v2 as i64) + 0);
             let v4: i64 = v3.wrapping_add(1i64);
-            let v5: bool = v1 == 0i64;
-            let v6: bool = v1 == 1i64;
-            let v7: bool = v5 | v6;
-            let v8: u64 = ((v5 as u64) << 0) | ((v6 as u64) << 1);
-            if !((v4 <= 1)) { break 'b 0; }
-            if !(v4 >= 0) { break 'b FAULT_OVERFLOW; }
+            let v5: bool = (v1 == 0i64);
+            let v6: bool = (v1 == 1i64);
+            let v7: bool = (v5 | v6);
+            let v8: u64 = (((v5 as u64) << 0) | ((v6 as u64) << 1));
+            if !(((v4 <= 1))) { break 'b 0; }
+            if !((v4 >= 0)) { break 'b FAULT_OVERFLOW; }
             if !(v7) { break 'b FAULT_OVERFLOW; }
             0
         },
@@ -218,12 +220,12 @@ pub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {
 fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let _ = it;
     let v0: u64 = (s[0] >> 0) & 0x3fff;
-    let v1: i64 = (v0 as i64) + 0;
+    let v1: i64 = ((v0 as i64) + 0);
     let v2: u64 = (s[0] >> 16) & 0x1;
-    let v3: i64 = (v2 as i64) + 0;
+    let v3: i64 = ((v2 as i64) + 0);
     let v4: i64 = v3.wrapping_add(1i64);
-    let v9: bool = (v1 >= 0) & (v1 <= 10000);
-    let v10: bool = v4 < 2i64;
+    let v9: bool = ((v1 >= 0) & (v1 <= 10000));
+    let v10: bool = (v4 < 2i64);
     if !(v9) {
         return 1;
     }
@@ -262,7 +264,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -290,16 +292,16 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v0: u64 = (s[0] >> 0) & 0x3fff;
-            let v1: i64 = (v0 as i64) + 0;
+            let v1: i64 = ((v0 as i64) + 0);
             let v2: u64 = (s[0] >> 16) & 0x1;
-            let v3: i64 = (v2 as i64) + 0;
+            let v3: i64 = ((v2 as i64) + 0);
             let v4: i64 = v3.wrapping_add(1i64);
-            let v5: bool = v1 == 0i64;
-            let v6: bool = v1 == 1i64;
-            let v7: bool = v5 | v6;
-            let v8: u64 = ((v5 as u64) << 0) | ((v6 as u64) << 1);
-            if !((v4 <= 1)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !(v4 >= 0) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
+            let v5: bool = (v1 == 0i64);
+            let v6: bool = (v1 == 1i64);
+            let v7: bool = (v5 | v6);
+            let v8: u64 = (((v5 as u64) << 0) | ((v6 as u64) << 1));
+            if !(((v4 <= 1))) { break 'b (1 << 2) | CONSTRAINED; }
+            if !((v4 >= 0)) { t[0] = 1; break 'b (1 << 2) | OVERFLOW; }
             if !(v7) { t[0] = 2; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x10000) | (((v4 - 0) as u64) << 16);
             t[0] = (t[0] & !0xc000) | (v8 << 14);
@@ -320,7 +322,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
             if S::PRUNED && c == CONSTRAINED {
@@ -364,8 +366,8 @@ pub const INV_ONE_CODE: bool = false;
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v15: u64 = (s[0] >> 0) & 0x3fff;
-    let v16: i64 = (v15 as i64) + 0;
-    let v17: bool = (v16 >= 0) & (v16 <= 10000);
+    let v16: i64 = ((v15 as i64) + 0);
+    let v17: bool = ((v16 >= 0) & (v16 <= 10000));
     if !(v17) {
         return 1;
     }
@@ -378,8 +380,8 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v15: u64 = (s[0] >> 0) & 0x3fff;
-    let v16: i64 = (v15 as i64) + 0;
-    let v17: bool = (v16 >= 0) & (v16 <= 10000);
+    let v16: i64 = ((v15 as i64) + 0);
+    let v17: bool = ((v16 >= 0) & (v16 <= 10000));
     if k == 1 {
         if !(v17) {
             return 1;
@@ -653,9 +655,9 @@ pub mod trace {
         match k {
             0 => {
                 let v0: u64 = (s[0] >> 0) & 0x3fff;
-                let v1: i64 = (v0 as i64) + 0;
+                let v1: i64 = ((v0 as i64) + 0);
                 let v2: u64 = (s[0] >> 16) & 0x1;
-                let v3: i64 = (v2 as i64) + 0;
+                let v3: i64 = ((v2 as i64) + 0);
                 let v4: i64 = v3.wrapping_add(1i64);
                 match i {
                     0 => { v.int(v1); }
@@ -707,10 +709,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }

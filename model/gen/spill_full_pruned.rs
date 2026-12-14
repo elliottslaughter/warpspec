@@ -11,71 +11,71 @@
 //! - word 0 bit  0: x: 7 bits
 //!
 //! Slots:
-//! - 0: x'=0
-//! - 1: x'=1
-//! - 2: x'=2
-//! - 3: x'=3
-//! - 4: x'=4
-//! - 5: x'=5
-//! - 6: x'=6
-//! - 7: x'=7
-//! - 8: x'=8
-//! - 9: x'=9
-//! - 10: x'=10
-//! - 11: x'=11
-//! - 12: x'=12
-//! - 13: x'=13
-//! - 14: x'=14
-//! - 15: x'=15
-//! - 16: x'=16
-//! - 17: x'=17
-//! - 18: x'=18
-//! - 19: x'=19
-//! - 20: x'=20
-//! - 21: x'=21
-//! - 22: x'=22
-//! - 23: x'=23
-//! - 24: x'=24
-//! - 25: x'=25
-//! - 26: x'=26
-//! - 27: x'=27
-//! - 28: x'=28
-//! - 29: x'=29
-//! - 30: x'=30
-//! - 31: x'=31
-//! - 32: x'=32
-//! - 33: x'=33
-//! - 34: x'=34
-//! - 35: x'=35
-//! - 36: x'=36
-//! - 37: x'=37
-//! - 38: x'=38
-//! - 39: x'=39
-//! - 40: x'=40
-//! - 41: x'=41
-//! - 42: x'=42
-//! - 43: x'=43
-//! - 44: x'=44
-//! - 45: x'=45
-//! - 46: x'=46
-//! - 47: x'=47
-//! - 48: x'=48
-//! - 49: x'=49
-//! - 50: x'=50
-//! - 51: x'=51
-//! - 52: x'=52
-//! - 53: x'=53
-//! - 54: x'=54
-//! - 55: x'=55
-//! - 56: x'=56
-//! - 57: x'=57
-//! - 58: x'=58
-//! - 59: x'=59
-//! - 60: x'=60
-//! - 61: x'=61
-//! - 62: x'=62
-//! - 63: x'=63
-//! - 64: x'=64
+//! - 0: Next x'=0
+//! - 1: Next x'=1
+//! - 2: Next x'=2
+//! - 3: Next x'=3
+//! - 4: Next x'=4
+//! - 5: Next x'=5
+//! - 6: Next x'=6
+//! - 7: Next x'=7
+//! - 8: Next x'=8
+//! - 9: Next x'=9
+//! - 10: Next x'=10
+//! - 11: Next x'=11
+//! - 12: Next x'=12
+//! - 13: Next x'=13
+//! - 14: Next x'=14
+//! - 15: Next x'=15
+//! - 16: Next x'=16
+//! - 17: Next x'=17
+//! - 18: Next x'=18
+//! - 19: Next x'=19
+//! - 20: Next x'=20
+//! - 21: Next x'=21
+//! - 22: Next x'=22
+//! - 23: Next x'=23
+//! - 24: Next x'=24
+//! - 25: Next x'=25
+//! - 26: Next x'=26
+//! - 27: Next x'=27
+//! - 28: Next x'=28
+//! - 29: Next x'=29
+//! - 30: Next x'=30
+//! - 31: Next x'=31
+//! - 32: Next x'=32
+//! - 33: Next x'=33
+//! - 34: Next x'=34
+//! - 35: Next x'=35
+//! - 36: Next x'=36
+//! - 37: Next x'=37
+//! - 38: Next x'=38
+//! - 39: Next x'=39
+//! - 40: Next x'=40
+//! - 41: Next x'=41
+//! - 42: Next x'=42
+//! - 43: Next x'=43
+//! - 44: Next x'=44
+//! - 45: Next x'=45
+//! - 46: Next x'=46
+//! - 47: Next x'=47
+//! - 48: Next x'=48
+//! - 49: Next x'=49
+//! - 50: Next x'=50
+//! - 51: Next x'=51
+//! - 52: Next x'=52
+//! - 53: Next x'=53
+//! - 54: Next x'=54
+//! - 55: Next x'=55
+//! - 56: Next x'=56
+//! - 57: Next x'=57
+//! - 58: Next x'=58
+//! - 59: Next x'=59
+//! - 60: Next x'=60
+//! - 61: Next x'=61
+//! - 62: Next x'=62
+//! - 63: Next x'=63
+//! - 64: Next x'=64
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -89,6 +89,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next"];
@@ -205,135 +207,135 @@ pub const HAS_PRUNED_CHECKS: bool = true;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    // x'=0
+    // Next x'=0
     m[0] |= ((true) as u64) << 0;
-    // x'=1
+    // Next x'=1
     m[0] |= ((true) as u64) << 1;
-    // x'=2
+    // Next x'=2
     m[0] |= ((true) as u64) << 2;
-    // x'=3
+    // Next x'=3
     m[0] |= ((true) as u64) << 3;
-    // x'=4
+    // Next x'=4
     m[0] |= ((true) as u64) << 4;
-    // x'=5
+    // Next x'=5
     m[0] |= ((true) as u64) << 5;
-    // x'=6
+    // Next x'=6
     m[0] |= ((true) as u64) << 6;
-    // x'=7
+    // Next x'=7
     m[0] |= ((true) as u64) << 7;
-    // x'=8
+    // Next x'=8
     m[0] |= ((true) as u64) << 8;
-    // x'=9
+    // Next x'=9
     m[0] |= ((true) as u64) << 9;
-    // x'=10
+    // Next x'=10
     m[0] |= ((true) as u64) << 10;
-    // x'=11
+    // Next x'=11
     m[0] |= ((true) as u64) << 11;
-    // x'=12
+    // Next x'=12
     m[0] |= ((true) as u64) << 12;
-    // x'=13
+    // Next x'=13
     m[0] |= ((true) as u64) << 13;
-    // x'=14
+    // Next x'=14
     m[0] |= ((true) as u64) << 14;
-    // x'=15
+    // Next x'=15
     m[0] |= ((true) as u64) << 15;
-    // x'=16
+    // Next x'=16
     m[0] |= ((true) as u64) << 16;
-    // x'=17
+    // Next x'=17
     m[0] |= ((true) as u64) << 17;
-    // x'=18
+    // Next x'=18
     m[0] |= ((true) as u64) << 18;
-    // x'=19
+    // Next x'=19
     m[0] |= ((true) as u64) << 19;
-    // x'=20
+    // Next x'=20
     m[0] |= ((true) as u64) << 20;
-    // x'=21
+    // Next x'=21
     m[0] |= ((true) as u64) << 21;
-    // x'=22
+    // Next x'=22
     m[0] |= ((true) as u64) << 22;
-    // x'=23
+    // Next x'=23
     m[0] |= ((true) as u64) << 23;
-    // x'=24
+    // Next x'=24
     m[0] |= ((true) as u64) << 24;
-    // x'=25
+    // Next x'=25
     m[0] |= ((true) as u64) << 25;
-    // x'=26
+    // Next x'=26
     m[0] |= ((true) as u64) << 26;
-    // x'=27
+    // Next x'=27
     m[0] |= ((true) as u64) << 27;
-    // x'=28
+    // Next x'=28
     m[0] |= ((true) as u64) << 28;
-    // x'=29
+    // Next x'=29
     m[0] |= ((true) as u64) << 29;
-    // x'=30
+    // Next x'=30
     m[0] |= ((true) as u64) << 30;
-    // x'=31
+    // Next x'=31
     m[0] |= ((true) as u64) << 31;
-    // x'=32
+    // Next x'=32
     m[0] |= ((true) as u64) << 32;
-    // x'=33
+    // Next x'=33
     m[0] |= ((true) as u64) << 33;
-    // x'=34
+    // Next x'=34
     m[0] |= ((true) as u64) << 34;
-    // x'=35
+    // Next x'=35
     m[0] |= ((true) as u64) << 35;
-    // x'=36
+    // Next x'=36
     m[0] |= ((true) as u64) << 36;
-    // x'=37
+    // Next x'=37
     m[0] |= ((true) as u64) << 37;
-    // x'=38
+    // Next x'=38
     m[0] |= ((true) as u64) << 38;
-    // x'=39
+    // Next x'=39
     m[0] |= ((true) as u64) << 39;
-    // x'=40
+    // Next x'=40
     m[0] |= ((true) as u64) << 40;
-    // x'=41
+    // Next x'=41
     m[0] |= ((true) as u64) << 41;
-    // x'=42
+    // Next x'=42
     m[0] |= ((true) as u64) << 42;
-    // x'=43
+    // Next x'=43
     m[0] |= ((true) as u64) << 43;
-    // x'=44
+    // Next x'=44
     m[0] |= ((true) as u64) << 44;
-    // x'=45
+    // Next x'=45
     m[0] |= ((true) as u64) << 45;
-    // x'=46
+    // Next x'=46
     m[0] |= ((true) as u64) << 46;
-    // x'=47
+    // Next x'=47
     m[0] |= ((true) as u64) << 47;
-    // x'=48
+    // Next x'=48
     m[0] |= ((true) as u64) << 48;
-    // x'=49
+    // Next x'=49
     m[0] |= ((true) as u64) << 49;
-    // x'=50
+    // Next x'=50
     m[0] |= ((true) as u64) << 50;
-    // x'=51
+    // Next x'=51
     m[0] |= ((true) as u64) << 51;
-    // x'=52
+    // Next x'=52
     m[0] |= ((true) as u64) << 52;
-    // x'=53
+    // Next x'=53
     m[0] |= ((true) as u64) << 53;
-    // x'=54
+    // Next x'=54
     m[0] |= ((true) as u64) << 54;
-    // x'=55
+    // Next x'=55
     m[0] |= ((true) as u64) << 55;
-    // x'=56
+    // Next x'=56
     m[0] |= ((true) as u64) << 56;
-    // x'=57
+    // Next x'=57
     m[0] |= ((true) as u64) << 57;
-    // x'=58
+    // Next x'=58
     m[0] |= ((true) as u64) << 58;
-    // x'=59
+    // Next x'=59
     m[0] |= ((true) as u64) << 59;
-    // x'=60
+    // Next x'=60
     m[0] |= ((true) as u64) << 60;
-    // x'=61
+    // Next x'=61
     m[0] |= ((true) as u64) << 61;
-    // x'=62
+    // Next x'=62
     m[0] |= ((true) as u64) << 62;
-    // x'=63
+    // Next x'=63
     m[0] |= ((true) as u64) << 63;
-    // x'=64
+    // Next x'=64
     m[1] |= ((true) as u64) << 0;
     }
     m
@@ -863,7 +865,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -908,7 +910,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -935,7 +937,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -962,7 +964,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -989,7 +991,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1016,7 +1018,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1043,7 +1045,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1070,7 +1072,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1097,7 +1099,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1124,7 +1126,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1151,7 +1153,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1178,7 +1180,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1205,7 +1207,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1232,7 +1234,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1259,7 +1261,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1286,7 +1288,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1313,7 +1315,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1340,7 +1342,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1367,7 +1369,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1394,7 +1396,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1421,7 +1423,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1448,7 +1450,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1475,7 +1477,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1502,7 +1504,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1529,7 +1531,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1556,7 +1558,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1583,7 +1585,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1610,7 +1612,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1637,7 +1639,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1664,7 +1666,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1691,7 +1693,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1718,7 +1720,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1745,7 +1747,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1772,7 +1774,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1799,7 +1801,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1826,7 +1828,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1853,7 +1855,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1880,7 +1882,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1907,7 +1909,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1934,7 +1936,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1961,7 +1963,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -1988,7 +1990,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2015,7 +2017,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2042,7 +2044,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2069,7 +2071,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2096,7 +2098,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2123,7 +2125,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2150,7 +2152,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2177,7 +2179,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2204,7 +2206,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2231,7 +2233,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2258,7 +2260,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2285,7 +2287,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2312,7 +2314,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2339,7 +2341,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2366,7 +2368,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2393,7 +2395,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2420,7 +2422,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2447,7 +2449,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2474,7 +2476,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2501,7 +2503,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2528,7 +2530,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2555,7 +2557,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2582,7 +2584,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2609,7 +2611,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -2637,7 +2639,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
             if S::PRUNED && c == CONSTRAINED {
@@ -2681,10 +2683,10 @@ pub const INV_ONE_CODE: bool = false;
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v7: u64 = (s[0] >> 0) & 0x7f;
-    let v8: i64 = (v7 as i64) + 0;
-    let v9: bool = (v8 >= 0) & (v8 <= 64);
-    let v10: bool = v8 == 64i64;
-    let v11: bool = !v10;
+    let v8: i64 = ((v7 as i64) + 0);
+    let v9: bool = ((v8 >= 0) & (v8 <= 64));
+    let v10: bool = (v8 == 64i64);
+    let v11: bool = (!v10);
     if !(v9) {
         return 1;
     }
@@ -2700,10 +2702,10 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 /// and effects, so checking `1..=N` in order runs every invariant's effects as TLC does
 pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
     let v7: u64 = (s[0] >> 0) & 0x7f;
-    let v8: i64 = (v7 as i64) + 0;
-    let v9: bool = (v8 >= 0) & (v8 <= 64);
-    let v10: bool = v8 == 64i64;
-    let v11: bool = !v10;
+    let v8: i64 = ((v7 as i64) + 0);
+    let v9: bool = ((v8 >= 0) & (v8 <= 64));
+    let v10: bool = (v8 == 64i64);
+    let v11: bool = (!v10);
     if k == 1 {
         if !(v9) {
             return 1;
@@ -3021,10 +3023,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }

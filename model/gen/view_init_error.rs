@@ -11,14 +11,14 @@
 //! - x: no upper bound; encoded up to 31 (overflow is detected)
 //! - steps: no upper bound; encoded up to 31 (overflow is detected)
 //! - VIEW View: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which follows TLC's on the CPU (including across multiple threads in exact storage) but not on the GPU, which fixes no order
-//! - VIEW View: evaluating it on an initial state fails (evaluation error: 4 not in the domain of (0 :> 0 @@ 1 :> 10 @@ 2 :> 20 @@ 3 :> 30)), so the run stops there, as TLC does
+//! - VIEW View: evaluating it on an initial state fails (4 not in the domain of (0 :> 0 @@ 1 :> 10 @@ 2 :> 20 @@ 3 :> 30)), so the run stops there, as TLC does
 //!
 //! Layout, 1 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: x: 5 bits
 //! - word 0 bit  5: steps: 5 bits
 //!
 //! Slots:
-//! - 0:
+//! - 0: Next
 #![allow(dead_code, unused_parens, unused_variables, unused_labels, unused_mut, clippy::all)]
 
 /// Words per state
@@ -32,6 +32,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["x", "steps"];
+/// Ordered TLC action index of each slot
+pub const TLC_ACTION_IDS: &[u32] = &[0];
 /// The TLC action each slot belongs to: the call with its constant arguments where TLC
 /// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next"];
@@ -148,10 +150,10 @@ pub const HAS_PRUNED_CHECKS: bool = false;
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
-    //
+    // Next
     let v9: u64 = (s[0] >> 0) & 0x1f;
-    let v10: i64 = (v9 as i64) + 0;
-    let v11: bool = v10 < 5i64;
+    let v10: i64 = ((v9 as i64) + 0);
+    let v11: bool = (v10 < 5i64);
     m[0] |= (((v11)) as u64) << 0;
     }
     m
@@ -163,15 +165,15 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v9: u64 = (s[0] >> 0) & 0x1f;
-            let v10: i64 = (v9 as i64) + 0;
+            let v10: i64 = ((v9 as i64) + 0);
             let v12: i64 = v10.wrapping_add(1i64);
             let v13: u64 = (s[0] >> 5) & 0x1f;
-            let v14: i64 = (v13 as i64) + 0;
+            let v14: i64 = ((v13 as i64) + 0);
             let v15: i64 = v14.wrapping_add(1i64);
-            if !(v12 >= 0) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
-            if !(v12 <= 31) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
-            if !(v15 >= 0) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
-            if !(v15 <= 31) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
+            if !((v12 >= 0)) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !((v12 <= 31)) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
+            if !((v15 >= 0)) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !((v15 <= 31)) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v12 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v15 - 0) as u64) << 5);
             if !view_ok(t) { t[0] = NO_SITE; break 'b (1 << 2) | OVERFLOW; }
@@ -187,16 +189,16 @@ pub fn fault(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             let v9: u64 = (s[0] >> 0) & 0x1f;
-            let v10: i64 = (v9 as i64) + 0;
+            let v10: i64 = ((v9 as i64) + 0);
             let v12: i64 = v10.wrapping_add(1i64);
             let v13: u64 = (s[0] >> 5) & 0x1f;
-            let v14: i64 = (v13 as i64) + 0;
+            let v14: i64 = ((v13 as i64) + 0);
             let v15: i64 = v14.wrapping_add(1i64);
-            if !(v12 >= 0) { break 'b FAULT_OVERFLOW; }
-            if !(v12 <= 31) { break 'b FAULT_OVERFLOW; }
-            if !(v15 >= 0) { break 'b FAULT_OVERFLOW; }
-            if !(v15 <= 31) { break 'b FAULT_OVERFLOW; }
-            FAULT_OVERFLOW
+            if !((v12 >= 0)) { break 'b FAULT_OVERFLOW; }
+            if !((v12 <= 31)) { break 'b FAULT_OVERFLOW; }
+            if !((v15 >= 0)) { break 'b FAULT_OVERFLOW; }
+            if !((v15 <= 31)) { break 'b FAULT_OVERFLOW; }
+            1
         },
         _ => FAULT_OVERFLOW,
     }
@@ -242,7 +244,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
-                if wide {
+                if wide && c != OVERFLOW {
                     sink.overflow();
                 }
                 if S::PRUNED && c == CONSTRAINED {
@@ -270,15 +272,15 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v9: u64 = (s[0] >> 0) & 0x1f;
-            let v10: i64 = (v9 as i64) + 0;
+            let v10: i64 = ((v9 as i64) + 0);
             let v12: i64 = v10.wrapping_add(1i64);
             let v13: u64 = (s[0] >> 5) & 0x1f;
-            let v14: i64 = (v13 as i64) + 0;
+            let v14: i64 = ((v13 as i64) + 0);
             let v15: i64 = v14.wrapping_add(1i64);
-            if !(v12 >= 0) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
-            if !(v12 <= 31) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
-            if !(v15 >= 0) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
-            if !(v15 <= 31) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
+            if !((v12 >= 0)) { t[0] = 3; break 'b (1 << 2) | OVERFLOW; }
+            if !((v12 <= 31)) { t[0] = 4; break 'b (1 << 2) | OVERFLOW; }
+            if !((v15 >= 0)) { t[0] = 5; break 'b (1 << 2) | OVERFLOW; }
+            if !((v15 <= 31)) { t[0] = 6; break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x1f) | (((v12 - 0) as u64) << 0);
             t[0] = (t[0] & !0x3e0) | (((v15 - 0) as u64) << 5);
             if !view_ok(t) { t[0] = NO_SITE; break 'b (1 << 2) | OVERFLOW; }
@@ -299,7 +301,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if wide {
+            if wide && c != OVERFLOW {
                 sink.overflow();
             }
         }
@@ -312,15 +314,15 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
 #[inline(always)]
 fn view_ok(s: &State) -> bool {
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 <= 3i64;
-    let v3: bool = v1 == 2i64;
-    let v4: i64 = if v3 { 20i64 } else { 30i64 };
-    let v5: bool = v1 == 1i64;
-    let v6: i64 = if v5 { 10i64 } else { v4 };
-    let v7: bool = v1 == 0i64;
-    let v8: i64 = if v7 { 0i64 } else { v6 };
-    (v2) && (v8 >= 0) && (v8 <= 30)
+    let v1: i64 = ((v0 as i64) + 0);
+    let v2: bool = (v1 <= 3i64);
+    let v3: bool = (v1 == 2i64);
+    let v4: i64 = (if v3 { 20i64 } else { 30i64 });
+    let v5: bool = (v1 == 1i64);
+    let v6: i64 = (if v5 { 10i64 } else { v4 });
+    let v7: bool = (v1 == 0i64);
+    let v8: i64 = (if v7 { 0i64 } else { v6 });
+    (v2 && ((v8 >= 0) && (v8 <= 30)))
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them
@@ -376,13 +378,13 @@ fn fmix(mut x: u64) -> u64 {
 #[inline(always)]
 pub fn fingerprint(s: &State) -> u64 {
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v3: bool = v1 == 2i64;
-    let v4: i64 = if v3 { 20i64 } else { 30i64 };
-    let v5: bool = v1 == 1i64;
-    let v6: i64 = if v5 { 10i64 } else { v4 };
-    let v7: bool = v1 == 0i64;
-    let v8: i64 = if v7 { 0i64 } else { v6 };
+    let v1: i64 = ((v0 as i64) + 0);
+    let v3: bool = (v1 == 2i64);
+    let v4: i64 = (if v3 { 20i64 } else { 30i64 });
+    let v5: bool = (v1 == 1i64);
+    let v6: i64 = (if v5 { 10i64 } else { v4 });
+    let v7: bool = (v1 == 0i64);
+    let v8: i64 = (if v7 { 0i64 } else { v6 });
     let mut view = [0u64; 1];
     view[0] |= (((v8 - 0) as u64)) << 0;
     fmix(0x9e37_79b9_7f4a_7c15 ^ view[0])
@@ -403,13 +405,13 @@ fn fmix_hi(mut x: u64) -> u64 {
 #[inline(always)]
 pub fn fingerprint_hi(s: &State) -> u64 {
     let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v3: bool = v1 == 2i64;
-    let v4: i64 = if v3 { 20i64 } else { 30i64 };
-    let v5: bool = v1 == 1i64;
-    let v6: i64 = if v5 { 10i64 } else { v4 };
-    let v7: bool = v1 == 0i64;
-    let v8: i64 = if v7 { 0i64 } else { v6 };
+    let v1: i64 = ((v0 as i64) + 0);
+    let v3: bool = (v1 == 2i64);
+    let v4: i64 = (if v3 { 20i64 } else { 30i64 });
+    let v5: bool = (v1 == 1i64);
+    let v6: i64 = (if v5 { 10i64 } else { v4 });
+    let v7: bool = (v1 == 0i64);
+    let v8: i64 = (if v7 { 0i64 } else { v6 });
     let mut view = [0u64; 1];
     view[0] |= (((v8 - 0) as u64)) << 0;
     let mut h = 0x6a09_e667_f3bc_c909u64;
@@ -677,10 +679,12 @@ pub mod trace {
                 b &= b - 1;
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
-                if r & 3 == super::OVERFLOW || (r & 3 != super::DISABLED && r >> 2 == 0) {
-                    let site = if r & 3 == super::OVERFLOW { t[0] } else { super::FORK_SITE };
+                if r & 3 == super::OVERFLOW {
+                    let site = t[0];
                     let mut t = *s;
                     f(k, super::fault(s, &mut t, k), site, &[]);
+                } else if r & 3 != super::DISABLED && r >> 2 == 0 {
+                    f(k, super::FAULT_OVERFLOW, super::FORK_SITE, &[]);
                 } else if cuts && r & 3 == super::CONSTRAINED && super::pruned(s, k, &[]) == super::PRUNED_TRUNCATED {
                     f(k, super::FAULT_OVERFLOW, super::TRUNCATED_SITE, &[]);
                 }
