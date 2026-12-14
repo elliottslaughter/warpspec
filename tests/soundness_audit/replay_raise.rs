@@ -251,6 +251,60 @@ fn a_runtime_models_replay_checks_the_siblings_after_its_failure() {
         ..case("RuntimeSibling", TWO, &[], (255, 255))
     };
     assert_case(&c, Some((2, 3)));
+
+    // the failing successor is already seen. Fingerprinting the next
+    // sibling during replay gives the exit, not the invariant's division
+    for (expr, exit) in [(r"1 \div 0", 255), (r"{1} \cup 2", 75)] {
+        let dir = tempfile::tempdir().unwrap();
+        let tla = format!(
+            r#"---- MODULE ReplayView ----
+EXTENDS Integers, TLC
+VARIABLE x
+Init == x = 0
+Next == \/ /\ x' = 1 /\ PrintT("one")
+        \/ /\ x' = 2 /\ PrintT("two")
+        \/ /\ x' = 3 /\ PrintT("three")
+Inv == IF x = 2 THEN 1 \div (x - 2) = 0 ELSE TRUE
+V == IF x = 3 THEN {expr} ELSE x
+====
+"#
+        );
+        let (p, f) = write_spec(
+            dir.path(),
+            "ReplayView",
+            &tla,
+            "INIT Init\nNEXT Next\nVIEW V\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        );
+        for backend in ["interp", AUTO_COLD, "jit", "rustc"] {
+            let (code, v) = check(&p, &f, backend, &[]);
+            if matches!(backend, "jit" | "rustc") {
+                assert_eq!(code, Some(1), "{backend}: {v}");
+                assert_eq!(v["result"], "stopped", "{v}");
+                assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
+                assert_eq!(v["prints"], serde_json::json!([]), "{v}");
+                continue;
+            }
+            assert_eq!(code, Some(exit), "{backend}: {v}");
+            assert_eq!(xs(&v), [0, 2], "{v}");
+            let totals = stopped(&v);
+            assert_eq!(totals["generated"], 3, "{v}");
+            assert_eq!(totals["distinct"], 3, "{v}");
+            assert_eq!(totals["queue"], 1, "{v}");
+            assert_eq!(
+                v["prints"],
+                serde_json::json!([
+                    "\"one\"",
+                    "\"two\"",
+                    "\"one\"",
+                    "\"two\"",
+                    "\"one\"",
+                    "\"two\"",
+                    "\"three\""
+                ]),
+                "{v}"
+            );
+        }
+    }
 }
 
 /// An invariant's error on a successor the constraint prunes stops `--continue` with the

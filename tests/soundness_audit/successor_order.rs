@@ -642,6 +642,59 @@ fn initial_states_and_built_sets_follow_tlcs_string_order() {
 /// generation once refused the effect in the runtime loop
 #[test]
 fn an_interned_forall_with_effects_follows_tlcs_member_order() {
+    // all iterations belong to the final action unless Hold also prints.
+    // A partial boundary cannot identify a mixed iteration by its hash
+    for later in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let next = if later {
+            r"Grow \/ Step \/ Hold"
+        } else {
+            r"Grow \/ Step"
+        };
+        let tla = format!(
+            r#"---- MODULE ReplayLoop ----
+EXTENDS Naturals, Sequences, TLC
+VARIABLES q, x
+Init == q = << >> /\ x = 0
+Grow == x = 0 /\ Len(q) < 3 /\ q' = Append(q, <<0>>) /\ UNCHANGED x
+Step == x = 0 /\ Len(q) = 3 /\ (\A i \in DOMAIN q : PrintT(i + 0)) /\ x' = 1 /\ UNCHANGED q
+Hold == x = 0 /\ PrintT("hold") /\ UNCHANGED <<q, x>>
+Next == {next}
+TypeOK == q \in Seq(Seq(Nat))
+Inv == x = 0
+====
+"#
+        );
+        let (p, f) = crate::support::write_spec(
+            dir.path(),
+            "ReplayLoop",
+            &tla,
+            "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n",
+        );
+        for backend in BACKENDS {
+            let (code, v) = crate::support::check(&p, &f, backend, &[]);
+            if later && matches!(backend, "jit" | "rustc") {
+                assert_eq!(code, Some(1), "{backend}: {v}");
+                assert_eq!(v["result"], "stopped", "{v}");
+                assert_eq!(v["prints"], json!([]), "{v}");
+                assert!(v["trace"].is_null() && v["stats"].is_null(), "{v}");
+                continue;
+            }
+            assert_eq!(code, Some(12), "{backend}: {v}");
+            let mut prints = if later { vec!["\"hold\""; 3] } else { vec![] };
+            prints.extend(["1", "3", "2"].repeat(3));
+            assert_eq!(v["prints"], json!(prints), "{v}");
+            let totals = crate::support::stop_totals(&v);
+            assert_eq!(totals["generated"], if later { 8 } else { 5 }, "{v}");
+            assert_eq!(totals["distinct"], 5, "{v}");
+            assert_eq!(totals["queue"], 0, "{v}");
+            assert_eq!(
+                trace_of(&v, "x"),
+                [json!(0), json!(0), json!(0), json!(0), json!(1)],
+                "{v}"
+            );
+        }
+    }
     for backend in BACKENDS {
         let (code, v) = check("InternForallWalk", "InternForallWalk", backend);
         assert_eq!(code, Some(12), "{backend}: {v}");
