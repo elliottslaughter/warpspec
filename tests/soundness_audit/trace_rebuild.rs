@@ -1503,6 +1503,45 @@ Inv == PrintT(<<"inv", x>>)
             }
         }
     }
+    // the failing successor is seen, but a later one can change the queue and print
+    for (domain, expected) in [("{1}", 76), ("{1, 2}", 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c) = write_spec(
+            dir.path(),
+            "ReplaySeen",
+            &format!(
+                r#"---- MODULE ReplaySeen ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x = 0 /\ x' \in {domain}
+Inv == PrintT(x) /\ Assert(x # 1, "boom")
+====
+"#
+            ),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        );
+        if let Some(text) = java_tlc(dir.path(), "ReplaySeen", false, 76) {
+            assert_eq!(
+                text.lines().any(|line| line == "2"),
+                expected == 1,
+                "{text}"
+            );
+        }
+        for backend in BACKENDS {
+            let (code, v) = check(&p, &c, backend, &[]);
+            assert_eq!(code, Some(expected), "{backend}: {v}");
+            if expected == 76 {
+                assert_eq!(v["prints"], serde_json::json!(["0", "1"]), "{v}");
+                assert_eq!(v["trace"][1]["vars"]["x"], 1, "{v}");
+                assert_eq!(crate::support::stop_totals(&v)["distinct"], 2, "{v}");
+            } else {
+                assert_eq!(v["result"], "stopped", "{v}");
+                assert_eq!(v["prints"], serde_json::json!([]), "{v}");
+                assert!(v["trace"].is_null(), "{v}");
+            }
+        }
+    }
     // TLC's diagnostic expansion evaluates constraints even on already seen successors
     for (first, expected) in [
         ("TRUE", &["con0", "con1", "con1"][..]),

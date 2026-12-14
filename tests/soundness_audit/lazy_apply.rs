@@ -753,6 +753,17 @@ fn short_circuit_ops_and_print_keep_unreached_functions_lazy() {
             assert_eq!(v["result"], "error", "{at}: {v}");
             assert_eq!(v["error"]["kind"], "evaluation", "{at}: {v}");
             assert_eq!(v["error"]["invariant"], "Inv", "{at}: {v}");
+            if first.contains("Print") {
+                let line = if name == "PrintReturn" {
+                    "TRUE  ({} :> 0 @@ {1} :> 0)"
+                } else {
+                    "({} :> 0 @@ {1} :> 0)"
+                };
+                assert_eq!(v["prints"], json!([line]), "{at}: {v}");
+                let totals = crate::support::stop_totals(v);
+                assert_eq!(totals["generated"], 2, "{at}: {v}");
+                assert_eq!(totals["distinct"], 2, "{at}: {v}");
+            }
             let trace = v["trace"].as_array().expect("trace");
             assert_eq!(trace.len(), 2, "{at}: {v}");
             assert_eq!(trace[0]["tla"]["v"], json!("0"), "{at}: {v}");

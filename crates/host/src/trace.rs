@@ -603,8 +603,7 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
     if !P::meta().runtime.is_some_and(|r| r.prints) && !crate::generated::writes_registers::<P>() { return Some(Vec::new()); }
     let recover_again = match decision.stack_replay(stack) {
         tr::StackReplay::None => return Some(Vec::new()),
-        // TLC can skip a previously checked invariant and admit unseen successors
-        tr::StackReplay::Successor => return None,
+        tr::StackReplay::Successor => return replay_seen_successor::<P>(p, decision, t.max_set_size),
         tr::StackReplay::Expansion { recover_again } => recover_again,
     };
     let mut lines = replay_expansion::<P>(p, checks, action()?)?;
@@ -615,6 +614,42 @@ fn diagnostic<P: Spec>(p: &Path<P::St>, t: TraceArgs, checks: PrunedChecks, deci
         lines.extend(trace.into_lines());
     }
     Some(lines)
+}
+
+/// TLC marks a kept successor seen before it checks its invariants. On the
+/// diagnostic pass it skips those checks, but still builds every action and
+/// applies the constraints. The path proves membership only for known states
+fn replay_seen_successor<P: Spec>(p: &Path<P::St>, decision: &tr::DecidedRecovery, cap: u64) -> Option<Vec<String>> {
+    let meta = P::meta();
+    let context = decision.plan().context();
+    if context.mode != CheckMode::Bfs || !matches!(context.failure, TraceFailure::EvalError(EvalErrorSite::SuccessorCheck(_)))
+        || p.pruned.is_some() || meta.live.on || meta.view || crate::generated::writes_registers::<P>()
+        || !meta.runtime?.recovery?.through.is_empty() {
+        return None;
+    }
+    let [.., from, seen] = p.states.as_slice() else { return None; };
+    struct Seen<'a> {
+        state: &'a [u64],
+        generated: u64,
+        kept: u64,
+        failed: bool,
+    }
+    impl<St: AsRef<[u64]>> GenSink<St> for Seen<'_> {
+        fn generated(&mut self) { self.generated = self.generated.saturating_add(1); }
+        fn emit(&mut self, s: &St) {
+            self.failed |= s.as_ref() != self.state;
+            self.kept = self.kept.saturating_add(1);
+        }
+        fn overflow(&mut self) { self.failed = true; }
+        fn pruned(&mut self, _: u32) { self.failed = true; }
+    }
+    crate::rt::capture_recovery(|| {
+        let mut sink = Seen { state: seen.as_ref(), generated: 0, kept: 0, failed: false };
+        crate::rt::expand_begin();
+        crate::rt::at_level((p.states.len() - 1) as u64, || P::successors(from, false, &mut sink));
+        // pruned copies can require invariant checks even when no failure code was emitted
+        (!sink.failed && sink.kept > 0 && sink.kept <= cap && sink.kept == sink.generated).then_some(())
+    }).map(|(_, lines)| lines)
 }
 
 /// Under -continue the repeated error recovers its trace a second time

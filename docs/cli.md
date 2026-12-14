@@ -36,6 +36,8 @@ TLC can run `Init` and `Next` again to recover a trace and to build the countere
 
 With `-continue`, TLC recovers each trace when it finds the failure. A recovery error can stop the search. Only failures up to that stop affect the result. The interpreter keeps register writes from recovery as the search continues. Compiled checks stop without a verdict if they cannot reproduce the effects in that order or cannot verify every required trace.
 
+After an invariant evaluation error, TLC can expand the parent again to report the call stack. It skips the invariant on a successor it has already seen. If another successor could change the counts or print output and warpspec cannot verify that replay, the check stops without a verdict.
+
 A stopped check omits the raw `runner` report. An encoding limit can keep the path and prints up to the limit. A full table can keep the prints that came before it.
 
 On all CPU backends, `check --json` includes `trace_rebuild` if TLC encounters an error when it rebuilds the last step. The JSON trace keeps the search path even if TLC stops printing before the last state.
