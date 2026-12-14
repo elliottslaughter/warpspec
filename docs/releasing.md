@@ -13,6 +13,9 @@ the published files. The release audit always uses GitHub runners.
 ## Verify the candidate
 
 Run CI, Soundness audit and FuzzTLA stock matrix on the exact release commit.
+Each CI audit shard runs two tests at a time by default to limit concurrent
+compiler memory use. Pass `-- --test-threads=N` to `scripts/ci_tests.py run`
+to override this limit.
 Follow [Release records](../xtask/README.md#release-records) to collect the suite
 outputs and separate direct PTX, NVRTC and Metal measurements. Compare both CPU modes with the previous stable release. Schema 2 requires the complete suite inventories.
 

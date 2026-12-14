@@ -58,7 +58,9 @@ SHARD_OPTIONS = {"--test-threads", "--color", "--format", "--shuffle-seed", "-Z"
 # libtest threads per suite unless the caller names its own: check's tests each spawn rustc
 # and warpspec, and even 2 at once (a wide frontier spilling beside another test)
 # ran a 16 GB hosted runner out of memory (exit 143), so check runs one test at a time
-SHARD_THREADS = {"check": 1}
+# audit tests can each build an optimized host, so leave room for two
+# builds on a 16 GB runner rather than starting one per CPU
+SHARD_THREADS = {"check": 1, "soundness_audit": 2}
 
 # unsharded CLI suites that run in their own parallel matrix job instead of inside `cli`
 # (cache_eviction runs serially and pushed `cli` past 60 minutes on hosted runners)

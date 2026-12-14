@@ -561,16 +561,7 @@ fn agrees(
                     v["trace"].is_null(),
                     "{what}: expected untraced sparse pruned violation: {v}"
                 );
-                let log = v["runner_log"]
-                    .as_array()
-                    .unwrap_or_else(|| panic!("{what}: missing runner_log: {v}"));
-                assert!(
-                    log.iter().any(|l| {
-                        l.as_str()
-                            .is_some_and(|s| s.contains("pruned successor's v cannot be printed"))
-                    }),
-                    "{what}: expected sparse pruned-trace explanation in runner_log: {v}"
-                );
+                assert_eq!(v["runner"]["trace_unprintable"], true, "{what}: {v}");
             } else {
                 assert_eq!(json!(trace_of(&v["trace"])), tlc["trace"], "{what}: {v}");
             }
