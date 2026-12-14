@@ -38,6 +38,8 @@ With `-continue`, TLC recovers each trace when it finds the failure. A recovery 
 
 A stopped check omits the raw `runner` report. An encoding limit can keep the path and prints up to the limit. A full table can keep the prints that came before it.
 
+On all CPU backends, `check --json` includes `trace_rebuild` if TLC encounters an error when it rebuilds the last step. The JSON trace keeps the search path even if TLC stops printing before the last state.
+
 When a compiled `check --json` report includes `runner`, `runner.trace_recovery` identifies why recovery could not be verified. If only the display failed, `runner.trace_unprintable` is true. If no action can reproduce a failing successor of the initial state, TLC prints only the initial state. The JSON trace records the path the search found. If the worker reconstructs that path when it runs `Init` again, `runner.trace_rebuild_detail` is `recovered_null` and `POSTCONDITION` and `-dumpTrace` still use the full path. Otherwise the detail is `null_successor` and neither runs.
 
 When warpspec can establish where the search stopped, `check --continue --json` includes `invariants_before_stop` and the counts at the stop (`compiled_bfs`, or `stopped_bfs` on the interpreter), and `error_before_stop` where an error came before the deadlock it stopped at. The list names only invariants that failed before that point, in the order TLC found them. Their traces go through the cfg's `ALIAS`, and `--no-trace` leaves them out. When the search reaches a runtime operation it cannot perform, a trace is kept only if the replay confirms TLC prints the same one. `tlc -continue` prints an initial state's violation before it reports the initial states, as TLC does, and the others after. The counts are partial. The queue size at an unsupported operation can differ from TLC's because TLC performs the operation.
@@ -100,7 +102,7 @@ The interpreter reports counts during serial and parallel breadth-first searches
 
 If a caller reads stdout before stderr, a full stderr pipe can cause `check` to omit progress lines and notes. The verdict and totals still go to stdout.
 
-For example, [SymQueue](../tests/specs/tier0/SymQueue.tla) keeps an empty queue. Its type permits a function that maps `p1` to `0` and `p2` to `FALSE`. Swapping the keys under `SYMMETRY` can require TLC to compare an integer with a Boolean. The generator cannot prove that every permitted value and its images are pairwise comparable. It refuses the model. The interpreter checks the values the search reaches.
+For example, [SymView](../tests/specs/tier0/SymView.tla) uses a `VIEW` that includes a variable changed by `SYMMETRY`. TLC applies the view to the least state in each symmetry class. The generator cannot reproduce this order, so the interpreter checks the model.
 
 On Unix, SIGTERM during an interpreter search prints the last complete set of partial counts to the progress stream if it is writable. If a pipe is full, the process skips the line and exits without waiting for a reader. The shell reports status 143. There is no verdict or checkpoint. `--quiet` and `--json` suppress these counts too.
 

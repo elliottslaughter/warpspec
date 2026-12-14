@@ -312,7 +312,7 @@ fn a_full_stderr_pipe_does_not_hold_back_the_report() {
 fn model(name: &str, dir: &std::path::Path, n: u32) -> std::path::PathBuf {
     let source = repo().join(match name {
         "Grid" => "tests/specs/tlc/Grid",
-        "SymQueue" => "tests/specs/tier0/SymQueue",
+        "SymView" => "tests/specs/tier0/SymView",
         _ => unreachable!(),
     });
     let spec = dir.join(name).with_extension("tla");
@@ -581,7 +581,7 @@ mod interrupted {
     use std::fs::{File, read_to_string};
     use std::os::unix::process::ExitStatusExt;
 
-    const REFUSAL: &str = "not proven pairwise comparable in TLC";
+    const REFUSAL: &str = "VIEW Snapshot together with SYMMETRY Sym";
 
     fn generated(line: &str) -> Option<u64> {
         let (before, _) = line.split_once(" states generated")?;
@@ -648,7 +648,7 @@ mod interrupted {
             "{text}"
         );
         if refused {
-            // SymQueue is a chain with one new state on each step
+            // SymView is a chain with one new state on each step
             assert_eq!((distinct, queue), (total, 1), "{text}");
         }
         assert!(
@@ -778,7 +778,7 @@ mod interrupted {
     #[test]
     fn default_cold_search_reports_the_generator_refusal_while_running() {
         let dir = tempfile::tempdir().unwrap();
-        let spec = model("SymQueue", dir.path(), 1_000_000);
+        let spec = model("SymView", dir.path(), 1_000_000);
         for tlc in [false, true] {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
             if tlc {
@@ -809,8 +809,10 @@ mod interrupted {
 
     #[test]
     fn a_speculative_print_and_a_refusal_after_skipping_it_stay_private() {
+        use warpspec_trace::gen_meta::Effect;
+
         let dir = tempfile::tempdir().unwrap();
-        let spec = model("SymQueue", dir.path(), 1_000_000);
+        let spec = model("SymView", dir.path(), 1_000_000);
         let source = read_to_string(&spec).unwrap();
         std::fs::write(
             &spec,
@@ -820,6 +822,17 @@ mod interrupted {
             ),
         )
         .unwrap();
+        // the child can finish after SIGTERM, so check its evidence independently
+        let dry = warpspec_gen::run_in_process([
+            "warpspec-gen",
+            "--no-effects",
+            spec.to_str().unwrap(),
+            spec.with_extension("cfg").to_str().unwrap(),
+            dir.path().join("out.rs").to_str().unwrap(),
+        ]);
+        assert_eq!(dry.exit_code, Some(1));
+        assert!(dry.meta.prints.is_empty());
+        assert_eq!(dry.meta.effects, Some(vec![Effect::Prints]));
         let prints = dir.path().join("prints");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
         cmd.args(["tlc", "-tool", "-userFile"])
@@ -843,7 +856,7 @@ mod interrupted {
     #[test]
     fn symmetry_refusal_is_visible_during_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        let spec = model("SymQueue", dir.path(), 1_000_000);
+        let spec = model("SymView", dir.path(), 1_000_000);
         let mut cmd = harness::tier0(&[
             "check",
             spec.to_str().unwrap(),
@@ -879,7 +892,7 @@ VARIABLES q, x
             .env("WARPSPEC_TIER0_RACE", "off");
         let text = interrupt(cmd, true, true);
         assert_eq!(
-            text.matches("The TLA+ translation in module SymQueue has changed")
+            text.matches("The TLA+ translation in module SymView has changed")
                 .count(),
             1,
             "{text}"
@@ -890,7 +903,7 @@ VARIABLES q, x
 #[test]
 fn a_race_refusal_does_not_change_a_checked_json_result() {
     let dir = tempfile::tempdir().unwrap();
-    let spec = model("SymQueue", dir.path(), 30_000);
+    let spec = model("SymView", dir.path(), 30_000);
     let out = harness::tier0(&[
         "check",
         spec.to_str().unwrap(),

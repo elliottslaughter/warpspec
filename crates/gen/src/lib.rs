@@ -1382,6 +1382,16 @@ fn lowerings(args: &Args) -> Vec<(Target, &PathBuf)> {
     .collect()
 }
 
+/// A dry run must disclose skipped effects even on refusal. A real run only
+/// commits effects already flushed before the failure
+fn report_unsettled(args: &Args, io: &const_eval::Io) {
+    if args.no_effects {
+        report_effects(Some(io));
+    } else {
+        meta::effects(&io.applied_effects());
+    }
+}
+
 fn run(args: &Args) -> Result<()> {
     let lowerings = lowerings(args);
     let (model, report, src) = generate_nullable(args).map_err(|e| {
@@ -1400,7 +1410,7 @@ fn run(args: &Args) -> Result<()> {
             }
         }
         if !settled && let Some(io) = &io {
-            meta::effects(&io.applied_effects());
+            report_unsettled(args, io);
         } else {
             report_effects(io.as_ref());
         }
@@ -1423,7 +1433,7 @@ fn run(args: &Args) -> Result<()> {
         e
     })?;
     // only a process can have published anything if a lowering fails
-    meta::effects(&report.io.applied_effects());
+    report_unsettled(args, &report.io);
     let limits = args.code_limits();
     if limits.classify(src.len()) == CodeSize::TooLarge
         && let Some(limit) = limits.hard
