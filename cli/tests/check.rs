@@ -1312,6 +1312,69 @@ fn sparse_store_of_a_wider_union_matches_tlc_or_overflows() {
     }
 }
 
+/// A sparse union of a record literal and records a function constructor on their field names
+/// built, which the generator types as functions on strings, joins the two as records, as TLC
+/// holds them to be the same values: msgs stays a sparse set rather than going to the interned
+/// arena, and a record built both ways is one member, so the counts are TLC's on each CPU backend
+#[test]
+fn sparse_union_of_records_and_functions_on_strings_matches_tlc() {
+    for backend in ["jit", "rustc"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/SparseRecFunJoin.tla",
+            "cli/tests/specs/SparseRecFunJoin.cfg",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{backend}: {v}");
+        assert!(
+            !v["notes"].to_string().contains("held as handles"),
+            "{backend}: {v}"
+        );
+        // TLC: no error, 9 distinct states, 16 generated, depth 4
+        assert_eq!(counts(&v), (9, 16, 4), "{backend}: {v}");
+    }
+}
+
+/// A sparse set of records equals a sparse set of the same records a function constructor on
+/// their field names built: TLC finds NeverSame violated, where taking the two member types
+/// for kinds that are never equal held it true in every state. Sets of one size whose members
+/// differ stay unequal (Differ, SparseRecFunEqDiffer.cfg)
+#[test]
+fn sparse_sets_of_records_and_functions_on_strings_compare_as_tlc_does() {
+    for backend in ["jit", "rustc"] {
+        let check = |cfg: &str| {
+            let out = run(&[
+                "check",
+                "cli/tests/specs/SparseRecFunEq.tla",
+                cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            (out.status.code(), v)
+        };
+        // TLC: NeverSame violated after Init, Add and Send
+        let (code, v) = check("cli/tests/specs/SparseRecFunEq.cfg");
+        assert_eq!(code, Some(12), "{backend}: {v}");
+        assert_eq!(v["violation"]["property"], "NeverSame", "{backend}: {v}");
+        assert_eq!(
+            v["trace"].as_array().map(Vec::len),
+            Some(3),
+            "{backend}: {v}"
+        );
+        // TLC: no error, 9 distinct states, 9 generated, depth 4
+        let (code, v) = check("cli/tests/specs/SparseRecFunEqDiffer.cfg");
+        assert_eq!(code, Some(0), "{backend}: {v}");
+        assert_eq!(counts(&v), (9, 9, 4), "{backend}: {v}");
+    }
+}
+
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
 /// past even that is checked against the invariants on the values its action built, all its
 /// members kept, and then pruned, as TLC does. The JIT checks those pruned states as the rustc

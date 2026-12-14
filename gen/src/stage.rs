@@ -6879,6 +6879,12 @@ impl<'a> Gen<'a> {
                         .zip(y)
                         .all(|((n, s), (m, t))| n == m && Self::ty_fits(s, t))
             }
+            // a function on strings encodes as the record of its fields (`fun_as_rec`) does, so
+            // a type holding that record holds it. Not the other way: a record stored as a
+            // function would decode as one, whose fields `field` does not read
+            (Ty::Fun(kv), Ty::Rec(_) | Ty::Var { .. }) => {
+                Self::fun_as_rec(kv).is_some_and(|r| Self::ty_fits(&r, b))
+            }
             (
                 Ty::Seq {
                     elem: x,
@@ -6898,6 +6904,26 @@ impl<'a> Gen<'a> {
     /// The narrowest packed type holding the values of both types, when they have one; an
     /// operand that already holds the other's values is kept as it is
     fn ty_join(a: &Ty, b: &Ty) -> Option<Ty> {
+        // a function on a set of strings is a record, as TLC makes them equal and `CV::fun`
+        // makes such a constant one. A function constructor such as `[f \in DOMAIN r |-> ...]`
+        // is typed as a function, and the same value is typed as a record where a literal or
+        // a constant built it, so beside a record, or a function on other strings, it joins as
+        // the record of its fields, and the join is a record or variant record, never a
+        // function a record would decode as
+        match (a, b) {
+            (Ty::Fun(kv), Ty::Rec(_) | Ty::Var { .. }) => {
+                return Self::ty_join(&Self::fun_as_rec(kv)?, b);
+            }
+            (Ty::Rec(_) | Ty::Var { .. }, Ty::Fun(kv)) => {
+                return Self::ty_join(a, &Self::fun_as_rec(kv)?);
+            }
+            (Ty::Fun(x), Ty::Fun(y))
+                if x.len() != y.len() || x.iter().zip(y).any(|((n, _), (m, _))| n != m) =>
+            {
+                return Self::ty_join(&Self::fun_as_rec(x)?, &Self::fun_as_rec(y)?);
+            }
+            _ => {}
+        }
         if Self::ty_fits(b, a) {
             return Some(a.clone());
         }
@@ -6994,6 +7020,23 @@ impl<'a> Gen<'a> {
             },
             _ => return None,
         })
+    }
+
+    /// The record type of a function type on a nonempty set of strings, its fields sorted by
+    /// name as a record's are
+    fn fun_as_rec(kv: &[(CV, Ty)]) -> Option<Ty> {
+        if kv.is_empty() {
+            return None;
+        }
+        let mut fs = kv
+            .iter()
+            .map(|(k, t)| match k {
+                CV::Str(n) => Some((n.clone(), t.clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        fs.sort_by(|x, y| x.0.cmp(&y.0));
+        Some(Ty::Rec(fs))
     }
 
     /// `[j \in 1..n |-> e]` with `n` a runtime integer: a packed sequence of `max(n, 0)`
@@ -13333,4 +13376,116 @@ pub fn instance_scopes(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    fn int(lo: i64, hi: i64) -> Ty {
+        Ty::int_range(lo, hi)
+    }
+
+    fn strs(xs: &[&str]) -> Ty {
+        Ty::Enum(Rc::new(Univ::new(
+            xs.iter().map(|x| CV::Str(x.to_string())).collect(),
+        )))
+    }
+
+    fn rec(fs: &[(&str, Ty)]) -> Ty {
+        Ty::Rec(fs.iter().map(|(n, t)| (n.to_string(), t.clone())).collect())
+    }
+
+    fn fun(fs: &[(&str, Ty)]) -> Ty {
+        Ty::Fun(
+            fs.iter()
+                .map(|(n, t)| (CV::Str(n.to_string()), t.clone()))
+                .collect(),
+        )
+    }
+
+    fn join(a: &Ty, b: &Ty) -> Option<Ty> {
+        Gen::ty_join(a, b)
+    }
+
+    /// A record and a function on strings with the same fields join as the record of both
+    /// sides' field types, whichever side comes first
+    #[test]
+    fn a_record_and_a_function_on_strings_join_as_a_record() {
+        let r = rec(&[("t", strs(&["restart"])), ("v", int(0, 1))]);
+        let f = fun(&[("t", strs(&["req"])), ("v", int(1, 3))]);
+        let want = rec(&[("t", strs(&["req", "restart"])), ("v", int(0, 3))]);
+        assert_eq!(join(&r, &f), Some(want.clone()));
+        assert_eq!(join(&f, &r), Some(want));
+    }
+
+    /// A function on strings fits a record type that holds its fields, and the join keeps the
+    /// record; a record never fits a function type, so a join where the function's fields are
+    /// the wider gives their record rather than the function
+    #[test]
+    fn a_join_with_a_function_on_strings_is_never_a_function() {
+        let narrow = rec(&[("a", int(0, 1))]);
+        let wide = rec(&[("a", int(0, 3))]);
+        let fnarrow = fun(&[("a", int(0, 1))]);
+        let fwide = fun(&[("a", int(0, 3))]);
+        assert!(Gen::ty_fits(&fnarrow, &wide));
+        assert!(!Gen::ty_fits(&fwide, &narrow));
+        assert!(!Gen::ty_fits(&narrow, &fwide));
+        for (a, b) in [(&wide, &fnarrow), (&fnarrow, &wide)] {
+            assert_eq!(join(a, b), Some(wide.clone()), "{a:?} {b:?}");
+        }
+        for (a, b) in [(&narrow, &fwide), (&fwide, &narrow)] {
+            assert_eq!(join(a, b), Some(wide.clone()), "{a:?} {b:?}");
+        }
+        // inside a field too
+        let outer = |t: &Ty| rec(&[("m", t.clone())]);
+        assert_eq!(join(&outer(&narrow), &outer(&fwide)), Some(outer(&wide)));
+        assert_eq!(join(&outer(&fwide), &outer(&narrow)), Some(outer(&wide)));
+    }
+
+    /// Other field sets give a variant record over both, as two records' do, and so do two
+    /// functions on different strings, so the join of the three does not depend on the order
+    #[test]
+    fn functions_on_other_strings_join_as_a_variant_record() {
+        let r = rec(&[("a", int(0, 1))]);
+        let f = fun(&[("b", int(0, 1))]);
+        let g = fun(&[("a", int(0, 1)), ("c", int(0, 1))]);
+        let shapes = |t: &Option<Ty>| match t {
+            Some(Ty::Var { shapes, fields }) => Some((
+                shapes.len(),
+                fields.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            shapes(&join(&r, &f)),
+            Some((2, vec!["a".into(), "b".into()]))
+        );
+        assert_eq!(
+            shapes(&join(&f, &g)),
+            Some((2, vec!["a".into(), "b".into(), "c".into()]))
+        );
+        let three = join(&join(&r, &f).unwrap(), &g);
+        assert_eq!(three, join(&join(&f, &g).unwrap(), &r));
+        assert_eq!(shapes(&three).map(|s| s.0), Some(3));
+    }
+
+    /// A function whose domain is not all strings, or is empty, is no record, and two
+    /// functions on the same strings stay a function as before
+    #[test]
+    fn only_a_function_on_strings_is_taken_for_a_record() {
+        let r = rec(&[("a", int(0, 1))]);
+        let ints = Ty::Fun(vec![(CV::Int(1), int(0, 1))]);
+        let mixed = Ty::Fun(vec![
+            (CV::Int(1), int(0, 1)),
+            (CV::Str("a".into()), int(0, 1)),
+        ]);
+        assert_eq!(join(&r, &ints), None);
+        assert_eq!(join(&mixed, &r), None);
+        assert_eq!(join(&Ty::Fun(vec![]), &r), None);
+        assert_eq!(join(&ints, &Ty::Fun(vec![(CV::Int(2), int(0, 1))])), None);
+        let f = fun(&[("a", int(0, 1))]);
+        let g = fun(&[("a", int(2, 3))]);
+        assert_eq!(join(&f, &g), Some(fun(&[("a", int(0, 3))])));
+    }
 }

@@ -7920,6 +7920,33 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         assert!(src.len() < 8 << 20, "{} bytes", src.len());
     }
 
+    /// A sparse union of a record literal and a set map of records built by a function
+    /// constructor on their field names, which are typed as functions on strings, joins the two
+    /// member types as records, so the round generates with msgs a sparse set of records; when
+    /// the join failed, only the retry with msgs in the interned arena generated
+    #[test]
+    fn a_sparse_union_joins_records_and_functions_on_strings() {
+        use crate::ty::Lay;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/tests/specs");
+        let name = "SparseRecFunJoin";
+        let out = std::env::temp_dir().join(format!("tla-gpu-gen-{name}.rs"));
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/{name}.tla"),
+            &format!("{dir}/{name}.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let (model, _) = generate(&args).expect(name);
+        let Some((_, Lay::Sparse(t, ..))) = model.layout.vars.iter().find(|(v, _)| v == "msgs")
+        else {
+            panic!("msgs is no sparse set: {:?}", model.layout.vars)
+        };
+        let Ty::Sparse { elem, .. } = &**t else {
+            unreachable!()
+        };
+        assert!(matches!(**elem, Ty::Rec(_) | Ty::Var { .. }), "{elem:?}");
+    }
+
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
     /// the members the generator packed, in slot order and up to the count
     #[test]
