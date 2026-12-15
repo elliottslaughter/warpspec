@@ -1402,8 +1402,9 @@ impl Ty {
     }
 
     /// Turns every bitset over a universe wider than `MAX_SET_BITS` into a sparse set of its
-    /// members, typed by `elem_of`
-    pub fn sparsify(&mut self, path: &str) -> R<()> {
+    /// members, typed by `elem_of`; true when one of those universes was inferred (tagged),
+    /// whose listing then no longer widens with the values a successor stores
+    pub fn sparsify(&mut self, path: &str) -> R<bool> {
         match self {
             Ty::Set(u) if u.len() > MAX_SET_BITS => {
                 let elem = wide_elem(u).map_err(|m| {
@@ -1412,19 +1413,28 @@ impl Ty {
                         u.len()
                     )
                 })?;
+                let inferred = u.tag.is_some();
                 *self = Ty::Sparse {
                     elem: Box::new(elem),
                     cap: None,
                 };
-                Ok(())
+                Ok(inferred)
             }
-            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs
-                .iter_mut()
-                .try_for_each(|(n, t)| t.sparsify(&format!("{path}.{n}"))),
-            Ty::Fun(kv) => kv
-                .iter_mut()
-                .try_for_each(|(k, t)| t.sparsify(&format!("{path}[{k}]"))),
-            _ => Ok(()),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                let mut inferred = false;
+                for (n, t) in fs.iter_mut() {
+                    inferred |= t.sparsify(&format!("{path}.{n}"))?;
+                }
+                Ok(inferred)
+            }
+            Ty::Fun(kv) => {
+                let mut inferred = false;
+                for (k, t) in kv.iter_mut() {
+                    inferred |= t.sparsify(&format!("{path}[{k}]"))?;
+                }
+                Ok(inferred)
+            }
+            _ => Ok(false),
         }
     }
 

@@ -1375,6 +1375,77 @@ fn sparse_sets_of_records_and_functions_on_strings_compare_as_tlc_does() {
     }
 }
 
+/// A variable whose type is inferred from Init and the values Next stores, past what a bitset
+/// holds, is held as handles: packed as a sparse set over the values listed so far, Bump's
+/// records, whose field the listing never held, stopped the run as an encoding overflow. A
+/// set an invariant types stays a sparse set. The counts are TLC's on each CPU backend
+#[test]
+fn an_inferred_set_too_wide_for_a_bitset_is_held_as_handles() {
+    for backend in ["jit", "rustc"] {
+        let check = |name: &str| {
+            let out = run(&[
+                "check",
+                &format!("cli/tests/specs/{name}.tla"),
+                &format!("cli/tests/specs/{name}.cfg"),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            (out.status.code(), v)
+        };
+        // TLC: no error, 7 distinct states, 13 generated, depth 4
+        let (code, v) = check("InferredWideSet");
+        assert_eq!(code, Some(0), "{backend}: {v}");
+        assert!(
+            v["notes"].to_string().contains("would no longer widen"),
+            "{backend}: {v}"
+        );
+        assert_eq!(counts(&v), (7, 13, 4), "{backend}: {v}");
+        // TLC: no error, 15 distinct states, 15 generated, depth 4
+        let (code, v) = check("KeyTypedWideSet");
+        assert_eq!(code, Some(0), "{backend}: {v}");
+        assert!(
+            !v["notes"].to_string().contains("held as handles"),
+            "{backend}: {v}"
+        );
+        assert_eq!(counts(&v), (15, 15, 4), "{backend}: {v}");
+    }
+}
+
+/// An inferred set too wide for a bitset whose model fails to generate held as handles, as an
+/// `\E` over a tuple with an assignment inside or the ENABLED of a fair `\E m \in msgs` does,
+/// stays a sparse set, as before such sets were held as handles: the counts are TLC's on each
+/// CPU backend
+#[test]
+fn an_inferred_set_that_fails_as_handles_stays_sparse() {
+    for backend in ["jit", "rustc"] {
+        // TLC: no error; 8 distinct states, 12 generated, depth 4; and 8, 15, 4
+        for (name, want) in [
+            ("InferredWideRecv", (8, 12, 4)),
+            ("InferredWideFair", (8, 15, 4)),
+        ] {
+            let out = run(&[
+                "check",
+                &format!("cli/tests/specs/{name}.tla"),
+                &format!("cli/tests/specs/{name}.cfg"),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(0), "{name} {backend}: {v}");
+            assert!(
+                !v["notes"].to_string().contains("held as handles"),
+                "{name} {backend}: {v}"
+            );
+            assert_eq!(counts(&v), want, "{name} {backend}: {v}");
+        }
+    }
+}
+
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
 /// past even that is checked against the invariants on the values its action built, all its
 /// members kept, and then pruned, as TLC does. The JIT checks those pruned states as the rustc

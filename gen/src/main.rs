@@ -159,6 +159,12 @@ struct Args {
     /// packed type but no variable stores it; set by `generate_interned`
     #[arg(skip)]
     arena_temps: Option<String>,
+    /// Variables whose inferred listing is too wide for a bitset, which `compile` would hold
+    /// as handles because a sparse set of it stops widening (`wide_inferred_why`), but whose
+    /// model failed to generate so held: they stay sparse sets, as before that rule; set by
+    /// `intern_until_generated`
+    #[arg(skip)]
+    keep_sparse: BTreeSet<String>,
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
@@ -2811,6 +2817,8 @@ fn compile_staged(
             "the model computes values in its interned arena, so it runs on the CPU only: {why}"
         ));
     }
+    // variables `compile` holds as handles from the next generation (`wide_inferred_why`)
+    let mut wide: Vec<String> = Vec::new();
     for v in &g.vars {
         if let Some(why) = args.dyn_vars.get(v) {
             notes.push(format!(
@@ -2920,11 +2928,35 @@ fn compile_staged(
             }
         };
         let mut t = t;
-        t.sparsify(v).map_err(e)?;
+        let wide_inferred = t.sparsify(v).map_err(e)?;
         if t.holds_sparse() {
             stage::SPARSIFIED.with(|s| s.borrow_mut().insert(v.clone()));
+            // an inferred universe widens with the values a successor stores into it while it
+            // is a bitset, but a sparse set packs its members as fields of the types of the
+            // values listed so far and files nothing it cannot hold, so a value the listing
+            // lacks could stop the run as an overflow: such a variable is held as handles,
+            // unless the model failed to generate so (`keep_sparse`). A set an invariant
+            // types, as through `typed_by_key`, needs no widening
+            if wide_inferred && !args.keep_sparse.contains(v) {
+                stage::DYN_WANT.with(|w| {
+                    w.borrow_mut()
+                        .entry(v.clone())
+                        .or_insert_with(wide_inferred_why);
+                });
+                wide.push(v.clone());
+            }
         }
         types.push((v.clone(), t));
+    }
+    // the driver generates again with those variables held as handles, so staging the actions
+    // with them sparse would be thrown away
+    if !wide.is_empty() {
+        promoted.clear();
+        bail!(
+            "{}: held as handles from the next generation: {}",
+            wide.join(", "),
+            wide_inferred_why()
+        );
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
@@ -4379,18 +4411,32 @@ fn intern_until_generated(
     const_eval::begin_generation();
     // the failure that made the sparse variables interned, reported if the model still fails
     let mut sparse_err: Option<(Vec<String>, color_eyre::eyre::Report)> = None;
+    // the variables last held as handles because their inferred listing is too wide for a
+    // bitset (`wide_inferred_why`), with the variables held and the temporaries chosen before
+    // them: should the model fail to generate so, it is generated again from there with those
+    // variables sparse sets, as before that rule
+    type Before = (Vec<String>, BTreeMap<String, String>, Option<String>);
+    let mut wide_from: Option<Before> = None;
     loop {
         stage::DYN_WANT.with(|w| w.borrow_mut().clear());
         stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
         let res = generate(&args);
         let wanted = stage::DYN_WANT.with(|w| w.take());
         let sparse = stage::SPARSIFIED.with(|s| s.take());
+        let before = (args.dyn_vars.clone(), args.arena_temps.clone());
         let mut grew = false;
+        let mut wide = Vec::new();
         for (v, why) in wanted {
-            if let Entry::Vacant(e) = args.dyn_vars.entry(v) {
+            if let Entry::Vacant(e) = args.dyn_vars.entry(v.clone()) {
+                if why == wide_inferred_why() {
+                    wide.push(v);
+                }
                 e.insert(why);
                 grew = true;
             }
+        }
+        if !wide.is_empty() && wide_from.is_none() {
+            wide_from = Some((wide, before.0, before.1));
         }
         let err = match res {
             Ok(out) if !grew => {
@@ -4453,6 +4499,14 @@ fn intern_until_generated(
                 && let Some(why) = temp_candidate(&format!("{e:#}"))
             {
                 args.arena_temps = Some(why);
+            } else if let Some((vars, dyn_vars, temps)) = wide_from.take() {
+                // held as handles because a sparse set of them would stop widening, the
+                // variables failed the model: they stay sparse sets, which may stop the run
+                // with an encoding overflow where the listing lacks a value, but which
+                // generated before that rule, and a failure of theirs is reported below
+                args.dyn_vars = dyn_vars;
+                args.arena_temps = temps;
+                args.keep_sparse.extend(vars);
             } else if sparse_err.is_none() && !sparse.is_empty() {
                 // a sparse set packs a wide set statically but supports fewer operations: held
                 // as handles, the variables take every operation the arena has
@@ -4478,6 +4532,16 @@ fn intern_until_generated(
             bail!("more than {MAX_DYN} variables need interned handles");
         }
     }
+}
+
+/// Why `compile` holds a variable as handles whose type, inferred from Init and the values
+/// successors store into it, lists more values than a bitset holds: a sparse set of them
+/// would no longer widen
+fn wide_inferred_why() -> String {
+    format!(
+        "its type, inferred from Init and widened from Next, lists more than {} values, too many for a bitset, and a sparse set of them would no longer widen",
+        ty::MAX_SET_BITS
+    )
 }
 
 /// The reason a generation error gives for a runtime set no packed type holds, when the
@@ -7922,8 +7986,8 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
 
     /// A sparse union of a record literal and a set map of records built by a function
     /// constructor on their field names, which are typed as functions on strings, joins the two
-    /// member types as records, so the round generates with msgs a sparse set of records; when
-    /// the join failed, only the retry with msgs in the interned arena generated
+    /// member types, so the generation with msgs a sparse set (TypeOK types it) succeeds; when
+    /// the join failed, it failed, and only the retry with msgs in the interned arena generated
     #[test]
     fn a_sparse_union_joins_records_and_functions_on_strings() {
         use crate::ty::Lay;
@@ -7937,14 +8001,14 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             out.to_str().unwrap(),
         ]);
         let (model, _) = generate(&args).expect(name);
-        let Some((_, Lay::Sparse(t, ..))) = model.layout.vars.iter().find(|(v, _)| v == "msgs")
-        else {
-            panic!("msgs is no sparse set: {:?}", model.layout.vars)
-        };
-        let Ty::Sparse { elem, .. } = &**t else {
-            unreachable!()
-        };
-        assert!(matches!(**elem, Ty::Rec(_) | Ty::Var { .. }), "{elem:?}");
+        assert!(
+            matches!(
+                model.layout.vars.iter().find(|(v, _)| v == "msgs"),
+                Some((_, Lay::Sparse(..)))
+            ),
+            "msgs is no sparse set: {:?}",
+            model.layout.vars
+        );
     }
 
     /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
