@@ -165,6 +165,10 @@ struct Args {
     /// `intern_until_generated`
     #[arg(skip)]
     keep_sparse: BTreeSet<String>,
+    /// Set for a probe of a wider typing, whose failure its caller drops (`probing`): every
+    /// variable whose inferred listing is too wide for a bitset stays a sparse set there
+    #[arg(skip)]
+    probing: bool,
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
@@ -2262,8 +2266,11 @@ fn compile(
     });
     // a set ordered apart from TLC may decide a CHOOSE, the order a set is ranged over, or
     // whether two forms of one set are equal, so neither the model nor an error such as a
-    // false ASSUME would be TLC's
-    if let Some(pair) = cv::UNDECIDED_ORDER.with(|u| u.take()) {
+    // false ASSUME would be TLC's; a generation stopped for variables held as handles from
+    // the next one (`WideInferred`) has neither, and the driver must see which they are
+    if let Some(pair) = cv::UNDECIDED_ORDER.with(|u| u.take())
+        && !res.as_ref().is_err_and(is_wide_inferred)
+    {
         bail!(
             "TLC orders the sets {pair} by their members, which are too many to list or held in two forms"
         );
@@ -2935,14 +2942,10 @@ fn compile_staged(
             // is a bitset, but a sparse set packs its members as fields of the types of the
             // values listed so far and files nothing it cannot hold, so a value the listing
             // lacks could stop the run as an overflow: such a variable is held as handles,
-            // unless the model failed to generate so (`keep_sparse`). A set an invariant
-            // types, as through `typed_by_key`, needs no widening
-            if wide_inferred && !args.keep_sparse.contains(v) {
-                stage::DYN_WANT.with(|w| {
-                    w.borrow_mut()
-                        .entry(v.clone())
-                        .or_insert_with(wide_inferred_why);
-                });
+            // unless the model failed to generate so (`keep_sparse`) or a probe stages it
+            // (`probing`). A set an invariant types, as through `typed_by_key`, needs no
+            // widening
+            if wide_inferred && !args.probing && !args.keep_sparse.contains(v) {
                 wide.push(v.clone());
             }
         }
@@ -2952,11 +2955,7 @@ fn compile_staged(
     // with them sparse would be thrown away
     if !wide.is_empty() {
         promoted.clear();
-        bail!(
-            "{}: held as handles from the next generation: {}",
-            wide.join(", "),
-            wide_inferred_why()
-        );
+        return Err(WideInferred(wide).into());
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
@@ -4293,9 +4292,10 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
     // TLC's whole range stages unless a value of an open-sided integer is stored where its
     // universe is listed (a sequence or set of them), which takes too many values to list;
     // a narrower room keeps the spec checkable, and a value past it stops the check as the
-    // encoding's overflow, as it would without the flag
+    // encoding's overflow, as it would without the flag. A generation stopped for variables
+    // held as handles from the next (`WideInferred`) failed nothing: the driver makes it again
     let full = match generate_leaves(args) {
-        Err(e) if !format!("{e:#}").contains(EVAL_ERROR) => e,
+        Err(e) if !format!("{e:#}").contains(EVAL_ERROR) && !for_driver(&e) => e,
         out => return out,
     };
     let with = |int_bits| Args {
@@ -4303,11 +4303,25 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
         ..args.clone()
     };
     let mut out = generate_leaves(&with(None))?;
+    // the narrower room generates, so the whole range was a probe that failed
+    let full = probe_failed(args, "TLC's whole range", full, generate_leaves);
+    if for_driver(&full) {
+        return Err(full);
+    }
     let mut bits = DEFAULT_INT_BITS;
     for b in [16, 8] {
-        if let Ok(o) = generate_leaves(&with(Some(b))) {
-            (out, bits) = (o, b);
-            break;
+        let room = probing(with(Some(b)));
+        match generate_leaves(&room) {
+            Ok(o) => {
+                (out, bits) = (o, b);
+                break;
+            }
+            Err(e) => {
+                let e = probe_failed(&room, &format!("{b} bits of room"), e, generate_leaves);
+                if for_driver(&e) {
+                    return Err(e);
+                }
+            }
         }
     }
     out.1.notes.push(format!(
@@ -4392,10 +4406,136 @@ impl std::fmt::Display for OverLimit {
 
 /// The first generation whose code passed `--max-code-mb`: its size, the limit, and the
 /// variables interned to bring it under
+#[derive(Clone)]
 struct Oversize {
     bytes: usize,
     limit: usize,
     vars: Vec<String>,
+}
+
+/// What `compile` stops with once the types show variables whose inferred listing is too
+/// wide for a bitset (`wide_inferred_why`): the driver generates again with them held as
+/// handles, so staging the actions with them sparse would be thrown away
+#[derive(Debug)]
+struct WideInferred(Vec<String>);
+
+impl std::fmt::Display for WideInferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: held as handles from the next generation: {}",
+            self.0.join(", "),
+            wide_inferred_why()
+        )
+    }
+}
+
+impl std::error::Error for WideInferred {}
+
+fn is_wide_inferred(e: &color_eyre::eyre::Report) -> bool {
+    e.downcast_ref::<WideInferred>().is_some()
+}
+
+/// What stops a generation in which a probe of a wider typing failed with variables held as
+/// handles because their inferred listing is too wide for a bitset (`wide_inferred_why`) and
+/// generated with them sparse sets: holding them failed the probe, so the driver gives it up
+#[derive(Debug)]
+struct ProbeFailsHeld(String);
+
+impl std::fmt::Display for ProbeFailsHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProbeFailsHeld {}
+
+/// Whether `e` stops a generation for the driver to make it again: with variables held as
+/// handles (`WideInferred`), or with them sparse after all (`ProbeFailsHeld`)
+fn for_driver(e: &color_eyre::eyre::Report) -> bool {
+    is_wide_inferred(e) || e.downcast_ref::<ProbeFailsHeld>().is_some()
+}
+
+/// What the failure `e` of `f`, a probe of a wider typing (`what`) on `args`, says: that
+/// holding variables as handles because their inferred listing is too wide for a bitset
+/// failed it (`ProbeFailsHeld`), when `f` generates with them sparse sets, as before that
+/// rule; or else `e`, which the caller drops. That second run files nothing for the driver
+fn probe_failed<T>(
+    args: &Args,
+    what: &str,
+    e: color_eyre::eyre::Report,
+    f: impl FnOnce(&Args) -> Result<T>,
+) -> color_eyre::eyre::Report {
+    let why = wide_inferred_why();
+    let held: Vec<String> = (args.dyn_vars.iter())
+        .filter(|(_, w)| **w == why)
+        .map(|(v, _)| v.clone())
+        .collect();
+    if held.is_empty() || for_driver(&e) {
+        return e;
+    }
+    let mut sparse = probing(args.clone());
+    for v in &held {
+        sparse.dyn_vars.remove(v);
+        sparse.keep_sparse.insert(v.clone());
+    }
+    let wanted = stage::DYN_WANT.with(|w| w.borrow().clone());
+    let sparsified = stage::SPARSIFIED.with(|s| s.borrow().clone());
+    let generates = f(&sparse).is_ok();
+    stage::DYN_WANT.with(|w| *w.borrow_mut() = wanted);
+    stage::SPARSIFIED.with(|s| *s.borrow_mut() = sparsified);
+    if !generates {
+        return e;
+    }
+    ProbeFailsHeld(format!(
+        "{what} fails with {} held as interned handles, and generates with them sparse sets: {e:#}",
+        held.join(", ")
+    ))
+    .into()
+}
+
+/// `args` for a probe of a wider typing, whose failure its caller drops: a variable whose
+/// inferred listing only the probe widens past `MAX_SET_BITS` stays a sparse set, as before
+/// such a set was held as handles (`wide_inferred_why`). Held so, it would need the driver to
+/// make the whole model again for a probe that may fail anyway, and the model would hold it
+/// though it does not take the probe
+fn probing(args: Args) -> Args {
+    Args {
+        probing: true,
+        ..args
+    }
+}
+
+/// What the rounds of `intern_until_generated` had chosen before they held `vars` as
+/// handles because their inferred listing is too wide for a bitset (`wide_inferred_why`)
+struct Before {
+    vars: Vec<String>,
+    dyn_vars: BTreeMap<String, String>,
+    arena_temps: Option<String>,
+    oversize: Option<Oversize>,
+    retried: BTreeSet<String>,
+    /// The size of the first generation since whose code passed the limit
+    over: Option<usize>,
+}
+
+/// Why the rounds gave up holding variables as handles because their inferred listing is
+/// too wide for a bitset: the model failed to generate or needed more than `MAX_DYN`
+/// handles, its code, of this size, passed the limit with nothing left to intern, or a probe
+/// failed
+enum GaveUp {
+    Failed(String),
+    Over(usize, usize),
+    /// a probe of a wider typing failed (`ProbeFailsHeld`)
+    Probe(String),
+}
+
+impl GaveUp {
+    fn says(&self) -> String {
+        match self {
+            GaveUp::Failed(e) | GaveUp::Probe(e) => e.clone(),
+            GaveUp::Over(bytes, limit) => over_limit(*bytes, *limit),
+        }
+    }
 }
 
 /// `generate_interned`'s rounds, recording in `oversize` the first generation over the code
@@ -4411,12 +4551,18 @@ fn intern_until_generated(
     const_eval::begin_generation();
     // the failure that made the sparse variables interned, reported if the model still fails
     let mut sparse_err: Option<(Vec<String>, color_eyre::eyre::Report)> = None;
-    // the variables last held as handles because their inferred listing is too wide for a
-    // bitset (`wide_inferred_why`), with the variables held and the temporaries chosen before
-    // them: should the model fail to generate so, it is generated again from there with those
-    // variables sparse sets, as before that rule
-    type Before = (Vec<String>, BTreeMap<String, String>, Option<String>);
+    // what the rounds had chosen before the variables last held as handles because their
+    // inferred listing is too wide for a bitset (`wide_inferred_why`): should the model fail
+    // so, need more than MAX_DYN handles, or pass the code limit with nothing left to intern,
+    // the rounds go back there with those variables sparse sets, and from there go on as
+    // they would without that rule
     let mut wide_from: Option<Before> = None;
+    // each such return, with why: a model that then generates notes them, and a failure
+    // says the first unless it says so already
+    let mut gave_up: Vec<(Vec<String>, GaveUp)> = Vec::new();
+    // the sparse sets the rounds held as handles because the model failed or passed the
+    // limit with them sparse, whose failure then says why handles fail
+    let mut retried: BTreeSet<String> = BTreeSet::new();
     loop {
         stage::DYN_WANT.with(|w| w.borrow_mut().clear());
         stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
@@ -4425,25 +4571,58 @@ fn intern_until_generated(
         let sparse = stage::SPARSIFIED.with(|s| s.take());
         let before = (args.dyn_vars.clone(), args.arena_temps.clone());
         let mut grew = false;
-        let mut wide = Vec::new();
         for (v, why) in wanted {
-            if let Entry::Vacant(e) = args.dyn_vars.entry(v.clone()) {
-                if why == wide_inferred_why() {
-                    wide.push(v);
-                }
+            if let Entry::Vacant(e) = args.dyn_vars.entry(v) {
                 e.insert(why);
                 grew = true;
             }
         }
+        let mut wide = Vec::new();
+        if let Some(WideInferred(vars)) = res.as_ref().err().and_then(|e| e.downcast_ref()) {
+            for v in vars {
+                if let Entry::Vacant(e) = args.dyn_vars.entry(v.clone()) {
+                    e.insert(wide_inferred_why());
+                    wide.push(v.clone());
+                    grew = true;
+                }
+            }
+        }
         if !wide.is_empty() && wide_from.is_none() {
-            wide_from = Some((wide, before.0, before.1));
+            wide_from = Some(Before {
+                vars: wide,
+                dyn_vars: before.0,
+                arena_temps: before.1,
+                oversize: oversize.clone(),
+                retried: retried.clone(),
+                over: None,
+            });
         }
         let err = match res {
             Ok(out) if !grew => {
                 let src = emit::file(&out.0, &out.1);
                 let Some(limit) = limit.filter(|&l| src.len() > l) else {
-                    return Ok((out.0, out.1, src));
+                    // the code is as without the rule, which the notes do not change
+                    let (model, mut report) = out;
+                    for (vars, why) in &gave_up {
+                        report.notes.push(format!(
+                            "{}: sparse sets, which stop the run as an overflow should Next store a value their listing lacks: {}",
+                            vars.join(", "),
+                            match why {
+                                GaveUp::Failed(e) => format!(
+                                    "held as interned handles, the model fails to generate: {e}"
+                                ),
+                                GaveUp::Over(..) => {
+                                    format!("held as interned handles, {}", why.says())
+                                }
+                                GaveUp::Probe(e) => e.clone(),
+                            }
+                        ));
+                    }
+                    return Ok((model, report, src));
                 };
+                if let Some(b) = &mut wide_from {
+                    b.over.get_or_insert(src.len());
+                }
                 let first = oversize.get_or_insert_with(|| Oversize {
                     bytes: src.len(),
                     limit,
@@ -4470,26 +4649,55 @@ fn intern_until_generated(
                     continue;
                 }
                 // a sparse set's operations unroll per slot and member field instead
-                if sparse.is_empty() {
+                if !sparse.is_empty() {
+                    for v in sparse {
+                        let why = format!(
+                            "its sets range over more than {} values, and the generated code unrolled per slot of the sparse set that packs them is {} MB, over the {} MB limit (--max-code-mb)",
+                            ty::MAX_SET_BITS,
+                            src.len() >> 20,
+                            limit >> 20
+                        );
+                        first.vars.push(v.clone());
+                        retried.insert(v.clone());
+                        args.dyn_vars.insert(v, why);
+                    }
+                    continue;
+                }
+                // nothing is left to intern, but the variables held as handles because their
+                // listing is too wide for a bitset add the arena's code, which sparse sets
+                // of them, as before that rule, do not
+                let Some(b) = wide_from.take() else {
                     return Ok((out.0, out.1, src));
-                }
-                for v in sparse {
-                    let why = format!(
-                        "its sets range over more than {} values, and the generated code unrolled per slot of the sparse set that packs them is {} MB, over the {} MB limit (--max-code-mb)",
-                        ty::MAX_SET_BITS,
-                        src.len() >> 20,
-                        limit >> 20
-                    );
-                    first.vars.push(v.clone());
-                    args.dyn_vars.insert(v, why);
-                }
+                };
+                gave_up.push(give_up(
+                    &mut args,
+                    oversize,
+                    &mut retried,
+                    b,
+                    Some(limit),
+                    None,
+                ));
                 continue;
             }
             Ok(_) => None,
             Err(e) => Some(e),
         };
         if let Some(e) = err {
-            if grew {
+            if let Some(ProbeFailsHeld(probe)) = e.downcast_ref()
+                && let Some(b) = wide_from.take()
+            {
+                // holding the variables as handles failed a probe that generates with them
+                // sparse, as it did before that rule
+                let why = GaveUp::Probe(probe.clone());
+                gave_up.push(give_up(
+                    &mut args,
+                    oversize,
+                    &mut retried,
+                    b,
+                    limit,
+                    Some(why),
+                ));
+            } else if grew {
                 // a variable flagged during the failed run may be what failed it
             } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
                 && !args.dyn_vars.contains_key(&v)
@@ -4499,14 +4707,20 @@ fn intern_until_generated(
                 && let Some(why) = temp_candidate(&format!("{e:#}"))
             {
                 args.arena_temps = Some(why);
-            } else if let Some((vars, dyn_vars, temps)) = wide_from.take() {
+            } else if let Some(b) = wide_from.take() {
                 // held as handles because a sparse set of them would stop widening, the
                 // variables failed the model: they stay sparse sets, which may stop the run
                 // with an encoding overflow where the listing lacks a value, but which
                 // generated before that rule, and a failure of theirs is reported below
-                args.dyn_vars = dyn_vars;
-                args.arena_temps = temps;
-                args.keep_sparse.extend(vars);
+                let why = format!("{e:#}");
+                gave_up.push(give_up(
+                    &mut args,
+                    oversize,
+                    &mut retried,
+                    b,
+                    limit,
+                    Some(GaveUp::Failed(why)),
+                ));
             } else if sparse_err.is_none() && !sparse.is_empty() {
                 // a sparse set packs a wide set statically but supports fewer operations: held
                 // as handles, the variables take every operation the arena has
@@ -4518,19 +4732,93 @@ fn intern_until_generated(
                         )
                     });
                 }
+                retried.extend(sparse.iter().cloned());
                 sparse_err = Some((sparse.into_iter().collect(), e));
             } else if let Some((vars, first)) = sparse_err {
-                return Err(first.wrap_err(format!(
+                let e = first.wrap_err(format!(
                     "the model does not generate with {} held as interned handles either: {e:#}",
                     vars.join(", ")
-                )));
+                ));
+                return Err(also_handles(e, &gave_up, &retried, oversize.is_some()));
             } else {
-                return Err(e);
+                return Err(also_handles(e, &gave_up, &retried, oversize.is_some()));
             }
         }
         if args.dyn_vars.len() > MAX_DYN {
-            bail!("more than {MAX_DYN} variables need interned handles");
+            let why = format!("more than {MAX_DYN} variables need interned handles");
+            // held as handles because a sparse set of them would stop widening, the variables
+            // are too many, as sparse sets they were not
+            let Some(b) = wide_from.take() else {
+                return Err(also_handles(
+                    eyre!(why),
+                    &gave_up,
+                    &retried,
+                    oversize.is_some(),
+                ));
+            };
+            gave_up.push(give_up(
+                &mut args,
+                oversize,
+                &mut retried,
+                b,
+                limit,
+                Some(GaveUp::Failed(why)),
+            ));
         }
+    }
+}
+
+/// Goes back to what the rounds had chosen before `before.vars` were held as handles because
+/// their inferred listing is too wide for a bitset, keeping them sparse sets, as before that
+/// rule, and records why: the code limit, when a generation since passed it, since the
+/// variables interned to bring it under are what failed then, or else `failed`
+fn give_up(
+    args: &mut Args,
+    oversize: &mut Option<Oversize>,
+    retried: &mut BTreeSet<String>,
+    before: Before,
+    limit: Option<usize>,
+    failed: Option<GaveUp>,
+) -> (Vec<String>, GaveUp) {
+    let why = match (before.over.zip(limit), failed) {
+        (Some((bytes, limit)), _) => GaveUp::Over(bytes, limit),
+        (None, Some(why)) => why,
+        (None, None) => unreachable!("given up for no reason"),
+    };
+    args.dyn_vars = before.dyn_vars;
+    args.arena_temps = before.arena_temps;
+    *oversize = before.oversize;
+    *retried = before.retried;
+    args.keep_sparse.extend(before.vars.iter().cloned());
+    (before.vars, why)
+}
+
+/// The failure of a model whose rounds gave up holding variables as handles (`give_up`),
+/// with why they first did, unless the failure says so already: it gives that reason, the
+/// rounds held those variables as handles again (`retried`), or, for the code limit, the
+/// model passed it again, which `generate_interned` reports
+fn also_handles(
+    e: color_eyre::eyre::Report,
+    gave_up: &[(Vec<String>, GaveUp)],
+    retried: &BTreeSet<String>,
+    over: bool,
+) -> color_eyre::eyre::Report {
+    let Some((vars, why)) = gave_up.first() else {
+        return e;
+    };
+    let says = why.says();
+    if vars.iter().all(|v| retried.contains(v)) || format!("{e:#}").contains(&says) {
+        return e;
+    }
+    let vars = vars.join(", ");
+    match why {
+        GaveUp::Over(..) if over => e,
+        GaveUp::Over(..) => e.wrap_err(OverLimit(format!(
+            "{says}, and the model does not generate with {vars} kept sparse instead"
+        ))),
+        GaveUp::Failed(_) | GaveUp::Probe(_) => e.wrap_err(format!(
+            "the model does not generate with {vars} held as interned handles either: {says}"
+        )),
     }
 }
 
@@ -4619,6 +4907,8 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
     let mut stay = leaves.clone();
     let mut out = match generate_rounds(&with(&stay)) {
         Ok(out) => out,
+        // the driver makes the model again (`for_driver`)
+        Err(e) if for_driver(&e) => return Err(e),
         // the enum's own failure, which the leaves staying integers did not get past
         Err(e) => {
             return match first.downcast::<Promoted>() {
@@ -4630,9 +4920,19 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
     for leaf in &leaves {
         let mut fewer = stay.clone();
         fewer.remove(leaf);
-        if let Ok(o) = generate_rounds(&with(&fewer)) {
-            stay = fewer;
-            out = o;
+        let enums = probing(with(&fewer));
+        match generate_rounds(&enums) {
+            Ok(o) => {
+                stay = fewer;
+                out = o;
+            }
+            Err(e) => {
+                let what = format!("typing {leaf} as an enum");
+                let e = probe_failed(&enums, &what, e, generate_rounds);
+                if for_driver(&e) {
+                    return Err(e);
+                }
+            }
         }
     }
     let names: Vec<&str> = stay.iter().map(String::as_str).collect();
@@ -4672,30 +4972,40 @@ fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
             // `seen' = {s'[2]}` does, grows it as before. The wider bounds can still fail a
             // check the first run passed, such as a symmetry whose keys widened apart; then
             // the bounds stay as written, and a successor past one stops the run as an
-            // overflow, as before widening
-            let mut wide_extra = extra.clone();
-            let mut wide_round = 0;
-            let wide = loop {
-                stage::WIDEN.with(|w| w.borrow_mut().clear());
-                let out = compile(args, &wide_extra, &reach, &mut BTreeSet::new());
-                let mut grew = false;
-                for (t, x) in stage::WIDEN.with(|w| w.take()) {
-                    grew |= wide_extra.entry(t).or_default().insert(x);
-                }
-                wide_round += 1;
-                if out.is_err() || !grew || wide_round > 64 {
-                    break out.and_then(|o| {
-                        if grew {
-                            bail!("inferred types still widening after 64 rounds")
-                        } else {
-                            Ok(o)
-                        }
-                    });
+            // overflow, as before widening. As in any such probe (`probing`), a set only the
+            // wider bounds widen past MAX_SET_BITS stays sparse
+            let widen = |args: &Args| {
+                let mut wide_extra = extra.clone();
+                let mut wide_round = 0;
+                loop {
+                    stage::WIDEN.with(|w| w.borrow_mut().clear());
+                    let out = compile(args, &wide_extra, &reach, &mut BTreeSet::new());
+                    let mut grew = false;
+                    for (t, x) in stage::WIDEN.with(|w| w.take()) {
+                        grew |= wide_extra.entry(t).or_default().insert(x);
+                    }
+                    wide_round += 1;
+                    if out.is_err() || !grew || wide_round > 64 {
+                        break out.and_then(|o| {
+                            if grew {
+                                bail!("inferred types still widening after 64 rounds")
+                            } else {
+                                Ok(o)
+                            }
+                        });
+                    }
                 }
             };
-            break match wide {
+            let wide_args = (!args.probing).then(|| probing(args.clone()));
+            let wide_args = wide_args.as_ref().unwrap_or(args);
+            break match widen(wide_args) {
                 Ok(out) => out,
                 Err(e) => {
+                    let what = "widening the invariant bounds";
+                    let e = probe_failed(wide_args, what, e, widen);
+                    if for_driver(&e) {
+                        return Err(e);
+                    }
                     let (model, mut report) = res?;
                     report.notes.push(format!(
                         "invariant bounds kept as written, so a successor past one stops the run as an overflow: widening them failed: {e}"
@@ -7982,6 +8292,71 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             "a union listed msgs' members"
         );
         assert!(src.len() < 8 << 20, "{} bytes", src.len());
+    }
+
+    /// Args for the cli fixture `name`, with `flags` before its paths
+    fn fixture(name: &str, flags: &[&str]) -> Args {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/tests/specs");
+        let out = std::env::temp_dir().join(format!("tla-gpu-gen-{name}.rs"));
+        let mut argv = vec!["tla-gpu-gen".to_string()];
+        argv.extend(flags.iter().map(|f| f.to_string()));
+        argv.extend([
+            format!("{dir}/{name}.tla"),
+            format!("{dir}/{name}.cfg"),
+            out.to_str().unwrap().to_string(),
+        ]);
+        Args::parse_from(argv)
+    }
+
+    /// A set that only a probe of a wider typing widens past MAX_SET_BITS, here typing `b` as
+    /// the enum it fails to be, stays sparse in the probe, as before such a set was held as
+    /// handles: the model is the one the probe leaves, in which `s` is a bitset of no values,
+    /// and holds nothing in the arena
+    #[test]
+    fn a_probe_holds_no_set_as_handles() {
+        use crate::ty::Lay;
+        let name = "InferredWideLeafProbe";
+        let (model, report, _) = super::generate_interned(&fixture(name, &[])).expect(name);
+        assert_eq!(model.layout.words, 1, "{:?}", report.notes);
+        assert!(
+            model
+                .layout
+                .vars
+                .iter()
+                .any(|(v, l)| v == "s" && matches!(l, Lay::Set(u, _) if u.list.is_empty())),
+            "{:?}",
+            model.layout.vars
+        );
+    }
+
+    /// A model that fails with `msgs` held as handles is made again with it sparse, from the
+    /// rounds before it was held so, in the same generation: the process its ASSUME starts
+    /// runs once, as under TLC
+    #[test]
+    fn a_wide_set_given_up_starts_each_process_once() {
+        use crate::ty::Lay;
+        let name = "InferredWideIoExec";
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let args = fixture(name, &["--io-dir", dir.path().to_str().unwrap()]);
+        let (model, report, _) = super::generate_nullable(&args).expect(name);
+        assert!(
+            matches!(
+                model.layout.vars.iter().find(|(v, _)| v == "msgs"),
+                Some((_, Lay::Sparse(..)))
+            ),
+            "{:?}",
+            model.layout.vars
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with("msgs: sparse sets") && n.contains("fails to generate")),
+            "{:?}",
+            report.notes
+        );
+        let ticks = std::fs::read_to_string(dir.path().join("ticks.log")).expect("ticks.log");
+        assert_eq!(ticks.lines().count(), 1, "{ticks}");
     }
 
     /// A sparse union of a record literal and a set map of records built by a function

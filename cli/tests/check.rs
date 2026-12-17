@@ -1437,13 +1437,155 @@ fn an_inferred_set_that_fails_as_handles_stays_sparse() {
             ]);
             let v = json(&out);
             assert_eq!(out.status.code(), Some(0), "{name} {backend}: {v}");
+            let notes = v["notes"].to_string();
             assert!(
-                !v["notes"].to_string().contains("held as handles"),
+                notes.contains("msgs: no Cardinality bound")
+                    && notes.contains("msgs: sparse sets, which stop the run as an overflow")
+                    && notes.contains("the model fails to generate")
+                    && !notes.contains("held as handles"),
                 "{name} {backend}: {v}"
             );
             assert_eq!(counts(&v), want, "{name} {backend}: {v}");
         }
     }
+}
+
+/// A model that holds inferred sets too wide for a bitset as handles but needs more than 64
+/// handles, or whose code passes `--max-code-mb` with nothing left to intern, is made again
+/// with those sets sparse, as before such sets were held as handles, and its counts are TLC's
+#[test]
+fn inferred_sets_too_wide_for_a_bitset_stay_sparse_past_a_limit() {
+    // TLC: no error; 3 distinct states, 3 generated, depth 3; and 3, 3, 2. Each `v_i` of
+    // InferredWideMany has an invariant Cardinality bound, `s` none
+    let sparse = "type inferred from Init and widened from Next (subset of 5000 values)";
+    for (name, flags, want, layout, why) in [
+        (
+            "InferredWideMany",
+            &[][..],
+            (3, 3, 3),
+            vec![format!("v1: {sparse}"), format!("v65: {sparse}")],
+            "more than 64 variables need interned handles",
+        ),
+        (
+            "InferredWideCodeLimit",
+            &["--max-code-mb", "1"][..],
+            (3, 3, 2),
+            vec![
+                format!("s: {sparse}"),
+                "s: no Cardinality bound".to_string(),
+            ],
+            "over the 1 MB limit (--max-code-mb 2 lets it through)",
+        ),
+    ] {
+        let (spec, cfg) = (
+            format!("cli/tests/specs/{name}.tla"),
+            format!("cli/tests/specs/{name}.cfg"),
+        );
+        let mut args = vec!["check", &spec, &cfg, "--cpu", "--json"];
+        args.extend(flags);
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {v}");
+        assert_eq!(counts(&v), want, "{name}: {v}");
+        let notes = v["notes"].to_string();
+        assert!(
+            layout.iter().all(|l| notes.contains(l.as_str()))
+                && notes.contains("sparse sets, which stop the run as an overflow")
+                && notes.contains(why)
+                && !notes.contains("held as handles into"),
+            "{name}: {v}"
+        );
+    }
+}
+
+/// A set that only a probe of a wider typing widens past MAX_SET_BITS stays sparse in the
+/// probe, as before such sets were held as handles, so the probe succeeds as it did then:
+/// here typing `b` as an enum, which an integer leaf could not hold, and widening the
+/// invariant bound past which `x` steps, whose violation is then TLC's
+#[test]
+fn a_set_only_a_probe_widens_stays_sparse() {
+    let check = |name: &str| {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{name}.tla"),
+            &format!("cli/tests/specs/{name}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert!(
+            v["notes"].to_string().contains("s: no Cardinality bound"),
+            "{name}: {v}"
+        );
+        (out.status.code(), v)
+    };
+    // TLC: no error, 5 distinct states, 10 generated, depth 4
+    let (code, v) = check("InferredWideLeafEnum");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(counts(&v), (5, 10, 4), "{v}");
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("b: type inferred from Init and widened from Next (enum of 2)"),
+        "{v}"
+    );
+    // TLC: Inv is violated by the second state, x = 2048
+    let (code, v) = check("InferredWideReach");
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
+/// Holding `s` as handles, because its inferred listing is too wide for a bitset, fails the
+/// probe that types `b` as an enum, since Take's `\E <<d, v>> \in s` assigns inside, which a
+/// sparse set takes: the generator gives the handles up, as for a model that fails, rather
+/// than keep `b` an integer that OK overflows, and the counts are TLC's
+#[test]
+fn holding_a_set_as_handles_gives_way_to_a_probe_it_fails() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/InferredWideProbeHeld.tla",
+        "cli/tests/specs/InferredWideProbeHeld.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    // TLC: no error, 6 distinct states, 10 generated, depth 3
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (6, 10, 3), "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("b: type inferred from Init and widened from Next (enum of 2)")
+            && notes.contains("s: no Cardinality bound")
+            && notes.contains("typing b as an enum fails with s held as interned handles")
+            && !notes.contains("held as handles into"),
+        "{v}"
+    );
+}
+
+/// Of two inferred sets too wide for a bitset, `b` fails the model held as handles and stays
+/// sparse; `a`, which widens later and which BumpA grows past what a sparse set of its first
+/// listing packs, is still held as handles, and the counts are TLC's
+#[test]
+fn a_wide_set_given_up_leaves_a_later_one_held() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/InferredWideTwo.tla",
+        "cli/tests/specs/InferredWideTwo.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    // TLC: no error, 32 distinct states, 77 generated, depth 7
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (32, 77, 7), "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("a: held as handles into")
+            && notes.contains("b: no Cardinality bound")
+            && notes.contains("b: sparse sets, which stop the run as an overflow"),
+        "{v}"
+    );
 }
 
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
