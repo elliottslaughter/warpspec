@@ -1438,11 +1438,89 @@ fn an_inferred_set_that_fails_as_handles_stays_sparse() {
             let v = json(&out);
             assert_eq!(out.status.code(), Some(0), "{name} {backend}: {v}");
             assert!(
-                !v["notes"].to_string().contains("held as handles"),
+                v["notes"]
+                    .to_string()
+                    .contains("msgs: no Cardinality bound")
+                    && !v["notes"].to_string().contains("held as handles"),
                 "{name} {backend}: {v}"
             );
             assert_eq!(counts(&v), want, "{name} {backend}: {v}");
         }
+    }
+}
+
+/// a needs handles for BumpA, b needs a sparse set for RecvB. The gate delays
+/// discovery of one or the other and changes TLC's reachable states
+#[test]
+fn wide_inferred_sets_fall_back_independently() {
+    for (name, want) in [
+        ("TwoWideSame", (28, 70, 6)),
+        ("TwoWideSeqAB", (35, 89, 7)),
+        ("TwoWideSeqBA", (32, 77, 7)),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{name}.tla"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {v}");
+        assert_eq!(counts(&v), want, "{name}: {v}");
+        let notes = v["notes"].to_string();
+        assert!(
+            notes.contains("a: held as handles") && notes.contains("b: no Cardinality bound"),
+            "{name}: {v}"
+        );
+    }
+}
+
+/// Preferences alone cannot put a packed model past the handle or code limit
+#[test]
+fn wide_inferred_sets_can_stay_sparse_to_fit_a_limit() {
+    for (name, want, limit) in [
+        ("MaxDyn65Fast", (3, 3, 3), "0"),
+        ("OversizeFlipSolo26", (3, 3, 2), "1"),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{name}.tla"),
+            "--cpu",
+            "--json",
+            "--max-code-mb",
+            limit,
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {v}");
+        assert_eq!(counts(&v), want, "{name}: {v}");
+        assert!(
+            !v["notes"].to_string().contains("held as handles"),
+            "{name}: {v}"
+        );
+    }
+}
+
+/// The model generated with s interned. Only the subsequent size retry on c failed
+#[test]
+fn a_code_limit_retry_keeps_working_handles() {
+    for name in ["OversizeFlipOvf330", "OversizeWide2", "OversizeSparseFail"] {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{name}.tla"),
+            "--cpu",
+            "--json",
+            "--max-code-mb",
+            "1",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {v}");
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(
+            msg.contains("over the 1 MB limit")
+                && msg.contains("with c held as interned handles instead")
+                && !msg.contains("with s held"),
+            "{name}: {msg}"
+        );
     }
 }
 
