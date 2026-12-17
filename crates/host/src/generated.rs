@@ -2753,9 +2753,14 @@ impl<K: FpKey> FpTable<K> {
     /// for room only once the table is nearly full, where probing for each absent key could
     /// cross most of the table, so one pass over its slots finds the keys it holds instead
     fn lacks<'s, P: Spec<Fp = K>>(&self, states: &'s [P::St], threads: usize) -> Vec<&'s P::St> {
-        let mut first: HashMap<K, usize> = HashMap::with_capacity(states.len());
-        for (i, s) in states.iter().enumerate() {
-            first.entry(P::fp(s)).or_insert(i);
+        self.missing(states.iter().map(P::fp), threads).into_iter().map(|i| &states[i]).collect()
+    }
+
+    /// The first index of each key absent from the table, in input order
+    fn missing(&self, keys: impl Iterator<Item = K>, threads: usize) -> Vec<usize> {
+        let mut first = HashMap::with_capacity(keys.size_hint().0);
+        for (i, fp) in keys.enumerate() {
+            first.entry(fp).or_insert(i);
         }
         if first.is_empty() {
             return Vec::new();
@@ -2764,7 +2769,7 @@ impl<K: FpKey> FpTable<K> {
         if let Self::Dense(b) = self {
             let mut idx: Vec<usize> = first.into_iter().filter(|&(fp, _)| !b.contains(DenseKey::of_fingerprint(fp.lo()))).map(|(_, i)| i).collect();
             idx.sort_unstable();
-            return idx.into_iter().map(|i| &states[i]).collect();
+            return idx;
         }
         let held = self.par_keys(threads, Vec::new, |v, k| {
             if first.contains_key(&k) {
@@ -2776,7 +2781,7 @@ impl<K: FpKey> FpTable<K> {
         }
         let mut idx: Vec<usize> = first.into_values().collect();
         idx.sort_unstable();
-        idx.into_iter().map(|i| &states[i]).collect()
+        idx
     }
 
     /// Puts `fp` in the table, reporting it full after `probes` probes. A dense set takes the
@@ -4110,6 +4115,15 @@ impl<'a, K: FpKey> TableRef<'a, K> {
     }
 }
 
+/// A pass that can switch to ranking stops at a block boundary so the
+/// level can discard its next frontier and settle whether the error stops it.
+#[derive(Clone, Copy)]
+enum Rank {
+    Off,
+    Watch,
+    Active(u32),
+}
+
 struct CpuSink<'a, P: Spec> {
     table: TableRef<'a, P::Fp>,
     /// Probes after which an insert finds no room
@@ -4118,6 +4132,13 @@ struct CpuSink<'a, P: Spec> {
     /// Whether an earlier chunk already left states waiting in `pending`, so later inserts
     /// must queue behind them instead of overtaking them in the table
     defer: bool,
+    rank: Rank,
+    /// Only the ordered commit sink sees this set. The first representative
+    /// of an orbit or view wins across batches, even when it passes.
+    firsts: Option<&'a mut HashSet<P::Fp>>,
+    recent: Vec<P::Fp>,
+    seen: u64,
+    fails: Vec<(P::Fp, u32)>,
     /// The new states, packed in blocks as they come
     next: Packer,
     /// Successors the table had no room for, not yet known to be new (`NoRoom::Wait`)
@@ -4181,7 +4202,49 @@ impl<'a, P: Spec> CpuSink<'a, P> {
 
     fn with_table(table: TableRef<'a, P::Fp>, room: NoRoom, defer: bool) -> Self {
         let probes = room.probes(table.table());
-        Self { table, probes, room, defer, next: Packer::new(P::W), pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
+        Self { table, probes, room, defer, rank: Rank::Off, firsts: None, recent: Vec::new(), seen: 0, fails: Vec::new(), next: Packer::new(P::W), pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
+    }
+
+    fn ranking(mut self, rank: Rank, firsts: Option<&'a mut HashSet<P::Fp>>) -> Self {
+        self.rank = rank;
+        self.firsts = firsts;
+        if matches!(rank, Rank::Active(_)) && self.defer {
+            // A deferred state can still have a free slot. Never let a later
+            // copy take it first. Rank against the table as it stands.
+            self.probes = 0;
+            self.defer = false;
+        }
+        self
+    }
+
+    /// A key that finds no room while the level ranks its errors. Without
+    /// orbits, copies have the same code, so it counts at once. Otherwise
+    /// only the first copy can count, and only if absent at the level's end.
+    fn rank_full(&mut self, s: &P::St, fp: P::Fp, bar: u32) {
+        // Like the waiting path, stop probing after the first miss. A full
+        // table would otherwise cost AUTO_PROBES reads per successor.
+        self.probes = 0;
+        self.seen += 1;
+        // Overflow replay can mask a deadlock, and recount needs every
+        // error bit. Only the lowest nonzero invariant code settles both.
+        if bar == 1 || self.inv == 1 {
+            return;
+        }
+        if self.recent.is_empty() {
+            self.recent = vec![P::Fp::EMPTY; 8192];
+        }
+        let at = (fp.lo().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 51) as usize;
+        if std::mem::replace(&mut self.recent[at], fp) == fp || self.firsts.as_deref_mut().is_some_and(|set| !set.insert(fp)) {
+            return;
+        }
+        let code = P::invariants_hold(s);
+        if code != 0 && code < bar {
+            if self.firsts.is_some() {
+                self.fails.push((fp, code));
+            } else {
+                self.fail_invariant(code, Site::New);
+            }
+        }
     }
 
     /// The sink, keeping TLC's one-worker order when `ordered` (`CpuSink::ordered`)
@@ -4300,7 +4363,10 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                             self.fail(ERR_TABLE_FULL);
                             self.unfit(s, how);
                         }
-                        NoRoom::Wait => self.pending.push(*s),
+                        NoRoom::Wait => match self.rank {
+                            Rank::Active(bar) => self.rank_full(s, fp.unwrap_or_else(|| P::fp(s)), bar),
+                            Rank::Off | Rank::Watch => self.pending.push(*s),
+                        },
                         NoRoom::Owe => {
                             if self.owed.take(s, fp.unwrap_or_else(|| P::fp(s))) {
                                 self.fresh(s, how);
@@ -4325,7 +4391,9 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             }
         }
 
-        self.next.push(s.as_ref());
+        if !matches!(self.rank, Rank::Active(_)) {
+            self.next.push(s.as_ref());
+        }
     }
 
     /// A state a full fixed table has no slot for: a state seen before passed, so one that
@@ -4462,6 +4530,8 @@ struct Part<St, K> {
     next_bytes: u64,
     /// Successors the table had no room for, not yet known to be new
     pending: Vec<St>,
+    seen: u64,
+    fails: Vec<(K, u32)>,
     /// New successors the table had no room for, counted and checked
     owed: Owed<St, K>,
     /// What the level had counted at the failure a sink that keeps TLC's order stopped on
@@ -4470,7 +4540,7 @@ struct Part<St, K> {
 
 impl<St, K> Default for Part<St, K> {
     fn default() -> Self {
-        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), next: Vec::new(), next_bytes: 0, pending: Vec::new(), owed: Owed::default(), cut: None }
+        Self { gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), next: Vec::new(), next_bytes: 0, pending: Vec::new(), seen: 0, fails: Vec::new(), owed: Owed::default(), cut: None }
     }
 }
 
@@ -4490,7 +4560,25 @@ impl<St: Copy, K: FpKey> Part<St, K> {
         self.next.extend(blocks);
         self.next_bytes = self.next_bytes.saturating_add(bytes);
         self.pending.extend(s.pending);
+        self.seen += s.seen;
+        self.fails.extend(s.fails);
         self.owed.extend(s.owed);
+    }
+
+    /// The states waiting before the switch precede even the first copies
+    /// seen while ranking. A passing state can shadow a later failure.
+    fn finish_waiting<P: Spec<St = St, Fp = K>>(&mut self, table: &FpTable<K>, threads: usize, seed: bool) {
+        let keys = self.pending.iter().map(P::fp).chain(self.fails.iter().map(|f| f.0));
+        for i in table.missing(keys, threads) {
+            if halted::<P>() || seed {
+                break;
+            }
+            let code = if i < self.pending.len() { P::invariants_hold(&self.pending[i]) } else { self.fails[i - self.pending.len()].1 };
+            if code != 0 {
+                self.err |= ERR_INVARIANT;
+                self.inv = first_failure(self.inv, code);
+            }
+        }
     }
 
     /// Whether a state waits for room in the table, new or not yet known to be
@@ -4517,6 +4605,10 @@ pub(crate) trait Worker {
     fn halts(&self) -> bool {
         false
     }
+    /// Whether the level should reconsider ranking after this block
+    fn stopped_for_rank(&self) -> bool {
+        false
+    }
     /// Bytes of the next level it has packed so far
     fn packed(&self) -> u64 {
         0
@@ -4536,6 +4628,10 @@ impl<P: Spec> Worker for CpuSink<'_, P> {
         self.done()
     }
 
+    fn stopped_for_rank(&self) -> bool {
+        matches!(self.rank, Rank::Watch) && self.err != 0
+    }
+
     fn packed(&self) -> u64 {
         self.next.held()
     }
@@ -4544,11 +4640,11 @@ impl<P: Spec> Worker for CpuSink<'_, P> {
 /// Runs `work` on the states of `level.blocks[from..]` across `threads` workers, each with the
 /// sink `sink` makes, each block taken out of the level, and so freed, by the worker that
 /// expands it. Once the states they add reach `trip`, the bytes they pack reach `trip_bytes`,
-/// or a state waits for room in the table, the workers stop at the end of their blocks; once a
-/// sink halts (a model with runtime operators stopped at a failure, or a full table stops one
-/// [`full_stops`] names), its worker expands no more of its block and the others stop at the
-/// end of theirs. Returns the workers' sinks and the first block left; every block before it
-/// ran in full
+/// a state waits for room, or a worker flags a failure for ranking, the workers stop at the
+/// end of their blocks. Once a sink halts (a model with runtime operators stopped at a
+/// failure, or a full table stops one [`full_stops`] names), its worker expands no more
+/// of its block and the others stop at the end of theirs. Returns the workers' sinks and
+/// the first block left; every block before it ran in full
 pub(crate) fn expand_packed<P: Spec, S: Worker + Send>(level: &packed::Level, from: usize, threads: usize, trip: u64, trip_bytes: u64, sink: impl Fn() -> S + Sync, work: impl Fn(&mut S, &P::St) + Sync) -> (Vec<S>, usize) {
     let n = level.blocks.len();
     let idx = AtomicUsize::new(from);
@@ -4580,7 +4676,7 @@ pub(crate) fn expand_packed<P: Spec, S: Worker + Send>(level: &packed::Level, fr
             told_bytes = sink.packed();
             let states_over = added.fetch_add(d, Ordering::Relaxed).saturating_add(d) >= trip;
             let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).saturating_add(db) >= trip_bytes;
-            if states_over || bytes_over || sink.waiting() || sink.halts() {
+            if states_over || bytes_over || sink.waiting() || sink.halts() || sink.stopped_for_rank() {
                 stop.store(true, Ordering::Relaxed);
             }
         }
@@ -5525,11 +5621,12 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             has_spec_err: bool,
         }
         let mut err_replay: Option<ErrReplay<P::Fp>> = None;
+        let mut firsts = HashSet::new();
+        let can_rank = !seed && !ordered && room == NoRoom::Wait && P::meta().runtime.is_none();
         loop {
             let done = from == nblocks;
-            // a level whose errors already stop the run only runs on to rank them: what finds
-            // no room in the table waits for the level's end, as it would before a growth, and
-            // nothing goes to disk, where a failing write could take the failure's place
+            // A stopping level neither grows nor spills. Its next level will never run.
+            // Keep the table for duplicate checks and the first failing block for replay.
             let stops = part.err != 0 && check::<P>(part.err, part.inv).is_err();
             // a finished level with a stopping error checks any waiting states before breaking
             // so their invariants rank with the level's other failures; otherwise, if the table
@@ -5537,21 +5634,14 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             if done {
                 // the last parent or worker chunk may take both frontiers past the budget after
                 // its last check, so a finished level still spills or stops on it
-                if !part.waiting() && !over_budget(auto.filter(|_| !stops), &table, part.next_bytes) {
+                if part.seen > 0 {
+                    eprintln!("the table had no room for {} states at depth {} while ranking failures, kept {} fingerprints and had {} states waiting from before", part.seen, tot.depth, firsts.len(), part.pending.len());
+                }
+                if part.fails.is_empty() && !part.waiting() && !over_budget(auto.filter(|_| !stops), &table, part.next_bytes) {
                     break;
                 }
                 if part.err != 0 {
-                    for s in table.lacks::<P>(&part.pending, threads) {
-                        if halted::<P>() {
-                            break;
-                        }
-                        // Init's walk checked the initial states
-                        let code = if seed { 0 } else { P::invariants_hold(s) };
-                        if code != 0 {
-                            part.err |= ERR_INVARIANT;
-                            part.inv = first_failure(part.inv, code);
-                        }
-                    }
+                    part.finish_waiting::<P>(&table, threads, seed);
                     break;
                 }
             }
@@ -5689,6 +5779,17 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 break;
             }
 
+            // Keep the table frozen across sinks once a state has missed.
+            let defer = !part.pending.is_empty() || part.seen != 0;
+            let rank = if can_rank && stops {
+                part.next = Vec::new();
+                part.next_bytes = 0;
+                Rank::Active(first_failure(part.inv, u32::MAX))
+            } else if can_rank {
+                Rank::Watch
+            } else {
+                Rank::Off
+            };
             if single {
                 // the frontier beside the sink, which the blocks it takes leave as it goes; only a
                 // table that may grow here weighs it
@@ -5699,7 +5800,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     0
                 };
                 let t_ref = TableRef::unique(&mut table, grow_auto, tot.distinct + part.added, base_bytes, tot.depth, &mut grows, &mut grow_s);
-                let mut sink = CpuSink::<P>::with_table(t_ref, room, !part.pending.is_empty()).in_order(ordered);
+                let mut sink = CpuSink::<P>::with_table(t_ref, room, defer).ranking(rank, ordered_par.then_some(&mut firsts)).in_order(ordered);
                 // the states of the block being expanded, whole
                 let mut states: Vec<P::St> = Vec::with_capacity(packed::BLOCK);
                 let mut buf = vec![0u64; P::W];
@@ -5811,7 +5912,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         from += 1;
                     }
                     sink.table.freed(whole);
-                    if stop_now {
+                    // Reconsider stops after saving the replay block, before
+                    // this sink can queue the entire rest of the level.
+                    if stop_now || sink.stopped_for_rank() {
                         break;
                     }
                 }
@@ -5861,7 +5964,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                                     block_states.clear();
                                     cur.each_block(k, P::W, &mut buf, |w| block_states.push(P::load(w)));
                                     let mut sink = SymChunkSink::<P, _>::budgeted(
-                                        |fp| table.contains_within::<P>(fp, probes),
+                                        // Ordered commit checks the table until its first miss.
+                                        // Avoid a second full probe window for every candidate.
+                                        |fp| !defer && table.contains_within::<P>(fp, probes),
                                         &mut seen,
                                         fixed_cap,
                                         per_block_cand_cap,
@@ -5940,9 +6045,14 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     &mut grows,
                     &mut grow_s,
                 );
-                let mut sink = CpuSink::<P>::with_table(t_ref, room, !part.pending.is_empty());
+                let mut sink = CpuSink::<P>::with_table(t_ref, room, defer).ranking(rank, Some(&mut firsts));
                 for (k, chunk, done_in_block, total_in_block) in batch {
                     debug_assert_eq!(k, from);
+                    // A fully filtered block only contributes counts and errors.
+                    // Commit it now instead of expanding it again after the switch.
+                    if sink.stopped_for_rank() && (!chunk.cands.is_empty() || done_in_block < total_in_block) {
+                        break;
+                    }
                     if sink.table.failed() || sink.done() {
                         if !sink.table.failed() {
                             from = nblocks;
@@ -6064,8 +6174,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 part.take(sink);
                 grow_err?;
             } else {
-                let defer = !part.pending.is_empty();
-                let sink = || CpuSink::<P>::shared(&table, room, defer);
+                let sink = || CpuSink::<P>::shared(&table, room, defer).ranking(rank, None);
                 let (sinks, at) = expand_packed::<P, _>(&cur, from, threads, trip, trip_bytes, sink, |sink, s| {
                     let n = match props {
                         Props::Off => P::successors(s, inline, sink),
@@ -6838,6 +6947,90 @@ mod tests {
         }
         // table is completely full: absent key must still terminate and return false
         assert!(!table.contains_within::<M>(99, MAX_PROBE.into()));
+    }
+
+    #[test]
+    fn ranking_stops_plain_workers_at_the_failing_block() {
+        type P = FullTableMock<false, false, true, false>;
+        let table = FpTable::new(16).unwrap();
+        let level = packed::Level::of(P::W, vec![[1, 0]; packed::BLOCK * 8]);
+        let make = || CpuSink::<P>::shared(&table, NoRoom::Wait, false).ranking(Rank::Watch, None);
+        let (workers, at) = expand_packed::<P, _>(&level, 0, 3, u64::MAX, u64::MAX, make, |sink, _| {
+            sink.generated();
+            sink.fail(ERR_DEADLOCK);
+        });
+        assert!((1..=3).contains(&at));
+        assert_eq!(workers.iter().map(|s| s.gen_all).sum::<u64>(), (at * packed::BLOCK) as u64);
+    }
+
+    #[test]
+    fn ranking_keeps_the_first_representative_across_ordered_batches() {
+        type P = FullTableMock<true, false, true, false>;
+        let table = FpTable::new(16).unwrap();
+        let holds = [1, 0];
+        let fails = [2, 0];
+        let fp = P::fp(&holds);
+        for (first, second, expected) in [(holds, fails, 0), (fails, holds, 1)] {
+            let mut firsts = HashSet::new();
+            let mut part = Part::default();
+            for state in [first, second] {
+                let mut sink = CpuSink::<P>::shared(&table, NoRoom::Wait, true).ranking(Rank::Active(2), Some(&mut firsts));
+                sink.admit_fp(&state, fp, Admit::Check);
+                part.take(sink);
+            }
+            assert_eq!((part.seen, firsts.len(), part.fails.len()), (2, 1, expected as usize));
+            assert!(part.pending.is_empty() && part.next.is_empty());
+            part.err = ERR_ENCODING | ERR_DEADLOCK;
+            part.finish_waiting::<P>(&table, 1, false);
+            let error = SafetyStop::Overflow.check::<P>(part.err, part.inv).unwrap_err();
+            let stop = error.downcast_ref::<Stopped>().unwrap();
+            if expected == 0 {
+                assert!(matches!(stop.cause, Cause::Overflow));
+            } else {
+                assert!(matches!(stop.cause, Cause::Invariant { code: 1, .. }));
+                assert_eq!(stop.other, ERR_ENCODING);
+            }
+        }
+    }
+
+    #[test]
+    fn ranking_checks_waiting_states_before_later_failures_and_skips_table_hits() {
+        type P = FullTableMock<true, false, true, false>;
+        let table = FpTable::new(16).unwrap();
+        let held = P::fp(&[1, 0]);
+        let passing = [1, 1];
+        assert_eq!(table.insert::<P>(held), 1);
+        let mut part = Part { pending: vec![passing], fails: vec![(held, 1), (P::fp(&passing), 1)], ..Part::default() };
+        part.finish_waiting::<P>(&table, 1, false);
+        assert_eq!((part.err, part.inv), (0, 0));
+        part.pending.push([2, 0]);
+        part.finish_waiting::<P>(&table, 1, false);
+        assert_eq!((part.err, part.inv), (ERR_INVARIANT, 1));
+    }
+
+    #[test]
+    fn ranking_at_the_lowest_code_allocates_no_keys_or_cache() {
+        type P = FullTableMock<true, false, true, false>;
+        let table = FpTable::new(16).unwrap();
+        let mut firsts = HashSet::new();
+        let mut sink = CpuSink::<P>::shared(&table, NoRoom::Wait, true).ranking(Rank::Active(1), Some(&mut firsts));
+        sink.admit(&[2, 0]);
+        assert_eq!((sink.seen, sink.recent.capacity(), sink.fails.capacity()), (1, 0, 0));
+        assert_eq!(firsts.capacity(), 0);
+    }
+
+    #[test]
+    fn ranking_without_orbits_keeps_no_waiting_states_or_codes() {
+        type P = FullTableMock<false, false, true, false>;
+        let table = FpTable::new(16).unwrap();
+        let mut sink = CpuSink::<P>::shared(&table, NoRoom::Wait, false).ranking(Rank::Active(2), None);
+        for i in 0..10000 {
+            sink.admit_as(&[if i < 16 { 1 } else { 2 }, i], Admit::Check);
+        }
+        assert_eq!(sink.probes, 0);
+        assert_eq!((sink.added, sink.seen, sink.inv), (16, 9984, 1));
+        assert!(sink.pending.is_empty() && sink.fails.is_empty() && !sink.waiting());
+        assert!(sink.next.finish().0.is_empty());
     }
 
     #[test]

@@ -1268,6 +1268,195 @@ fn a_deeply_nested_model_checks_and_traces_on_a_small_main_stack() {
     );
 }
 
+/// Compare the full trace and stop counts with a roomy one-worker table.
+/// The first failure in TLC order wins even when a later invariant ranks lower.
+fn rank_wait(spec: &str, cfg: &str, threads: &str, start: &str, failure: &str) -> (u64, u64, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("model.rs");
+    let built = gen_cmd()
+        .arg(repo().join(format!("tests/specs/{spec}.tla")))
+        .arg(repo().join(format!("tests/specs/{cfg}.cfg")))
+        .arg(&model)
+        .arg("--emit-lir")
+        .arg(model.with_extension("lir"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{cfg}: {built:?}");
+    let search = |workers: &str, flag: &str, slots: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .arg("__runner")
+            .arg("--model")
+            .arg(&model)
+            .arg("--description")
+            .arg(model.with_extension("json"))
+            .args([
+                "--",
+                "gen-cpu-bfs",
+                "--installed",
+                "--skip-liveness",
+                "--no-dense-bitmap",
+                "--threads",
+                workers,
+                flag,
+                slots,
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.code() == Some(1) && err.contains(&format!("invariant violated: {failure}")),
+            "{cfg}: {err}"
+        );
+        (stdout(&out), err)
+    };
+    let (fixed, _) = search("1", "--slots", "1048576");
+    let (out, err) = search(threads, "--auto-start", start);
+    if spec == "RankWaitHot" {
+        assert!(
+            err.lines()
+                .any(|l| l.starts_with("fingerprint table grown to ")),
+            "{cfg}: {err}"
+        );
+    }
+    // One-worker VIEW writes the stop counts before the trace, replay after it.
+    let report = |text: &str| serde_json::from_str::<Value>(text).expect("runner report");
+    let fixed = report(&fixed);
+    assert!(
+        fixed["trace"].is_array() && fixed["stopped_bfs"].is_object(),
+        "{cfg}: {fixed}"
+    );
+    assert_eq!(report(&out), fixed, "{cfg}: {err}");
+    let line = err
+        .lines()
+        .find(|l| l.starts_with("the table had no room for "))
+        .unwrap_or_else(|| panic!("{cfg}: {err}"));
+    let numbers: Vec<u64> = line
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let [seen, _, kept, waited] = numbers[..] else {
+        panic!("{cfg}: {line}")
+    };
+    assert!(seen > 10000, "{cfg}: {line}");
+    (seen, kept, waited)
+}
+
+#[test]
+fn ranking_a_full_level_keeps_no_waiting_states() {
+    for spec in ["RankWait", "RankWaitIntern", "RankWaitHot", "RankWaitEarly"] {
+        let early = spec == "RankWaitEarly";
+        let failure = if early { "Second" } else { "Third" };
+        let (seen, kept, waited) = rank_wait(spec, spec, "1", "65536", failure);
+        assert_eq!(waited > 0, early, "{spec}");
+        assert_eq!(seen - kept, u64::from(!early), "{spec}");
+        let (_, kept, waited) = rank_wait(spec, &format!("{spec}NoSym"), "1", "65536", failure);
+        assert_eq!((kept, waited > 0), (0, early), "{spec}");
+    }
+}
+
+#[test]
+fn ranking_keeps_one_key_per_view_on_several_workers() {
+    let (seen, kept, waited) = rank_wait("RankWait", "RankWaitView", "3", "65536", "Third");
+    assert_eq!((seen - kept, waited), (1, 0));
+}
+
+#[test]
+fn ranking_on_several_workers_keeps_the_first_copy_of_each_orbit() {
+    let run = |cfg| rank_wait("RankWaitWide", cfg, "3", "131072", "Third");
+    let (seen, kept, waited) = run("RankWaitWide");
+    assert_eq!((seen - kept, waited), (2, 0));
+    // The deadlocked parent contributes no successors. Its three missing
+    // keys must be the only difference, even across later batches.
+    assert_eq!(run("RankWaitWideDead"), (seen - 3, kept - 3, 0));
+    let (_, kept, waited) = run("RankWaitWideNoSym");
+    assert_eq!((kept, waited), (0, 0));
+}
+
+#[test]
+fn ranking_the_lowest_invariant_keeps_no_orbit_keys() {
+    let (_, kept, waited) = rank_wait("RankWait", "RankWaitFirst", "1", "65536", "Third");
+    assert_eq!((kept, waited), (0, 0));
+}
+
+/// Replay meets the overflow before the deadlock. The level's accumulated
+/// invariant then decides whether the overflow gets a site and a trace.
+fn rank_overflow(spec: &str, cfg: &str, workers: &str, widen: bool) -> Value {
+    let search = |fixed: bool| {
+        let tla = format!("tests/specs/{spec}.tla");
+        let config = format!("tests/specs/{cfg}.cfg");
+        let mut args = vec![
+            "check",
+            &tla,
+            &config,
+            "--cpu",
+            "--cpu-backend",
+            "jit",
+            "--threads",
+            workers,
+            "--no-dense-bitmap",
+            "--json",
+        ];
+        if fixed {
+            args.extend(["--slots", "1048576"]);
+        }
+        if !widen {
+            args.push("--no-auto-widen");
+        }
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{cfg}: {v}");
+        assert_eq!(v["result"], "stopped", "{cfg}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{cfg}: {v}");
+        v
+    };
+    let fixed = search(true);
+    let auto = search(false);
+    for key in [
+        "exit_code",
+        "error",
+        "trace",
+        "violation",
+        "stopped_bfs",
+        "compiled_bfs",
+        "auto_widen",
+    ] {
+        assert_eq!(auto[key], fixed[key], "{cfg} {key}: {auto}");
+    }
+    auto
+}
+
+#[test]
+fn ranking_after_a_deadlock_preserves_late_invariants_for_overflow_replay() {
+    for (cfg, workers) in [
+        ("RankOverflow", "1"),
+        ("RankOverflowSym", "1"),
+        ("RankOverflowView", "3"),
+    ] {
+        let v = rank_overflow("RankOverflow", cfg, workers, false);
+        assert_eq!(v["error"]["cause"]["kind"], "same_level", "{v}");
+        assert!(v["trace"].is_null() && v["stopped_bfs"].is_null(), "{v}");
+    }
+}
+
+#[test]
+fn ranking_a_passing_orbit_shadows_its_failing_copy_during_overflow_replay() {
+    let v = rank_overflow("RankOverflow", "RankOverflowShadow", "3", false);
+    assert_eq!(v["error"]["cause"]["kind"], "int", "{v}");
+    assert_eq!(v["trace"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v["trace"][0]["vars"],
+        serde_json::json!({"x": "a", "p": 1, "j": 0, "y": 0})
+    );
+}
+
+#[test]
+fn ranking_preserves_widening_when_a_fingerprint_fails_before_deadlock() {
+    let v = rank_overflow("RankFingerprint", "RankFingerprint", "1", true);
+    assert_eq!(v["error"]["cause"]["kind"], "same_level", "{v}");
+    assert_eq!(v["auto_widen"]["steps"].as_array().unwrap().len(), 3);
+    assert!(v["trace"].is_null(), "{v}");
+}
+
 #[test]
 fn a_level_waiting_on_a_full_table_ends_promptly() {
     // most of the level waits for room in the table, and the states that wait are checked

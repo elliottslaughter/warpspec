@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- CPU searches use less memory when the fingerprint table fills after a failure. They drop the next frontier and stop queuing whole states while finishing the level.
+
 ## [0.5.0] - 2026-12-13
 
 ### Model support
