@@ -3776,6 +3776,149 @@ const FULL_LOAD: f64 = 0.85;
 const AUTO_PROBES: u32 = 1 << 10;
 /// Most slots an auto-sized table grows to: `slot_of`'s multiply-shift takes 32 bits
 const MAX_AUTO_SLOTS: u64 = 1 << 32;
+/// zstd's level for the frontier's blocks once the search moves to the compact set: each block
+/// packed as its states came and sorted, the smaller kept, then this, takes a Realm barrier
+/// model's frontier from 14 to 19 bytes a state packed to 3.8 to 8, a fifth to a third under
+/// deflate's fastest level on the blocks as they came, at 0.1 to 0.15 us a state an order, less
+/// than deflate took
+const FRONTIER_LEVEL: i32 = 3;
+/// zstd's level for the frontier once it reaches the memory budget, by default: with a dictionary
+/// learnt from the frontier's own blocks, 11 to 20% under `FRONTIER_LEVEL`, at 1.6 to 2.3 us a
+/// state. Level 19 takes 3 to 6% more off, at 9 to 13 us a state, and 22 no more than 19
+pub const DENSE_LEVEL: i32 = 9;
+/// Blocks a dense codec's dictionary learns from, the most bytes they may take (a hundred times
+/// the dictionary's, as zstd suggests), and the dictionary's bytes
+const DICT_BLOCKS: usize = 256;
+const DICT_SAMPLE_BYTES: usize = 12 << 20;
+const DICT_BYTES: usize = 112 << 10;
+
+/// A zstd codec for the frontier's blocks at `level`, with the dictionary `dict` if any. Each
+/// thread keeps a compressor and a decompressor for each codec, made the first time it packs or
+/// unpacks a block with it: contexts made and freed for every block took the allocator's time,
+/// and left holes among the blocks
+pub(crate) fn zstd_codec(level: i32, dict: Option<&[u8]>) -> &'static packed::Codec {
+    use std::cell::RefCell;
+    use zstd::bulk::{Compressor, Decompressor};
+    thread_local! {
+        static PACK: RefCell<Vec<(usize, Compressor<'static>)>> = const { RefCell::new(Vec::new()) };
+        static UNPACK: RefCell<Vec<(usize, Decompressor<'static>)>> = const { RefCell::new(Vec::new()) };
+    }
+    /// The thread's context for codec `id`, made with `make` if it has none
+    fn of<C>(cs: &mut Vec<(usize, C)>, id: usize, make: impl FnOnce() -> std::io::Result<C>) -> &mut C {
+        let at = match cs.iter().position(|c| c.0 == id) {
+            Some(at) => at,
+            None => {
+                cs.push((id, make().expect("checker error: zstd failed in memory")));
+                cs.len() - 1
+            }
+        };
+        &mut cs[at].1
+    }
+    static CODECS: AtomicUsize = AtomicUsize::new(0);
+    let id = CODECS.fetch_add(1, Ordering::Relaxed);
+    // the codec lives as long as the process does, and so its dictionary
+    let dict: Option<(&'static zstd::dict::EncoderDictionary<'static>, &'static zstd::dict::DecoderDictionary<'static>)> =
+        dict.map(|d| (&*Box::leak(Box::new(zstd::dict::EncoderDictionary::copy(d, level))), &*Box::leak(Box::new(zstd::dict::DecoderDictionary::copy(d)))));
+    packed::Codec::leak(
+        move |b, out| {
+            PACK.with_borrow_mut(|cs| {
+                let c = of(cs, id, || match dict {
+                    Some((enc, _)) => Compressor::with_prepared_dictionary(enc),
+                    None => Compressor::new(level),
+                });
+                out.clear();
+                out.reserve(zstd::zstd_safe::compress_bound(b.len()));
+                c.compress_to_buffer(b, out).expect("checker error: zstd failed in memory");
+            })
+        },
+        move |z, len, out| {
+            UNPACK.with_borrow_mut(|ds| {
+                let d = of(ds, id, || match dict {
+                    Some((_, dec)) => Decompressor::with_prepared_dictionary(dec),
+                    None => Decompressor::new(),
+                });
+                out.clear();
+                out.reserve(len);
+                match d.decompress_to_buffer(z, out) {
+                    Ok(n) if n == len => {}
+                    r => panic!("checker error: a frontier block did not unpack to its {len} bytes: {r:?}"),
+                }
+            })
+        },
+    )
+}
+
+/// The frontier's codec once the search moves to the compact set
+fn frontier_codec() -> &'static packed::Codec {
+    static C: std::sync::OnceLock<&'static packed::Codec> = std::sync::OnceLock::new();
+    C.get_or_init(|| zstd_codec(FRONTIER_LEVEL, None))
+}
+
+/// How a sink packs the next level: a codec, if any, and whether each block's states may be
+/// sorted, where that packs them smaller, which a search that keeps no order within a level
+/// allows
+#[derive(Clone, Copy)]
+struct Front {
+    codec: Option<&'static packed::Codec>,
+    sort: bool,
+}
+
+impl Front {
+    const PLAIN: Front = Front { codec: None, sort: false };
+}
+
+/// How the plain search packs a level: as it is until the search moves to the compact set, then
+/// with zstd, densely once the frontier has reached the budget, and each block's states sorted
+/// where that packs them smaller and the order a level's states are expanded in decides
+/// nothing. It decides the effects of TLC's runtime operators, and under a SYMMETRY or VIEW
+/// which state the search keeps for an orbit or a view: on one thread that is the state TLC
+/// keeps, the first in its order, and an invariant the orbit's other states break, or a view's,
+/// would be checked on it. One worker (`keeps_order`) expands a level in TLC's order, and replays
+/// a failing block in it from the states packed since a mark (`Packer::each_from`), to give
+/// TLC's totals at the failure. Neither the counts nor a level's errors depend on the order
+/// otherwise: the errors are ranked by code, a trace is found by a search of its own, and
+/// several workers' totals at a failure are counted again from Init
+fn front_of<P: Spec>(compact: bool, dense: Option<&'static packed::Codec>, keeps_order: bool) -> Front {
+    if !compact {
+        return Front::PLAIN;
+    }
+    let m = P::meta();
+    Front { codec: Some(dense.unwrap_or_else(frontier_codec)), sort: !keeps_order && m.runtime.is_none() && !m.symmetry && !m.view }
+}
+
+/// The frontier's dense codec at `level`, with a dictionary learnt from up to `DICT_BLOCKS` of
+/// its blocks in memory, and up to `DICT_SAMPLE_BYTES` of them, the next level's last first, and
+/// the dictionary's bytes; with none where zstd cannot learn one from them. The samples, and
+/// zstd's copy of them as it learns, are not counted against the budget
+fn dense_codec(level: i32, next: &[packed::Block], cur: &packed::Level, from: usize) -> (&'static packed::Codec, usize) {
+    let mut samples: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0;
+    let mut take = |s: Option<Vec<u8>>| {
+        if samples.len() >= DICT_BLOCKS || bytes >= DICT_SAMPLE_BYTES {
+            return false;
+        }
+        if let Some(s) = s {
+            bytes += s.len();
+            samples.push(s);
+        }
+        true
+    };
+    for b in next.iter().rev() {
+        if !take(b.raw_bytes()) {
+            break;
+        }
+    }
+    for m in cur.blocks.iter().skip(from).rev() {
+        if !take(m.lock().unwrap_or_else(|e| e.into_inner()).raw_bytes()) {
+            break;
+        }
+    }
+    match zstd::dict::from_samples(&samples, DICT_BYTES) {
+        Ok(d) if !d.is_empty() => (zstd_codec(level, Some(&d)), d.len()),
+        _ => (zstd_codec(level, None), 0),
+    }
+}
+
 /// Least frontier in memory worth writing to disk to make room for the compact set, and a
 /// sixteenth of the budget below that
 const SPOOL_MIN: u64 = 64 << 20;
@@ -3803,6 +3946,8 @@ pub struct Auto {
     pub dir: std::path::PathBuf,
     /// Bytes the spill directory's disk keeps free: the frontier waits there only while it does
     pub disk_reserve: u64,
+    /// zstd's level for the frontier once it reaches the budget, or 0 to leave it as it is
+    pub frontier_level: i32,
 }
 
 /// The auto-sized table's flags, which `--slots` and `--compact` turn off
@@ -3834,11 +3979,16 @@ pub struct AutoArgs {
     /// the memory budget; a frontier that would need more stops the run, saying so
     #[arg(long, value_name = "BYTES", value_parser = crate::spill::parse_bytes, default_value = "4G", hide = true, conflicts_with_all = ["slots", "compact"])]
     pub auto_disk_reserve: u64,
+    /// zstd's level, 1 to 22, the frontier is packed again at, with a dictionary learnt from its
+    /// blocks, once the compact set, the table and the frontier reach the budget, before any of it
+    /// waits on disk; 0 leaves it at the level it was packed at
+    #[arg(long, value_name = "LEVEL", default_value_t = DENSE_LEVEL, hide = true, conflicts_with_all = ["slots", "compact"])]
+    pub auto_frontier_level: i32,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30 }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS, auto_compact_slots: AUTO_COMPACT_SLOTS, auto_disk_reserve: 4 << 30, auto_frontier_level: DENSE_LEVEL }
     }
 }
 
@@ -3855,10 +4005,13 @@ impl AutoArgs {
         if c != 0 && (!(16..=MAX_AUTO_SLOTS).contains(&c) || !c.is_power_of_two()) {
             bail!("--auto-compact-slots takes 0 or a power of two from 16 to 2^32");
         }
+        if !(0..=22).contains(&self.auto_frontier_level) {
+            bail!("--auto-frontier-level takes 0, or a zstd level from 1 to 22");
+        }
 
         let ram = self.auto_ram.or_else(|| crate::memory::available().map(|a| a / 2)).unwrap_or(AUTO_RAM_FALLBACK);
         let start = self.auto_start.min(self.auto_max_slots);
-        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve })
+        Ok(Auto { start, max_slots: self.auto_max_slots, compact_slots: self.auto_compact_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir), disk_reserve: self.auto_disk_reserve, frontier_level: self.auto_frontier_level })
     }
 }
 
@@ -4224,13 +4377,17 @@ enum Site {
 }
 
 impl<'a, P: Spec> CpuSink<'a, P> {
-    fn shared(table: &'a FpTable<P::Fp>, hot: Option<&'a Shards>, room: NoRoom, defer: bool) -> Self {
-        Self::with_table(TableRef::Shared(table), hot, room, defer)
+    fn shared(table: &'a FpTable<P::Fp>, hot: Option<&'a Shards>, front: Front, room: NoRoom, defer: bool) -> Self {
+        Self::with_table(TableRef::Shared(table), hot, front, room, defer)
     }
 
-    fn with_table(table: TableRef<'a, P::Fp>, hot: Option<&'a Shards>, room: NoRoom, defer: bool) -> Self {
+    fn with_table(table: TableRef<'a, P::Fp>, hot: Option<&'a Shards>, front: Front, room: NoRoom, defer: bool) -> Self {
         let probes = room.probes(table.table());
-        Self { table, hot, probes, room, defer, next: Packer::new(P::W), pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
+        let mut next = Packer::with(P::W, front.codec);
+        if front.sort {
+            next = next.sorted();
+        }
+        Self { table, hot, probes, room, defer, next, pending: Vec::new(), owed: Owed::default(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, late: Faults::default(), ordered: false, cut: None, open: false, steps: Vec::new() }
     }
 
     /// The sink, keeping TLC's one-worker order when `ordered` (`CpuSink::ordered`)
@@ -4643,10 +4800,13 @@ pub(crate) fn expand_packed<P: Spec, S: Worker + Send>(level: &packed::Level, fr
 
             let d = sink.added() - told;
             told = sink.added();
-            let db = sink.packed().saturating_sub(told_bytes);
+            // a block compressed as it is sealed may take fewer bytes than its states held
+            // before, so the bytes packed may fall: the difference wraps, as the shared sum does,
+            // and the sum stays the bytes every worker holds
+            let db = sink.packed().wrapping_sub(told_bytes);
             told_bytes = sink.packed();
             let states_over = added.fetch_add(d, Ordering::Relaxed).saturating_add(d) >= trip;
-            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).saturating_add(db) >= trip_bytes;
+            let bytes_over = packed_bytes.fetch_add(db, Ordering::Relaxed).wrapping_add(db) >= trip_bytes;
             if states_over || bytes_over || sink.waiting() || sink.halts() {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -5502,7 +5662,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let mut grow_s = 0.0;
     // the most bytes the packed frontier was seen to take, at the checks between passes
     let mut peak_front = 0u64;
-    let extra = |table: &FpTable<P::Fp>, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64| {
+    let extra = |table: &FpTable<P::Fp>, hot: Option<&Shards>, spool: Option<&crate::spool::FileSpool>, grows: u32, grow_s: f64, peak_front: u64, dense: Option<(usize, u64)>| {
         let mut x = json!({"threads": threads, "alloc_s": alloc_s, "inline": inline, "peak_rss": peak_rss()});
         table.describe(&mut x);
         if let Some(a) = auto {
@@ -5512,6 +5672,13 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             }
             if let Some(sp) = spool {
                 x["auto"]["frontier_spool"] = json!({"bytes_written": sp.written.load(Ordering::Relaxed), "peak_bytes": sp.peak()});
+            }
+            if hot.is_some() {
+                x["auto"]["frontier_codec"] = json!({"zstd_level": FRONTIER_LEVEL, "sorted": front_of::<P>(true, None, threads <= 1).sort, "dense_level": a.frontier_level});
+                if let Some((dict, saved)) = dense {
+                    x["auto"]["frontier_codec"]["dense_dict_bytes"] = json!(dict);
+                    x["auto"]["frontier_codec"]["dense_saved_bytes"] = json!(saved);
+                }
             }
         }
         x
@@ -5524,6 +5691,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     let mut told_hot = 0u64;
     // the file the frontier waits in once the compact set needs its memory
     let mut spool: Option<std::sync::Arc<crate::spool::FileSpool>> = None;
+    // the denser codec the frontier is packed again with once it reaches the budget, made then,
+    // the bytes of its dictionary, and the bytes the frontier gave back by it
+    let mut dense: Option<(&'static packed::Codec, usize)> = None;
+    let mut repacked = 0u64;
 
     // Init is level 0, put through the emit site, unless the search resumes from a checkpoint
     // with the next level to expand. A level is kept packed in blocks (`packed`), each the
@@ -5772,6 +5943,30 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 {
                     let used = table.bytes().saturating_add(h.bytes()).saturating_add(frontier);
                     let want = used.saturating_sub(a.ram - a.ram / 16).clamp(least, in_memory);
+                    // first the frontier packs denser, with a dictionary learnt from its own
+                    // blocks, as much as the budget needs, in the order it would wait on disk
+                    if a.frontier_level != 0 {
+                        let codec = match dense {
+                            Some((c, _)) => c,
+                            None => {
+                                let (c, dict) = dense_codec(a.frontier_level, &part.next, &cur, from);
+                                eprintln!("the compact set, the fingerprint table and the frontier reached the {} memory budget at depth {} with {held} states; the frontier packs at zstd level {} from here, with a dictionary of {} learnt from its blocks", human_bytes(a.ram), tot.depth, a.frontier_level, human_bytes(dict as u64));
+                                dense = Some((c, dict));
+                                c
+                            }
+                        };
+                        let mut refs: Vec<&mut packed::Block> = part.next.iter_mut().rev().collect();
+                        let split = refs.len();
+                        refs.extend(cur.blocks_from_mut(from).rev());
+                        let (in_next, in_cur) = packed::repack_tail(&mut refs, split, want, codec, threads);
+                        drop(refs);
+                        cur.recount();
+                        part.next_bytes = part.next_bytes.saturating_sub(in_next);
+                        repacked += in_next + in_cur;
+                        if in_next + in_cur > 0 {
+                            continue;
+                        }
+                    }
                     let sp = match &spool {
                         Some(sp) => sp.clone(),
                         None => {
@@ -5876,7 +6071,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
                         // a growth checks the waiting states, so none waits here checked
                         let r = crate::spill::Handed::<P> { tot, seed, cur: cur.into_rest(from), next: part.next, pending: part.pending, checked: Vec::new(), acc, deadlock, held: 0 };
-                        let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front);
+                        let mut x = extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked)));
                         x["auto"]["spilled"] = json!(true);
                         x["auto"]["spill_depth"] = json!(r.tot.depth);
                         x["auto"]["spill_states"] = json!(held);
@@ -5892,7 +6087,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         }
                         // the states that found no room go in now, as if their inserts had waited
                         std::mem::take(&mut part.owed).pay::<P>(&table)?;
-                        let mut sink = CpuSink::<P>::shared(&table, hot.as_ref(), room, false).in_order(ordered);
+                        let mut sink = CpuSink::<P>::shared(&table, hot.as_ref(), front_of::<P>(hot.is_some(), dense.map(|d| d.0), single), room, false).in_order(ordered);
                         // Init's walk checked the waiting initial states
                         let how = if seed { Admit::Seed } else { Admit::Check };
                         for s in std::mem::take(&mut part.pending) {
@@ -5945,7 +6140,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 };
                 let in_table = tot.distinct + part.added - hot.as_ref().map_or(0, Shards::len);
                 let t_ref = TableRef::unique(&mut table, grow_auto, Beside::of(compactable, hot.as_ref(), threads), in_table, base_bytes, tot.depth, &mut grows, &mut grow_s);
-                let mut sink = CpuSink::<P>::with_table(t_ref, hot.as_ref(), room, !part.pending.is_empty()).in_order(ordered);
+                let mut sink = CpuSink::<P>::with_table(t_ref, hot.as_ref(), front_of::<P>(hot.is_some(), dense.map(|d| d.0), true), room, !part.pending.is_empty()).in_order(ordered);
                 // the states of the block being expanded, whole
                 let mut states: Vec<P::St> = Vec::with_capacity(packed::BLOCK);
                 let mut buf = vec![0u64; P::W];
@@ -6191,7 +6386,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     &mut grows,
                     &mut grow_s,
                 );
-                let mut sink = CpuSink::<P>::with_table(t_ref, hot.as_ref(), room, !part.pending.is_empty());
+                let mut sink = CpuSink::<P>::with_table(t_ref, hot.as_ref(), front_of::<P>(hot.is_some(), dense.map(|d| d.0), true), room, !part.pending.is_empty());
                 for (k, chunk, done_in_block, total_in_block) in batch {
                     debug_assert_eq!(k, from);
                     if sink.table.failed() || sink.done() {
@@ -6316,7 +6511,8 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 grow_err?;
             } else {
                 let defer = !part.pending.is_empty();
-                let sink = || CpuSink::<P>::shared(&table, hot.as_ref(), room, defer);
+                let front = front_of::<P>(hot.is_some(), dense.map(|d| d.0), false);
+                let sink = || CpuSink::<P>::shared(&table, hot.as_ref(), front, room, defer);
                 let (sinks, at) = expand_packed::<P, _>(&cur, from, threads, trip, trip_bytes, sink, |sink, s| {
                     let n = match props {
                         Props::Off => P::successors(s, inline, sink),
@@ -6422,7 +6618,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     }
 
     let secs = start.elapsed().as_secs_f64();
-    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front));
+    let out = summary::<P>("cpu", &tot, secs, extra(&table, hot.as_ref(), spool.as_deref(), grows, grow_s, peak_front, dense.map(|(_, d)| (d, repacked))));
     Ok(checkpoint::reported(ck, out, paused))
 }
 
@@ -6848,7 +7044,7 @@ mod tests {
     fn a_resumed_table_takes_the_load_the_search_would_fill_it_to() {
         // a 16-slot table beside 72 bytes of frontier cannot double within 230 bytes, so the
         // search fills it to 13 states before it spills: a checkpoint of 9 resumes in it
-        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 230, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
+        let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 230, dir: std::env::temp_dir(), disk_reserve: 4 << 30, frontier_level: DENSE_LEVEL };
         let table = FpTable::<u64>::new(16).unwrap();
         assert!(matches!(Room::of(&a, &table, Beside::default(), 9, 72, false), Room::Fill { .. }));
         assert_eq!(recover_slots(&a, 8, 9, 72), Some(16));
@@ -6856,12 +7052,12 @@ mod tests {
         assert!(matches!(Room::of(&a, &table, Beside::default(), 14, 72, false), Room::Spill(_)));
         assert_eq!(recover_slots(&a, 8, 14, 72), None);
         // with room to double, a table holds states below half load
-        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
+        let roomy = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30, frontier_level: DENSE_LEVEL };
         assert_eq!(recover_slots(&roomy, 8, 7, 72), Some(16));
         assert_eq!(recover_slots(&roomy, 8, 8, 72), Some(32));
         assert_eq!(recover_slots(&roomy, 8, 1000, 72), Some(2048));
         // a table capped at max_slots names its cap when full with memory to spare
-        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30 };
+        let capped = Auto { start: 16, max_slots: 16, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 20, dir: std::env::temp_dir(), disk_reserve: 4 << 30, frontier_level: DENSE_LEVEL };
         match Room::of(&capped, &table, Beside::default(), 14, 72, false) {
             Room::Spill(why) => assert!(why.contains("full at its most slots"), "{why}"),
             _ => panic!("expected Room::Spill at max_slots"),
@@ -7170,7 +7366,7 @@ mod tests {
         let spill = std::env::temp_dir().join(format!("warpspec-pending-grow-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&spill);
         for ram in [420u64, 460, 480, 500, 520, 540, 560, 600, 640, 1024] {
-            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram, dir: spill.clone(), disk_reserve: 4 << 30 };
+            let a = Auto { start: 16, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram, dir: spill.clone(), disk_reserve: 4 << 30, frontier_level: DENSE_LEVEL };
             let e = cpu_bfs_of::<FullTableMock<false, false, true, false>>(false, 1, &Sizing::Auto(a), &ck, true, Props::Off).unwrap_err();
             let stop = e.downcast_ref::<Stopped>().unwrap_or_else(|| panic!("ram={ram}: expected Stopped, got {e:#}"));
             assert_eq!(
@@ -7379,7 +7575,7 @@ mod tests {
     #[test]
     fn wide_keys_keep_apart_states_whose_64_bit_fingerprints_collide() {
         let ck = CheckpointArgs::default();
-        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 30, dir: std::env::temp_dir(), disk_reserve: 4 << 30 });
+        let auto = |start| Sizing::Auto(Auto { start, max_slots: MAX_AUTO_SLOTS, compact_slots: AUTO_COMPACT_SLOTS, ram: 1 << 30, dir: std::env::temp_dir(), disk_reserve: 4 << 30, frontier_level: DENSE_LEVEL });
         // a 64-bit run keeps one state of each colliding pair: the root and one child a level,
         // each generating two successors; 128 bits keep all 2^7 - 1 nodes of the tree
         let plain = (TREE_LEVELS + 1, 1 + 2 * TREE_LEVELS, TREE_LEVELS + 1);
@@ -7476,5 +7672,70 @@ mod tests {
         }
         // a key that shares a held key's low word but not its high one is absent
         assert!(!table.contains_within::<M>(Fp128 { lo: 1, hi: 7 }, MAX_PROBE.into()));
+    }
+
+    #[test]
+    fn the_frontiers_zstd_codecs_give_blocks_back_bit_for_bit() {
+        // blocks like a packed frontier's: short runs of small differences
+        let blocks: Vec<Vec<u8>> = (0..300u32).map(|k| (0..4000u32).map(|i| ((i * 7 + k) % 23) as u8 * u8::from(i % 5 != 0)).collect()).collect();
+        let dict = zstd::dict::from_samples(&blocks[..200], DICT_BYTES).unwrap();
+        for c in [frontier_codec(), zstd_codec(19, None), zstd_codec(9, Some(&dict))] {
+            // the buffers kept from block to block, as the packer and the threads keep them
+            let (mut z, mut back) = (Vec::new(), Vec::new());
+            for b in &blocks[200..] {
+                (c.pack)(b, &mut z);
+                assert!(z.len() < b.len());
+                (c.unpack)(&z, b.len(), &mut back);
+                assert_eq!(&back, b);
+            }
+        }
+        // the dictionary helps blocks like the ones it learnt from
+        let packed = |c: &packed::Codec, b: &[u8]| {
+            let mut z = Vec::new();
+            (c.pack)(b, &mut z);
+            z
+        };
+        let (plain, with) = (zstd_codec(9, None), zstd_codec(9, Some(&dict)));
+        let plain_bytes: usize = blocks[200..].iter().map(|b| packed(plain, b).len()).sum();
+        let with_bytes: usize = blocks[200..].iter().map(|b| packed(with, b).len()).sum();
+        assert!(with_bytes < plain_bytes, "{with_bytes} {plain_bytes}");
+        // a context kept from block to block packs each block as one made for it would
+        for b in &blocks[200..] {
+            assert_eq!(packed(frontier_codec(), b), zstd::bulk::compress(b, FRONTIER_LEVEL).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_dictionary_codec_repacks_blocks_across_threads_and_they_read_back_on_others() {
+        // the dense repack at the budget runs on several threads, each with its own contexts for
+        // the dictionary codec, and the workers that later read the blocks have theirs
+        let w = 8;
+        let states: Vec<Vec<u64>> = (0..(48 * packed::BLOCK) as u64).map(|i| (0..w as u64).map(|j| (i / 3) ^ ((i % 7) << (8 * j))).collect()).collect();
+        let mut blocks = packed::Level::of(w, states.iter()).into_rest(0);
+        let samples: Vec<Vec<u8>> = blocks.iter().filter_map(packed::Block::raw_bytes).collect();
+        let dict = zstd::dict::from_samples(&samples, 8 << 10).unwrap();
+        let codec = zstd_codec(9, Some(&dict));
+        let before: u64 = blocks.iter().map(packed::Block::bytes).sum();
+        let mut refs: Vec<&mut packed::Block> = blocks.iter_mut().rev().collect();
+        let (head, tail) = packed::repack_tail(&mut refs, 16, u64::MAX, codec, 3);
+        assert!(head > 0 && tail > 0, "{head} {tail}");
+        assert_eq!(before - blocks.iter().map(packed::Block::bytes).sum::<u64>(), head + tail);
+        let got: Vec<Vec<Vec<u64>>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = blocks
+                .chunks(5)
+                .map(|part| {
+                    sc.spawn(move || {
+                        let mut buf = vec![0u64; w];
+                        let mut v = Vec::new();
+                        for b in part {
+                            b.each(w, &mut buf, |s| v.push(s.to_vec()));
+                        }
+                        v
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(got.concat(), states);
     }
 }
