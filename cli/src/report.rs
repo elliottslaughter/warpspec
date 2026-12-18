@@ -85,6 +85,45 @@ pub struct Timings {
     pub total_s: f64,
 }
 
+/// A check retried with `--intern-wide-sets` after its first search stopped on an encoding
+/// overflow while an inferred set too wide for a bitset was sparse (the report's
+/// `wide_set_retry`)
+#[derive(Debug, serde::Serialize)]
+pub struct WideSetRetry {
+    /// The first search's overflow: in this action, or in this invariant
+    pub action: Option<String>,
+    pub invariant: Option<String>,
+    /// Its distinct states (states generated, for a simulation) and depth when it stopped
+    pub states: Option<u64>,
+    pub depth: Option<u64>,
+    /// The wide inferred sets the first model held sparse
+    pub sparse_sets: Vec<String>,
+    /// Those the second model held as handles
+    pub held_as_handles: Vec<String>,
+    /// Why the retry reached no result, when the first overflow stands
+    pub error: Option<String>,
+}
+
+impl WideSetRetry {
+    /// The first search's overflow and the sets that prompted the retry, for the report
+    pub fn reason(&self) -> String {
+        let site = self
+            .action
+            .as_ref()
+            .or(self.invariant.as_ref())
+            .map(|n| format!(" in {n}"))
+            .unwrap_or_default();
+        let counts = match (self.states, self.depth) {
+            (Some(s), Some(d)) => format!(" after {s} states at depth {d}"),
+            _ => String::new(),
+        };
+        format!(
+            "encoding overflow{site}{counts} with wide sparse sets {}",
+            self.sparse_sets.join(", ")
+        )
+    }
+}
+
 /// Everything known about a check before its verdict
 #[derive(Debug)]
 pub struct Draft {
@@ -101,6 +140,8 @@ pub struct Draft {
     /// Set for a `--simulate` check once its options parsed, from before it runs
     pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
+    /// Set once a check retried with `--intern-wide-sets`
+    pub wide_set_retry: Option<WideSetRetry>,
     /// What Print and PrintT printed, in the order TLC prints it, one line each: the ASSUMEs'
     /// and constant definitions' lines, then the search's
     pub prints: Vec<String>,
@@ -156,6 +197,7 @@ impl Draft {
             mode: Mode::Exhaustive,
             simulation: None,
             notes: Vec::new(),
+            wide_set_retry: None,
             prints: Vec::new(),
             gpu_ineligible: None,
             model_summary: None,
@@ -309,6 +351,7 @@ impl Report {
             "lasso_trace": self.draft.lasso_trace,
             "error": error,
             "notes": self.draft.notes,
+            "wide_set_retry": self.draft.wide_set_retry,
             "prints": self.draft.prints,
             "gpu_ineligible": self.draft.gpu_ineligible,
             "model": self.draft.model_summary,
@@ -405,6 +448,19 @@ impl Report {
                 "warpspec {}: {verb} {spec} with {cfg} {on}",
                 env!("CARGO_PKG_VERSION")
             );
+        }
+        if let Some(retry) = &self.draft.wide_set_retry {
+            println!("Retried with --intern-wide-sets after {}.", retry.reason());
+            if let Some(error) = &retry.error {
+                println!("The retry reached no result, so the first overflow stands: {error}");
+            } else if retry.held_as_handles.is_empty() {
+                println!("The retry held none of the sets as handles.");
+            } else {
+                println!(
+                    "The retry held {} as handles.",
+                    retry.held_as_handles.join(", ")
+                );
+            }
         }
         // TLC prints these as it evaluates the ASSUMEs and constants and explores states,
         // before its result

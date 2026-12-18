@@ -129,6 +129,7 @@ warpspec java -cp tla2tools.jar pcal.trans -wf MySpec.tla
 | `--unsafe-symmetry-liveness` | Under `SYMMETRY`, check temporal `PROPERTIES` over the symmetry-reduced graph as TLC does, not over every state: faster, but it can miss a violation or report one no behavior has (CPU) |
 | `--no-trace`, `--trace-limit N` | Skip counterexample reconstruction, or cap the states its search keeps |
 | `--lib DIR`, `--int-bits N` | Extra module directory (repeatable), or the bits for an integer no bound covers (1 to 32) |
+| `--intern-wide-sets` | Hold a set variable whose type is inferred from Init and Next, and too wide for a bitset, as interned handles rather than a sparse set (CPU only). A check retries with it on its own after such a set's encoding overflow (below); pass it with `--build-only` or `--checkpoint` to get that model directly |
 | `--max-code-mb MB`, `--max-temps N` | The generator's limits: the most generated Rust (default 16 MB), past which the widest set variable is held as interned handles, and the most temporaries staging makes (default 4,000,000). 0 removes either; `warpspec tlc` takes both too. A model refused at the code limit says how large its code was and which `--max-code-mb` lets it through, and the staging limit's error names `--max-temps` |
 | `--tlc-ints` | TLC's 32-bit integers: an integer no bound covers is encoded out to TLC's range, an overflow, `0^0` or a negative exponent is reported as TLC reports it (`Overflow when computing 2147483647+1`) with TLC's exit code, and a numeral past TLC's range is TLC's error; `warpspec tlc` always does this |
 | `--install-nvrtc` | Download NVRTC without asking when an NVIDIA check needs it |
@@ -137,6 +138,30 @@ warpspec java -cp tla2tools.jar pcal.trans -wf MySpec.tla
 | `--cache-dir DIR`, `--no-cache`, `--build-only` | Override the cache (`WARPSPEC_CACHE_DIR`; default `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows), skip it, or build without searching |
 
 `warpspec gen Spec.tla Spec.cfg Out.rs` writes only the generated Rust model, to see how a spec was lowered.
+
+#### Retrying a wide inferred set's overflow
+
+A set variable that no invariant types gets its type from the values Init and Next store into
+it. Once those values are too many for a bitset (4096), the set is packed as a sparse set over
+the values listed so far, and that listing stops widening, so a value Next derives later may
+not fit and the search stops with an encoding overflow (exit 75) that TLC does not see. When a
+check's search stops that way and the generator reported such a set (a `note:` line naming it),
+warpspec generates the model again with `--intern-wide-sets`, builds it, and searches again from
+the start with the same options and the same `--seed`; this applies to exhaustive, `--dfid` and
+`--simulate` checks and to `warpspec tlc`. Any other result is final.
+
+- The retry's result is the check's. If the retry cannot generate, build or run, or generates
+  the same model because none of the sets can be held as handles, the first overflow stands.
+- The second generation replays the first one's record of the files the ASSUMEs and constants
+  read and wrote, so it does not run their processes, write their files or print again.
+- The report says that the check retried, after which overflow (action or invariant, states
+  and depth), and which sets the retry held as handles; `--json` reports this as
+  `wide_set_retry`, null for a check that did not retry. Unless `--quiet`, stderr announces the
+  retry. Timings and counts are the retry's, except `timings.total_s`, which covers both.
+- The two generations have separate cache keys, so a later check finds both models cached.
+- A retry costs a second generation, build and search. A check with `--intern-wide-sets`,
+  `--checkpoint` or `--recover` never retries, since a checkpoint holds states in one model's
+  layout: pass the flag from the first run of such a search, and again on recovery.
 
 ### The cache
 

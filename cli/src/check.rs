@@ -2,6 +2,7 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
@@ -12,10 +13,12 @@ use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
 use crate::eligibility::{self, Gpu};
-use crate::generator::{self, AfterCheck, GenFlags, Generated, Ints, Lowering};
+use crate::generator::{self, AfterCheck, GenFlags, Generated, Ints, Lowering, Startup};
 use crate::nvrtc_install;
-use crate::outcome::{Diagnostics, EvalError, Failure, Stop, StopKind, Verdict, parse_runner};
-use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
+use crate::outcome::{
+    Diagnostics, EvalError, Failure, OverflowSite, Stop, StopKind, Verdict, parse_runner,
+};
+use crate::report::{CacheInfo, Draft, Mode, Report, Simulation, WideSetRetry};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
 use crate::symmetry_liveness::{SymmetryLiveness, SymmetryRun};
@@ -282,20 +285,58 @@ pub fn run(mut opts: CheckOptions) -> Report {
     if hide_trace {
         opts.no_trace = false;
     }
-    let mut draft = Draft::new(Some(&opts.spec));
-    draft.mode = match (opts.simulate, opts.dfid) {
-        (Some(_), _) => Mode::Simulate,
-        (None, Some(_)) => Mode::Dfid,
-        (None, None) => Mode::Exhaustive,
-    };
-    let mut after = None;
-    let mut verdict = run_into(&opts, &mut draft, &mut after).unwrap_or_else(Verdict::Stopped);
-    if let Some(check) = after {
-        // every backend's trace is in the draft by now, so one pass explains them all, over the
-        // states' own variables, before the ALIAS rewrites them
-        if opts.generator.ints == Ints::Tlc {
-            crate::explain::apply(&check, &mut draft, &mut verdict);
+    let (mut draft, mut verdict, mut after) = attempt(&opts, None);
+    // A search that stopped on an encoding overflow while an inferred set too wide for a
+    // bitset was sparse may have stopped only because that set's listing no longer widens:
+    // generate again with such sets held as handles and search again from the start. The
+    // second search's result stands, unless it reached none, when the first overflow does
+    if let Some(check) = &after
+        && let Some(startup) = &check.startup
+        && let Some(mut retry) = wide_set_retry(&opts, &draft, &verdict, &startup.wide_sparse)
+    {
+        if opts.progress {
+            eprintln!(
+                "warpspec: retrying with --intern-wide-sets after {}",
+                retry.reason()
+            );
         }
+        // the first generation already printed and wrote what the constants print and write,
+        // so the second reads the files as the first found them, as a second generation for
+        // another backend does
+        opts.generator.intern_wide_sets = true;
+        opts.generator.no_effects = true;
+        opts.generator.io_replay = check.flags.io_replay.clone();
+        let (mut second, result, context) = attempt(&opts, Some(startup));
+        if let Some(generated) = context.as_ref().and_then(|c| c.startup.as_ref())
+            && !matches!(result, Verdict::Stopped(_))
+        {
+            retry.held_as_handles = generated
+                .handles
+                .iter()
+                .filter(|v| retry.sparse_sets.contains(v))
+                .cloned()
+                .collect();
+            // the second generation printed nothing, so the report keeps what the first's
+            // ASSUMEs and constants printed, then what the reported search printed
+            let startup_prints = startup.prints.min(draft.prints.len());
+            second
+                .prints
+                .splice(..0, draft.prints.drain(..startup_prints));
+            (draft, verdict, after) = (second, result, context);
+        } else {
+            let error = crate::report::describe(&result);
+            note_to(
+                &mut draft,
+                &opts,
+                format!(
+                    "the retry with --intern-wide-sets reached no result, so the first overflow stands: {error}"
+                ),
+            );
+            retry.error = Some(error);
+        }
+        draft.wide_set_retry = Some(retry);
+    }
+    if let Some(check) = after {
         if let Some(name) = crate::alias::configured(&check.cfg) {
             let run = AliasRun {
                 name,
@@ -331,15 +372,91 @@ pub fn run(mut opts: CheckOptions) -> Report {
     Report { draft, verdict }
 }
 
+/// One generation, build and search, with TLC's integer error explained, so that an overflow
+/// TLC reports as its own error is never retried; the ALIAS, the POSTCONDITIONs and the trace
+/// dumps see only the search the report keeps. `retry_of` is the first attempt's generation,
+/// for a retry with `--intern-wide-sets`
+fn attempt(
+    opts: &CheckOptions,
+    retry_of: Option<&Startup>,
+) -> (Draft, Verdict, Option<AfterCheck>) {
+    let mut draft = Draft::new(Some(&opts.spec));
+    draft.mode = match (opts.simulate, opts.dfid) {
+        (Some(_), _) => Mode::Simulate,
+        (None, Some(_)) => Mode::Dfid,
+        (None, None) => Mode::Exhaustive,
+    };
+    let mut after = None;
+    let mut verdict =
+        run_into(opts, &mut draft, &mut after, retry_of).unwrap_or_else(Verdict::Stopped);
+    if opts.generator.ints == Ints::Tlc
+        && let Some(check) = &after
+    {
+        crate::explain::apply(check, &mut draft, &mut verdict);
+    }
+    (draft, verdict, after)
+}
+
+/// The retry a first attempt's result calls for: only an encoding overflow, from a model whose
+/// generator made an inferred set sparse because it outgrew a bitset, when the check did not
+/// ask for `--intern-wide-sets` itself or for a checkpoint, which keeps one state layout
+fn wide_set_retry(
+    opts: &CheckOptions,
+    draft: &Draft,
+    verdict: &Verdict,
+    sparse_sets: &[String],
+) -> Option<WideSetRetry> {
+    // under --continue, the failure the report names, as Report::to_json picks it
+    let primary = match verdict {
+        Verdict::Violations { found, .. } => Some(found.primary().failure.verdict()),
+        _ => None,
+    };
+    let totals = verdict.stats();
+    let verdict = primary.as_ref().unwrap_or(verdict);
+    let Verdict::Error(EvalError::EncodingOverflow(site)) = verdict else {
+        return None;
+    };
+    // a checkpoint holds states in the first model's layout
+    if opts.generator.intern_wide_sets || opts.checkpoint.is_some() {
+        return None;
+    }
+    if sparse_sets.is_empty() {
+        return None;
+    }
+    let (action, invariant) = match site {
+        OverflowSite::Next { action } => (action.clone(), None),
+        OverflowSite::Invariant(n) => (None, Some(n.clone())),
+    };
+    let (states, depth) = if let Some(s) = &draft.stopped_bfs {
+        (Some(s.distinct), Some(s.depth))
+    } else if let Some(s) = draft.stopped_dfid.as_ref().or(totals) {
+        (Some(s.distinct), Some(s.depth))
+    } else if let Some(s) = draft.simulation.as_ref().and_then(|s| s.run.as_ref()) {
+        (Some(s.states_generated), Some(s.max_depth_reached))
+    } else {
+        (None, None)
+    };
+    Some(WideSetRetry {
+        action,
+        invariant,
+        states,
+        depth,
+        sparse_sets: sparse_sets.to_vec(),
+        held_as_handles: Vec::new(),
+        error: None,
+    })
+}
+
 /// Runs the check into `report`, setting `after` once the generator and the inputs that
 /// evaluate the finished check's traces and POSTCONDITIONs are known
 fn run_into(
     opts: &CheckOptions,
     report: &mut Draft,
     after: &mut Option<AfterCheck>,
+    retry_of: Option<&Startup>,
 ) -> Result<Verdict, Stop> {
     // `ready` keeps the scratch space the runner reads until this function returns
-    let mut ready = match prepare(opts, report, after)? {
+    let mut ready = match prepare(opts, report, after, retry_of)? {
         Prep::Ready(r) => r,
         Prep::Done(v) => return Ok(v),
     };
@@ -486,11 +603,12 @@ pub(crate) enum Prep {
 }
 
 /// Resolves the inputs, generates the model and builds (or finds) what runs it, recording
-/// what it learns in `report`; `after` as for `run_into`
+/// what it learns in `report`; `after` and `retry_of` as for `run_into`
 pub(crate) fn prepare(
     opts: &CheckOptions,
     report: &mut Draft,
     after: &mut Option<AfterCheck>,
+    retry_of: Option<&Startup>,
 ) -> Result<Prep, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
@@ -505,6 +623,7 @@ pub(crate) fn prepare(
     let bundled =
         runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
     *after = Some(AfterCheck {
+        startup: None,
         gen_bin: gen_bin.clone(),
         spec: inputs.spec.clone(),
         cfg: inputs.cfg.clone(),
@@ -619,7 +738,11 @@ pub(crate) fn prepare(
         Some(e) => GenPlan {
             flags: GenFlags {
                 no_effects: true,
-                io_replay: e.generated.io_record.clone(),
+                io_replay: e
+                    .generated
+                    .io_record
+                    .clone()
+                    .or_else(|| plan.flags.io_replay.clone()),
                 ..plan.flags.clone()
             },
             ..plan
@@ -688,6 +811,26 @@ pub(crate) fn prepare(
         .filter(|_| liveness_pass)
         .and_then(|r| SymmetryRun::resolve(r, generated.under_symmetry.as_ref()));
     report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
+
+    if let Some(check) = after {
+        // what a retry replays: this generation's record of the files it wrote, or the record
+        // of the CPU's generation beside the GPU probe, which this one replayed
+        let first = replayed.map_or((&generated, &files), |g| (&g.generated, &g.files));
+        let record = first.0.io_record.as_ref().map(|path| {
+            check.flags.io_replay = Some(path.clone());
+            first.1.scratch.clone()
+        });
+        check.startup = Some(generated.startup(report.prints.len(), record));
+    }
+    // a retry that generated the model it retries would stop as that one did
+    if let Some(first) = retry_of
+        && first.same_model(&generated)
+    {
+        return Err(Stop::new(
+            StopKind::Generation,
+            "--intern-wide-sets generated the same model, holding none of the sets as handles, so its search would stop the same way",
+        ));
+    }
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
     // it to the CPU before anything is built for the GPU
@@ -876,7 +1019,7 @@ struct GenPlan {
 
 /// One generation's scratch space, removed with it, and the files the generator writes there
 struct GenFiles {
-    scratch: cache::Scratch,
+    scratch: Arc<cache::Scratch>,
     out: PathBuf,
     msl: PathBuf,
     cu: PathBuf,
@@ -932,7 +1075,7 @@ fn generate_for(
         cu: scratch.path().join("model.cu"),
         cpu: zero_rustc::ModelFiles::in_dir(scratch.path()),
         eligible: scratch.path().join("gpu.json"),
-        scratch,
+        scratch: Arc::new(scratch),
     };
     // a check that lowers the model reads the lowering, which only a generator run writes
     let lowering = match backend {

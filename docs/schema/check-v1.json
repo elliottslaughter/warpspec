@@ -7,8 +7,8 @@
   "required": [
     "tool", "schema_version", "version", "result", "exit_code", "mode", "spec", "cfg",
     "backend", "cpu_backend", "threads", "device", "stats", "simulation", "violation",
-    "trace", "lasso_trace", "error", "notes", "prints", "gpu_ineligible", "model", "cache",
-    "timings", "checkpoint", "runner_log", "runner"
+    "trace", "lasso_trace", "error", "notes", "wide_set_retry", "prints", "gpu_ineligible",
+    "model", "cache", "timings", "checkpoint", "runner_log", "runner"
   ],
   "properties": {
     "tool": { "const": "warpspec" },
@@ -38,6 +38,20 @@
     "device": { "type": ["string", "null"], "description": "The GPU a GPU check ran on" },
     "stats": {
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stats" }]
+    },
+    "wide_set_retry": {
+      "description": "Null unless the check retried with --intern-wide-sets: its first search stopped on an encoding overflow while an inferred set too wide for a bitset was sparse, so the model was generated again with such sets held as interned handles and searched again from the start. Every other field describes the retry's search, or, when `error` is set, the first search, whose overflow then stands; `timings.total_s` covers both",
+      "type": ["object", "null"],
+      "required": ["action", "invariant", "states", "depth", "sparse_sets", "held_as_handles", "error"],
+      "properties": {
+        "action": { "type": ["string", "null"], "description": "The action whose successor overflowed in the first search" },
+        "invariant": { "type": ["string", "null"], "description": "The invariant whose evaluation overflowed in the first search" },
+        "states": { "type": ["integer", "null"], "description": "The first search's distinct states when it stopped (states generated, for a simulation), when known" },
+        "depth": { "type": ["integer", "null"], "description": "The first search's depth when it stopped (the deepest behavior, for a simulation), when known" },
+        "sparse_sets": { "type": "array", "items": { "type": "string" }, "description": "The wide inferred sets the first model held sparse" },
+        "held_as_handles": { "type": "array", "items": { "type": "string" }, "description": "Those the retry's model held as handles" },
+        "error": { "type": ["string", "null"], "description": "Why the retry reached no result, such as a generation or build that failed, or a model the same as the first" }
+      }
     },
     "simulation": {
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/simulation" }]

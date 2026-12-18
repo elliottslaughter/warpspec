@@ -155,6 +155,15 @@ fn every_kind_of_report_matches_the_schema() {
             .is_some_and(|f| f.len() >= 2)
     );
 
+    // a wide inferred set's overflow, retried with --intern-wide-sets
+    let retried = check(
+        &v,
+        &["cli/tests/specs/InferredWideSet.tla", "--cpu"],
+        0,
+        "ok",
+    );
+    assert_eq!(retried["wide_set_retry"]["held_as_handles"][0], "s");
+
     let dot = target().join("schema-test.dot");
     let diagnosed = check(
         &v,

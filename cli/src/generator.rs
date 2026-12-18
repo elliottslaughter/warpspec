@@ -427,6 +427,64 @@ pub struct AfterCheck {
     pub flags: GenFlags,
     pub bundled: PathBuf,
     pub cache: crate::cache::Cache,
+    pub startup: Option<Startup>,
+}
+
+/// What a check's generation, run or recorded, leaves for a retry with `--intern-wide-sets`
+#[derive(Clone, Debug)]
+pub struct Startup {
+    /// How many of the report's prints the ASSUMEs and constant definitions printed
+    pub prints: usize,
+    /// The inferred sets the generator made sparse because they outgrew a bitset
+    pub wide_sparse: Vec<String>,
+    /// The variables the model holds as handles into the interned arena
+    pub handles: Vec<String>,
+    /// The model's digest and its CPU lowering's (`Generated::digest`, `Generated::lowered`)
+    digest: String,
+    lowered: Option<String>,
+    /// The scratch space that holds the generation's `--io-record`, which a retry replays, kept
+    /// until the retry is done
+    _record: Option<std::sync::Arc<crate::cache::Scratch>>,
+}
+
+impl Startup {
+    /// Whether `other` is the model this generation wrote, lowered alike
+    pub fn same_model(&self, other: &Generated) -> bool {
+        self.digest == other.digest && self.lowered == other.lowered
+    }
+}
+
+/// The generator's notes that name a wide inferred set it made sparse, and a variable it holds
+/// as handles (gen/src/main.rs)
+const WIDE_SPARSE_NOTE: &str = ": inferred set too wide for a bitset, stored as a sparse set";
+const HANDLES_NOTE: &str = ": held as handles into the model's interned arena";
+
+impl Generated {
+    /// What a retry needs from this generation, from the generator's notes; `prints` and
+    /// `record` as for `Startup`
+    pub fn startup(
+        &self,
+        prints: usize,
+        record: Option<std::sync::Arc<crate::cache::Scratch>>,
+    ) -> Startup {
+        let mut wide_sparse = Vec::new();
+        let mut handles = Vec::new();
+        for note in &self.notes {
+            if let Some(v) = note.strip_suffix(WIDE_SPARSE_NOTE) {
+                wide_sparse.push(v.to_owned());
+            } else if let Some((v, _)) = note.split_once(HANDLES_NOTE) {
+                handles.push(v.to_owned());
+            }
+        }
+        Startup {
+            prints,
+            wide_sparse,
+            handles,
+            digest: self.digest.clone(),
+            lowered: self.lowered.clone(),
+            _record: record,
+        }
+    }
 }
 
 impl AfterCheck {

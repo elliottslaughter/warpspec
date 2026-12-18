@@ -1257,6 +1257,7 @@ fn a_set_members_unbounded_field_overflows_rather_than_wraps() {
             (out.status.code(), v)
         };
         let (code, v) = check(&[]);
+        assert!(v["wide_set_retry"].is_null(), "{v}");
         assert_eq!(code, Some(75), "{backend}: {v}");
         assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
         assert!(v["stats"].is_null(), "{backend}: {v}");
@@ -1375,10 +1376,200 @@ fn sparse_sets_of_records_and_functions_on_strings_compare_as_tlc_does() {
     }
 }
 
-/// A variable whose type is inferred from Init and the values Next stores, past what a bitset
-/// holds, is held as handles: packed as a sparse set over the values listed so far, Bump's
-/// records, whose field the listing never held, stopped the run as an encoding overflow. A
-/// set an invariant types stays a sparse set. The counts are TLC's on each CPU backend
+/// A check of InferredWideSet, whose model, with `s` a sparse set, stops with an encoding
+/// overflow at Bump that TLC does not see
+const WIDE_CHECK: &[&str] = &[
+    "check",
+    "cli/tests/specs/InferredWideSet.tla",
+    "--cpu",
+    "--threads",
+    "2",
+];
+
+/// A check whose search stops on an encoding overflow while an inferred set too wide for a
+/// bitset is sparse is generated again with `--intern-wide-sets` and searched again: the
+/// result is TLC's, and the report names the first overflow and the set held as handles
+#[test]
+fn wide_set_retry_reports_the_first_overflow_and_tlc_counts() {
+    let out = run(&[WIDE_CHECK, &["--json"]].concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (7, 13, 4));
+    let retry = &v["wide_set_retry"];
+    assert_eq!(retry["action"], "Bump", "{v}");
+    assert_eq!(retry["sparse_sets"], serde_json::json!(["s"]));
+    assert_eq!(retry["held_as_handles"], serde_json::json!(["s"]));
+    assert!(
+        retry["states"].is_number() && retry["depth"].is_number(),
+        "{v}"
+    );
+    assert!(retry["error"].is_null());
+    let text = stdout(&run(WIDE_CHECK));
+    assert!(
+        text.contains("Retried with --intern-wide-sets after encoding overflow in Bump"),
+        "{text}"
+    );
+    assert!(text.contains("The retry held s as handles."), "{text}");
+}
+
+/// `--build-only` builds the model with the wide set sparse, and with `--intern-wide-sets` the
+/// one with it held as handles, each under its own cache key
+#[test]
+fn wide_set_build_only_keys_the_two_models_separately() {
+    let build = |extra: &[&str]| {
+        let v = json(&run(
+            &[WIDE_CHECK, &["--build-only", "--json"], extra].concat()
+        ));
+        assert_eq!(v["result"], "built", "{v}");
+        assert!(v["wide_set_retry"].is_null());
+        v
+    };
+    let sparse = build(&[]);
+    let handles = build(&["--intern-wide-sets"]);
+    assert_ne!(sparse["cache"]["key"], handles["cache"]["key"]);
+    assert!(
+        sparse["notes"]
+            .to_string()
+            .contains("stored as a sparse set")
+    );
+    assert!(handles["notes"].to_string().contains("held as handles"));
+}
+
+/// A retry whose generation fails reports the first search's overflow, with the retry's error
+#[cfg(unix)]
+#[test]
+fn wide_set_retry_keeps_the_overflow_when_generation_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir_in(target()).unwrap();
+    let script = dir.path().join("gen.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = --intern-wide-sets ]; then
+        echo 'Error: cannot generate handles' >&2
+        exit 1
+    fi
+done
+exec "$REAL_GEN" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = warpspec(&[WIDE_CHECK, &["--json"]].concat())
+        .env("WARPSPEC_GEN", script)
+        .env("REAL_GEN", generator())
+        .output()
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(75), "{v}");
+    assert_eq!(v["error"]["kind"], "encoding_overflow");
+    assert_eq!(v["error"]["action"], "Bump");
+    assert!(
+        v["notes"].to_string().contains("cannot generate handles"),
+        "{v}"
+    );
+    assert!(v["wide_set_retry"]["error"].is_string());
+}
+
+/// A retry does not run the ASSUMEs' processes or print their output again: the second
+/// generation replays the first one's record
+#[cfg(unix)]
+#[test]
+fn wide_set_retry_replays_assume_effects_once() {
+    let dir = tempfile::tempdir_in(target()).unwrap();
+    let spec = include_str!("specs/InferredWideSet.tla").replace(
+        "EXTENDS Naturals",
+        r#"EXTENDS Naturals, IOUtils, TLC
+ASSUME IOExec(<<"sh", "-c", "echo tick >> ticks">>).exitValue = 0
+ASSUME PrintT("startup")"#,
+    );
+    std::fs::write(dir.path().join("InferredWideSet.tla"), spec).unwrap();
+    std::fs::write(
+        dir.path().join("InferredWideSet.cfg"),
+        include_str!("specs/InferredWideSet.cfg"),
+    )
+    .unwrap();
+    let out = warpspec(&[
+        "check",
+        "InferredWideSet.tla",
+        "--cpu",
+        "--threads",
+        "2",
+        "--json",
+    ])
+    .current_dir(dir.path())
+    .output()
+    .unwrap();
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert!(v["wide_set_retry"].is_object(), "{v}");
+    assert_eq!(counts(&v), (7, 13, 4));
+    assert_eq!(v["prints"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("ticks")).unwrap(),
+        "tick\n"
+    );
+}
+
+/// A retry whose model holds none of the sets as handles, as when they fail to generate so,
+/// is the model that overflowed, so it is not searched again and the first overflow stands
+#[test]
+fn wide_set_retry_of_the_same_model_keeps_the_first_overflow() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/InferredWideRecvBump.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(75), "{v}");
+    assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
+    assert_eq!(v["error"]["action"], "Bump", "{v}");
+    let retry = &v["wide_set_retry"];
+    assert_eq!(retry["sparse_sets"], serde_json::json!(["msgs"]), "{v}");
+    assert_eq!(retry["held_as_handles"], serde_json::json!([]), "{v}");
+    assert!(
+        retry["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("same model")),
+        "{v}"
+    );
+}
+
+/// A simulation retries as a search does, with the same seed
+#[test]
+fn wide_set_retry_walks_a_simulation_again_with_its_seed() {
+    let out = run(&[
+        WIDE_CHECK,
+        &[
+            "--simulate",
+            "--seed",
+            "7",
+            "--num-traces",
+            "100",
+            "--depth",
+            "10",
+            "--json",
+        ],
+    ]
+    .concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["mode"], "simulate", "{v}");
+    assert_eq!(v["wide_set_retry"]["action"], "Bump", "{v}");
+    assert_eq!(
+        v["wide_set_retry"]["held_as_handles"],
+        serde_json::json!(["s"])
+    );
+    assert_eq!(v["simulation"]["seed"], 7, "{v}");
+}
+
+/// Under `--intern-wide-sets`, a variable whose type is inferred from Init and the values Next
+/// stores, past what a bitset holds, is held as handles: packed as a sparse set over the values
+/// listed so far, Bump's records, whose field the listing never held, stopped the run as an
+/// encoding overflow. A set an invariant types stays a sparse set. The counts are TLC's on each
+/// CPU backend
 #[test]
 fn an_inferred_set_too_wide_for_a_bitset_is_held_as_handles() {
     for backend in ["jit", "rustc"] {
@@ -1415,10 +1606,10 @@ fn an_inferred_set_too_wide_for_a_bitset_is_held_as_handles() {
     }
 }
 
-/// An inferred set too wide for a bitset whose model fails to generate held as handles, as an
-/// `\E` over a tuple with an assignment inside or the ENABLED of a fair `\E m \in msgs` does,
-/// stays a sparse set, as before such sets were held as handles: the counts are TLC's on each
-/// CPU backend
+/// Under `--intern-wide-sets`, an inferred set too wide for a bitset whose model fails to
+/// generate held as handles, as an `\E` over a tuple with an assignment inside or the ENABLED of
+/// a fair `\E m \in msgs` does, stays a sparse set, as without the flag: the counts are TLC's on
+/// each CPU backend
 #[test]
 fn an_inferred_set_that_fails_as_handles_stays_sparse() {
     for backend in ["jit", "rustc"] {
