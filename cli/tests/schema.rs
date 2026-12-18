@@ -163,6 +163,22 @@ fn every_kind_of_report_matches_the_schema() {
         "ok",
     );
     assert_eq!(retried["wide_set_retry"]["held_as_handles"][0], "s");
+    // a retry that generated the same model, and one that overflowed again in another place
+    // than the first search's invariant, whose results were not kept
+    let same = check(
+        &v,
+        &["cli/tests/specs/InferredWideRecvBump.tla", "--cpu"],
+        75,
+        "error",
+    );
+    assert!(same["wide_set_retry"]["error"].is_string());
+    let inv = check(
+        &v,
+        &["cli/tests/specs/RetryInv76To75.tla", "--cpu"],
+        76,
+        "error",
+    );
+    assert_eq!(inv["wide_set_retry"]["invariant"], "CheckSeq");
 
     let dot = target().join("schema-test.dot");
     let diagnosed = check(

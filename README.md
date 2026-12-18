@@ -145,23 +145,33 @@ A set variable that no invariant types gets its type from the values Init and Ne
 it. Once those values are too many for a bitset (4096), the set is packed as a sparse set over
 the values listed so far, and that listing stops widening, so a value Next derives later may
 not fit and the search stops with an encoding overflow (exit 75) that TLC does not see. When a
-check's search stops that way and the generator reported such a set (a `note:` line naming it),
-warpspec generates the model again with `--intern-wide-sets`, builds it, and searches again from
-the start with the same options and the same `--seed`; this applies to exhaustive, `--dfid` and
-`--simulate` checks and to `warpspec tlc`. Any other result is final.
+check's search stops on an encoding overflow (under `--continue`, when one is among the
+failures found) and the generator left such a set sparse, warpspec generates the model again
+with `--intern-wide-sets`, builds it, and searches again from the start with the same options
+and the same `--seed`. This applies to exhaustive, `--dfid` and `--simulate` checks and to
+`warpspec tlc`. Any other result is final.
 
-- The retry's result is the check's. If the retry cannot generate, build or run, or generates
-  the same model because none of the sets can be held as handles, the first overflow stands.
+- The retry's result is kept only when it is better than the first search's. The first
+  search's result stands when the retry cannot generate, build or run, generates the same
+  model because none of the sets can be held as handles, stops on an encoding overflow too
+  (holding a set as handles can cost another variable its narrower encoding), or, under
+  `--continue`, does not find a failure the first search found.
 - The second generation replays the first one's record of the files the ASSUMEs and constants
-  read and wrote, so it does not run their processes, write their files or print again.
+  read and wrote, the processes they ran and the `JavaTime` they read, so it does not run the
+  processes, write the files or print again, and it computes the same constants.
 - The report says that the check retried, after which overflow (action or invariant, states
-  and depth), and which sets the retry held as handles; `--json` reports this as
-  `wide_set_retry`, null for a check that did not retry. Unless `--quiet`, stderr announces the
-  retry. Timings and counts are the retry's, except `timings.total_s`, which covers both.
+  and depth), which sets the retry held as handles, and why a retry was not kept; `--json`
+  reports this as `wide_set_retry`, null for a check that did not retry. Unless `--quiet`,
+  stderr announces the retry. Timings and counts are those of the search whose result the
+  report keeps, except `timings.total_s`, which covers both. A simulation's `--replay` advice
+  adds `--intern-wide-sets` when the behavior is the retry's.
+- A check that does not retry reports as before: the generator tells warpspec of such sets
+  apart from its notes.
 - The two generations have separate cache keys, so a later check finds both models cached.
-- A retry costs a second generation, build and search. A check with `--intern-wide-sets`,
-  `--checkpoint` or `--recover` never retries, since a checkpoint holds states in one model's
-  layout: pass the flag from the first run of such a search, and again on recovery.
+- A retry costs a second generation, build and search on top of the first. A check with
+  `--intern-wide-sets`, `--checkpoint` or `--recover` never retries, since a checkpoint holds
+  states in one model's layout: pass the flag from the first run of such a search, and again
+  on recovery.
 
 ### The cache
 

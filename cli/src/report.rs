@@ -98,9 +98,9 @@ pub struct WideSetRetry {
     pub depth: Option<u64>,
     /// The wide inferred sets the first model held sparse
     pub sparse_sets: Vec<String>,
-    /// Those the second model held as handles
+    /// Those the second model held as handles, when its result was kept
     pub held_as_handles: Vec<String>,
-    /// Why the retry reached no result, when the first overflow stands
+    /// Why the retry's result was not kept, when the first search's result stands
     pub error: Option<String>,
 }
 
@@ -452,7 +452,7 @@ impl Report {
         if let Some(retry) = &self.draft.wide_set_retry {
             println!("Retried with --intern-wide-sets after {}.", retry.reason());
             if let Some(error) = &retry.error {
-                println!("The retry reached no result, so the first overflow stands: {error}");
+                println!("The retry was not kept, so the first search's result stands: {error}");
             } else if retry.held_as_handles.is_empty() {
                 println!("The retry held none of the sets as handles.");
             } else {
@@ -580,7 +580,9 @@ impl Report {
         }
 
         if let Some(sim) = &self.draft.simulation {
-            print_seed(sim);
+            // a behavior of the retry's model is walked again in that model
+            let retried = (self.draft.wide_set_retry.as_ref()).is_some_and(|r| r.error.is_none());
+            print_seed(sim, retried);
         }
 
         print_diagnostics(&self.draft);
@@ -753,12 +755,13 @@ fn print_simulation(sim: &Simulation) {
 }
 
 /// The seed a simulation ran with and how to repeat it, once the runner walked its behaviors
-fn print_seed(sim: &Simulation) {
+fn print_seed(sim: &Simulation, retried: bool) {
     let seed = sim.plan.seed;
     let Some(run) = &sim.run else { return };
+    let flag = if retried { " --intern-wide-sets" } else { "" };
     match run.failing_trace {
         Some(i) => println!(
-            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it, or add --replay {i} to walk that behavior alone.",
+            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it, or add --replay {i}{flag} to walk that behavior alone.",
             run.traces_completed, run.states_generated
         ),
         None => println!(

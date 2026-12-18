@@ -146,6 +146,17 @@ pub fn search_starts(draft: &Draft) {
     }
 }
 
+/// Forgets the search that ran, its counts and clock, before a check searches again from the
+/// start (a retry with `--intern-wide-sets`), so no report repeats the first search's last
+/// counts while the second is generated and built
+pub fn restart() {
+    let mut m = meter();
+    m.header = None;
+    m.started = None;
+    m.latest = None;
+    m.init = None;
+}
+
 fn record(mut s: Snapshot) {
     let mut m = meter();
     if !m.active {

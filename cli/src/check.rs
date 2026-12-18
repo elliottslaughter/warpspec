@@ -289,7 +289,7 @@ pub fn run(mut opts: CheckOptions) -> Report {
     // A search that stopped on an encoding overflow while an inferred set too wide for a
     // bitset was sparse may have stopped only because that set's listing no longer widens:
     // generate again with such sets held as handles and search again from the start. The
-    // second search's result stands, unless it reached none, when the first overflow does
+    // second search's result is kept only when it is better than the first's (`not_kept`)
     if let Some(check) = &after
         && let Some(startup) = &check.startup
         && let Some(mut retry) = wide_set_retry(&opts, &draft, &verdict, &startup.wide_sparse)
@@ -301,38 +301,42 @@ pub fn run(mut opts: CheckOptions) -> Report {
             );
         }
         // the first generation already printed and wrote what the constants print and write,
-        // so the second reads the files as the first found them, as a second generation for
-        // another backend does
+        // so the second reads the files, processes and clock as the first found them, as a
+        // second generation for another backend does
         opts.generator.intern_wide_sets = true;
         opts.generator.no_effects = true;
         opts.generator.io_replay = check.flags.io_replay.clone();
-        let (mut second, result, context) = attempt(&opts, Some(startup));
-        if let Some(generated) = context.as_ref().and_then(|c| c.startup.as_ref())
-            && !matches!(result, Verdict::Stopped(_))
-        {
-            retry.held_as_handles = generated
-                .handles
-                .iter()
-                .filter(|v| retry.sparse_sets.contains(v))
-                .cloned()
-                .collect();
-            // the second generation printed nothing, so the report keeps what the first's
-            // ASSUMEs and constants printed, then what the reported search printed
-            let startup_prints = startup.prints.min(draft.prints.len());
-            second
-                .prints
-                .splice(..0, draft.prints.drain(..startup_prints));
-            (draft, verdict, after) = (second, result, context);
-        } else {
-            let error = crate::report::describe(&result);
-            note_to(
-                &mut draft,
-                &opts,
-                format!(
-                    "the retry with --intern-wide-sets reached no result, so the first overflow stands: {error}"
-                ),
-            );
-            retry.error = Some(error);
+        // the second search's progress starts over, not from the first's last counts; an
+        // in-process GPU search's stopping level is known only from them
+        let first_level = crate::progress::last_level();
+        crate::progress::restart();
+        let (second, result, context) = attempt(&opts, Some(startup));
+        let generated = context.as_ref().and_then(|c| c.startup.as_ref());
+        match generated.map_or_else(
+            || Some(crate::report::describe(&result)),
+            |_| not_kept(&verdict, &result),
+        ) {
+            None => {
+                let second_sparse = generated.map_or(&[][..], |g| &g.wide_sparse[..]);
+                retry.held_as_handles = (retry.sparse_sets.iter())
+                    .filter(|v| !second_sparse.contains(v))
+                    .cloned()
+                    .collect();
+                (draft, verdict, after) = (second, result, context);
+            }
+            Some(error) => {
+                if draft.stopped_bfs.is_none() {
+                    draft.stopped_bfs = first_level;
+                }
+                note_to(
+                    &mut draft,
+                    &opts,
+                    format!(
+                        "the retry with --intern-wide-sets was not kept, so the first search's result stands: {error}"
+                    ),
+                );
+                retry.error = Some(error);
+            }
         }
         draft.wide_set_retry = Some(retry);
     }
@@ -406,16 +410,21 @@ fn wide_set_retry(
     verdict: &Verdict,
     sparse_sets: &[String],
 ) -> Option<WideSetRetry> {
-    // under --continue, the failure the report names, as Report::to_json picks it
-    let primary = match verdict {
-        Verdict::Violations { found, .. } => Some(found.primary().failure.verdict()),
-        _ => None,
+    // under --continue, an overflow among the failures found, whichever the report names
+    let site = match verdict {
+        Verdict::Error(EvalError::EncodingOverflow(site)) => site.clone(),
+        Verdict::Violations { found, .. } => {
+            match found.all().iter().find_map(|f| match &f.failure {
+                Failure::EncodingOverflow(n) => Some(n),
+                _ => None,
+            })? {
+                Some(n) => OverflowSite::Invariant(n.clone()),
+                None => OverflowSite::Next { action: None },
+            }
+        }
+        _ => return None,
     };
     let totals = verdict.stats();
-    let verdict = primary.as_ref().unwrap_or(verdict);
-    let Verdict::Error(EvalError::EncodingOverflow(site)) = verdict else {
-        return None;
-    };
     // a checkpoint holds states in the first model's layout
     if opts.generator.intern_wide_sets || opts.checkpoint.is_some() {
         return None;
@@ -424,8 +433,8 @@ fn wide_set_retry(
         return None;
     }
     let (action, invariant) = match site {
-        OverflowSite::Next { action } => (action.clone(), None),
-        OverflowSite::Invariant(n) => (None, Some(n.clone())),
+        OverflowSite::Next { action } => (action, None),
+        OverflowSite::Invariant(n) => (None, Some(n)),
     };
     let (states, depth) = if let Some(s) = &draft.stopped_bfs {
         (Some(s.distinct), Some(s.depth))
@@ -445,6 +454,45 @@ fn wide_set_retry(
         held_as_handles: Vec::new(),
         error: None,
     })
+}
+
+/// Why a retry's result `second` is not kept over the first search's `first`, if it is not:
+/// a retry that reached no result, that stopped on an encoding overflow again (an earlier one,
+/// or one where the first search found TLC's exit 76), or that, under `--continue`, did not
+/// find a failure the first search found, such as a deadlock TLC stops at, would report
+/// something no better than the first search did
+fn not_kept(first: &Verdict, second: &Verdict) -> Option<String> {
+    let overflows = |v: &Verdict| match v {
+        Verdict::Error(EvalError::EncodingOverflow(_)) => true,
+        Verdict::Violations { found, .. } => found
+            .all()
+            .iter()
+            .any(|f| matches!(f.failure, Failure::EncodingOverflow(_))),
+        _ => false,
+    };
+    let failures = |v: &Verdict| match v {
+        Verdict::Violations { found, .. } => (found.all().iter())
+            .filter(|f| !matches!(f.failure, Failure::EncodingOverflow(_)))
+            .map(|f| f.failure.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let Verdict::Stopped(_) = second {
+        return Some(crate::report::describe(second));
+    }
+    if overflows(second) {
+        return Some(format!(
+            "it stopped on an encoding overflow too ({})",
+            crate::report::describe(second)
+        ));
+    }
+    let kept = failures(second);
+    let lost = failures(first).into_iter().find(|f| !kept.contains(f))?;
+    Some(format!(
+        "it did not find the {}{} the first search found",
+        lost.kind().replace('_', " "),
+        lost.name().map(|n| format!(" {n}")).unwrap_or_default()
+    ))
 }
 
 /// Runs the check into `report`, setting `after` once the generator and the inputs that
@@ -810,7 +858,12 @@ pub(crate) fn prepare(
         .symmetry_liveness
         .filter(|_| liveness_pass)
         .and_then(|r| SymmetryRun::resolve(r, generated.under_symmetry.as_ref()));
-    report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
+    // a retry generates with --no-effects, so it reports what the first generation printed,
+    // before its search starts and shows them
+    report.prints = match retry_of {
+        Some(first) => first.prints.clone(),
+        None => earlier_prints.unwrap_or_else(|| generated.prints.clone()),
+    };
 
     if let Some(check) = after {
         // what a retry replays: this generation's record of the files it wrote, or the record
@@ -820,7 +873,7 @@ pub(crate) fn prepare(
             check.flags.io_replay = Some(path.clone());
             first.1.scratch.clone()
         });
-        check.startup = Some(generated.startup(report.prints.len(), record));
+        check.startup = Some(generated.startup(report.prints.clone(), record));
     }
     // a retry that generated the model it retries would stop as that one did
     if let Some(first) = retry_of
@@ -1762,6 +1815,7 @@ mod tests {
             seconds: 0.0,
             io_record: None,
             actions: Vec::new(),
+            wide_sparse: Vec::new(),
         }
     }
 

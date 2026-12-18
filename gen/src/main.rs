@@ -135,14 +135,14 @@ struct Args {
     /// After performing the file writes, record here what a second run needs to see what
     /// this one saw, as a JSON object of `files` (each written file's bytes before this run
     /// wrote it, null when it did not exist), `ran` (each process's exit value and output),
-    /// `seen` (each file read, as the read found it, by the processes run before it) and
+    /// `seen` (each file read, as the read found it, by the processes run before it),
     /// `probed` (each lookup of a directory, link or permission that resolving or checking
-    /// a path made, likewise)
+    /// a path made, likewise) and `time` (the seconds each JavaTime read, in order)
     #[arg(long)]
     io_record: Option<PathBuf>,
-    /// Read files and process results from an `--io-record`, as they were for that run, so a
-    /// second run over the same inputs sees what the first saw; a part the record leaves
-    /// out is empty, so `{}` replays a run that wrote, ran and read nothing
+    /// Read files, process results and JavaTime from an `--io-record`, as they were for that
+    /// run, so a second run over the same inputs sees what the first saw; a part the record
+    /// leaves out is empty, so `{}` replays a run that wrote, ran and read nothing
     #[arg(long)]
     io_replay: Option<PathBuf>,
     /// `KEY=VALUE`, or `KEY` alone to leave it out: what `IOEnv` reports for a variable the
@@ -1724,7 +1724,9 @@ pub struct Report {
     pub spec: String,
     pub cfg: String,
     pub notes: Vec<String>,
-    /// Reported to the CLI only, so the model source and its digest stay unchanged.
+    /// The inferred sets left sparse though their listing outgrew a bitset, which a check
+    /// retries with `--intern-wide-sets` after an overflow; told to the CLI alone
+    /// (`wide-sparse:` lines), so the model, its notes and its digest stay as they were
     wide_sparse: Vec<String>,
     pub types: Vec<String>,
     /// What evaluating the constants printed, wrote and read (`const_eval`)
@@ -2825,6 +2827,7 @@ fn compile_staged(
     }
     // variables `compile` holds as handles from the next generation (`wide_inferred_why`)
     let mut wide: Vec<String> = Vec::new();
+    let mut wide_sparse: Vec<String> = Vec::new();
     for v in &g.vars {
         if let Some(why) = args.dyn_vars.get(v) {
             notes.push(format!(
@@ -2940,25 +2943,27 @@ fn compile_staged(
             // an inferred universe widens with the values a successor stores into it while it
             // is a bitset, but a sparse set packs its members as fields of the types of the
             // values listed so far and files nothing it cannot hold, so a value the listing
-            // lacks could stop the run as an overflow: such a variable is held as handles,
-            // unless the model failed to generate so (`keep_sparse`). A set an invariant
-            // types, as through `typed_by_key`, needs no widening
-            if wide_inferred && !args.intern_wide_sets {
-                wide.push(v.clone());
-            } else if wide_inferred && !args.keep_sparse.contains(v) {
+            // lacks could stop the run as an overflow. Such a variable is held as handles under
+            // `--intern-wide-sets`, unless the model failed to generate so (`keep_sparse`);
+            // otherwise it stays sparse, and the CLI hears of it (`wide-sparse:`) to retry
+            // with the flag after an overflow. A set an invariant types, as through
+            // `typed_by_key`, needs no widening
+            if wide_inferred && args.intern_wide_sets && !args.keep_sparse.contains(v) {
                 stage::DYN_WANT.with(|w| {
                     w.borrow_mut()
                         .entry(v.clone())
                         .or_insert_with(wide_inferred_why);
                 });
                 wide.push(v.clone());
+            } else if wide_inferred {
+                wide_sparse.push(v.clone());
             }
         }
         types.push((v.clone(), t));
     }
     // the driver generates again with those variables held as handles, so staging the actions
     // with them sparse would be thrown away
-    if args.intern_wide_sets && !wide.is_empty() {
+    if !wide.is_empty() {
         promoted.clear();
         bail!(
             "{}: held as handles from the next generation: {}",
@@ -3966,7 +3971,7 @@ fn compile_staged(
         spec: args.spec.display().to_string(),
         cfg: args.cfg.display().to_string(),
         notes,
-        wide_sparse: wide,
+        wide_sparse,
         types: type_lines,
         io: g.builtins.take_io(),
         // TLC lists an action that names a successor, or one a guard proves false; an operator
@@ -5175,9 +5180,6 @@ fn run(args: &Args) -> Result<()> {
         model.check_deadlock,
         model.live.checks.len()
     );
-    for v in &report.wide_sparse {
-        eprintln!("note: {v}: inferred set too wide for a bitset, stored as a sparse set");
-    }
     for n in &report.notes {
         eprintln!("note: {n}");
     }
@@ -5192,6 +5194,9 @@ fn run(args: &Args) -> Result<()> {
     }
     for e in &report.io.effects {
         eprintln!("effects: {e}");
+    }
+    for v in &report.wide_sparse {
+        eprintln!("wide-sparse: {v}");
     }
     for a in &report.actions {
         eprintln!("action: {a}");

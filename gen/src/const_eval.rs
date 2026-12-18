@@ -206,6 +206,8 @@ pub struct Record {
     pub seen: Seen,
     /// What the run found looking up the paths it resolved and checked
     pub probed: Probed,
+    /// The seconds each `JavaTime` the run evaluated read, in order
+    pub time: Vec<i64>,
 }
 
 impl Record {
@@ -216,6 +218,7 @@ impl Record {
             "ran": self.ran,
             "seen": self.seen,
             "probed": self.probed,
+            "time": self.time,
         });
         serde_json::to_string(&v).map_err(|e| e.to_string())
     }
@@ -227,11 +230,12 @@ impl Record {
         let serde_json::Value::Object(mut m) = v else {
             return Err(format!("an I/O record that is not a JSON object: {text}"));
         };
+        let time = m.remove("time").unwrap_or_else(|| serde_json::json!([]));
         let mut part = |k: &str| m.remove(k).unwrap_or_else(|| serde_json::json!({}));
         let (files, ran, seen, probed) = (part("files"), part("ran"), part("seen"), part("probed"));
         if let Some(k) = m.keys().next() {
             return Err(format!(
-                "an I/O record with the field {k:?}, which is none of files, ran, seen and probed"
+                "an I/O record with the field {k:?}, which is none of files, ran, seen, probed and time"
             ));
         }
         let parse = |what: &str, e: serde_json::Error| format!("the I/O record's {what}: {e}");
@@ -240,6 +244,7 @@ impl Record {
             ran: serde_json::from_value(ran).map_err(|e| parse("ran", e))?,
             seen: serde_json::from_value(seen).map_err(|e| parse("seen", e))?,
             probed: serde_json::from_value(probed).map_err(|e| parse("probed", e))?,
+            time: serde_json::from_value(time).map_err(|e| parse("time", e))?,
         })
     }
 }
@@ -277,6 +282,8 @@ impl Io {
             ran: self.ran.clone(),
             seen: self.seen.clone(),
             probed: self.probed.clone(),
+            // every round reads the same seconds, which the rounds share
+            time: TIMES.with(|t| t.borrow().clone()),
         })
     }
 }
@@ -327,6 +334,9 @@ thread_local! {
     static SEEN: RefCell<Seen> = const { RefCell::new(Seen::new()) };
     /// What each disk lookup found, by lookup key, for the same reason
     static PROBED: RefCell<Probed> = const { RefCell::new(Probed::new()) };
+    /// What each `JavaTime` read, in the order a round evaluates them: TLC reads the clock
+    /// once for each, so every round sees the seconds the first round read
+    static TIMES: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Forgets what an earlier generation in this process ran, flushed and read, which the
@@ -337,6 +347,7 @@ pub fn begin_generation() {
     FLUSHED.with(|f| *f.borrow_mut() = (0, Snapshot::new()));
     SEEN.with(|s| s.borrow_mut().clear());
     PROBED.with(|s| s.borrow_mut().clear());
+    TIMES.with(|t| t.borrow_mut().clear());
 }
 
 /// What file `p` holds on disk now
@@ -400,6 +411,8 @@ pub struct Builtins {
     runs: RefCell<BTreeMap<String, usize>>,
     /// The last process this round started, after which the files are as it left them
     last_run: Cell<Option<LastRun>>,
+    /// How many times this round has read `JavaTime`
+    time_reads: Cell<usize>,
     /// The model values `TLCModelValue` made, which CBOR's decoder reads back
     made_models: RefCell<BTreeSet<String>>,
     /// The records TLC's Java built, each with its fields in the order the Java lists them
@@ -833,6 +846,32 @@ impl Builtins {
         })
     }
 
+    /// The seconds this round's next `JavaTime` reads: as the record replayed holds them, as
+    /// an earlier round of this generation read them, or from the clock now, so a second
+    /// generation over the same inputs computes the same constants as the first
+    fn java_time(&self) -> i64 {
+        let i = self.time_reads.get();
+        self.time_reads.set(i + 1);
+        let secs = (self.config.replay.as_ref())
+            .and_then(|r| r.time.get(i).copied())
+            .or_else(|| TIMES.with(|t| t.borrow().get(i).copied()))
+            .unwrap_or_else(|| {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                // TLC keeps the low 31 bits of a 32-bit int
+                (secs as u32 & 0x7fff_ffff) as i64
+            });
+        TIMES.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.len() <= i {
+                t.resize(i + 1, secs);
+            }
+        });
+        secs
+    }
+
     /// The value of zero-arity TLC operator `name`, or `None`
     pub fn tlc_name(&self, name: &str) -> Option<R<CV>> {
         match name {
@@ -842,12 +881,7 @@ impl Builtins {
                 // definition whose value depends on the state reads it again for each state
                 self.effect("reads the time (JavaTime)".into());
                 self.mark_drawn("JavaTime");
-                let secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                // TLC keeps the low 31 bits of a 32-bit int
-                Ok(CV::Int((secs as u32 & 0x7fff_ffff) as i64))
+                Ok(CV::Int(self.java_time()))
             } else {
                 Err(per_state(
                     "JavaTime",

@@ -1386,9 +1386,30 @@ const WIDE_CHECK: &[&str] = &[
     "2",
 ];
 
+/// `warpspec check --cpu --json` on a spec under cli/tests/specs, with its exit code and report
+fn check_spec(name: &str, extra: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let spec = format!("cli/tests/specs/{name}.tla");
+    let out = run(&[&["check", &spec, "--cpu", "--json"], extra].concat());
+    (out.status.code(), json(&out))
+}
+
+/// `warpspec tlc` on the CPU with TLC's command line `args`, sharing the tests' cache
+fn wide_tlc(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .arg("tlc")
+        .args(args)
+        .env("WARPSPEC_GEN", generator())
+        .env("WARPSPEC_CACHE_DIR", harness::cache_dir())
+        .env("WARPSPEC_NO_GPU", "1")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec tlc")
+}
+
 /// A check whose search stops on an encoding overflow while an inferred set too wide for a
 /// bitset is sparse is generated again with `--intern-wide-sets` and searched again: the
-/// result is TLC's, and the report names the first overflow and the set held as handles
+/// result is TLC's, and the report names the first overflow and the set held as handles. A
+/// check that does not overflow says nothing of the set
 #[test]
 fn wide_set_retry_reports_the_first_overflow_and_tlc_counts() {
     let out = run(&[WIDE_CHECK, &["--json"]].concat());
@@ -1396,20 +1417,23 @@ fn wide_set_retry_reports_the_first_overflow_and_tlc_counts() {
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(counts(&v), (7, 13, 4));
     let retry = &v["wide_set_retry"];
-    assert_eq!(retry["action"], "Bump", "{v}");
-    assert_eq!(retry["sparse_sets"], serde_json::json!(["s"]));
-    assert_eq!(retry["held_as_handles"], serde_json::json!(["s"]));
-    assert!(
-        retry["states"].is_number() && retry["depth"].is_number(),
+    assert_eq!(
+        retry,
+        &serde_json::json!({"action": "Bump", "invariant": null, "states": 3, "depth": 2,
+            "sparse_sets": ["s"], "held_as_handles": ["s"], "error": null}),
         "{v}"
     );
-    assert!(retry["error"].is_null());
     let text = stdout(&run(WIDE_CHECK));
     assert!(
-        text.contains("Retried with --intern-wide-sets after encoding overflow in Bump"),
+        text.contains("Retried with --intern-wide-sets after encoding overflow in Bump after 3 states at depth 2 with wide sparse sets s."),
         "{text}"
     );
     assert!(text.contains("The retry held s as handles."), "{text}");
+    // the same notes as before such sets were retried: the CLI hears of them apart
+    let (code, v) = check_spec("InferredWideRecv", &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert!(v["wide_set_retry"].is_null(), "{v}");
+    assert!(!v["notes"].to_string().contains("too wide"), "{v}");
 }
 
 /// `--build-only` builds the model with the wide set sparse, and with `--intern-wide-sets` the
@@ -1427,15 +1451,12 @@ fn wide_set_build_only_keys_the_two_models_separately() {
     let sparse = build(&[]);
     let handles = build(&["--intern-wide-sets"]);
     assert_ne!(sparse["cache"]["key"], handles["cache"]["key"]);
-    assert!(
-        sparse["notes"]
-            .to_string()
-            .contains("stored as a sparse set")
-    );
+    assert!(!sparse["notes"].to_string().contains("held as handles"));
     assert!(handles["notes"].to_string().contains("held as handles"));
 }
 
-/// A retry whose generation fails reports the first search's overflow, with the retry's error
+/// A retry whose generation fails keeps the first search's overflow and its trace, with the
+/// retry's error, and the report validates against the published schema's fields
 #[cfg(unix)]
 #[test]
 fn wide_set_retry_keeps_the_overflow_when_generation_fails() {
@@ -1465,104 +1486,247 @@ exec "$REAL_GEN" "$@"
     assert_eq!(out.status.code(), Some(75), "{v}");
     assert_eq!(v["error"]["kind"], "encoding_overflow");
     assert_eq!(v["error"]["action"], "Bump");
+    assert!(v["trace"].as_array().is_some_and(|t| t.len() == 2), "{v}");
     assert!(
         v["notes"].to_string().contains("cannot generate handles"),
         "{v}"
     );
-    assert!(v["wide_set_retry"]["error"].is_string());
+    let retry = &v["wide_set_retry"];
+    assert_eq!(retry["sparse_sets"], serde_json::json!(["s"]), "{v}");
+    assert_eq!(retry["held_as_handles"], serde_json::json!([]), "{v}");
+    assert!(retry["error"].is_string(), "{v}");
 }
 
-/// A retry does not run the ASSUMEs' processes or print their output again: the second
-/// generation replays the first one's record
+/// A retry does not run the ASSUMEs' processes or print their output again, and reads the time
+/// the first generation read: the second generation replays the first one's record, so the
+/// print, the process's output and the counterexample agree
 #[cfg(unix)]
 #[test]
-fn wide_set_retry_replays_assume_effects_once() {
+fn wide_set_retry_replays_assume_effects_and_the_time_once() {
     let dir = tempfile::tempdir_in(target()).unwrap();
-    let spec = include_str!("specs/InferredWideSet.tla").replace(
-        "EXTENDS Naturals",
-        r#"EXTENDS Naturals, IOUtils, TLC
-ASSUME IOExec(<<"sh", "-c", "echo tick >> ticks">>).exitValue = 0
-ASSUME PrintT("startup")"#,
-    );
-    std::fs::write(dir.path().join("InferredWideSet.tla"), spec).unwrap();
-    std::fs::write(
-        dir.path().join("InferredWideSet.cfg"),
-        include_str!("specs/InferredWideSet.cfg"),
-    )
-    .unwrap();
-    let out = warpspec(&[
-        "check",
-        "InferredWideSet.tla",
-        "--cpu",
-        "--threads",
-        "2",
-        "--json",
-    ])
-    .current_dir(dir.path())
-    .output()
-    .unwrap();
+    for ext in ["tla", "cfg"] {
+        std::fs::copy(
+            repo().join(format!("cli/tests/specs/JavaTimeRetry.{ext}")),
+            dir.path().join(format!("JavaTimeRetry.{ext}")),
+        )
+        .unwrap();
+    }
+    let out = warpspec(&["check", "JavaTimeRetry.tla", "--cpu", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
     let v = json(&out);
-    assert_eq!(out.status.code(), Some(0), "{v}");
-    assert!(v["wide_set_retry"].is_object(), "{v}");
-    assert_eq!(counts(&v), (7, 13, 4));
-    assert_eq!(v["prints"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("ticks")).unwrap(),
-        "tick\n"
-    );
-}
-
-/// A retry whose model holds none of the sets as handles, as when they fail to generate so,
-/// is the model that overflowed, so it is not searched again and the first overflow stands
-#[test]
-fn wide_set_retry_of_the_same_model_keeps_the_first_overflow() {
-    let out = run(&[
-        "check",
-        "cli/tests/specs/InferredWideRecvBump.tla",
-        "--cpu",
-        "--json",
-    ]);
-    let v = json(&out);
-    assert_eq!(out.status.code(), Some(75), "{v}");
-    assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
-    assert_eq!(v["error"]["action"], "Bump", "{v}");
-    let retry = &v["wide_set_retry"];
-    assert_eq!(retry["sparse_sets"], serde_json::json!(["msgs"]), "{v}");
-    assert_eq!(retry["held_as_handles"], serde_json::json!([]), "{v}");
-    assert!(
-        retry["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("same model")),
-        "{v}"
-    );
-}
-
-/// A simulation retries as a search does, with the same seed
-#[test]
-fn wide_set_retry_walks_a_simulation_again_with_its_seed() {
-    let out = run(&[
-        WIDE_CHECK,
-        &[
-            "--simulate",
-            "--seed",
-            "7",
-            "--num-traces",
-            "100",
-            "--depth",
-            "10",
-            "--json",
-        ],
-    ]
-    .concat());
-    let v = json(&out);
-    assert_eq!(out.status.code(), Some(0), "{v}");
-    assert_eq!(v["mode"], "simulate", "{v}");
-    assert_eq!(v["wide_set_retry"]["action"], "Bump", "{v}");
+    // TLC: NoTwo is false at depth 4
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "NoTwo", "{v}");
     assert_eq!(
         v["wide_set_retry"]["held_as_handles"],
         serde_json::json!(["s"])
     );
-    assert_eq!(v["simulation"]["seed"], 7, "{v}");
+    let prints = v["prints"].as_array().unwrap();
+    assert_eq!(prints.len(), 1, "{v}");
+    let time = prints[0].as_str().unwrap();
+    let ticks = std::fs::read_to_string(dir.path().join("ticks")).unwrap();
+    assert_eq!(ticks, format!("{time}\n"), "{v}");
+    let trace = v["trace"].as_array().unwrap();
+    assert_eq!(trace.len(), 4, "{v}");
+    assert!(
+        trace.iter().all(|s| s["tla"]["t"] == time),
+        "the trace's t is the printed time {time}: {v}"
+    );
+}
+
+/// A retry whose model holds none of the sets as handles, as when they fail to generate so,
+/// is the model that overflowed, so it is not searched again and the first overflow stands;
+/// a constant read from the clock is read again as the first generation read it
+#[test]
+fn wide_set_retry_of_the_same_model_keeps_the_first_overflow() {
+    for name in ["InferredWideRecvBump", "JavaTimeSameModel"] {
+        let (code, v) = check_spec(name, &[]);
+        assert_eq!(code, Some(75), "{v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
+        assert_eq!(v["error"]["action"], "Bump", "{v}");
+        let retry = &v["wide_set_retry"];
+        assert_eq!(retry["sparse_sets"], serde_json::json!(["msgs"]), "{v}");
+        assert_eq!(retry["held_as_handles"], serde_json::json!([]), "{v}");
+        assert!(
+            retry["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("same model")),
+            "{v}"
+        );
+    }
+}
+
+/// A retry that overflows the encoding too, here earlier than the first search because the
+/// handles cost another variable its enum, is not kept: the first search's overflow stands,
+/// in an action (TLC's exit 75) or an invariant (exit 76)
+#[test]
+fn wide_set_retry_that_overflows_again_is_not_kept() {
+    let (code, v) = check_spec("RetryEarlierOverflow", &[]);
+    assert_eq!(code, Some(75), "{v}");
+    assert_eq!(v["error"]["action"], "Inc", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(32), "{v}");
+    assert_eq!(v["wide_set_retry"]["action"], "Inc", "{v}");
+    assert!(
+        v["wide_set_retry"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("encoding overflow too")),
+        "{v}"
+    );
+    let (code, v) = check_spec("RetryInv76To75", &[]);
+    assert_eq!(code, Some(76), "{v}");
+    assert_eq!(v["error"]["invariant"], "CheckSeq", "{v}");
+    assert_eq!(v["wide_set_retry"]["invariant"], "CheckSeq", "{v}");
+    assert!(v["wide_set_retry"]["action"].is_null(), "{v}");
+    assert!(v["wide_set_retry"]["error"].is_string(), "{v}");
+    let text = stdout(&run(&[
+        "check",
+        "cli/tests/specs/RetryInv76To75.tla",
+        "--cpu",
+    ]));
+    assert!(
+        text.contains("after encoding overflow in CheckSeq after 193 states at depth 21"),
+        "{text}"
+    );
+    assert!(text.contains("The retry was not kept"), "{text}");
+}
+
+/// Under `--continue`, an overflow among the failures found calls for a retry even when the
+/// report names another failure, and a retry that loses a failure the first search found is
+/// not kept: TLC's `-continue` stops at ContinueLosesDeadlock's deadlock (exit 11), and reports
+/// ContinueInvHidesWideOverflow's Bad and ends with no error
+#[test]
+fn wide_set_retry_under_continue_keeps_every_failure_found() {
+    let (code, v) = check_spec("ContinueLosesDeadlock", &["--continue"]);
+    assert_eq!(code, Some(75), "{v}");
+    let kinds: Vec<_> = v["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert!(kinds.contains(&"deadlock".to_string()), "{v}");
+    assert!(v["wide_set_retry"]["error"].is_string(), "{v}");
+    let out = wide_tlc(&[
+        "-continue",
+        "-config",
+        "ContinueLosesDeadlock.cfg",
+        "cli/tests/specs/ContinueLosesDeadlock.tla",
+    ]);
+    assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("Deadlock reached"),
+        "{}",
+        stdout(&out)
+    );
+
+    let (code, v) = check_spec("ContinueInvHidesWideOverflow", &["--continue"]);
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(counts(&v), (7, 13, 4), "{v}");
+    let kinds: Vec<_> = v["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["invariant"], "{v}");
+    assert!(v["wide_set_retry"]["error"].is_null(), "{v}");
+    let out = wide_tlc(&[
+        "-continue",
+        "-config",
+        "ContinueInvHidesWideOverflow.cfg",
+        "cli/tests/specs/ContinueInvHidesWideOverflow.tla",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("13 states generated, 7 distinct states found"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// The retry covers `--dfid`, `--tlc-ints` and `warpspec tlc`, whose output is TLC's; a check
+/// with `--checkpoint` keeps one model, so it does not retry
+#[test]
+fn wide_set_retry_covers_dfid_tlc_ints_and_tlc_but_not_checkpoints() {
+    let out = run(&[WIDE_CHECK, &["--dfid", "10", "--json"]].concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["mode"], "dfid", "{v}");
+    assert_eq!(
+        v["wide_set_retry"]["held_as_handles"],
+        serde_json::json!(["s"])
+    );
+    let out = run(&[WIDE_CHECK, &["--tlc-ints", "--json"]].concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (7, 13, 4), "{v}");
+    assert!(v["wide_set_retry"].is_object(), "{v}");
+    let out = wide_tlc(&[
+        "-config",
+        "InferredWideSet.cfg",
+        "cli/tests/specs/InferredWideSet.tla",
+    ]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("13 states generated, 7 distinct states found"),
+        "{text}"
+    );
+    let ck = fresh_dir("wide-set-checkpoint");
+    let out = run(&[
+        WIDE_CHECK,
+        &["--checkpoint", ck.to_str().unwrap(), "--json"],
+    ]
+    .concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(75), "{v}");
+    assert!(v["wide_set_retry"].is_null(), "{v}");
+}
+
+/// A simulation retries as a search does, with the same seed, and a behavior the retry found
+/// failing is walked again alone with `--replay` and `--intern-wide-sets`, as the report says
+#[test]
+fn wide_set_retry_walks_a_simulation_again_with_its_seed() {
+    let sim = [
+        "check",
+        "cli/tests/specs/SimReplayVar2.tla",
+        "--cpu",
+        "--simulate",
+        "--seed",
+        "1",
+        "--num-traces",
+        "200",
+        "--depth",
+        "10",
+    ];
+    let out = run(&[&sim[..], &["--json"]].concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["mode"], "simulate", "{v}");
+    assert_eq!(v["violation"]["property"], "NoThree", "{v}");
+    assert_eq!(v["wide_set_retry"]["action"], "Bump", "{v}");
+    assert_eq!(v["simulation"]["seed"], 1, "{v}");
+    let behavior = v["simulation"]["failing_trace"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let text = stdout(&run(&sim));
+    assert!(
+        text.contains(&format!(
+            "add --replay {behavior} --intern-wide-sets to walk"
+        )),
+        "{text}"
+    );
+    let out = run(&[
+        &sim[..],
+        &["--replay", &behavior, "--intern-wide-sets", "--json"],
+    ]
+    .concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "NoThree", "{v}");
 }
 
 /// Under `--intern-wide-sets`, a variable whose type is inferred from Init and the values Next

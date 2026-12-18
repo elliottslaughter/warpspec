@@ -40,17 +40,17 @@
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stats" }]
     },
     "wide_set_retry": {
-      "description": "Null unless the check retried with --intern-wide-sets: its first search stopped on an encoding overflow while an inferred set too wide for a bitset was sparse, so the model was generated again with such sets held as interned handles and searched again from the start. Every other field describes the retry's search, or, when `error` is set, the first search, whose overflow then stands; `timings.total_s` covers both",
+      "description": "Null unless the check retried with --intern-wide-sets: its first search stopped on an encoding overflow (under --continue, found one among its failures) while an inferred set too wide for a bitset was sparse, so the model was generated again with such sets held as interned handles and searched again from the start. Every other field describes the retry's search, or, when `error` is set, the first search, whose result then stands; `timings.total_s` covers both",
       "type": ["object", "null"],
       "required": ["action", "invariant", "states", "depth", "sparse_sets", "held_as_handles", "error"],
       "properties": {
-        "action": { "type": ["string", "null"], "description": "The action whose successor overflowed in the first search" },
+        "action": { "type": ["string", "null"], "description": "The action whose successor overflowed in the first search, when known" },
         "invariant": { "type": ["string", "null"], "description": "The invariant whose evaluation overflowed in the first search" },
         "states": { "type": ["integer", "null"], "description": "The first search's distinct states when it stopped (states generated, for a simulation), when known" },
         "depth": { "type": ["integer", "null"], "description": "The first search's depth when it stopped (the deepest behavior, for a simulation), when known" },
         "sparse_sets": { "type": "array", "items": { "type": "string" }, "description": "The wide inferred sets the first model held sparse" },
-        "held_as_handles": { "type": "array", "items": { "type": "string" }, "description": "Those the retry's model held as handles" },
-        "error": { "type": ["string", "null"], "description": "Why the retry reached no result, such as a generation or build that failed, or a model the same as the first" }
+        "held_as_handles": { "type": "array", "items": { "type": "string" }, "description": "Those the retry's model held as handles, when its result was kept; empty otherwise" },
+        "error": { "type": ["string", "null"], "description": "Why the retry's result was not kept: a generation, build or run that failed, a model the same as the first, an encoding overflow again, or, under --continue, a failure the first search found and the retry did not" }
       }
     },
     "simulation": {

@@ -96,6 +96,11 @@ pub struct Generated {
     /// generator proved can never be taken among them, which no slot counts
     #[serde(default)]
     pub actions: Vec<String>,
+    /// The inferred sets the generator left sparse though their listing outgrew a bitset
+    /// (`wide-sparse:` lines), which a check whose search overflows retries with
+    /// `--intern-wide-sets`
+    #[serde(default)]
+    pub wide_sparse: Vec<String>,
     /// The temporal checks of a cfg with a SYMMETRY (the `symmetry-liveness:` line), which
     /// the liveness pass checks over every state or over the orbits; None for a model without
     /// both, or from a generator that predates the line, whose models the pass checks over
@@ -368,6 +373,11 @@ fn run(
         .filter_map(|l| l.strip_prefix("action: "))
         .map(str::to_string)
         .collect();
+    let wide_sparse = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("wide-sparse: "))
+        .map(str::to_string)
+        .collect();
     let under_symmetry = text
         .lines()
         .find_map(crate::symmetry_liveness::UnderSymmetry::parse);
@@ -380,6 +390,7 @@ fn run(
         prints: prints.clone(),
         effects,
         actions,
+        wide_sparse,
         under_symmetry,
         seconds,
         io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
@@ -433,12 +444,12 @@ pub struct AfterCheck {
 /// What a check's generation, run or recorded, leaves for a retry with `--intern-wide-sets`
 #[derive(Clone, Debug)]
 pub struct Startup {
-    /// How many of the report's prints the ASSUMEs and constant definitions printed
-    pub prints: usize,
-    /// The inferred sets the generator made sparse because they outgrew a bitset
+    /// What the ASSUMEs and constant definitions printed, which a retry, generating with
+    /// `--no-effects`, reports again
+    pub prints: Vec<String>,
+    /// The inferred sets the generator left sparse though they outgrew a bitset
+    /// (`Generated::wide_sparse`)
     pub wide_sparse: Vec<String>,
-    /// The variables the model holds as handles into the interned arena
-    pub handles: Vec<String>,
     /// The model's digest and its CPU lowering's (`Generated::digest`, `Generated::lowered`)
     digest: String,
     lowered: Option<String>,
@@ -454,32 +465,16 @@ impl Startup {
     }
 }
 
-/// The generator's notes that name a wide inferred set it made sparse, and a variable it holds
-/// as handles (gen/src/main.rs)
-const WIDE_SPARSE_NOTE: &str = ": inferred set too wide for a bitset, stored as a sparse set";
-const HANDLES_NOTE: &str = ": held as handles into the model's interned arena";
-
 impl Generated {
-    /// What a retry needs from this generation, from the generator's notes; `prints` and
-    /// `record` as for `Startup`
+    /// What a retry needs from this generation: `prints` and `record` as for `Startup`
     pub fn startup(
         &self,
-        prints: usize,
+        prints: Vec<String>,
         record: Option<std::sync::Arc<crate::cache::Scratch>>,
     ) -> Startup {
-        let mut wide_sparse = Vec::new();
-        let mut handles = Vec::new();
-        for note in &self.notes {
-            if let Some(v) = note.strip_suffix(WIDE_SPARSE_NOTE) {
-                wide_sparse.push(v.to_owned());
-            } else if let Some((v, _)) = note.split_once(HANDLES_NOTE) {
-                handles.push(v.to_owned());
-            }
-        }
         Startup {
             prints,
-            wide_sparse,
-            handles,
+            wide_sparse: self.wide_sparse.clone(),
             digest: self.digest.clone(),
             lowered: self.lowered.clone(),
             _record: record,
