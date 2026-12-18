@@ -46,6 +46,7 @@ pub struct GenFlags {
     pub skip_liveness: bool,
     /// The most generated Rust, in MB (`--max-code-mb`), or None for the generator's default
     pub max_code_mb: Option<u64>,
+    pub intern_wide_sets: bool,
     /// The most temporaries staging makes (`--max-temps`), or None for the generator's default
     pub max_temps: Option<u64>,
     /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
@@ -254,6 +255,9 @@ fn run(
     }
     if flags.all_init {
         cmd.arg("--all-init");
+    }
+    if flags.intern_wide_sets {
+        cmd.arg("--intern-wide-sets");
     }
     if let Some(mb) = flags.max_code_mb {
         cmd.arg("--max-code-mb").arg(mb.to_string());
@@ -591,6 +595,9 @@ pub fn input_key(
     part(spec.as_os_str().as_encoded_bytes());
     part(cfg.as_os_str().as_encoded_bytes());
     part(&read(cfg)?);
+    if flags.intern_wide_sets {
+        part(b"--intern-wide-sets");
+    }
     // the limits decide whether a set is packed or interned, or the model refused
     part(
         format!(

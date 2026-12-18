@@ -81,6 +81,10 @@ struct Args {
     /// check (`warpspec conform`) can match any state Init allows
     #[arg(long)]
     all_init: bool,
+    /// Prefer interned handles for inferred sets too wide for a bitset. This can
+    /// require the CPU and change the inferred types of other variables
+    #[arg(long)]
+    intern_wide_sets: bool,
     /// The most generated Rust, in MB: past it the widest set variable is held as interned
     /// handles and the model is generated again, and a model still past it is refused. 0
     /// sets no limit. The limit keeps rustc's build time down; the default CPU backend's JIT
@@ -1720,6 +1724,8 @@ pub struct Report {
     pub spec: String,
     pub cfg: String,
     pub notes: Vec<String>,
+    /// Reported to the CLI only, so the model source and its digest stay unchanged.
+    wide_sparse: Vec<String>,
     pub types: Vec<String>,
     /// What evaluating the constants printed, wrote and read (`const_eval`)
     pub io: const_eval::Io,
@@ -2937,7 +2943,9 @@ fn compile_staged(
             // lacks could stop the run as an overflow: such a variable is held as handles,
             // unless the model failed to generate so (`keep_sparse`). A set an invariant
             // types, as through `typed_by_key`, needs no widening
-            if wide_inferred && !args.keep_sparse.contains(v) {
+            if wide_inferred && !args.intern_wide_sets {
+                wide.push(v.clone());
+            } else if wide_inferred && !args.keep_sparse.contains(v) {
                 stage::DYN_WANT.with(|w| {
                     w.borrow_mut()
                         .entry(v.clone())
@@ -2950,7 +2958,7 @@ fn compile_staged(
     }
     // the driver generates again with those variables held as handles, so staging the actions
     // with them sparse would be thrown away
-    if !wide.is_empty() {
+    if args.intern_wide_sets && !wide.is_empty() {
         promoted.clear();
         bail!(
             "{}: held as handles from the next generation: {}",
@@ -3958,6 +3966,7 @@ fn compile_staged(
         spec: args.spec.display().to_string(),
         cfg: args.cfg.display().to_string(),
         notes,
+        wide_sparse: wide,
         types: type_lines,
         io: g.builtins.take_io(),
         // TLC lists an action that names a successor, or one a guard proves false; an operator
@@ -5166,6 +5175,9 @@ fn run(args: &Args) -> Result<()> {
         model.check_deadlock,
         model.live.checks.len()
     );
+    for v in &report.wide_sparse {
+        eprintln!("note: {v}: inferred set too wide for a bitset, stored as a sparse set");
+    }
     for n in &report.notes {
         eprintln!("note: {n}");
     }

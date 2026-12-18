@@ -281,6 +281,10 @@ struct GeneratorFlags {
     /// them on the GPU)
     #[arg(long)]
     skip_liveness: bool,
+    /// Prefer interned handles for inferred sets too wide for a bitset. This can
+    /// require the CPU and change the inferred types of other variables
+    #[arg(long)]
+    intern_wide_sets: bool,
     /// The most generated Rust, in MB (default 16; 0 for no limit). Past it the generator
     /// holds the widest set variable as interned handles and generates the model again, and
     /// refuses a model still past it. The limit keeps rustc's build time down; the default
@@ -655,6 +659,7 @@ fn main() -> ExitCode {
                 libs: args.generator.libs,
                 lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
+                intern_wide_sets: args.generator.intern_wide_sets,
                 max_code_mb: args.generator.max_code_mb,
                 max_temps: args.generator.max_temps,
                 all_init: false,
@@ -954,6 +959,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             libs: args.generator.libs,
             lib_first: Vec::new(),
             skip_liveness: args.generator.skip_liveness,
+            intern_wide_sets: args.generator.intern_wide_sets,
             max_code_mb: args.generator.max_code_mb,
             max_temps: args.generator.max_temps,
             all_init: false,
@@ -1000,6 +1006,7 @@ fn run_conform(args: ConformArgs) -> ExitCode {
                 libs: args.generator.libs,
                 lib_first: Vec::new(),
                 skip_liveness: args.generator.skip_liveness,
+                intern_wide_sets: args.generator.intern_wide_sets,
                 max_code_mb: args.generator.max_code_mb,
                 max_temps: args.generator.max_temps,
                 all_init: true,
