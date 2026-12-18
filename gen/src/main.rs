@@ -1719,8 +1719,47 @@ fn cfg_cv(v: &cfg::Value) -> CV {
     }
 }
 
+/// Choices in the final staging pass, independent of earlier discarded probes.
+struct Typing {
+    integers: BTreeSet<String>,
+    bits: u32,
+    kept_bounds: bool,
+    sparse: BTreeSet<String>,
+}
+
+impl Typing {
+    fn narrowed(&self, args: &Args) -> bool {
+        !self.integers.is_empty()
+            || self.kept_bounds
+            || self.bits < args.int_bits.unwrap_or(DEFAULT_INT_BITS)
+    }
+
+    // A failed probe matters only if the other generation actually took the wider typing.
+    fn improvement(&self, other: &Self, held: &[String]) -> Option<String> {
+        if other.bits > self.bits {
+            return Some(format!(
+                "the model stages with {} bits of integer room instead of {}",
+                other.bits, self.bits
+            ));
+        }
+        if other.bits == self.bits {
+            if self.kept_bounds && !other.kept_bounds {
+                return Some("the model stages with widened invariant bounds".into());
+            }
+            if let Some(leaf) = self.integers.difference(&other.integers).next() {
+                return Some(format!(
+                    "typing {leaf} as an enum fails with {} held as interned handles",
+                    held.join(", ")
+                ));
+            }
+        }
+        None
+    }
+}
+
 /// What the generator learned, for the generated file's header
 pub struct Report {
+    typing: Typing,
     pub spec: String,
     pub cfg: String,
     pub notes: Vec<String>,
@@ -3954,6 +3993,16 @@ fn compile_staged(
     };
     notes.extend(g.builtins.take_notes());
     let report = Report {
+        typing: Typing {
+            integers: args.int_leaves.clone(),
+            bits: args.int_bits.unwrap_or(DEFAULT_INT_BITS),
+            sparse: types
+                .iter()
+                .filter(|(_, t)| t.holds_sparse())
+                .map(|(v, _)| v.clone())
+                .collect(),
+            kept_bounds: false,
+        },
         spec: args.spec.display().to_string(),
         cfg: args.cfg.display().to_string(),
         notes,
@@ -4295,7 +4344,7 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
     // encoding's overflow, as it would without the flag. A generation stopped for variables
     // held as handles from the next (`WideInferred`) failed nothing: the driver makes it again
     let full = match generate_leaves(args) {
-        Err(e) if !format!("{e:#}").contains(EVAL_ERROR) && !for_driver(&e) => e,
+        Err(e) if !format!("{e:#}").contains(EVAL_ERROR) && !is_wide_inferred(&e) => e,
         out => return out,
     };
     let with = |int_bits| Args {
@@ -4303,11 +4352,6 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
         ..args.clone()
     };
     let mut out = generate_leaves(&with(None))?;
-    // the narrower room generates, so the whole range was a probe that failed
-    let full = probe_failed(args, "TLC's whole range", full, generate_leaves);
-    if for_driver(&full) {
-        return Err(full);
-    }
     let mut bits = DEFAULT_INT_BITS;
     for b in [16, 8] {
         let room = probing(with(Some(b)));
@@ -4316,12 +4360,8 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
                 (out, bits) = (o, b);
                 break;
             }
-            Err(e) => {
-                let e = probe_failed(&room, &format!("{b} bits of room"), e, generate_leaves);
-                if for_driver(&e) {
-                    return Err(e);
-                }
-            }
+            Err(e) if is_wide_inferred(&e) => return Err(e),
+            Err(_) => {}
         }
     }
     out.1.notes.push(format!(
@@ -4436,64 +4476,6 @@ fn is_wide_inferred(e: &color_eyre::eyre::Report) -> bool {
     e.downcast_ref::<WideInferred>().is_some()
 }
 
-/// What stops a generation in which a probe of a wider typing failed with variables held as
-/// handles because their inferred listing is too wide for a bitset (`wide_inferred_why`) and
-/// generated with them sparse sets: holding them failed the probe, so the driver gives it up
-#[derive(Debug)]
-struct ProbeFailsHeld(String);
-
-impl std::fmt::Display for ProbeFailsHeld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ProbeFailsHeld {}
-
-/// Whether `e` stops a generation for the driver to make it again: with variables held as
-/// handles (`WideInferred`), or with them sparse after all (`ProbeFailsHeld`)
-fn for_driver(e: &color_eyre::eyre::Report) -> bool {
-    is_wide_inferred(e) || e.downcast_ref::<ProbeFailsHeld>().is_some()
-}
-
-/// What the failure `e` of `f`, a probe of a wider typing (`what`) on `args`, says: that
-/// holding variables as handles because their inferred listing is too wide for a bitset
-/// failed it (`ProbeFailsHeld`), when `f` generates with them sparse sets, as before that
-/// rule; or else `e`, which the caller drops. That second run files nothing for the driver
-fn probe_failed<T>(
-    args: &Args,
-    what: &str,
-    e: color_eyre::eyre::Report,
-    f: impl FnOnce(&Args) -> Result<T>,
-) -> color_eyre::eyre::Report {
-    let why = wide_inferred_why();
-    let held: Vec<String> = (args.dyn_vars.iter())
-        .filter(|(_, w)| **w == why)
-        .map(|(v, _)| v.clone())
-        .collect();
-    if held.is_empty() || for_driver(&e) {
-        return e;
-    }
-    let mut sparse = probing(args.clone());
-    for v in &held {
-        sparse.dyn_vars.remove(v);
-        sparse.keep_sparse.insert(v.clone());
-    }
-    let wanted = stage::DYN_WANT.with(|w| w.borrow().clone());
-    let sparsified = stage::SPARSIFIED.with(|s| s.borrow().clone());
-    let generates = f(&sparse).is_ok();
-    stage::DYN_WANT.with(|w| *w.borrow_mut() = wanted);
-    stage::SPARSIFIED.with(|s| *s.borrow_mut() = sparsified);
-    if !generates {
-        return e;
-    }
-    ProbeFailsHeld(format!(
-        "{what} fails with {} held as interned handles, and generates with them sparse sets: {e:#}",
-        held.join(", ")
-    ))
-    .into()
-}
-
 /// `args` for a probe of a wider typing, whose failure its caller drops: a variable whose
 /// inferred listing only the probe widens past `MAX_SET_BITS` stays a sparse set, as before
 /// such a set was held as handles (`wide_inferred_why`). Held so, it would need the driver to
@@ -4525,7 +4507,7 @@ struct Before {
 enum GaveUp {
     Failed(String),
     Over(usize, usize),
-    /// a probe of a wider typing failed (`ProbeFailsHeld`)
+    /// The sparse generation kept a wider typing.
     Probe(String),
 }
 
@@ -4566,7 +4548,61 @@ fn intern_until_generated(
     loop {
         stage::DYN_WANT.with(|w| w.borrow_mut().clear());
         stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
-        let res = generate(&args);
+        let mut res = generate(&args);
+        // Finish propagation first. A probe that copies a handle to a packed variable
+        // can fail until the next round holds the destination as a handle too.
+        if let (Ok((_, report)), Some(b)) = (&res, &wide_from)
+            && report.typing.narrowed(&args)
+            && stage::DYN_WANT.with(|w| w.borrow().keys().all(|v| args.dyn_vars.contains_key(v)))
+        {
+            // Compare the whole choice once, including the initial attempt with all
+            // leaves promoted. Start before the batch so copies and arena temporaries
+            // caused by it disappear too. Keep the driver's requests separate.
+            let wanted = stage::DYN_WANT.with(|w| w.take());
+            let sparse = stage::SPARSIFIED.with(|s| s.take());
+            let mut prior = args.clone();
+            prior.dyn_vars.clone_from(&b.dyn_vars);
+            prior.arena_temps.clone_from(&b.arena_temps);
+            prior.keep_sparse.extend(b.vars.iter().cloned());
+            let mut alternative = generate(&prior);
+            // If another batch appeared, compare with the rule off. In that
+            // case rollback must run again to give that batch its own chance.
+            let later = alternative.as_ref().is_err_and(is_wide_inferred);
+            if later {
+                stage::DYN_WANT.with(|w| w.borrow_mut().clear());
+                stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
+                alternative = generate(&probing(prior));
+            }
+            if let Ok((_, other)) = &alternative
+                && let Some(why) = report
+                    .typing
+                    .improvement(&other.typing, &b.vars)
+                    .or_else(|| {
+                        b.vars
+                            .iter()
+                            .any(|v| !other.typing.sparse.contains(v))
+                            .then(|| "a discarded typing widened the inferred listing".to_string())
+                    })
+            {
+                gave_up.push(give_up(
+                    &mut args,
+                    oversize,
+                    &mut retried,
+                    wide_from.take().unwrap(),
+                    limit,
+                    Some(GaveUp::Probe(why)),
+                ));
+                if later {
+                    continue;
+                }
+                // The comparison used exactly the restored choices. Keep its
+                // model and requests instead of generating them a second time.
+                res = alternative;
+            } else {
+                stage::DYN_WANT.with(|w| *w.borrow_mut() = wanted);
+                stage::SPARSIFIED.with(|s| *s.borrow_mut() = sparse);
+            }
+        }
         let wanted = stage::DYN_WANT.with(|w| w.take());
         let sparse = stage::SPARSIFIED.with(|s| s.take());
         let before = (args.dyn_vars.clone(), args.arena_temps.clone());
@@ -4604,6 +4640,14 @@ fn intern_until_generated(
                     // the code is as without the rule, which the notes do not change
                     let (model, mut report) = out;
                     for (vars, why) in &gave_up {
+                        let vars: Vec<_> = vars
+                            .iter()
+                            .filter(|v| report.typing.sparse.contains(*v))
+                            .cloned()
+                            .collect();
+                        if vars.is_empty() {
+                            continue;
+                        }
                         report.notes.push(format!(
                             "{}: sparse sets, which stop the run as an overflow should Next store a value their listing lacks: {}",
                             vars.join(", "),
@@ -4683,21 +4727,7 @@ fn intern_until_generated(
             Err(e) => Some(e),
         };
         if let Some(e) = err {
-            if let Some(ProbeFailsHeld(probe)) = e.downcast_ref()
-                && let Some(b) = wide_from.take()
-            {
-                // holding the variables as handles failed a probe that generates with them
-                // sparse, as it did before that rule
-                let why = GaveUp::Probe(probe.clone());
-                gave_up.push(give_up(
-                    &mut args,
-                    oversize,
-                    &mut retried,
-                    b,
-                    limit,
-                    Some(why),
-                ));
-            } else if grew {
+            if grew {
                 // a variable flagged during the failed run may be what failed it
             } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
                 && !args.dyn_vars.contains_key(&v)
@@ -4807,12 +4837,11 @@ fn also_handles(
         return e;
     };
     let says = why.says();
-    if vars.iter().all(|v| retried.contains(v)) || format!("{e:#}").contains(&says) {
+    if over || vars.iter().all(|v| retried.contains(v)) || format!("{e:#}").contains(&says) {
         return e;
     }
     let vars = vars.join(", ");
     match why {
-        GaveUp::Over(..) if over => e,
         GaveUp::Over(..) => e.wrap_err(OverLimit(format!(
             "{says}, and the model does not generate with {vars} kept sparse instead"
         ))),
@@ -4880,7 +4909,8 @@ fn dyn_candidate(msg: &str) -> Option<(String, String)> {
 /// overflow. Then each is typed as an enum again where the model still generates, so only
 /// the leaves whose enum fails stay integers
 fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
-    let first = match generate_rounds(args) {
+    let mut initial = None;
+    let first = match generate_rounds(args, &mut initial) {
         Err(e) => e,
         out => return out,
     };
@@ -4905,10 +4935,10 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
         ..args.clone()
     };
     let mut stay = leaves.clone();
-    let mut out = match generate_rounds(&with(&stay)) {
+    let mut out = match generate_rounds(&with(&stay), &mut initial) {
         Ok(out) => out,
-        // the driver makes the model again (`for_driver`)
-        Err(e) if for_driver(&e) => return Err(e),
+        // the driver makes the model again (`WideInferred`)
+        Err(e) if is_wide_inferred(&e) => return Err(e),
         // the enum's own failure, which the leaves staying integers did not get past
         Err(e) => {
             return match first.downcast::<Promoted>() {
@@ -4920,19 +4950,18 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
     for leaf in &leaves {
         let mut fewer = stay.clone();
         fewer.remove(leaf);
+        if fewer.is_empty() {
+            // Exactly the first attempt, which failed.
+            continue;
+        }
         let enums = probing(with(&fewer));
-        match generate_rounds(&enums) {
+        match generate_rounds(&enums, &mut initial) {
             Ok(o) => {
                 stay = fewer;
                 out = o;
             }
-            Err(e) => {
-                let what = format!("typing {leaf} as an enum");
-                let e = probe_failed(&enums, &what, e, generate_rounds);
-                if for_driver(&e) {
-                    return Err(e);
-                }
-            }
+            Err(e) if is_wide_inferred(&e) => return Err(e),
+            Err(_) => {}
         }
     }
     let names: Vec<&str> = stay.iter().map(String::as_str).collect();
@@ -4944,18 +4973,26 @@ fn generate_leaves(args: &Args) -> Result<(Model, Report)> {
 }
 
 /// Generates the model, regenerating while inferred universes or invariant bounds widen
-fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
+fn generate_rounds(
+    args: &Args,
+    initial: &mut Option<BTreeMap<String, BTreeSet<CV>>>,
+) -> Result<(Model, Report)> {
     // the rounds share the constant definitions they compute
     let _consts = stage::ConstScope::new();
     // inferred universes grow until no successor stores a value outside them
-    let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
-    let mut round = 0;
+    // Ty::infer consults int_leaves only for values filed by a previous
+    // round. Every leaf trial therefore shares the first round's requests.
+    let mut extra = initial.clone().unwrap_or_default();
+    let mut round = usize::from(initial.is_some());
     let none = BTreeMap::new();
     let mut promoted = BTreeSet::new();
     let out = loop {
         stage::WIDEN.with(|w| w.borrow_mut().clear());
         stage::REACH.with(|r| r.borrow_mut().clear());
         let res = compile(args, &extra, &none, &mut promoted);
+        if round == 1 && initial.is_none() && !promoted.is_empty() {
+            *initial = Some(extra.clone());
+        }
         let mut grew = false;
         for (t, x) in stage::WIDEN.with(|w| w.take()) {
             grew |= extra.entry(t).or_default().insert(x);
@@ -5001,12 +5038,11 @@ fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
             break match widen(wide_args) {
                 Ok(out) => out,
                 Err(e) => {
-                    let what = "widening the invariant bounds";
-                    let e = probe_failed(wide_args, what, e, widen);
-                    if for_driver(&e) {
+                    if is_wide_inferred(&e) {
                         return Err(e);
                     }
                     let (model, mut report) = res?;
+                    report.typing.kept_bounds = true;
                     report.notes.push(format!(
                         "invariant bounds kept as written, so a successor past one stops the run as an overflow: widening them failed: {e}"
                     ));

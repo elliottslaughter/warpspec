@@ -1563,6 +1563,73 @@ fn holding_a_set_as_handles_gives_way_to_a_probe_it_fails() {
     );
 }
 
+fn inferred_wide_check(name: &str, flags: &[&str], exit: i32) -> Value {
+    let out = run(&[
+        &["check", "--cpu", "--threads", "2", "--json"][..],
+        flags,
+        &[
+            &format!("cli/tests/specs/{name}.tla"),
+            &format!("cli/tests/specs/{name}.cfg"),
+        ],
+    ]
+    .concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(exit), "{name}: {v}");
+    v
+}
+
+/// The enum opens CopyT. The next round holds t as handles too, so Bump works.
+#[test]
+fn a_copy_in_an_enum_probe_gets_another_round() {
+    let v = inferred_wide_check("InferredWideCopyProbe", &[], 0);
+    assert_eq!(counts(&v), (26, 61, 6), "{v}");
+    assert!(v["notes"].to_string().contains("t: held as handles"), "{v}");
+}
+
+/// Only the failed b1 probe copies s. Holding t would break TakeT for b2.
+#[test]
+fn a_discarded_copy_does_not_break_the_next_enum() {
+    let v = inferred_wide_check("InferredWideDiscardedCopy", &[], 0);
+    assert_eq!(counts(&v), (6, 8, 3), "{v}");
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("t: type inferred from Init and widened from Next (subset of 0 values)"),
+        "{v}"
+    );
+}
+
+/// Swap needs both leaves promoted at once. Neither single promotion works.
+#[test]
+fn coupled_leaves_can_be_enums_together_with_a_sparse_set() {
+    let v = inferred_wide_check("InferredWideCoupledLeaves", &[], 0);
+    assert_eq!(counts(&v), (15, 37, 3), "{v}");
+    assert!(v["notes"].to_string().contains("s: sparse sets"), "{v}");
+}
+
+/// Only the wider integer room reaches the copy during staging.
+#[test]
+fn a_copy_in_the_full_integer_room_gets_another_round() {
+    let v = inferred_wide_check("InferredWideIntegerRoom", &["--tlc-ints"], 0);
+    assert_eq!(counts(&v), (42, 108, 9), "{v}");
+    assert!(v["notes"].to_string().contains("t: held as handles"), "{v}");
+}
+
+/// Each code limit retry tries c once. The first attempt's list must be gone.
+#[test]
+fn a_code_limit_retry_reports_the_sparse_variable_once() {
+    let v = inferred_wide_check("InferredWideLimitRetry", &["--max-code-mb", "1"], 1);
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("over the 1 MB limit")
+            && message.contains(
+                "does not generate with c held as interned handles instead: an action quantifies"
+            )
+            && !message.contains("c, c"),
+        "{v}"
+    );
+}
+
 /// Of two inferred sets too wide for a bitset, `b` fails the model held as handles and stays
 /// sparse; `a`, which widens later and which BumpA grows past what a sparse set of its first
 /// listing packs, is still held as handles, and the counts are TLC's
