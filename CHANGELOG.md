@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- A CPU check or runner that compiles its model with Cranelift returns the heap the compile grew to the system before it searches (`malloc_trim`, on Linux with glibc), so a large model's search no longer runs beside the heap the compile freed: Realm's MCNotifySmall, compiled by the runner, searches in 200 to 230 MiB instead of 530 to 560 after a 1.5 GB compile peak.
+- A CPU check or runner returns the heap it freed to the system before it searches (`malloc_trim`, on Linux with glibc): once a Cranelift compile returns, and again as the model is installed, which also covers the generator's and tier 0's heaps in a check that searches in its own process and a model whose code comes from the cache. Realm's MCNotifySmall, checked on one worker with an empty code cache, searches in 208 MiB instead of 1,774 MiB after a 2.86 GB peak.
 
 ## [0.5.0] - 2026-12-13
 
