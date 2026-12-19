@@ -33,6 +33,7 @@
 //! | `X`                        | none: a described set is ranged over or tested, never read whole, so its checks stop the run where it was staged |
 
 use super::{Cut, CutWhy, Cx, Gen, Kind, V, temp::Temp};
+use std::collections::HashSet;
 
 /// One check raised while the innermost [`Gen::ev`] was staging its operator: its index in
 /// `Cx::checks`, its unguarded condition and its kind
@@ -64,10 +65,20 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
             }
             return;
         }
+        // a temp carries each check once: the cuts already on these checks are found in one
+        // pass over `cx.cut`, which grows with every value a step stages past its encoding,
+        // rather than in one pass per temp and check
+        let ixs: Vec<usize> = raised.iter().map(|r| r.ix).collect();
+        let mut have: HashSet<(super::Root, usize)> = cx
+            .cut
+            .iter()
+            .filter(|c| ixs.contains(&c.ix))
+            .map(|c| (c.value.clone(), c.ix))
+            .collect();
         for t in temps {
             let value = super::Root::from(t);
             for r in &raised {
-                if !cx.cut.iter().any(|c| c.value == value && c.ix == r.ix) {
+                if have.insert((value.clone(), r.ix)) {
                     cx.cut.push(Cut {
                         value: value.clone(),
                         ok: r.ok.clone(),
