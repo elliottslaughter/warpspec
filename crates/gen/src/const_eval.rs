@@ -441,7 +441,7 @@ struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leave {
     /// The value can be reused for the whole model
-    Memoize,
+    Memoize { pure: bool },
     /// A numbered write failed before checker creation, so TLC retries the body
     Retry,
     /// No reusable value was established
@@ -1480,6 +1480,8 @@ impl Builtins {
     /// draw again for each state
     pub fn leave(&mut self, constant: bool, name: &str) -> R<Leave> {
         let mut f = self.frames.pop().expect("leave without enter");
+        let quiet =
+            f.drawn.is_none() && f.via.is_none() && f.prints.is_empty() && f.writes.is_empty();
         // TLC computed the definition at startup, where its named writes went nowhere, and
         // each use reads the value it computed then
         if f.kind == FrameKind::Def && !f.startup_fails {
@@ -1551,7 +1553,7 @@ impl Builtins {
         Ok(if self.startup && f.startup_fails {
             Leave::Retry
         } else if constant && !f.volatile {
-            Leave::Memoize
+            Leave::Memoize { pure: quiet }
         } else {
             Leave::Uncached
         })

@@ -3299,6 +3299,42 @@ TypeOK == x \\in ((SUBSET {Zz(0), Aa(0)}) \\X (0..3000)) /\\ s \\subseteq ((SUBS
     );
 }
 
+/// A family slot over a sparse set's members reads the slot its cursor is at from the slots
+/// as a typed array, and lowers to MSL and CUDA C++. Lowering runs on the generator's stack, as the
+/// CLI's does, since SparseFamily's merged range checks nest deeper than a test thread's
+/// stack holds unoptimized
+#[test]
+fn a_sparse_family_slot_lowers_to_every_dialect() {
+    std::thread::Builder::new()
+        .stack_size(crate::GEN_STACK)
+        .spawn(|| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../specs/regress");
+            let out = std::env::temp_dir().join("tla-gpu-gen-msl-SparseFamily.rs");
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/SparseFamily.tla"),
+                &format!("{dir}/SparseFamily.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, _) = generate(&args).expect("SparseFamily");
+            assert_eq!(model.slots.len(), 2);
+            for d in [crate::Dialect::Msl, crate::Dialect::Cuda] {
+                let low = warpspec_lir::lower_module(
+                    crate::direct_lir::lower(&model).unwrap(),
+                    "SparseFamily",
+                    d,
+                )
+                .unwrap_or_else(|e| panic!("SparseFamily {d:?}: {}", e.reason));
+                // the slots sorted by their TLC-order keys, which the direct LIR lowering
+                // builds inline
+                assert!(low.code.contains("sorted"), "SparseFamily {d:?}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// A union of a sparse set with a bitset over a universe too wide to list beside its slots
 /// is a bitset over that universe, so no sparse set of MAX_ITEMS slots lists the bitset's
 /// members and unrolls per slot; the sparse operand stays sparse, and all new sparse forms
@@ -3644,6 +3680,28 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
         );
         assert!(err.contains("TLC orders the sets"), "{name}: {err}");
     }
+}
+
+/// A later round reads the constants the first one computed (`stage::ConstScope`), so it
+/// must refuse a CHOOSE among sets TLC orders by members too many to list as the first
+/// round does: here `z`'s universe widens past Init's `{}`, so a second round runs, and
+/// with the order taken as decided it reported `y = 2` violating Inv, which TLC never
+/// reaches
+#[test]
+fn a_later_round_refuses_an_order_the_first_could_not_decide() {
+    let body = "EXTENDS Naturals\nVARIABLES z, y\nS == {(1..512) \\X (1..256), (2..257) \\X (1..512)}\nC == CHOOSE T \\in S : TRUE\nInit == z = {} /\\ y = 0\nNext == \\/ z = {} /\\ z' = {1} /\\ y' = IF <<1, 1>> \\in C THEN 1 ELSE 2\n        \\/ UNCHANGED <<z, y>>\nInv == y # 2";
+    let err = format!(
+        "{:?}",
+        generate_with(
+            "orderrounds",
+            &[("Main", body)],
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+            &[],
+        )
+        .map(|_| ())
+        .expect_err("the order is not TLC's")
+    );
+    assert!(err.contains("TLC orders the sets"), "{err}");
 }
 
 /// Each Main defines a name that a LOCAL definition elsewhere also has; TLC v1.8.0 finds

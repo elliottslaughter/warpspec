@@ -478,6 +478,135 @@ pub enum SetX {
     Tagged { set: Box<V>, rep: TaggedSet },
 }
 
+/// A field set's records in a listed set: their names, each field's column of values, and
+/// the records themselves unless they are every combination of the columns
+type RecGroup = (Vec<String>, Vec<CV>, Option<Vec<Vec<CV>>>);
+
+/// A listed constant set as `Gen::mem` tests values against it: its elements and, worked out
+/// on first use, its columns when it is one product of fields (`mem_product`) and its records
+/// grouped by field set (`mem_rec_groups`). A set tested against many values, such as
+/// `msgs \subseteq Msgs` over each slot of a sparse `msgs`, builds it once for all of them
+pub struct Listed {
+    pub xs: Vec<CV>,
+    /// each part with the set order building it could not decide (`cv::noting_order`),
+    /// recorded again at each use, as the rounds share a `Listed`
+    product: std::cell::OnceCell<(ListedProduct, Option<String>)>,
+    groups: std::cell::OnceCell<(ListedGroups, Option<String>)>,
+    /// whether working out a part read the form of an empty function, which holds for one
+    /// pass's forms only, so a later pass builds its own (`Listed::shared`)
+    form_read: Cell<bool>,
+}
+
+type ListedProduct = R<Option<(Vec<CV>, Vec<CV>)>>;
+type ListedGroups = R<Option<Vec<RecGroup>>>;
+
+impl Listed {
+    pub fn new(xs: Vec<CV>) -> Self {
+        Listed {
+            xs,
+            product: Default::default(),
+            groups: Default::default(),
+            form_read: Cell::new(false),
+        }
+    }
+
+    /// The `Listed` of the listed set `xs`, the one an earlier round built for it while the
+    /// rounds share their constants (`ConstScope`)
+    pub fn shared(xs: &[CV]) -> Rc<Listed> {
+        let hit = LISTED.with(|l| {
+            l.borrow()
+                .as_ref()
+                .and_then(|v| v.iter().find(|x| !x.form_read.get() && x.xs == xs).cloned())
+        });
+        if let Some(l) = hit {
+            return l;
+        }
+        let l = Rc::new(Listed::new(xs.to_vec()));
+        LISTED.with(|v| {
+            if let Some(v) = v.borrow_mut().as_mut()
+                && xs.len() > 64
+            {
+                v.push(l.clone());
+            }
+        });
+        l
+    }
+
+    /// The keys every element's graph has and each key's column, when the elements are every
+    /// combination of the columns. A record, a tuple and a function are one value when their
+    /// graphs are, as in TLC, so only the keys decide the shape
+    fn product(&self) -> R<Option<&(Vec<CV>, Vec<CV>)>> {
+        let (r, order) = self.product.get_or_init(|| {
+            let (v, form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    let xs = &self.xs;
+                    let Some(keys) = xs
+                        .first()
+                        .and_then(|x| x.graph())
+                        .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+                    else {
+                        return Ok(None);
+                    };
+                    let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
+                    for y in xs {
+                        let Some(g) = y.graph() else { return Ok(None) };
+                        if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+                            return Ok(None);
+                        }
+                        for (c, (_, v)) in cols.iter_mut().zip(g) {
+                            c.push(v);
+                        }
+                    }
+                    let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
+                    let mut total = 1usize;
+                    for c in &cols {
+                        total = total.saturating_mul(c.elems()?.len());
+                    }
+                    Ok((total == xs.len()).then_some((keys, cols)))
+                })
+            });
+            self.form_read.set(self.form_read.get() || form);
+            v
+        });
+        crate::cv::renote_order(order);
+        r.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+
+    /// The records grouped by field set, each with its columns and, unless they are every
+    /// combination of those, the records; None when an element is no record
+    fn groups(&self) -> R<Option<&Vec<RecGroup>>> {
+        let (r, order) = self.groups.get_or_init(|| {
+            let (v, form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    let mut by: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
+                    for y in &self.xs {
+                        let CV::Rec(fs) = y else { return Ok(None) };
+                        let (names, vals) = fs.iter().cloned().unzip();
+                        by.entry(names).or_default().push(vals);
+                    }
+                    let mut out = Vec::new();
+                    for (names, rows) in by {
+                        let cols: Vec<CV> = (0..names.len())
+                            .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
+                            .collect();
+                        let mut total = 1usize;
+                        for c in &cols {
+                            total = total.saturating_mul(c.elems()?.len());
+                        }
+                        let rows = (total != rows.len()).then_some(rows);
+                        out.push((names, cols, rows));
+                    }
+                    Ok(Some(out))
+                })
+            });
+            self.form_read.set(self.form_read.get() || form);
+            v
+        });
+        crate::cv::renote_order(order);
+        r.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+}
+
 /// One operand of a lazy union `a \in (s1 \cup s2)` evaluated in source order before testing
 /// membership in TLC's `SetCupValue` order
 #[derive(Clone)]
@@ -3484,6 +3613,11 @@ pub struct GenCore<'a> {
     /// The operands of each sparse union, by the temp holding its member count, so storing
     /// it into a sparse set of another member type rekeys them rather than its slots
     pub sp_parts: RefCell<HashMap<Root, Vec<V>>>,
+    /// Each sparse member staged by decoding a slot's key, by its staged value (`{:?}`), with
+    /// the member type and key it came from, so keying it in that type again is the key
+    pub sp_keys: RefCell<HashMap<String, (Rc<Ty>, Root)>>,
+    /// Each key a family level walks a sparse set's slots at, with that set's count and slots
+    pub sp_walked: RefCell<HashMap<Root, (Root, Vec<Root>)>>,
     /// The runtime bitsets that always hold a run of consecutive integers, such as `a..b`
     /// with a runtime bound, by the codes of their words, with the bounds of where a run that
     /// is not empty starts
@@ -4271,6 +4405,49 @@ pub const PAST_ROOM_ROUNDS: usize = 4;
 /// on its own members creeps every round, while a finite set Next builds from its own
 /// members, as `s' = {IF 100 \in s THEN x + 101 ELSE x + 100}` does, creeps once and settles
 pub const CREEP_ROUNDS: usize = 2;
+
+thread_local! {
+    /// The values of constant definitions computed so far in one run of the driver's rounds
+    /// (`generate_rounds`), by name, kept only for those whose evaluation drew, printed and
+    /// wrote nothing and left no lazy domain or function normalization to apply at each use;
+    /// None outside such a run. Each round stages the same spec and cfg with other inferred
+    /// types, which constants do not read, so a later round reads these rather than computing
+    /// a universe such as Realm's half a million messages again. Each value keeps the set
+    /// order its computation could not decide (`cv::noting_order`), which a round that reads
+    /// it records again, so every round refuses what the first did
+    pub static CONSTS: RefCell<Option<Consts>> = const { RefCell::new(None) };
+}
+
+/// Constant definitions' values by name, each with the set order computing it could not
+/// decide (`CONSTS`)
+pub type Consts = HashMap<String, (CV, Option<String>)>;
+
+thread_local! {
+    /// The listed sets of many values whose `Listed` the rounds have built, while
+    /// `ConstScope` holds
+    static LISTED: RefCell<Option<Vec<Rc<Listed>>>> = const { RefCell::new(None) };
+}
+
+/// Holds `CONSTS`, `LISTED` and the wide universes `ty` shares, for the rounds of one
+/// generation, dropping them when the rounds end however they do
+pub struct ConstScope;
+
+impl ConstScope {
+    pub fn new() -> Self {
+        CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
+        LISTED.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        crate::ty::wide_scope(true);
+        ConstScope
+    }
+}
+
+impl Drop for ConstScope {
+    fn drop(&mut self) {
+        CONSTS.with(|c| *c.borrow_mut() = None);
+        LISTED.with(|l| *l.borrow_mut() = None);
+        crate::ty::wide_scope(false);
+    }
+}
 
 thread_local! {
     /// How far successors were staged to reach past invariant integer bounds, by leaf; the
@@ -12239,6 +12416,19 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
 
     /// `x \in s`, where TLC searches a listed `s` as `search` says
     pub(crate) fn mem_by(&self, cx: &mut Cx, x: &V, s: &V, search: Search) -> R<V> {
+        self.mem_by_with(cx, x, s, search, None)
+    }
+
+    /// `mem_by`, with `listed` the elements of `s` and what testing records against them
+    /// needs, when `s` is a listed constant set its caller tests many values against
+    pub(crate) fn mem_by_with(
+        &self,
+        cx: &mut Cx,
+        x: &V,
+        s: &V,
+        search: Search,
+        listed: Option<&Listed>,
+    ) -> R<V> {
         use V::*;
         if Self::any_h(x, s) {
             return self.h_mem(cx, x, s);
@@ -12281,7 +12471,15 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 if !matches!(sc, CV::Set(_)) {
                     return Err(eval_error(format!("membership in a non-set {sc}")));
                 }
-                let xs = sc.elems()?;
+                let owned;
+                let listed = match listed {
+                    Some(l) => l,
+                    None => {
+                        owned = Listed::new(sc.elems()?);
+                        &owned
+                    }
+                };
+                let xs = &listed.xs;
                 if let Map {
                     keys,
                     dom,
@@ -12289,9 +12487,9 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     repr,
                 } = x
                 {
-                    return self.map_in_listed(cx, keys, dom, vals, &repr.interval(), xs);
+                    return self.map_in_listed(cx, keys, dom, vals, &repr.interval(), xs.clone());
                 }
-                self.listed_set_stops(cx, x, &xs, |_, _, _| C(CV::Bool(true)), search)?;
+                self.listed_set_stops(cx, x, xs, |_, _, _| C(CV::Bool(true)), search)?;
                 match x {
                     I(c) => {
                         let ints: Vec<i64> = xs
@@ -12333,9 +12531,9 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 }
                 // TLC's errors were raised above, against the members themselves
                 let was = self.quiet_mem.replace(true);
-                let grouped = self.mem_product(cx, x, &xs).and_then(|r| match r {
+                let grouped = self.mem_product(cx, x, listed).and_then(|r| match r {
                     Some(r) => Ok(Some(r)),
-                    None => self.mem_rec_groups(cx, x, &xs),
+                    None => self.mem_rec_groups(cx, x, listed),
                 });
                 self.quiet_mem.set(was);
                 if let Some(r) = grouped? {
@@ -12343,7 +12541,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 }
                 let mut acc = C(CV::Bool(false));
                 for y in xs {
-                    let e = self.eq(cx, &C(y), x)?;
+                    let e = self.eq(cx, &C(y.clone()), x)?;
                     acc = self.or(cx, acc, e)?;
                 }
                 Ok(acc)
@@ -12442,44 +12640,21 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
     /// length, that holds every combination of its members' fields: field by field, rather
     /// than one comparison per member. None for any other set, or an `x` that is not a
     /// record or tuple of that shape
-    fn mem_product(&self, cx: &mut Cx, x: &V, xs: &[CV]) -> R<Option<V>> {
+    fn mem_product(&self, cx: &mut Cx, x: &V, listed: &Listed) -> R<Option<V>> {
         use V::C;
-        if xs.len() <= 64 || !matches!(x, V::Rec(_) | V::Fun(_) | V::Tup(_)) {
+        if listed.xs.len() <= 64 || !matches!(x, V::Rec(_) | V::Fun(_) | V::Tup(_)) {
             return Ok(None);
         }
-        let Some(keys) = xs[0]
-            .graph()
-            .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
-        else {
+        let Some((keys, cols)) = listed.product()? else {
             return Ok(None);
         };
-        // a record, a tuple and a function are one value when their graphs are, as in TLC,
-        // so only the keys decide the shape
-        let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
-        for y in xs {
-            let Some(g) = y.graph() else { return Ok(None) };
-            if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
-                return Ok(None);
-            }
-            for (c, (_, v)) in cols.iter_mut().zip(g) {
-                c.push(v);
-            }
-        }
-        let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
-        let mut total = 1usize;
-        for c in &cols {
-            total = total.saturating_mul(c.elems()?.len());
-        }
-        if total != xs.len() {
-            return Ok(None);
-        }
         let Some(g) = graph(x) else { return Ok(None) };
         let by_key: BTreeMap<&CV, &V> = g.iter().map(|(k, v)| (k, v)).collect();
         if by_key.len() != keys.len() || keys.iter().any(|k| !by_key.contains_key(k)) {
             return Ok(Some(C(CV::Bool(false))));
         }
         let mut acc = C(CV::Bool(true));
-        for (k, col) in keys.iter().zip(&cols) {
+        for (k, col) in keys.iter().zip(cols) {
             let inside = self.mem(cx, by_key[k], &C(col.clone()))?;
             acc = self.and(cx, acc, inside)?;
         }
@@ -12490,39 +12665,34 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
     /// of several field sets, such as `[type : {"a"}, bal : 0..2] \cup [type : {"b"}, ...]`:
     /// each field set whose records are every combination of their fields is tested field
     /// by field, the others member by member. None when `S` holds anything but records
-    fn mem_rec_groups(&self, cx: &mut Cx, x: &V, xs: &[CV]) -> R<Option<V>> {
+    fn mem_rec_groups(&self, cx: &mut Cx, x: &V, listed: &Listed) -> R<Option<V>> {
         use V::C;
-        if xs.len() <= 64 || !matches!(x, V::Var(..) | V::Rec(_)) {
+        if listed.xs.len() <= 64 || !matches!(x, V::Var(..) | V::Rec(_)) {
             return Ok(None);
         }
-        // field names to the field values of each record that has them
-        let mut groups: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
-        for y in xs {
-            let CV::Rec(fs) = y else { return Ok(None) };
-            let (names, vals) = fs.iter().cloned().unzip();
-            groups.entry(names).or_default().push(vals);
-        }
+        let Some(groups) = listed.groups()? else {
+            return Ok(None);
+        };
         let mut acc = C(CV::Bool(false));
-        for (names, rows) in groups {
-            let cols: Vec<CV> = (0..names.len())
-                .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
-                .collect();
-            let mut total = 1usize;
-            for c in &cols {
-                total = total.saturating_mul(c.elems()?.len());
-            }
-            let hit = if total == rows.len() {
-                let fs: Vec<(String, V)> =
-                    names.iter().cloned().zip(cols.into_iter().map(C)).collect();
-                self.var_in_rec_set(cx, x, &fs)?
-            } else {
-                let mut any = C(CV::Bool(false));
-                for r in rows {
-                    let y = CV::Rec(names.iter().cloned().zip(r).collect());
-                    let e = self.eq(cx, x, &C(y))?;
-                    any = self.or(cx, any, e)?;
+        for (names, cols, rows) in groups {
+            let hit = match rows {
+                None => {
+                    let fs: Vec<(String, V)> = names
+                        .iter()
+                        .cloned()
+                        .zip(cols.iter().cloned().map(C))
+                        .collect();
+                    self.var_in_rec_set(cx, x, &fs)?
                 }
-                any
+                Some(rows) => {
+                    let mut any = C(CV::Bool(false));
+                    for r in rows {
+                        let y = CV::Rec(names.iter().cloned().zip(r.iter().cloned()).collect());
+                        let e = self.eq(cx, x, &C(y))?;
+                        any = self.or(cx, any, e)?;
+                    }
+                    any
+                }
             };
             acc = self.or(cx, acc, hit)?;
         }
@@ -18666,7 +18836,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 }
                 let constant = matches!(v, Ok(V::C(_)));
                 let memoize = match self.with_effects(|b| b.leave(constant, &key)) {
-                    Some(res) => res? == crate::const_eval::Leave::Memoize,
+                    Some(res) => matches!(res?, crate::const_eval::Leave::Memoize { .. }),
                     None => false,
                 };
                 if let Ok(V::C(c)) = &v
@@ -19096,6 +19266,19 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                     .unwrap_or_default();
                 return Ok(V::C(c.clone()));
             }
+            // a pure constant an earlier round computed, interned or not alike
+            let key = format!("{}{n}", if self.interned() { "H" } else { "" });
+            if !self.startup_pending.borrow().contains(n)
+                && let Some((c, order)) =
+                    CONSTS.with(|k| k.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
+            {
+                crate::cv::renote_order(&order);
+                self.with_effects(|b| b.read_def(n));
+                cx.lazy_dom = None;
+                cx.fn_origins = Default::default();
+                self.memo.borrow_mut().insert(n.to_string(), c.clone());
+                return Ok(V::C(c));
+            }
             let before = self.state_reads.get();
             let raised = (cx.raised, cx.unlogged);
             // TLC computes a constant definition once, so what its Java operators draw,
@@ -19109,30 +19292,69 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                 let was = b.redraw(self.subst.values().any(|r| r == n));
                 (frame, was)
             });
-            let v = self.nested(n, || {
-                self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+            // what the evaluation reads of this pass's forms of empty functions, and the
+            // function normalizations it records, hold for this pass only, so such a constant
+            // is not shared
+            let seen_was = self.read_seen.replace(false);
+            let norms_were = (
+                self.global_fn_norms.borrow().len(),
+                cx.fn_norms.as_ref().map(Rc::as_ptr),
+            );
+            let ((v, order), form) = crate::cv::noting_empty_read(|| {
+                crate::cv::noting_order(|| {
+                    self.nested(n, || {
+                        self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+                    })
+                })
             });
+            let per_pass = form
+                || self.read_seen.get()
+                || norms_were
+                    != (
+                        self.global_fn_norms.borrow().len(),
+                        cx.fn_norms.as_ref().map(Rc::as_ptr),
+                    );
+            self.read_seen.set(seen_was || self.read_seen.get());
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
             let constant = matches!(v, Ok(V::C(_)))
                 && self.state_reads.get() == before
                 && (cx.raised, cx.unlogged) == raised;
-            let memoize = match frame_and_was {
+            let (memoize, pure) = match frame_and_was {
                 Some((frame, was)) => {
                     self.with_effects(|b| b.redraw(was));
                     match self.with_effects(|b| b.leave(constant, &frame)) {
-                        Some(res) => res? == crate::const_eval::Leave::Memoize,
-                        None => false,
+                        Some(res) => {
+                            let left = res?;
+                            match left {
+                                crate::const_eval::Leave::Memoize { pure } => (true, pure),
+                                _ => (false, false),
+                            }
+                        }
+                        None => (false, false),
                     }
                 }
-                None => false,
+                None => (false, false),
             };
             let v = v?;
             if let V::C(c) = &v
                 && memoize
                 && !pending
             {
+                // one that leaves nothing to apply at each use is shared with later rounds
+                if pure
+                    && !per_pass
+                    && cx.lazy_dom.is_none()
+                    && cx.fn_origins.is_empty()
+                    && !(self.ast_may_be_lazy_fn(&None, &d.body, 0) && may_be_fn(&v))
+                {
+                    CONSTS.with(|k| {
+                        if let Some(m) = k.borrow_mut().as_mut() {
+                            m.insert(key.clone(), (c.clone(), order.clone()));
+                        }
+                    });
+                }
                 if let Some(ld) = &cx.lazy_dom {
                     self.memo_lazy
                         .borrow_mut()

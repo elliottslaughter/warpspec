@@ -96,6 +96,11 @@ fn walk(direct: &Module, optimized: &Module, slots: usize) -> (usize, usize, usi
             assert_eq!(jit.fingerprint(s), reference.fingerprint(s));
         }
     });
+    // the length of the cursor `build` and `fault` take where the model has family slots
+    let cursor = direct.func("build").and_then(|f| {
+        let p = f.params.get(3)?;
+        f.locals.get(p.local.0 as usize)?.ty.array().map(|(_, n)| n)
+    });
     let a = Interp::new(direct).unwrap();
     let b = Interp::new(optimized).unwrap();
     let mut queue: VecDeque<_> = direct
@@ -174,7 +179,11 @@ fn walk(direct: &Module, optimized: &Module, slots: usize) -> (usize, usize, usi
             );
         }
         for k in 0..slots {
-            let args = vec![s.clone(), s.clone(), Value::int(Int::U32, k as i128)];
+            let mut args = vec![s.clone(), s.clone(), Value::int(Int::U32, k as i128)];
+            // a family slot's builder takes the cursor its loop levels step, here at its start
+            if let Some(n) = cursor {
+                args.push(state(&vec![0; n as usize]));
+            }
             same("build", args.clone());
             faults += usize::from(same("fault", args) != zero);
         }
@@ -1351,8 +1360,10 @@ fn check_set_trace(name: &str) {
 #[test]
 fn packet_fields() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/specs");
-    // fault tests each slot even when build skips it: an answer has no low field
-    for (name, distinct, slot_faults) in [("PacketFields", 4, 0), ("GuardedPacket", 2, 1)] {
+    // fault tests each slot even when build skips it. Both walk `\E p \in packets` in one
+    // family slot, whose builder tests the guards that read p, so GuardedPacket's fault stops
+    // at `p.tag = "request"`, as build and TLC do, before reading an answer's missing low field
+    for (name, distinct, slot_faults) in [("PacketFields", 4, 0), ("GuardedPacket", 2, 0)] {
         let (model, _) = stage_model([
             "gen".into(),
             dir.join(format!("{name}.tla")),

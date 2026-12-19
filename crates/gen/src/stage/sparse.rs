@@ -6,9 +6,11 @@
 //! ascending in the first `count` slots, the rest zero, so equal sets stage and pack the
 //! same and ranging over the slots follows value order. Operations that rebuild a set go
 //! through the generated `sp_build_K_L` and `sp_keep_K` helpers,
-//! one per slot count, whose loops run over constant bounds, so they inline with no calls on
-//! the GPU and lower to MSL, which has no const generics. Each call records its sizes in
-//! `Gen::sparse` as it is staged, and the model defines the helpers from that record alone
+//! one per slot count rather than over const generics, which MSL lacks. They inline with no
+//! calls on the GPU and index their slots only below the count; `sp_build` appends a key past
+//! the largest so far, so rebuilding from a set's own sorted slots is one pass. Each call
+//! records its sizes in `Gen::sparse` as it is staged, and the model defines the helpers from
+//! that record alone
 
 use super::*;
 use crate::stage::BindTy;
@@ -216,6 +218,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
                 self.t(cx, BindTy::U64, e)
             };
             let x = self.decode(cx, t, &code)?;
+            self.sp_note_key(&x, t, k);
             out.push((x, g));
         }
         Ok(out)
@@ -560,6 +563,122 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         Ok(out)
     }
 
+    /// Notes that `x` was decoded from the key `key` of type `t`, so keying it in `t` again
+    /// is that key rather than another encoding
+    fn sp_note_key(&self, x: &V, t: &Rc<Ty>, key: &Root) {
+        if !matches!(x, V::C(_)) {
+            self.sp_keys
+                .borrow_mut()
+                .insert(format!("{x:?}"), (t.clone(), key.clone()));
+        }
+    }
+
+    /// The key in type `t` that `x` was decoded from, if it was
+    fn sp_noted_key(&self, x: &V, t: &Ty) -> Option<Root> {
+        if matches!(x, V::C(_)) {
+            return None;
+        }
+        match self.sp_keys.borrow().get(&format!("{x:?}")) {
+            Some((t2, k)) if **t2 == *t => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    /// A family slot's loop level over the members of sparse set `s`, and the member its
+    /// cursor is at: the slots in TLC's order, as `\E x \in s` takes them unrolled
+    /// (`sp_members_tlc`), each read by its index from the slots as a typed array, whose
+    /// length is constant. Where the packed order is not TLC's, the slots are first sorted by
+    /// their TLC-order keys. None for a set of a known count, which unrolls, or one whose members'
+    /// TLC order cannot be keyed
+    pub(crate) fn sp_level(&self, cx: &mut Cx, s: &V, site: usize) -> R<Option<(V, Level)>> {
+        let V::Sparse(t, n, ks) = s else {
+            unreachable!()
+        };
+        if lit(n).is_some() {
+            return Ok(None);
+        }
+        let (n, ks, perm) = if packs_in_tlc_order(t, &self.order) {
+            (n.clone(), ks.clone(), None)
+        } else {
+            let Some(perm) = self.tlc_key_perm(t) else {
+                return Ok(None);
+            };
+            let mut items = Vec::new();
+            for (i, k) in ks.iter().enumerate() {
+                let g = self.slot_used(cx, n, i);
+                if matches!(g, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let e = Self::code_expr(t, k)?;
+                let code = if e == *k || lit(&e).is_some() {
+                    e
+                } else {
+                    self.t(cx, BindTy::U64, e)
+                };
+                items.push((self.tlc_key_expr(cx, &perm, &code), g));
+            }
+            let V::Sparse(_, sn, sks) = self.sp_build(cx, t, items, ks.len(), sp_overflow())?
+            else {
+                unreachable!()
+            };
+            (sn, sks, Some(perm))
+        };
+        let j = cx.family.len();
+        use super::operand::Binding;
+        let it = Root::local(cx.cursor.map_or(Binding::Family, Binding::Witness)).index(j);
+        let at = self.t(
+            cx,
+            BindTy::U64,
+            it.binary(BinOp::Eq, 0).select(0, it.binary(BinOp::Sub, 1)),
+        );
+        // the slots as a typed array of a constant length, read at the cursor's index, which
+        // stays below the count
+        let table = self.t(cx, BindTy::Words(ks.len()), Root::array(ks));
+        let key = self.t(cx, BindTy::U64, table.index(&at));
+        let level = self.loop_level(
+            site,
+            key.clone(),
+            n.binary(BinOp::Gt, 0),
+            at.binary(BinOp::Add, 1)
+                .binary(BinOp::Lt, &n)
+                .select(at.binary(BinOp::Add, 2), 0),
+        );
+        let code = match &perm {
+            None => {
+                let e = Self::code_expr(t, &key)?;
+                if e == key {
+                    e
+                } else {
+                    self.t(cx, BindTy::U64, e)
+                }
+            }
+            Some(p) => self.tlc_code_expr(cx, p, &key),
+        };
+        let x = self.decode(cx, t, &code)?;
+        // the member is one of the set's slots wherever the level has a member at all, and
+        // keys as that slot does: its key in the set's own packed order is the walked key, or,
+        // where the walk sorts the slots by TLC-order keys, the one its code packs to
+        let own = match &perm {
+            None => key,
+            Some(_) => {
+                let k = Self::key_expr(t, &code)?;
+                if k == code {
+                    k
+                } else {
+                    self.t(cx, BindTy::U64, k)
+                }
+            }
+        };
+        let V::Sparse(_, n0, ks0) = s else {
+            unreachable!()
+        };
+        self.sp_note_key(&x, t, &own);
+        self.sp_walked
+            .borrow_mut()
+            .insert(own, (n0.clone(), ks0.clone()));
+        Ok(Some((x, level)))
+    }
+
     /// Whether slot `i` of a set of `n` members holds one
     pub(super) fn slot_used(&self, cx: &mut Cx, n: &Root, i: usize) -> V {
         match lit(n) {
@@ -727,6 +846,10 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
     /// The order key of `v` as a member of type `t`; a value the type cannot hold stops the
     /// run as an overflow, where the guards `cx` holds say it is reached
     pub(super) fn sp_key(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<Root> {
+        // a member decoded from a key of `t` fits `t` and keys as that key
+        if let Some(k) = self.sp_noted_key(v, t) {
+            return Ok(k);
+        }
         if let V::C(c) = v {
             return match self.key_const(t, c) {
                 Some(k) => Ok(Root::u64(k)),
@@ -756,6 +879,14 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         let V::Sparse(_, n, ks) = s else {
             unreachable!()
         };
+        // the key a family level walks this set's slots at: a member wherever the level runs,
+        // which is the only place its slot's body reads it
+        if let Some((m, ls)) = self.sp_walked.borrow().get(key)
+            && m == n
+            && ls == ks
+        {
+            return Ok(V::C(CV::Bool(true)));
+        }
         let mut hits = Vec::new();
         for (i, k) in ks.iter().enumerate() {
             let used = self.slot_used(cx, n, i);
@@ -1243,6 +1374,30 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
                 Ok(u)
             }
             "\\cap" if !matches!(a, V::Sparse(..)) => self.sp_set_op(cx, op, b, a, eager_cup),
+            // a sparse set less values its member type holds and that cannot clash with its
+            // members, such as the member `m` an `\E m \in msgs` drew: each slot is kept
+            // where its key is none of theirs, equal values having equal keys
+            "\\" if let V::Sparse(t, n, ks) = &a
+                && let Some(keys) = self.sp_minus_keys(cx, t, &b)? =>
+            {
+                let mut keep = Vec::new();
+                for (i, k) in ks.iter().enumerate() {
+                    let used = self.slot_used(cx, n, i);
+                    if matches!(used, V::C(CV::Bool(false))) {
+                        break;
+                    }
+                    let mut ok = used;
+                    for key in &keys {
+                        let other = match (lit(k), lit(key)) {
+                            (Some(x), Some(y)) => V::C(CV::Bool(x != y)),
+                            _ => V::B(self.t(cx, BindTy::Bool, k.binary(BinOp::Ne, key))),
+                        };
+                        ok = self.and(cx, ok, other)?;
+                    }
+                    keep.push(ok);
+                }
+                self.sp_keep(cx, &a, keep)
+            }
             _ if matches!(a, V::Sparse(..)) => {
                 let keep_in = op == "\\cap";
                 let keep = self.sp_slot_keep(cx, &a, |g, cx, x| {
@@ -1298,6 +1453,37 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         }
     }
 
+    /// The keys in `t` of the members of `b`, a set literal or a small constant set, when every
+    /// one fits `t` and none can clash with a value of `t`, so testing a member of `t` against
+    /// them is comparing keys; None otherwise
+    fn sp_minus_keys(&self, cx: &mut Cx, t: &Rc<Ty>, b: &V) -> R<Option<Vec<Root>>> {
+        let xs: Vec<V> = match b {
+            V::Elems(xs) => xs.clone(),
+            V::C(c @ CV::Set(_)) => match c.elems() {
+                Ok(xs) if xs.len() <= 8 => xs.into_iter().map(V::C).collect(),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let mut keys = Vec::new();
+        for x in &xs {
+            if clashes(t, x) {
+                return Ok(None);
+            }
+            let key = match self.sp_noted_key(x, t) {
+                Some(k) => k,
+                None => {
+                    if !matches!(self.sp_fits(cx, t, x)?, V::C(CV::Bool(true))) {
+                        return Ok(None);
+                    }
+                    self.sp_key(cx, t, x)?
+                }
+            };
+            keys.push(key);
+        }
+        Ok(Some(keys))
+    }
+
     /// `x \subseteq y` where either is a sparse set
     pub(super) fn sp_subseteq(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
         if let V::Sparse(t, _, ks) = x {
@@ -1322,7 +1508,15 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
                 return Ok(acc);
             }
             let members = self.sp_members(cx, x)?;
-            return self.subseteq_walk(cx, members, |g, cx, e| g.mem(cx, e, y));
+            // a listed constant y, such as a TypeOK's universe of messages, is listed and
+            // grouped once for every slot rather than once per slot
+            let listed = match y {
+                V::C(CV::Set(xs)) if members.len() > 1 => Some(super::Listed::shared(xs)),
+                _ => None,
+            };
+            return self.subseteq_walk(cx, members, |g, cx, e| {
+                g.mem_by_with(cx, e, y, Search::Either, listed.as_deref())
+            });
         }
         // y is sparse: more members than it has room for never fit, unless one TLC tests on
         // the way may stop it with an error
