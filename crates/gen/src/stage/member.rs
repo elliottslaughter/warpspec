@@ -612,45 +612,79 @@ fn sym_mem(x: &CV, s: &CV, sym: &Sym, ord: &TlcOrder) -> R<Option<bool>> {
     }
 }
 
+/// What `surely_comparable` reads of a runtime value `x`: the record each of a variant
+/// record's shapes views it as, and the kind of each part. They are `x`'s alone, so they are
+/// worked out once for the many members of a listed set `x` is tested against (a universe
+/// of half a million messages), rather than cloned again for each member
+enum Probe<'x> {
+    C(&'x CV),
+    Rec(Vec<Field<'x>>),
+    /// a variant record: per shape in its universe's order, the record of that shape's
+    /// fields (None where `x` lacks one of them), or the shape's model value
+    Var(Vec<Result<Option<Vec<Field<'x>>>, &'x CV>>),
+    Tup(Vec<(Probe<'x>, Option<Top>)>),
+    /// any other value, which only its kind (`top(x)`) decides
+    Other,
+}
+
+/// A record field of a probed value: its name, its value's probe, and its kind
+type Field<'x> = (&'x str, Probe<'x>, Option<Top>);
+
+impl<'x> Probe<'x> {
+    fn of(x: &'x V) -> Self {
+        let fields = |fs: &mut dyn Iterator<Item = &'x (String, V)>| -> Vec<Field<'x>> {
+            fs.map(|(n, v)| (n.as_str(), Probe::of(v), top(v)))
+                .collect()
+        };
+        match x {
+            V::C(c) => Probe::C(c),
+            V::Rec(fs) => Probe::Rec(fields(&mut fs.iter())),
+            V::Var(u, _, fs) => Probe::Var(
+                u.list
+                    .iter()
+                    .map(|sh| match sh {
+                        CV::Set(names) => {
+                            // the fields of the shape, in `fs`'s order
+                            let named = |n: &String| {
+                                names.iter().any(|c| matches!(c, CV::Str(m) if m == n))
+                            };
+                            let view = fields(&mut fs.iter().filter(|(n, _)| named(n)));
+                            Ok((view.len() == names.len()).then_some(view))
+                        }
+                        atom => Err(atom),
+                    })
+                    .collect(),
+            ),
+            V::Tup(xs) => Probe::Tup(xs.iter().map(|v| (Probe::of(v), top(v))).collect()),
+            _ => Probe::Other,
+        }
+    }
+}
+
 /// Whether TLC compares runtime `x` with constant `e` without stopping, in either
 /// direction, whatever `x` holds, decided from their shapes alone; false where it cannot
-/// tell, which `Gen::pair_stops` then stages. `tx` is `top(x)`, found once for a set's
-/// many members, as it scans an enum's universe
-fn surely_comparable(x: &V, tx: Option<Top>, e: &CV, ord: &TlcOrder) -> bool {
+/// tell, which `Gen::pair_stops` then stages. `x` is the value's [`Probe`] and `tx` is
+/// `top(x)`, both found once for a set's many members, as it scans an enum's universe
+fn surely_comparable(x: &Probe, tx: Option<Top>, e: &CV, ord: &TlcOrder) -> bool {
     let scalar = |t: Top| matches!(t, Top::Int | Top::Bool | Top::Str | Top::Model(_));
     match (x, e) {
-        (V::C(c), _) => {
+        (Probe::C(c), _) => {
             crate::cv::flat_comparable(c, e)
                 || cv_tlc_eq(c, e, ord).is_ok() && cv_tlc_eq(e, c, ord).is_ok()
         }
-        (V::Rec(fs), CV::Rec(gs)) if fs.len() == gs.len() => {
-            // TLC compares the names first, and the values only of records of one shape
-            fs.iter().zip(gs).any(|((a, _), (b, _))| a != b)
-                || fs
-                    .iter()
-                    .zip(gs)
-                    .all(|((_, v), (_, c))| surely_comparable(v, top(v), c, ord))
-        }
-        (V::Rec(_), CV::Rec(_)) => true,
+        (Probe::Rec(fs), CV::Rec(gs)) => rec_comparable(fs, gs, ord),
         // a variant record is one of its shapes: a model value, compared as one, or a
         // record of that shape's fields
-        (V::Var(u, _, fs), CV::Rec(_)) => u.list.iter().all(|sh| match sh {
-            CV::Set(names) => {
-                let view: Vec<(String, V)> = fs
-                    .iter()
-                    .filter(|(n, _)| names.contains(&CV::Str(n.clone())))
-                    .cloned()
-                    .collect();
-                view.len() == names.len()
-                    && surely_comparable(&V::Rec(view), Some(Top::Fcn), e, ord)
-            }
-            atom => cv_tlc_eq(atom, e, ord).is_ok() && cv_tlc_eq(e, atom, ord).is_ok(),
+        (Probe::Var(shapes), CV::Rec(gs)) => shapes.iter().all(|sh| match sh {
+            Ok(Some(view)) => rec_comparable(view, gs, ord),
+            Ok(None) => false,
+            Err(atom) => cv_tlc_eq(atom, e, ord).is_ok() && cv_tlc_eq(e, atom, ord).is_ok(),
         }),
-        (V::Tup(xs), CV::Tup(ys)) if xs.len() == ys.len() => xs
+        (Probe::Tup(xs), CV::Tup(ys)) if xs.len() == ys.len() => xs
             .iter()
             .zip(ys)
-            .all(|(v, c)| surely_comparable(v, top(v), c, ord)),
-        (V::Tup(_), CV::Tup(_)) => true,
+            .all(|((v, t), c)| surely_comparable(v, *t, c, ord)),
+        (Probe::Tup(_), CV::Tup(_)) => true,
         _ => match (tx, top_cv(e)) {
             (Some(a), b) => match clash(a, b) {
                 Some(Clash::Unequal) => true,
@@ -660,6 +694,78 @@ fn surely_comparable(x: &V, tx: Option<Top>, e: &CV, ord: &TlcOrder) -> bool {
             (None, _) => false,
         },
     }
+}
+
+/// A run of a listed set's records (`all_comparable`): the field names they share, and the
+/// shapes of the variant record that compare with them
+type Run<'l> = (&'l [(String, CV)], Vec<usize>);
+
+/// `surely_comparable` of `x` against each member of `list` in turn, false at the first it
+/// does not hold for. A variant record compares with a record member only through the
+/// shapes with that member's field names, the rest holding with no comparison made, and a
+/// sorted listed set holds its records of one set of field names side by side, so the
+/// shapes that take part are found once for each such run of members rather than for each
+/// member: the same comparisons are made, in the same order
+fn all_comparable(x: &Probe, tx: Option<Top>, list: &[CV], ord: &TlcOrder) -> bool {
+    let Probe::Var(shapes) = x else {
+        return list.iter().all(|e| surely_comparable(x, tx, e, ord));
+    };
+    let same = |fs: &[(String, CV)], gs: &[(String, CV)]| {
+        fs.len() == gs.len() && fs.iter().zip(gs).all(|((a, _), (b, _))| a == b)
+    };
+    let mut run: Option<Run> = None;
+    for e in list {
+        let CV::Rec(gs) = e else {
+            if !surely_comparable(x, tx, e, ord) {
+                return false;
+            }
+            continue;
+        };
+        if run.as_ref().is_some_and(|(fs, _)| !same(fs, gs)) {
+            run = None;
+        }
+        let (_, live) = run.get_or_insert_with(|| {
+            let live = shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, sh)| match sh {
+                    Ok(Some(view)) => {
+                        view.len() == gs.len()
+                            && view
+                                .iter()
+                                .zip(gs)
+                                .all(|((a, ..), (b, _))| *a == b.as_str())
+                    }
+                    _ => true,
+                })
+                .map(|(i, _)| i)
+                .collect();
+            (gs, live)
+        });
+        let holds = live.iter().all(|&i| match &shapes[i] {
+            Ok(Some(view)) => view
+                .iter()
+                .zip(gs)
+                .all(|((_, v, t), (_, c))| surely_comparable(v, *t, c, ord)),
+            Ok(None) => false,
+            Err(atom) => cv_tlc_eq(atom, e, ord).is_ok() && cv_tlc_eq(e, atom, ord).is_ok(),
+        });
+        if !holds {
+            return false;
+        }
+    }
+    true
+}
+
+/// `surely_comparable` of a record with fields `fs` against the constant record `gs`
+fn rec_comparable(fs: &[Field], gs: &[(String, CV)], ord: &TlcOrder) -> bool {
+    // TLC compares the names first, and the values only of records of one shape
+    fs.len() != gs.len()
+        || fs.iter().zip(gs).any(|((a, ..), (b, _))| *a != b.as_str())
+        || fs
+            .iter()
+            .zip(gs)
+            .all(|((_, v, t), (_, c))| surely_comparable(v, *t, c, ord))
 }
 
 impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::GenCore<'a>>>
@@ -702,12 +808,19 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
     /// Whether TLC stops comparing `x` with member `e`: in both directions and in either,
     /// as TLC compares the two one way searching a literal and the other searching a sorted
     /// set, and only the first way searching a set as `Search::AsBuilt`
-    fn pair_stops(&self, cx: &mut Cx, x: &V, tx: Option<Top>, e: &V, search: Search) -> R<(V, V)> {
+    fn pair_stops(
+        &self,
+        cx: &mut Cx,
+        x: &V,
+        (px, tx): (&Probe, Option<Top>),
+        e: &V,
+        search: Search,
+    ) -> R<(V, V)> {
         let no = || V::C(CV::Bool(false));
         let yes = || V::C(CV::Bool(true));
         let scalar = |t: Top| matches!(t, Top::Int | Top::Bool | Top::Str | Top::Model(_));
         match e {
-            V::C(c) if surely_comparable(x, tx, c, &self.order) => return Ok((no(), no())),
+            V::C(c) if surely_comparable(px, tx, c, &self.order) => return Ok((no(), no())),
             V::C(c) if let V::C(xc) = x => {
                 let lin = cv_tlc_eq(c, xc, &self.order);
                 let bin = match search {
@@ -762,12 +875,12 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         let (mut all, mut any, mut some) =
             (C(CV::Bool(true)), C(CV::Bool(false)), C(CV::Bool(false)));
         let mut first = None;
-        let tx = top(x);
+        let (px, tx) = (Probe::of(x), top(x));
         for (held, e) in items {
             if matches!(held, C(CV::Bool(false))) {
                 continue;
             }
-            let (both, either) = self.pair_stops(cx, x, tx, e, search)?;
+            let (both, either) = self.pair_stops(cx, x, (&px, tx), e, search)?;
             if first.is_none() && matches!(both, C(CV::Bool(true))) {
                 first = Some(clash_error(e, x));
             }
@@ -857,11 +970,7 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<super::Gen
         }
         // TLC stops nowhere where `x` compares with every member without stopping, which
         // their shapes tell without staging which members the set holds, one bit each
-        let tx = top(x);
-        if list
-            .iter()
-            .all(|e| surely_comparable(x, tx, e, &self.order))
-        {
+        if all_comparable(&Probe::of(x), top(x), list, &self.order) {
             return Ok(());
         }
         let mut items = Vec::with_capacity(list.len());

@@ -58,24 +58,83 @@ pub enum Op {
     Method(Intrinsic),
 }
 
+use std::hash::{Hash, Hasher};
 use std::{fmt, rc::Rc};
 
 /// A scalar tree shared by roots, statements and runtime arguments
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Root {
     tree: Rc<Node>,
     code: Rc<str>,
 }
 
+/// A root hashes as its tree, which equal roots share
+impl Hash for Root {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.tree.hash(h)
+    }
+}
+
 // retain only the complete spelling, never a copy of each subtree in its ancestors
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq)]
 struct Node {
+    // a digest of the rest, made from the digests of `args`: the stager hashes each
+    // expression it binds (`Gen::bind_expr`), which then reads no subtree, and two trees
+    // that differ mostly differ in it, which equality compares first
+    digest: u64,
     op: Op,
     args: Box<[Rc<Node>]>,
     // safe to evaluate even when a short-circuiting parent would skip this subtree
     total: bool,
 }
+impl Hash for Node {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write_u64(self.digest)
+    }
+}
+
+/// The multiply-rotate hash `Node::digest` is made with: equal trees get equal digests,
+/// which is all hashing asks of it
+#[derive(Default)]
+struct Digest(u64);
+impl Hasher for Digest {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b.into());
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(x.into())
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x.into())
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64)
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 impl Node {
+    fn new(op: Op, args: Box<[Rc<Node>]>, total: bool) -> Rc<Self> {
+        let mut h = Digest::default();
+        op.hash(&mut h);
+        total.hash(&mut h);
+        for a in &args {
+            h.write_u64(a.digest);
+        }
+        Rc::new(Node {
+            digest: h.finish(),
+            op,
+            args,
+            total,
+        })
+    }
     fn walk(&self, f: &mut dyn FnMut(Op)) {
         for x in &self.args {
             x.walk(f)
@@ -86,20 +145,16 @@ impl Node {
         if let Op::Temp(t) = self.op
             && let Some(to) = f(t)
         {
-            return Rc::new(Node {
-                op: Op::Temp(to),
-                args: Box::new([]),
-                total: self.total,
-            });
+            return Node::new(Op::Temp(to), Box::new([]), self.total);
         }
         if self.args.is_empty() {
             return self.clone();
         }
-        Rc::new(Node {
-            op: self.op,
-            args: self.args.iter().map(|a| a.renamed(f)).collect(),
-            total: self.total,
-        })
+        Node::new(
+            self.op,
+            self.args.iter().map(|a| a.renamed(f)).collect(),
+            self.total,
+        )
     }
 }
 impl Root {
@@ -124,7 +179,7 @@ impl Root {
             | Op::Binary(Add | Sub | Mul | Div | Rem | Shl | Shr) => false,
         };
         Self {
-            tree: Rc::new(Node { op, args, total }),
+            tree: Node::new(op, args, total),
             code: code.into(),
         }
     }
@@ -133,6 +188,18 @@ impl Root {
     }
     pub(crate) fn op(&self) -> Op {
         self.tree.op
+    }
+    /// The temp this root is, if it is one, read off its tree: a temp's token is the whole
+    /// code of the roots made of that temp (`From<Temp>`, `renamed`), and every other root
+    /// spells some operator or literal around or instead of a token, so this is
+    /// `Temp::of(self)`
+    pub(crate) fn temp(&self) -> Option<Temp> {
+        let t = match self.tree.op {
+            Op::Temp(t) => Some(t),
+            _ => None,
+        };
+        debug_assert_eq!(t, Temp::of(self.as_str()), "{self:?}");
+        t
     }
     pub(crate) fn walk(&self, f: &mut dyn FnMut(Op)) {
         self.tree.walk(f)

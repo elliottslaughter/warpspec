@@ -500,6 +500,47 @@ pub struct Listed {
 type ListedProduct = R<Option<(Vec<CV>, Vec<CV>)>>;
 type ListedGroups = R<Option<Vec<RecGroup>>>;
 
+/// The unions of constants `Gen::const_cup` built, each with the set order building it could
+/// not decide, under the settled name order they were built in (`TlcOrder::settled`)
+type Cups = (Option<usize>, HashMap<CupKey, (Option<CV>, Option<String>)>);
+
+/// A union of constants by its operands, as `Gen::const_cup` keeps it: each a constant or
+/// a record set or product of constants, whose values `const_cv` takes with no effect, or
+/// such a union
+#[derive(PartialEq, Eq, Hash)]
+enum CupKey {
+    Leaf(CV),
+    Cup(Box<CupKey>, Box<CupKey>),
+}
+
+impl CupKey {
+    fn of(v: &V) -> Option<CupKey> {
+        let leaf = |v: &V| match v {
+            V::C(c) => Some(c.clone()),
+            _ => None,
+        };
+        match v {
+            V::C(c) => Some(CupKey::Leaf(c.clone())),
+            V::X(sx) => match &**sx {
+                SetX::Cup(a, b) => Some(CupKey::Cup(
+                    Box::new(CupKey::of(a)?),
+                    Box::new(CupKey::of(b)?),
+                )),
+                SetX::RecSet(fs) => Some(CupKey::Leaf(CV::Sym(Box::new(Sym::RecSet(
+                    fs.iter()
+                        .map(|(n, s)| Some((n.clone(), leaf(s)?)))
+                        .collect::<Option<_>>()?,
+                ))))),
+                SetX::Product(ss) => Some(CupKey::Leaf(CV::Sym(Box::new(Sym::Product(
+                    ss.iter().map(leaf).collect::<Option<_>>()?,
+                ))))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 impl Listed {
     pub fn new(xs: Vec<CV>) -> Self {
         Listed {
@@ -1835,7 +1876,7 @@ impl Cx {
             return CutLen::Whole;
         }
         let reads = self.stmts.reads([c]);
-        if self.cut.iter().any(|k| reads.temp(&k.value)) {
+        if self.cut.iter().any(|k| reads.root(&k.value)) {
             return CutLen::Lost;
         }
         CutLen::Whole
@@ -1847,7 +1888,7 @@ impl Cx {
             return;
         }
         let reads = self.stmts.reads([c]);
-        self.raise_cuts_matching(|_, t| reads.temp(t));
+        self.raise_cuts_matching(|_, t| reads.root(t));
     }
 
     /// Raises the check of every cut created at index `>= cut_from`, while staging a
@@ -1864,11 +1905,11 @@ impl Cx {
         // only a cut created before `cut_from` asks what the held values read
         let held = (cut_from > 0 && !held.is_empty()).then(|| VReads::of(&self.stmts, &held));
         self.raise_cuts_matching(|idx, t| {
-            idx >= cut_from || held.as_ref().is_some_and(|r| r.temp(t))
+            idx >= cut_from || held.as_ref().is_some_and(|r| r.root(t))
         });
     }
 
-    fn raise_cuts_matching(&mut self, matches: impl Fn(usize, &str) -> bool) {
+    fn raise_cuts_matching(&mut self, matches: impl Fn(usize, &Root) -> bool) {
         let hit: Vec<(usize, Root, Kind)> = self
             .cut
             .iter()
@@ -4006,11 +4047,11 @@ impl VReads {
         }
     }
 
-    /// Whether the code reads temp `t`
-    pub fn temp(&self, t: &str) -> bool {
+    /// Whether the code reads root `r`, which only a temp can be (`Reads::root`)
+    pub(crate) fn root(&self, r: &Root) -> bool {
         match self {
             Self::Every => true,
-            Self::Temps(r) => r.temp(t),
+            Self::Temps(reads) => reads.root(r),
         }
     }
 }
@@ -4426,16 +4467,23 @@ thread_local! {
     /// The listed sets of many values whose `Listed` the rounds have built, while
     /// `ConstScope` holds
     static LISTED: RefCell<Option<Vec<Rc<Listed>>>> = const { RefCell::new(None) };
+    /// The unions of constants the rounds have listed (`Gen::const_cup`), while `ConstScope`
+    /// holds
+    static CUPS: RefCell<Option<Cups>> = const { RefCell::new(None) };
+    /// Whether `Gen::const_cup` is building a union, whose operands it then builds without
+    /// keeping them, as only the whole union is asked for again
+    static IN_CUP: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Holds `CONSTS`, `LISTED` and the wide universes `ty` shares, for the rounds of one
-/// generation, dropping them when the rounds end however they do
+/// Holds `CONSTS`, `LISTED`, `CUPS` and the wide universes `ty` shares, for the rounds of
+/// one generation, dropping them when the rounds end however they do
 pub struct ConstScope;
 
 impl ConstScope {
     pub fn new() -> Self {
         CONSTS.with(|c| *c.borrow_mut() = Some(HashMap::new()));
         LISTED.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        CUPS.with(|c| *c.borrow_mut() = Some(Default::default()));
         crate::ty::wide_scope(true);
         ConstScope
     }
@@ -4445,6 +4493,7 @@ impl Drop for ConstScope {
     fn drop(&mut self) {
         CONSTS.with(|c| *c.borrow_mut() = None);
         LISTED.with(|l| *l.borrow_mut() = None);
+        CUPS.with(|c| *c.borrow_mut() = None);
         crate::ty::wide_scope(false);
     }
 }
@@ -5956,6 +6005,12 @@ impl TlcOrder {
     /// layouts, arena and traces follow, and a string made later stays unranked
     pub fn close(&self) {
         self.inner.close();
+    }
+
+    /// Once startup has closed, how many names hold a rank, which only an ordered trace
+    /// changes: while it holds, ordering values is a function of the values alone
+    pub fn settled(&self) -> Option<usize> {
+        self.inner.settled()
     }
 
     /// The positions of record field `names` in TLC's order: the names TLC interned before
@@ -10832,10 +10887,10 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
                         .map(|(n, s)| Some((n.clone(), self.const_cv(s)?)))
                         .collect::<Option<_>>()?,
                 )))),
-                SetX::Cup(a, b) => {
+                SetX::Cup(a, b) => self.const_cup(v, || {
                     let (ca, cb) = (self.const_cv(a)?, self.const_cv(b)?);
                     CV::cup(ca, cb).ok()
-                }
+                }),
                 SetX::Cap(a, b) => {
                     let (ca, cb) = (self.const_cv(a)?, self.const_cv(b)?);
                     // TLC's SetCapValue enumerates its first Enumerable operand, and fails
@@ -10890,6 +10945,55 @@ impl<'a, B: crate::const_eval::BuiltinsAccess, C: std::borrow::Borrow<GenCore<'a
             },
             _ => None,
         }
+    }
+
+    /// The union `build` lists for `v`, a union of constants TLC keeps lazy, such as Realm's
+    /// TypeOK universe of half a million messages: built once per union of the same constants
+    /// while the rounds run (`ConstScope`) and cloned at each later use (`materialize`, an
+    /// invariant's type), where building it enumerates and sorts every member again. Only a
+    /// union of constants whose own values cost no effect is kept, and only once TLC's
+    /// startup has settled the order of names, so sorting reads the values alone, as the
+    /// rounds' shared constants (`CONSTS`) do; a union whose building read the form of some
+    /// `<<>>` holds for this pass's forms only and is built again, and the set order a
+    /// union's building could not decide is recorded again at each use. The unions inside
+    /// one, as in `A \cup B \cup C`, are built for it but not kept
+    fn const_cup(&self, v: &V, build: impl FnOnce() -> Option<CV>) -> Option<CV> {
+        let settled = self.order.settled();
+        let shared = settled.is_some() && !IN_CUP.get() && CUPS.with(|c| c.borrow().is_some());
+        let Some(key) = shared.then(|| CupKey::of(v)).flatten() else {
+            return build();
+        };
+        let hit = CUPS.with(|c| {
+            let mut c = c.borrow_mut();
+            let (at, cups) = c.as_mut()?;
+            if *at != settled {
+                *at = settled;
+                cups.clear();
+            }
+            cups.get(&key).cloned()
+        });
+        if let Some((c, order)) = hit {
+            crate::cv::renote_order(&order);
+            return c;
+        }
+        struct Building;
+        impl Drop for Building {
+            fn drop(&mut self) {
+                IN_CUP.set(false);
+            }
+        }
+        IN_CUP.set(true);
+        let building = Building;
+        let ((c, order), form) = crate::cv::noting_empty_read(|| crate::cv::noting_order(build));
+        drop(building);
+        if !form {
+            CUPS.with(|cups| {
+                if let Some((_, cups)) = cups.borrow_mut().as_mut() {
+                    cups.insert(key, (c.clone(), order));
+                }
+            });
+        }
+        c
     }
 
     /// `SUBSET b` for a constant base `b`, kept lazy (`SetX::Subset` for small bases and

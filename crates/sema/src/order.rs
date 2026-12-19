@@ -109,6 +109,14 @@ impl NameRanks {
         self.placed.borrow_mut().clear();
     }
 
+    /// Once startup has closed, how many names hold a rank: comparing names then changes
+    /// nothing, and the order changes only where an ordered trace ranks another name.
+    pub fn settled(&self) -> Option<usize> {
+        self.closed
+            .get()
+            .then(|| self.read.len() + self.made.borrow().len())
+    }
+
     /// The ranked names, first ranked first.
     pub fn names(&self) -> Vec<String> {
         let made = self.made.borrow();
@@ -232,6 +240,11 @@ impl TlcNameOrder {
     /// Ends TLC's startup: every name ranked so far keeps its rank, and no other is ranked.
     pub fn close(&self) {
         self.ranks.close();
+    }
+
+    /// Once startup has closed, how many names hold a rank (`NameRanks::settled`).
+    pub fn settled(&self) -> Option<usize> {
+        self.ranks.settled()
     }
 
     /// The positions of record field `names` in TLC's order: the names TLC interned before

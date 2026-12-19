@@ -146,6 +146,11 @@ impl Reads {
     pub fn temp(&self, t: &str) -> bool {
         Temp::of(t).is_some_and(|t| self.0.contains(&t))
     }
+
+    /// Whether the code reads root `r`, which only a temp can be (`temp`)
+    pub(crate) fn root(&self, r: &crate::stage::Root) -> bool {
+        r.temp().is_some_and(|t| self.0.contains(&t))
+    }
 }
 
 /// What a slot body yields
