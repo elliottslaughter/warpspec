@@ -15,6 +15,7 @@
 - Models with sparse sets generate and search faster: a slot checks each guard before staging the rest of its successor, `sp_build` appends already sorted keys, a member drawn from a sparse set keys as its slot, and the generator lists and types a wide constant set once for all its rounds and slots.
 - A member a family level draws from a sparse set whose packed order is not TLC's, as Realm's variant-record messages are, keys as its slot, so `m \in msgs` and `msgs \ {m}` compare keys instead of fields.
 - An action-level `\E` over a domain known only at run time whose body forks into branches the arm fold cannot merge, such as an IF whose arms each assign after a function application that may raise TLC's error, is one slot that tries every branch at a value before the next value, as TLC does, instead of a slot per value. Each branch is staged once, so Realm's barrier models with their message sets sparse generate a fraction of the code.
+- `ENABLED`, and a liveness step atom where it falls back to searching for a witness, walk a sparse set of more than 4 slots in one loop instead of staging the action once per slot, as for the fairness of `\E m \in msgs : Recv(m)`: SparseLive's live module is less than a fifth of the size.
 
 ## [0.5.0] - 2026-12-13
 
