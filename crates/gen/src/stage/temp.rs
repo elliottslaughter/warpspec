@@ -18,13 +18,15 @@ const MARK: char = '\u{1}';
 pub struct Temp(pub usize);
 
 impl Temp {
-    /// The temp that is exactly the token `code`, if it is one
+    /// The temp that is exactly the token `code`, if it is one: the one token `refs` finds in
+    /// it, spanning all of it, which is `MARK` and then only the number's digits. Read off
+    /// directly, since a guard asks it of every cut staged before it
     pub fn of(code: &str) -> Option<Temp> {
-        let mut found = refs(code);
-        match (found.next(), found.next()) {
-            (Some((r, t)), None) if r == (0..code.len()) => Some(t),
-            _ => None,
+        let digits = code.strip_prefix(MARK)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
+        digits.parse().ok().map(Temp)
     }
 }
 
@@ -85,6 +87,30 @@ mod tests {
         assert_eq!(Temp::of(&a.to_string()), Some(a));
         assert_eq!(Temp::of(&format!("{a}[0]")), None);
         assert_eq!(Temp::of("v3"), None);
+        // the one token `refs` finds, spanning the whole code, and nothing else
+        let whole = |code: &str| {
+            let mut found = refs(code);
+            match (found.next(), found.next()) {
+                (Some((r, t)), None) if r == (0..code.len()) => Some(t),
+                _ => None,
+            }
+        };
+        for code in [
+            String::new(),
+            MARK.to_string(),
+            format!("{MARK}+3"),
+            format!("{MARK}3{MARK}4"),
+            format!("{MARK}{MARK}3"),
+            format!("{MARK}3 "),
+            format!(" {MARK}3"),
+            format!("{MARK}007"),
+            format!("{MARK}99999999999999999999999"),
+            format!("{MARK}{}", usize::MAX),
+            Temp(0).to_string(),
+            Temp(41).to_string(),
+        ] {
+            assert_eq!(Temp::of(&code), whole(&code), "{code:?}");
+        }
         let renamed = rename(&code, |t| (t == a).then_some(Temp(1)));
         assert_eq!(spell(&renamed), r#"f(v1, "v3 \u{1}12", ev12, v12[0])"#);
     }
