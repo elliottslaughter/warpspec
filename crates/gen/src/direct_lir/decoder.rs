@@ -224,27 +224,44 @@ pub(super) fn build(m: &Model, words: u64, depth: u64, trace: &mut PrunedTrace) 
         let i = f.param("i", U64, Pass::Value)?;
         f.body().switch(k.get(), |sw| {
             for (slot, sl) in m.slots.iter().enumerate() {
-                let Some(sh) = &sl.shown else { continue };
+                if sl.arms().iter().all(|a| a.shown.is_none()) {
+                    continue;
+                }
                 sw.arm(&[slot as i128], |b| {
-                    b.switch(i.get(), |vars| {
-                        for (index, (name, _)) in m.layout.vars.iter().enumerate() {
-                            let Ok(shown) = &sh.vars[name] else { continue };
-                            // an empty visit reports an undecodable value only if the trace needs it
-                            let Ok(ops) = &shown.calls else { continue };
-                            vars.arm(&[index as i128], |b| {
-                                let mut refs = vec![];
-                                roots(ops, &mut refs);
-                                let values = Values::with_cursor(Some(it.get())).extend(
-                                    b,
-                                    s.get(),
-                                    None,
-                                    &plan::needed(&sh.stmts, &refs),
-                                )?;
-                                calls(b, &values, ops, &mut trace.strings)?;
-                                b.ret_unit()
-                            })?;
+                    let mut emit = |b: &mut warpspec_lir::build::BlockBuilder<'_, '_>,
+                                    sl: &crate::Slot| {
+                        let Some(sh) = &sl.shown else {
+                            return b.ret_unit();
+                        };
+                        b.switch(i.get(), |vars| {
+                            for (index, (name, _)) in m.layout.vars.iter().enumerate() {
+                                let Ok(shown) = &sh.vars[name] else { continue };
+                                // an empty visit reports an undecodable value only if the trace needs it
+                                let Ok(ops) = &shown.calls else { continue };
+                                vars.arm(&[index as i128], |b| {
+                                    let mut refs = vec![];
+                                    roots(ops, &mut refs);
+                                    let values = Values::with_cursor(Some(it.get())).extend(
+                                        b,
+                                        s.get(),
+                                        None,
+                                        &plan::needed(&sh.stmts, &refs),
+                                    )?;
+                                    calls(b, &values, ops, &mut trace.strings)?;
+                                    b.ret_unit()
+                                })?;
+                            }
+                            vars.default(|b| b.ret_unit())
+                        })
+                    };
+                    if sl.arms.is_empty() {
+                        return emit(b, sl);
+                    }
+                    b.switch(it.get().index(Val::u64(sl.arm_word() as u64))?, |arms| {
+                        for (j, a) in sl.arms.iter().enumerate() {
+                            arms.arm(&[j as i128], |b| emit(b, a))?;
                         }
-                        vars.default(|b| b.ret_unit())
+                        arms.default(|b| b.ret_unit())
                     })
                 })?;
             }

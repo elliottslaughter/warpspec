@@ -1858,20 +1858,6 @@ fn compile_staged(
         )?;
         view = Some(code);
     }
-    // no family loop level may span multiple slots, as each slot walks its loop in full before
-    // the next slot runs
-    {
-        let mut seen_levels: std::collections::HashSet<usize> = Default::default();
-        for b in &brs {
-            for l in &b.family {
-                if !seen_levels.insert(l.id) {
-                    bail!(
-                        "internal error: a runtime loop level was split across multiple action slots"
-                    );
-                }
-            }
-        }
-    }
     let mut slots = Vec::new();
     let mut incomplete = Vec::new();
     let mut failing = Vec::new();
@@ -1986,6 +1972,7 @@ fn compile_staged(
                 pruned: None,
                 shown: None,
                 constraint: None,
+                arms: Vec::new(),
             });
         }
         if b.dead {
@@ -2005,6 +1992,7 @@ fn compile_staged(
                     pruned: None,
                     shown: None,
                     constraint: None,
+                    arms: Vec::new(),
                 });
             }
             continue;
@@ -2316,6 +2304,7 @@ fn compile_staged(
             pruned,
             shown,
             constraint,
+            arms: Vec::new(),
         });
     }
     if !incomplete.is_empty() {
@@ -2584,6 +2573,9 @@ fn compile_staged(
     } else {
         g.rt.seeded()
     };
+    // the branches a loop level walks together are one slot, which tries them in turn at each
+    // of its values
+    let slots = group_slots(slots)?;
     let recovery = warpspec_lir::ir::RecoveryEffects {
         seeds: seeds.len(),
         init_reads,
@@ -2656,7 +2648,10 @@ fn compile_staged(
     } else {
         init.len()
     };
-    let pruned_slots = slots.iter().filter(|s| s.pruned.is_some()).count();
+    let pruned_slots = slots
+        .iter()
+        .filter(|s| s.arms().iter().any(|a| a.pruned.is_some()))
+        .count();
     if pruned_slots > 0 {
         notes.push(format!(
             "{pruned_slots} slots check the invariants{} on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does",
@@ -2667,6 +2662,7 @@ fn compile_staged(
     // only up to MULT_MAX
     let wide: BTreeSet<&str> = slots
         .iter()
+        .flat_map(Slot::arms)
         .filter(|s| {
             let most = s.cx.mult.iter().fold(1i64, |m, v| {
                 m.saturating_mul(g.irange(v).map_or(stage::MULT_CAP, |(_, hi)| hi))
@@ -2682,7 +2678,7 @@ fn compile_staged(
             stage::MULT_MAX
         ));
     }
-    for s in &slots {
+    for s in slots.iter().flat_map(Slot::arms) {
         let Some(p) = &s.shown else { continue };
         for (n, v) in &p.vars {
             if let Err(m) = v.as_ref().and_then(|shown| shown.calls.as_ref()) {
@@ -3872,6 +3868,83 @@ impl Rooms {
         }
         grew
     }
+}
+
+/// `slots` with each run of consecutive slots that walk one loop level as their first, the
+/// branches one `\E`'s body forked into and the probes of their errors, made one slot whose
+/// builder tries them in turn at each value, as TLC tries every branch at a member before the
+/// next member. Within a run, the slots that share a deeper level are consecutive too, as the
+/// branches fork in TLC's order, so the builder walks the levels as nested loops. No loop
+/// level may span slots otherwise, as each slot walks its loop in full before the next runs
+fn group_slots(slots: Vec<Slot>) -> Result<Vec<Slot>> {
+    let mut out: Vec<Slot> = Vec::new();
+    let mut run: Vec<Slot> = Vec::new();
+    let first = |s: &Slot| s.cx.family.first().map(|l| l.id);
+    let flush = |run: &mut Vec<Slot>, out: &mut Vec<Slot>| -> Result<()> {
+        if run.len() < 2 {
+            out.append(run);
+            return Ok(());
+        }
+        let mut arms = std::mem::take(run);
+        // each level's arms are consecutive, and all belong to one action
+        let mut done: HashSet<usize> = HashSet::new();
+        let mut prev: Vec<usize> = Vec::new();
+        for a in &arms {
+            let ids: Vec<usize> = a.cx.family.iter().map(|l| l.id).collect();
+            let kept = ids.iter().zip(&prev).take_while(|(x, y)| x == y).count();
+            if prev[kept..].iter().any(|id| !done.insert(*id))
+                || ids[kept..].iter().any(|id| done.contains(id))
+            {
+                bail!(
+                    "internal error: a runtime loop level was split across multiple action slots"
+                );
+            }
+            prev = ids;
+        }
+        if arms.iter().any(|a| a.cx.act.id != arms[0].cx.act.id) {
+            bail!("internal error: a runtime loop level walks branches of several actions");
+        }
+        let label = arms
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        // The mask enables the whole group. Test the selected arm's
+        // preconditions again after advancing, even if another arm enabled it.
+        for a in &mut arms {
+            a.cx.post.splice(..0, a.cx.pre.clone());
+        }
+        let mut cx = Cx::default();
+        cx.act = arms[0].cx.act.clone();
+        out.push(Slot {
+            label,
+            copies: stage::Mult::Const(1),
+            cx,
+            writes: Vec::new(),
+            early_probes: Vec::new(),
+            pruned: None,
+            shown: None,
+            constraint: None,
+            arms,
+        });
+        Ok(())
+    };
+    let mut walked: HashSet<usize> = HashSet::new();
+    for s in slots {
+        if first(&s).is_none() || run.last().and_then(first) != first(&s) {
+            flush(&mut run, &mut out)?;
+            if let Some(id) = first(&s)
+                && !walked.insert(id)
+            {
+                bail!(
+                    "internal error: a runtime loop level was split across multiple action slots"
+                );
+            }
+        }
+        run.push(s);
+    }
+    flush(&mut run, &mut out)?;
+    Ok(out)
 }
 
 /// Generates the model, regenerating while inferred universes or invariant bounds widen

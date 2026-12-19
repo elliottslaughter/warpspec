@@ -89,60 +89,82 @@ pub(super) fn build(out: &mut ModuleBuilder, m: &Model, words: u64, depth: u64) 
         let cursor = f.param("it", array(depth.max(1)), Pass::Ref)?;
         f.body().switch(k.get(), |sw| {
             for (slot, sl) in m.slots.iter().enumerate() {
-                let Some(p) = &sl.pruned else { continue };
+                if sl.arms().iter().all(|a| a.pruned.is_none()) {
+                    continue;
+                }
                 sw.arm(&[slot as i128], |b| {
-                    let trunc: Vec<_> = sl
-                        .cx
-                        .checks
-                        .iter()
-                        .filter(|(_, k)| *k == stage::Kind::Truncated)
-                        .map(|(c, _)| c)
-                        .collect();
-                    let mut roots: Vec<_> = trunc.iter().map(|c| c.code()).collect();
-                    for i in &p.invs {
-                        roots.push(i.holds.code());
-                        roots.extend(i.errors.iter().chain(&i.overflows).map(stage::Root::as_str));
-                    }
-                    for (h, checks) in &p.actions {
-                        roots.push(h.code());
-                        roots.extend(checks.iter().map(|(c, _)| c.code()));
-                    }
-                    let vars = Values::with_cursor(Some(cursor.get())).extend(
-                        b,
-                        s.get(),
-                        None,
-                        &plan::needed(&p.stmts, &roots),
-                    )?;
-                    for c in trunc {
-                        b.guard(vars.check(c)?, |b| b.ret(Val::u32(abi::PRUNED_TRUNCATED)))?;
-                    }
-                    for (j, i) in p.invs.iter().enumerate() {
-                        let code = index(j)?;
-                        for (cs, flag) in [
-                            (&i.overflows, abi::INV_OVERFLOW),
-                            (&i.errors, abi::INV_EVAL_ERROR),
-                        ] {
-                            for c in cs {
-                                b.guard(vars.cond(c)?, |b| b.ret(Val::u32(code | flag)))?;
-                            }
+                    let emit = |b: &mut warpspec_lir::build::BlockBuilder<'_, '_>,
+                                sl: &crate::Slot| {
+                        let Some(p) = &sl.pruned else {
+                            return b.ret(Val::u32(0));
+                        };
+                        let trunc: Vec<_> = sl
+                            .cx
+                            .checks
+                            .iter()
+                            .filter(|(_, k)| *k == stage::Kind::Truncated)
+                            .map(|(c, _)| c)
+                            .collect();
+                        let mut roots: Vec<_> = trunc.iter().map(|c| c.code()).collect();
+                        for i in &p.invs {
+                            roots.push(i.holds.code());
+                            roots.extend(
+                                i.errors.iter().chain(&i.overflows).map(stage::Root::as_str),
+                            );
                         }
-                        b.guard(vars.check(&i.holds)?, |b| b.ret(Val::u32(code)))?;
-                    }
-                    for (j, (h, checks)) in p.actions.iter().enumerate() {
-                        let code = abi::PRUNED_PROPERTY | index(j)?;
-                        for (c, kind) in checks {
-                            let flag = match kind.stopping() {
-                                stage::Kind::Assert => abi::INV_EVAL_ERROR | abi::INV_OVERFLOW,
-                                stage::Kind::Overflow(_) | stage::Kind::Incomplete => {
-                                    abi::INV_OVERFLOW
+                        for (h, checks) in &p.actions {
+                            roots.push(h.code());
+                            roots.extend(checks.iter().map(|(c, _)| c.code()));
+                        }
+                        let vars = Values::with_cursor(Some(cursor.get())).extend(
+                            b,
+                            s.get(),
+                            None,
+                            &plan::needed(&p.stmts, &roots),
+                        )?;
+                        for c in trunc {
+                            b.guard(vars.check(c)?, |b| b.ret(Val::u32(abi::PRUNED_TRUNCATED)))?;
+                        }
+                        for (j, i) in p.invs.iter().enumerate() {
+                            let code = index(j)?;
+                            for (cs, flag) in [
+                                (&i.overflows, abi::INV_OVERFLOW),
+                                (&i.errors, abi::INV_EVAL_ERROR),
+                            ] {
+                                for c in cs {
+                                    b.guard(vars.cond(c)?, |b| b.ret(Val::u32(code | flag)))?;
                                 }
-                                _ => abi::INV_EVAL_ERROR,
-                            };
-                            b.guard(vars.check(c)?, |b| b.ret(Val::u32(code | flag)))?;
+                            }
+                            b.guard(vars.check(&i.holds)?, |b| b.ret(Val::u32(code)))?;
                         }
-                        b.guard(vars.check(h)?, |b| b.ret(Val::u32(code)))?;
+                        for (j, (h, checks)) in p.actions.iter().enumerate() {
+                            let code = abi::PRUNED_PROPERTY | index(j)?;
+                            for (c, kind) in checks {
+                                let flag = match kind.stopping() {
+                                    stage::Kind::Assert => abi::INV_EVAL_ERROR | abi::INV_OVERFLOW,
+                                    stage::Kind::Overflow(_) | stage::Kind::Incomplete => {
+                                        abi::INV_OVERFLOW
+                                    }
+                                    _ => abi::INV_EVAL_ERROR,
+                                };
+                                b.guard(vars.check(c)?, |b| b.ret(Val::u32(code | flag)))?;
+                            }
+                            b.guard(vars.check(h)?, |b| b.ret(Val::u32(code)))?;
+                        }
+                        b.ret(Val::u32(0))
+                    };
+                    if sl.arms.is_empty() {
+                        return emit(b, sl);
                     }
-                    b.ret(Val::u32(0))
+                    b.switch(
+                        cursor.get().index(Val::u64(sl.arm_word() as u64))?,
+                        |arms| {
+                            for (j, a) in sl.arms.iter().enumerate() {
+                                arms.arm(&[j as i128], |b| emit(b, a))?;
+                            }
+                            arms.default(|b| b.ret(Val::u32(0)))
+                        },
+                    )
                 })?;
             }
             sw.default(|b| b.ret(Val::u32(0)))

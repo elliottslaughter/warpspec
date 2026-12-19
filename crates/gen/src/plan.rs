@@ -909,6 +909,35 @@ pub(crate) fn keys_of(t: &Ty) -> Vec<(CV, &Ty)> {
     }
 }
 
+pub(crate) fn shared_levels(sl: &Slot) -> Vec<Stmt> {
+    let first = &sl.arms[0].cx.family;
+    let common = (0..first.len())
+        .take_while(|&d| {
+            (sl.arms.iter()).all(|a| a.cx.family.get(d).map(|l| l.id) == Some(first[d].id))
+        })
+        .count();
+    let roots: Vec<String> = first[..common]
+        .iter()
+        .map(|l| format!("{} {} {}", l.cur, l.has, l.next))
+        .collect();
+    let roots: Vec<&str> = roots.iter().map(|s| s.as_str()).collect();
+    shared_stmts(&needed(&sl.arms[0].cx.stmts, &roots))
+}
+/// The statements of `stmts` that are pure and read only others of them kept, which a group
+/// slot's builder computes once for whichever arm it builds
+fn shared_stmts(stmts: &[Stmt]) -> Vec<Stmt> {
+    let defined: HashSet<Temp> = stmts.iter().map(|s| s.name()).collect();
+    let mut kept: HashSet<Temp> = HashSet::new();
+    let mut out = Vec::new();
+    for s in stmts {
+        if s.reusable() && (s.deps().iter()).all(|t| !defined.contains(t) || kept.contains(t)) {
+            kept.insert(s.name());
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Block, Body, FaultStage, SlotEnd, SlotStep, needed, slot_checks};
