@@ -189,6 +189,18 @@ impl Root {
     pub(crate) fn op(&self) -> Op {
         self.tree.op
     }
+    /// The temp this root is, if it is one, read off its tree: a temp's token is the whole
+    /// code of the roots made of that temp (`From<Temp>`, `renamed`), and every other root
+    /// spells some operator or literal around or instead of a token, so this is
+    /// `Temp::of(self)`
+    pub(crate) fn temp(&self) -> Option<Temp> {
+        let t = match self.tree.op {
+            Op::Temp(t) => Some(t),
+            _ => None,
+        };
+        debug_assert_eq!(t, Temp::of(self.as_str()), "{self:?}");
+        t
+    }
     pub(crate) fn walk(&self, f: &mut dyn FnMut(Op)) {
         self.tree.walk(f)
     }

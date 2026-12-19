@@ -1876,7 +1876,7 @@ impl Cx {
             return CutLen::Whole;
         }
         let reads = self.stmts.reads([c]);
-        if self.cut.iter().any(|k| reads.temp(&k.value)) {
+        if self.cut.iter().any(|k| reads.root(&k.value)) {
             return CutLen::Lost;
         }
         CutLen::Whole
@@ -1888,7 +1888,7 @@ impl Cx {
             return;
         }
         let reads = self.stmts.reads([c]);
-        self.raise_cuts_matching(|_, t| reads.temp(t));
+        self.raise_cuts_matching(|_, t| reads.root(t));
     }
 
     /// Raises the check of every cut created at index `>= cut_from`, while staging a
@@ -1905,11 +1905,11 @@ impl Cx {
         // only a cut created before `cut_from` asks what the held values read
         let held = (cut_from > 0 && !held.is_empty()).then(|| VReads::of(&self.stmts, &held));
         self.raise_cuts_matching(|idx, t| {
-            idx >= cut_from || held.as_ref().is_some_and(|r| r.temp(t))
+            idx >= cut_from || held.as_ref().is_some_and(|r| r.root(t))
         });
     }
 
-    fn raise_cuts_matching(&mut self, matches: impl Fn(usize, &str) -> bool) {
+    fn raise_cuts_matching(&mut self, matches: impl Fn(usize, &Root) -> bool) {
         let hit: Vec<(usize, Root, Kind)> = self
             .cut
             .iter()
@@ -4047,11 +4047,11 @@ impl VReads {
         }
     }
 
-    /// Whether the code reads temp `t`
-    pub fn temp(&self, t: &str) -> bool {
+    /// Whether the code reads root `r`, which only a temp can be (`Reads::root`)
+    pub(crate) fn root(&self, r: &Root) -> bool {
         match self {
             Self::Every => true,
-            Self::Temps(r) => r.temp(t),
+            Self::Temps(reads) => reads.root(r),
         }
     }
 }

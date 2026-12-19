@@ -19,8 +19,8 @@ pub struct Temp(pub usize);
 
 impl Temp {
     /// The temp that is exactly the token `code`, if it is one: the one token `refs` finds in
-    /// it, spanning all of it, which is `MARK` and then only the number's digits. Read off
-    /// directly, since a guard asks it of every cut staged before it
+    /// it, spanning all of it, which is `MARK` and then only the number's digits, read off
+    /// directly
     pub fn of(code: &str) -> Option<Temp> {
         let digits = code.strip_prefix(MARK)?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
