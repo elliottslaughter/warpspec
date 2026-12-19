@@ -696,6 +696,10 @@ fn surely_comparable(x: &Probe, tx: Option<Top>, e: &CV, ord: &TlcOrder) -> bool
     }
 }
 
+/// A run of a listed set's records (`all_comparable`): the field names they share, and the
+/// shapes of the variant record that compare with them
+type Run<'l> = (&'l [(String, CV)], Vec<usize>);
+
 /// `surely_comparable` of `x` against each member of `list` in turn, false at the first it
 /// does not hold for. A variant record compares with a record member only through the
 /// shapes with that member's field names, the rest holding with no comparison made, and a
@@ -709,8 +713,7 @@ fn all_comparable(x: &Probe, tx: Option<Top>, list: &[CV], ord: &TlcOrder) -> bo
     let same = |fs: &[(String, CV)], gs: &[(String, CV)]| {
         fs.len() == gs.len() && fs.iter().zip(gs).all(|((a, _), (b, _))| a == b)
     };
-    // the field names of the run, and the shapes that compare with its members
-    let mut run: Option<(&[(String, CV)], Vec<usize>)> = None;
+    let mut run: Option<Run> = None;
     for e in list {
         let CV::Rec(gs) = e else {
             if !surely_comparable(x, tx, e, ord) {
